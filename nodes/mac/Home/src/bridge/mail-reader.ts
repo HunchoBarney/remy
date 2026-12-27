@@ -119,6 +119,7 @@ export abstract class MailReader {
   private connected: Set<string> | null = null
   private inventory?: RemyState["apps"][number]["accounts"]
   private accountsRequest = 0
+  protected interrupted = new Map<string, number>()
   private homeMail: HomeRow[] | null | undefined = undefined
   private homeLoaded = false
   private homeReading = false
@@ -178,6 +179,8 @@ export abstract class MailReader {
     this.pictures.clear()
     this.current = listKey(INBOX)
     this.accountsAsked = 0
+    this.accountsRequest = 0
+    this.interrupted.clear()
   }
 
   protected follow(apps: RemyState["apps"], unsent: UnsentMail) {
@@ -198,7 +201,7 @@ export abstract class MailReader {
     for (const account of accounts ?? []) {
       if (!account.removal && account.status !== "connected" && !stopped.has(account.key)) this.dropReads(account.key)
     }
-    if (this.state.accounts || (before && this.accountsAsked)) {
+    if (this.state.accounts || (before && this.accountsAsked) || stopped.size) {
       const added = [...next].some((key) => (!before?.has(key) || stopped.has(key)) && this.readable(key) && !this.state.accounts?.some((account) => account.key === key))
       if (added) this.reload()
     }
@@ -212,6 +215,12 @@ export abstract class MailReader {
     return this.allows(key) && !this.inventory?.some((account) => account.key === key && account.status !== "connected")
   }
 
+  writable(key: string) {
+    if (!this.readable(key)) return false
+    if (this.state.accounts) return this.state.accounts.some((account) => account.key === key && !account.error)
+    return this.connected?.has(key) === true && !this.interrupted.has(key)
+  }
+
   protected retire(key: string, unsent: UnsentMail) {
     if (!this.retired.has(key)) this.retired.set(key, { left: !this.connected?.has(key) })
     this.fail((entry) => entry.account === key, new MailError("Mailbox removed", "gone"))
@@ -219,6 +228,7 @@ export abstract class MailReader {
   }
 
   private dropReads(key: string, unsent?: UnsentMail) {
+    this.interrupted.set(key, ++this.seq)
     const mine = (id: string) => id.startsWith(key + ":")
     for (const map of [this.known, this.threads, this.files, this.summaries, this.peeked]) for (const id of map.keys()) if (mine(id)) map.delete(id)
     for (const [id, list] of this.lists) {
@@ -233,12 +243,9 @@ export abstract class MailReader {
     if (unsent) for (const [id, out] of this.local) if (out.account === key) this.local.delete(id)
     const s = this.state
     const rest = s.accounts?.filter((account) => account.key !== key) ?? null
-    const composers = !unsent ? s.composers : Object.fromEntries([...Object.entries(s.composers), ...unsent.retire(key)].flatMap(([id, composer]) => {
-      if (composer.account !== key) return [[id, composer]]
-      const other = composer.kind === "new" ? rest?.[0] : undefined
-      return other ? [[id, { ...composer, account: other.key, draft: undefined, kept: undefined, saved: undefined, touched: true }]] : []
-    }))
-    if (this.before?.account === key) this.before = { view: INBOX }
+    if (unsent) unsent.retire(key)
+    const composers = unsent ? Object.fromEntries(Object.entries(s.composers).filter(([, composer]) => composer.account !== key)) : s.composers
+    if (this.before?.account === key) this.before = { view: INBOX, account: s.mailbox === key ? undefined : s.mailbox }
     if (s.list.account === key) {
       const { view, sorted } = s.list
       const next = view.query || view.label?.startsWith("Label_") ? INBOX : view
@@ -261,6 +268,7 @@ export abstract class MailReader {
     const account = "account" in message ? message.account : "compose" in message ? message.compose.account : undefined
     if (!this.state.on) return Promise.reject(new MailError("Mail isn't available", "gone"))
     if (account && !this.allows(account)) return Promise.reject(new MailError("Mailbox removed", "gone"))
+    if (account && (message.type === "mail.draft.save" || message.type === "mail.draft.discard" || message.type === "mail.send" || message.type === "mail.attach") && !this.writable(account)) return Promise.reject(new MailError("Mailbox unavailable", "gone"))
     if (!this.state.online) return Promise.reject(new MailError("Offline", "offline"))
     return new Promise((resolve, reject) => {
       const end = () => {
@@ -302,15 +310,17 @@ export abstract class MailReader {
       const allowed = accounts.filter((account) => this.readable(account.key))
       if (at !== this.accountsRequest) return this.state.accounts ?? []
       this.shifts = this.shifts.filter((shift) => shift.seq > at)
-      this.set({ accounts: allowed, accountsError: undefined })
+      const missing = this.connected && this.expected().some((key) => !allowed.some((account) => account.key === key))
+      this.set({ accounts: allowed, accountsError: missing ? "Couldn’t refresh all mailboxes" : undefined })
       return allowed
     }, (error: MailError) => {
-      if (at === this.accountsRequest && error.kind !== "gone" && !this.state.accounts) this.set({ accountsError: error.message })
+      if (at === this.accountsRequest && error.kind !== "gone") this.set({ accountsError: error.message })
       throw error
     })
   }
 
   private reload() {
+    if (this.state.accounts?.length === 0) this.set({ accounts: null })
     const online = this.state.on && this.state.online
     if (!online) this.accountsAsked = 0
     else void this.accounts(true).catch(() => {})
@@ -381,6 +391,7 @@ export abstract class MailReader {
   /** All mailboxes, or one: the folder he's in stays, a label of one mailbox doesn't. */
   pick(mailbox?: string) {
     const { view, sorted } = this.state.list
+    if (this.before) this.before = { ...this.before, account: mailbox, view: this.before.view.label?.startsWith("Label_") ? INBOX : this.before.view }
     this.set({ mailbox })
     this.open(view.label?.startsWith("Label_") ? INBOX : view, mailbox, sorted)
   }
@@ -709,6 +720,7 @@ export abstract class MailReader {
 
   /** Mail for another page, such as a contact's, without touching the list on screen. Its errors name mailboxes that couldn't be read. */
   async find(query: string, limit = 20): Promise<{ rows: MailRow[]; errors: string[] }> {
+    const session = this.session
     const rows: MailRow[] = []
     const errors: string[] = []
     let cursors: Record<string, string> | undefined
@@ -728,9 +740,11 @@ export abstract class MailReader {
         if ((error as MailError).kind !== "gone") errors.push((error as MailError).message)
         break
       }
+      if (session !== this.session) return { rows: [], errors: [] }
       if (this.merge(rows).length >= limit || !Object.keys(next).length) break
       cursors = next
     }
+    if (session !== this.session) return { rows: [], errors: [] }
     const found = this.merge(rows).filter((row) => this.readable(row.account)).map((row) => {
       if (!this.known.has(mailKey(row))) this.known.set(mailKey(row), row)
       return this.project(row)

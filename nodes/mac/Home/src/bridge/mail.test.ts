@@ -164,6 +164,50 @@ describe("lists", () => {
     expect(t.ids()).toEqual(["h"])
   })
 
+  it("returns to the mailbox picked during search even after the first one reconnects", async () => {
+    const t = setup()
+    t.desk.pick("work")
+    t.desk.search("receipts")
+    t.desk.pick("home")
+    const app = gmail("work", "home")
+    app.accounts![0].status = "error"
+    t.sync({ apps: [app] })
+    t.desk.search("")
+    expect(t.last("mail.list").accounts).toEqual(["home"])
+    t.page(t.last("mail.list").id, "home", [row("h", 1)], 0)
+    t.sync({ apps: [gmail("work", "home")] })
+    await flush()
+    expect(t.desk.snapshot()).toMatchObject({ mailbox: "home", list: { account: "home", view: { label: "INBOX" } } })
+    expect(t.ids()).toEqual(["h"])
+  })
+
+  it.each([0, 1])("retries a failed mailbox refresh with %i other accounts cached", async (others) => {
+    const keys = others ? ["work", "home"] : ["work"]
+    const t = setup(keys)
+    const accounts = keys.map((key) => ({ key, labels: [] }))
+    await vi.advanceTimersByTimeAsync(500)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    await flush()
+    const old = gmail(...keys)
+    old.accounts![0].status = "needs_auth"
+    t.sync({ apps: [old] })
+    expect(t.desk.snapshot().accounts).toHaveLength(others)
+    t.sync({ apps: [gmail(...keys)] })
+    t.page(t.last("mail.list").id, "work", [row("fresh", 1)], 0)
+    if (others) t.say({ type: "error", id: t.last("mail.accounts").id, error: "Busy" })
+    else await vi.advanceTimersByTimeAsync(45_001)
+    await flush()
+    expect(t.desk.snapshot().accountsError).toBe(others ? "Busy" : "Gmail didn't answer")
+    expect(t.ids()).toEqual(["fresh"])
+    const count = t.count("mail.accounts")
+    t.desk.retry()
+    expect(t.count("mail.accounts")).toBe(count + 1)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    await flush()
+    expect(t.desk.snapshot().accountsError).toBeUndefined()
+    expect(t.desk.snapshot().accounts).toEqual(accounts)
+  })
+
   it("shows a mailbox that works while another fails or never answers, then reads only that one again", async () => {
     const t = setup()
     t.desk.open({ label: "INBOX" })
@@ -384,6 +428,16 @@ describe("search", () => {
     await flush()
     expect(t.ids()).toEqual([])
     expect(t.desk.snapshot().list.loading).toBe(true)
+  })
+
+  it.each([0, 1])("forgets a search from the previous home with %i answers outstanding", async (left) => {
+    const t = setup()
+    const found = t.desk.find("from:ana@example.com")
+    t.page(t.last("mail.list").id, "work", [row("old", 1)], left, "next")
+    t.desk.clear()
+    await expect(found).resolves.toEqual({ rows: [], errors: [] })
+    expect(t.desk.all()).toEqual([])
+    expect(t.count("mail.list")).toBe(1)
   })
 
   it("finds mail for another page without touching the list on screen", async () => {
@@ -817,6 +871,23 @@ describe("sending", () => {
   })
 })
 
+it("cancels a queued save when its mailbox leaves, even if the previous answer is already here", async () => {
+  const t = setup()
+  const first = compose({ text: "One", draft: "old" })
+  t.desk.composer(first.key, { key: first.key, kind: "new", account: "work", to: first.to, cc: [], bcc: [], subject: "Hi", text: "One", draft: "old" })
+  const saving = t.desk.saveDraft(first)
+  void t.desk.saveDraft({ ...first, text: "Two" })
+  t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "old" })
+  t.sync({ apps: [gmail("home")] })
+  t.sync({ apps: [gmail("work", "home")] })
+  await saving
+  await vi.advanceTimersByTimeAsync(8_000)
+  expect(t.desk.snapshot().composers).toEqual({})
+  expect(t.count("mail.draft.save")).toBe(1)
+  expect(t.count("mail.draft.discard")).toBe(0)
+  expect(t.count("mail.send")).toBe(0)
+})
+
 it("moves a draft still being saved to the mailbox he picks, and leaves none behind", async () => {
   const t = setup()
   t.desk.composer("k1", { key: "k1", kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "", text: "One", touched: true })
@@ -1061,6 +1132,50 @@ describe("writing", () => {
     expect(t.count("mail.draft.save")).toBe(0)
   })
 
+  it.each(["removed", "replaced", "recovered"] as const)("keeps a paused draft with its original mailbox until %s", async (end) => {
+    const t = setup()
+    const accounts = ["work", "home"].map((key) => ({ key, labels: [] }))
+    const first = t.desk.accounts()
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    await first
+    const key = t.desk.write({ account: "work", to: "bo@example.com", text: "Original" })!
+    t.desk.composer(key, { draft: "original", touched: true })
+    const paused = gmail("work", "home")
+    paused.accounts![0].status = "needs_auth"
+    t.sync({ apps: [paused] })
+    const writes = () => t.sent.filter((m) => ["mail.draft.save", "mail.draft.discard", "mail.send"].includes(m.type))
+    expect(t.desk.write({ account: "work" })).toBeUndefined()
+    t.desk.from(key, "home")
+    t.desk.submit(key)
+    t.desk.discard(key)
+    t.desk.close(key)
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(t.desk.snapshot().composers[key]).toMatchObject({ account: "work", draft: "original", text: "Original", touched: true })
+    expect(writes()).toEqual([])
+
+    if (end !== "recovered") {
+      const next = end === "removed" ? gmail("home") : gmail("replacement", "home")
+      if (end === "replaced") next.accounts![0].account = "work@example.com"
+      t.sync({ apps: [next] })
+      if (end === "replaced") t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: "replacement", labels: [] }, accounts[1]] })
+      await vi.advanceTimersByTimeAsync(8_000)
+      t.desk.again()
+      expect(t.desk.snapshot().composers).toEqual({})
+      expect(writes()).toEqual([])
+      return
+    }
+
+    t.sync({ apps: [gmail("work", "home")] })
+    await vi.advanceTimersByTimeAsync(1_600)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ ...accounts[0], error: "Busy" }, accounts[1]] })
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(writes()).toEqual([])
+    t.desk.retry("work")
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(writes()).toMatchObject([{ type: "mail.draft.save", compose: { account: "work", draft: "original", text: "Original" } }])
+  })
+
   it("loses the reply with its mailbox, and moves a new message to one that's left", async () => {
     const t = await reply(["work", "home"])
     void t.desk.accounts().catch(() => {})
@@ -1068,6 +1183,8 @@ describe("writing", () => {
     await flush()
     t.desk.composer(t.key, { text: "Yes" })
     const fresh = t.desk.write({ to: "bo@example.com", account: "work" })!
+    t.desk.from(fresh, "home")
+    expect(t.desk.snapshot().composers[fresh].account).toBe("home")
     t.sync({ apps: [gmail("home")] })
     expect(t.writer()).toBeUndefined()
     expect(t.desk.snapshot().composers[fresh]).toMatchObject({ account: "home", to: ["bo@example.com"] })

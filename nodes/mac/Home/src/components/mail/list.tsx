@@ -178,7 +178,9 @@ function Notes({ list }: { list: MailList }) {
   const desk = useDesk()
   const client = useClient()
   const online = useMail((state) => state.online)
+  const trouble = useMail((state) => state.accountsError)
   const lines = [
+    ...(online && trouble && !list.error ? [{ key: "accounts", text: trouble, account: undefined, out: false }] : []),
     ...list.waiting.map((account) => ({ key: "w" + account, text: "Reading " + (desk.address(account) ?? "Gmail"), waiting: true as const })),
     ...(online ? list.errors.map(({ account, error }) => ({ key: "e" + account, account, text: [desk.address(account), error].filter(Boolean).join(" · "), out: /signed Remy out/.test(error) })) : list.rows.length ? [{ key: "offline", text: "Offline" }] : []),
   ]
