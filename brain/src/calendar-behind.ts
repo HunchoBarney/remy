@@ -8,7 +8,7 @@ type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_a
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
 
-type EvidenceRead = Pick<Timed, "checked_at" | "oldest_at" | "read_at"> & { error?: unknown };
+type EvidenceRead = Pick<Timed<unknown>, "checked_at" | "oldest_at" | "read_at"> & { error?: unknown };
 
 export function googleCalendarEvidence(list: EvidenceRead | undefined, calendars: { id: string; source: string }[],
   read: { id: string }[], results: { check: EvidenceRead }[]) {
