@@ -19,7 +19,10 @@ function open(rows: Row[], extra: object = {}) {
   const patches: Record<string, unknown>[] = [];
   const run = async (tool: string, args: { timeMin: string; timeMax: string; event_id: string }) => {
     if (tool === "GOOGLECALENDAR_PATCH_EVENT") { patches.push(args); return {}; }
-    if (tool === "GOOGLECALENDAR_EVENTS_GET") return { response_data: google.rows.find((e) => e.id === args.event_id) };
+    if (tool === "GOOGLECALENDAR_EVENTS_GET") {
+      google.reads++;
+      return { response_data: google.rows.find((e) => e.id === args.event_id) };
+    }
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return google.lists++, google.cut === "calendars" ? { items: [], nextPageToken: "more" } : { items: [{ id: "me@example.com", summary: "me", primary: true, accessRole: "owner" }] };
     google.reads++;
     return { ...google.extra, ...(google.cut === "events" && { nextPageToken: "more" }), items: google.rows.filter((e) => Date.parse(e.start.dateTime) < Date.parse(args.timeMax) && Date.parse(e.end.dateTime) > Date.parse(args.timeMin)) };
@@ -80,6 +83,23 @@ test("an edit after a write can re-read its own Google calendar but not patch a 
   google.rows = [];
   await assert.rejects(edit(), /Refresh the calendar/);
   assert.equal(patches.length, 1);
+});
+
+test("a cold scoped Google move checks the original event even when the new time does not overlap", async () => {
+  const { calendar, google, patches, read, route } = invitation();
+  google.rows[0].description = "x".repeat(2100);
+  const [event] = (await read(WEEK)).events;
+  calendar.invalidate("googlecalendar");
+  const moved = { ...event, start: event.start + 2 * HOUR, end: event.end + 2 * HOUR };
+  const edit = (item = moved) => calendar.update(["googlecalendar"], route.run, item, "UTC", route);
+  await assert.rejects(edit({ ...moved, id: moved.id.replace(":account:", ":other:") }), /isn't on/);
+  await assert.rejects(edit({ ...moved, id: moved.id.replace(":p:", ":c:other:") }), /isn't on/);
+  await edit();
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].start_time, new Date(moved.start).toISOString());
+  assert.equal(patches[0].event_id, "invite");
+  assert.equal(patches[0].calendar_id, "me@example.com");
+  assert.equal(patches[0].description, undefined);
 });
 
 test("an independent checked window can still answer when the original expires", async () => {

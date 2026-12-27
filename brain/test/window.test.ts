@@ -6346,11 +6346,16 @@ test("switching the default Calendar separates overlapping IDs and never reroute
     const done = (data: unknown) => Response.json({ result_type: "completed", data });
     if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "same-calendar", primary: true, accessRole: "owner" }] });
-    if (tool === "GOOGLECALENDAR_EVENTS_LIST") return done({ items: [{ id: "same-event", status: "confirmed", summary: account === "ca-cal" ? "Account A" : "Account B",
+    const event = { id: "same-event", status: "confirmed", summary: account === "ca-cal" ? "Account A" : "Account B",
       created: new Date(now - 1000).toISOString(), start: { dateTime: new Date(now + HOUR).toISOString() },
       end: { dateTime: new Date(now + 2 * HOUR).toISOString() }, organizer: { email: "owner@example.test" },
       attendees: [{ email: "owner@example.test", organizer: true }, { email: "guest@example.test", self: true, responseStatus: "needsAction" }],
-    }] });
+    };
+    if (tool === "GOOGLECALENDAR_EVENTS_LIST") return done({ items: [event] });
+    if (tool === "GOOGLECALENDAR_EVENTS_GET") {
+      assert.deepEqual([account, args.calendar_id, args.event_id], ["ca-b", "same-calendar", "same-event"]);
+      return done({ response_data: event });
+    }
     writes.push({ tool, account, calendar: args.calendar_id, event: args.event_id });
     return done({ response_data: { id: "made" } });
   }, "ca-cal", "ca-b");

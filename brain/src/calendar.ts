@@ -894,12 +894,23 @@ export class Calendar {
     const calendar = changed.calendar.slice(scope.length);
     const eventScope = route ? googleEventId(scope, "", target.default ? undefined : calendar) : scope;
     if (!changed.id.startsWith(eventScope)) throw new Refusal("That event isn't on that calendar.");
-    if (route && cold) await this.readEvents(target, route.run, changed.start, changed.end, timeZone, route);
+    const id = changed.id.slice(eventScope.length);
+    let live: CalEvent | undefined;
+    if (route && cold) {
+      const guard = this.cache.guard(), started = this.now();
+      const result = await route.run("GOOGLECALENDAR_EVENTS_GET", { calendar_id: calendar, event_id: id }) as GoogleEvent & { response_data?: GoogleEvent };
+      guard();
+      const row = result?.response_data ?? result;
+      if (!id || row?.id !== id || row.status === "cancelled" || this.now() - started >= this.cache.keeps) throw new Refusal("Refresh the calendar first.");
+      live = { ...googleEvent(row, timeZone), calendar };
+      if (!Number.isFinite(live.start) || !Number.isFinite(live.end)) throw new Refusal("Refresh the calendar first.");
+    }
     const { current, copies } = this.cachedCopies(changed.id, eventKey(app, route), calendar);
-    const before = current?.cached;
+    if (live) copies.push(live);
+    const before = live ?? current?.cached;
     if ((route || app === "outlook") && !before) throw new Refusal("Refresh the calendar first.");
     if (app === "outlook" && copies.some(({ guests }) => guests)) throw new Refusal("That event has guests, and Outlook would email them about any change, so change it in Outlook.");
-    const written = await CALENDAR_APPS[app].update(route?.run ?? run!, calendar, changed.id.slice(eventScope.length), changed, timeZone, copies, !!before);
+    const written = await CALENDAR_APPS[app].update(route?.run ?? run!, calendar, id, changed, timeZone, copies, !!before);
     this.cache.drop(eventKey(app, route));
     console.log(JSON.stringify({ event: "calendar_write", app, op: "update" }));
     return activity({ app, text: said(before?.start), undoable: false, ...proof(written.url) });
