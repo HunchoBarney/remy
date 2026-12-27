@@ -180,7 +180,7 @@ final class HomeLink {
         runOrder = []
         sessionChat = []
         made = []
-        activity = []
+        clearActivity()
         typed = [:]
         asked = [:]
         question = nil
@@ -851,7 +851,7 @@ final class HomeLink {
         watchEventKit()
         window.send(["type": "settings", "settings": settings()])
         if talk != nil { sendTalk() }
-        window.send(["type": "activity", "items": activity])
+        window.send(activityFrame())
         if let place { window.send(place) }
         made.forEach(window.send)
         confirmations = confirmations.filter { ($0.value["expires_at"] as? NSNumber)?.intValue ?? 0 > now }
@@ -1028,7 +1028,11 @@ final class HomeLink {
             sendCalendar(id: id)
             Task { await sendAgenda() }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String) && message["dedupe"] as? Bool == true:
-            Task { await addReminder(id, task: task, epoch: epoch, key: key) }
+            let owner = issuedHomeKey
+            let add = { [eventKit] (open: [[String: Any]]) in
+                try eventKit.addTaskMade(task ?? [:], open: open)
+            }
+            Task { await addReminder(id, epoch: epoch, key: key, owner: owner, load: eventKit.openReminders, add: add) }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String):
             write(id, app: "Reminders") { try self.eventKit.addTask(task ?? [:]) }
         case "tasks.update" where HomeEventKit.isMac(task?["id"] as? String):
@@ -1055,6 +1059,10 @@ final class HomeLink {
 
     private func forwardRead(_ message: [String: Any]) {
         forward(message) {}
+    }
+
+    func clearActivity() {
+        activity = []
     }
 
     func rememberActivity(_ item: [String: Any]) {

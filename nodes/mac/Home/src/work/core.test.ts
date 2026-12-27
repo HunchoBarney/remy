@@ -3,6 +3,7 @@ import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { Words } from "@/bridge/words"
 import { sendDraft, type Draft } from "@/lib/draft"
+import { lineAt } from "@/lib/line"
 import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece, Request, Result, Run } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
 import { atWork, type Entry } from "./model"
@@ -1914,6 +1915,468 @@ it("refreshes earlier comments on reconnect without losing the part before the l
   expect(comments().at(-1)?.text).toBe("Note 59")
 })
 
+it("replaces an open issue's history before showing an import under the same key", async () => {
+  const h = await open()
+  const features = [CORE, "issue.comment.update"]
+  await h.connect(features)
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Original", body: "Old details" } }).made!
+  h.source.open(issue)
+  h.elsewhere({ op: "issue.comment", issue, text: "First" })
+  const tail = h.elsewhere({ op: "issue.comment", issue, text: "Last" })
+  await settle()
+  const first = h.read().issues[0].comments![0]
+  const edit = h.elsewhere({ op: "issue.comment.update", issue, seq: first.seq, comment: first.id, was: first.text, text: "Edited" })
+  await settle()
+  expect(h.read().issues[0].comments?.map(c => c.text)).toEqual(["Edited", "Last"])
+  h.drop()
+  h.elsewhere({ op: "issue.delete", issue })
+  h.elsewhere({ op: "issue.import", issues: [{
+    key: issue, title: "Replacement", body: "New details", source: { app: "tracker", id: "replacement" },
+    comments: [{ from: "other", text: "New", at: 1000 }],
+  }] })
+  await settle()
+  const displayed: string[] = []
+  const off = h.source.subscribe(() => {
+    const row = h.source.read().issues.find(i => i.id === issue)
+    if (row?.title === "Replacement") displayed.push(...(row.comments ?? []).map(c => c.text))
+  })
+  await h.connect(features)
+  for (const old of [edit, tail]) h.push({ type: "core.changed", revision: old.revision, changes: old.changes, events: old.events })
+  off()
+  expect(h.read().issues[0]).toMatchObject({ id: issue, title: "Replacement", body: "New details", comments: [{ text: "New" }] })
+  expect(new Set(displayed)).toEqual(new Set(["New"]))
+})
+
+it("recovers a native discussion after both reads time out and a new post succeeds", async () => {
+  const h = await open()
+  await h.connect()
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Review" } }).made!
+  h.elsewhere({ op: "issue.comment", issue, text: "Earlier" })
+  await settle()
+  let reads = 0
+  h.before(message => {
+    if (message.type === "core.get" && message.query.op === "read" && message.query.id === issue) reads++
+  })
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  h.mac.deaf = true
+  h.source.open(issue)
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(reads).toBe(2)
+  expect(h.read().issues[0].comments).toBeUndefined()
+  vi.useRealTimers()
+  h.mac.deaf = false
+  expect(await h.store.run({ type: "issue.comment", issue, text: "Later" })).toBeDefined()
+  await settle()
+  expect(reads).toBe(3)
+  expect(h.read().issues[0].comments?.map(c => c.text)).toEqual(["Earlier", "Later"])
+})
+
+it.each(["post", "description", "replacement"])("checks a pending description save before Start after a %s", async change => {
+  const h = await open()
+  await h.connect()
+  const draft = { key: "BUG-20", source: { app: "tracker", id: "20" }, title: "Review", body: "Before" }
+  const issue = h.elsewhere({ op: "issue.import", issues: [draft] }).imported![0].issue
+  await settle()
+  h.source.open(issue)
+  await settle()
+  const store = new WorkStore(h.source, h.error, undefined, () => h.client.words)
+  const field = lineAt(h.client.words, "comment:" + issue, h.source.commentTarget(issue))
+  field.write("Thanks")
+  h.hold()
+  const sent = field.send((text, key) => store.run({ type: "issue.comment", issue, text, key }))
+  const [post] = h.take()
+  h.client.words.set("issue:" + issue + ":body", { text: "Mine", was: "Before" })
+  const start = store.run({ type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } })
+  post()
+  const revision = h.core.store.need("issue", issue).revision
+  if (change === "description") h.elsewhere({ op: "issue.update", issue, set: { body: "Other" } })
+  if (change === "replacement") {
+    h.elsewhere({ op: "issue.delete", issue })
+    h.elsewhere({ op: "issue.import", issues: [draft] })
+  }
+  h.release()
+  expect(await sent).toBe(true)
+  expect(Boolean((await start)?.id)).toBe(change === "post")
+  const edits = h.mac.sent.flatMap(m => m.type === "core.change" && m.command.op === "issue.update" ? [m.command.expect] : [])
+  expect(edits).toEqual(change === "post" ? [revision] : [])
+  expect(h.core.store.body(issue)).toBe(change === "post" ? "Mine" : change === "description" ? "Other" : "Before")
+  expect(h.core.store.all("run", { issue })).toHaveLength(change === "post" ? 1 : 0)
+})
+
+it.each(["assignment", "start", "same"])("checks a returned comment behind whitespace on a closed card before %s", async action => {
+  const h = await open()
+  await h.connect()
+  const draft = { key: "BUG-21", source: { app: "tracker", id: "21" }, title: "Review" }
+  const issue = h.elsewhere({ op: "issue.import", issues: [draft] }).imported![0].issue
+  await settle()
+  const store = new WorkStore(h.source, h.error, undefined, () => h.client.words)
+  const field = () => lineAt(h.client.words, "comment:" + issue, h.source.commentTarget(issue))
+  field().write("Original only")
+  h.drop()
+  let original = ""
+  const sent = field().send((text, key) => {
+    original = key
+    return store.run({ type: "issue.comment", issue, text, key })
+  })
+  field().write(" ")
+  expect(await sent).toBe(false)
+  const same = action === "same"
+  if (!same) {
+    h.elsewhere({ op: "issue.delete", issue })
+    h.elsewhere({ op: "issue.import", issues: [draft] })
+  }
+  await settle()
+  await h.connect()
+  expect(field().conflict(true)).toBe(!same)
+  const before = h.mac.sent.length
+  const result = action === "start"
+    ? await store.run({ type: "thread.start", issue, agent: "remy", text: "Start" })
+    : await store.run({ type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } })
+  expect(Boolean(result?.id)).toBe(same)
+  if (same) {
+    const posts = h.mac.sent.slice(before).flatMap(m => m.type === "core.change" && m.command.op === "issue.comment" ? [m.key] : [])
+    expect(posts).toEqual([original])
+  } else {
+    expect(h.mac.sent.slice(before).filter(m => m.type === "core.change")).toEqual([])
+    expect(field().snapshot().all.map(line => line.text)).toEqual([" ", "Original only"])
+  }
+  expect(h.core.store.all("run", { issue })).toHaveLength(same ? 1 : 0)
+})
+
+it.each(["assignment", "start", "unchanged"])("keeps an unanswered composer draft with its discussion before %s", async action => {
+  const h = await open()
+  await h.connect()
+  const store = new WorkStore(h.source, h.error, undefined, () => h.client.words)
+  const draft = { key: "BUG-16", source: { app: "tracker", id: "16" }, created_at: 1000 }
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ ...draft, title: "Original" }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  const comment = () => lineAt(h.client.words, "comment:" + issue, h.source.commentTarget(issue))
+  comment().write("Original only")
+  h.hold()
+  const sent = comment().send((text, key) => store.run({ type: "issue.comment", key, issue, text }))
+  h.take()
+  h.release()
+  h.drop()
+  if (action !== "unchanged") {
+    h.elsewhere({ op: "issue.delete", issue })
+    h.elsewhere({ op: "issue.import", issues: [{ ...draft, title: "Replacement" }] })
+  }
+  await settle()
+  await h.connect()
+  const same = action === "unchanged"
+  expect(await sent).toBe(same)
+  expect(comment().read()).toBe(same ? "" : "Original only")
+  if (same) comment().write("Before starting")
+  const before = h.mac.sent.length
+  const result = action === "start"
+    ? await store.run({ type: "thread.start", issue, agent: "remy", text: "Start" })
+    : await store.run({ type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } })
+  expect(Boolean(result?.id)).toBe(same)
+  const writes = h.mac.sent.slice(before).filter(m => m.type === "core.change")
+  if (!same) expect(writes).toEqual([])
+  expect(comment().read()).toBe(same ? "" : "Original only")
+  expect(store.read().issues.find(i => i.id === issue)?.comments?.map(c => c.text)).toEqual(same ? ["Original only", "Before starting"] : [])
+  expect(h.core.store.all("run", { issue })).toHaveLength(same ? 1 : 0)
+})
+
+it.each([false, true])("checks the discussion after the sync snapshot unless the press already succeeded (%s)", async accepted => {
+  const h = await open()
+  await h.connect()
+  const draft = { key: "BUG-18", title: "Review", source: { app: "tracker", id: "18" }, created_at: 1000 }
+  const issue = h.elsewhere({ op: "issue.import", issues: [draft] }).imported![0].issue
+  await settle()
+  h.source.open(issue)
+  await settle()
+  const store = new WorkStore(h.source, h.error, undefined, () => h.client.words)
+  const field = () => lineAt(h.client.words, "comment:" + issue, h.source.commentTarget(issue))
+  field().write("Only for the original")
+  h.hold()
+  const sent = field().send((text, key) => store.run({ type: "issue.comment", issue, key, text }))
+  const [first] = h.take()
+  h.release()
+  if (accepted) {
+    h.mac.deaf = true
+    first()
+  }
+  h.drop()
+  await settle()
+  let replayed = false
+  h.before(message => {
+    if (message.type !== "core.change" || message.command.op !== "issue.comment") return
+    replayed = true
+    h.elsewhere({ op: "issue.delete", issue })
+    h.elsewhere({ op: "issue.import", issues: [draft] })
+  })
+  await h.connect()
+  expect(replayed).toBe(true)
+  expect(await sent).toBe(accepted)
+  const posts = h.mac.sent.filter(m => m.type === "core.change" && m.command.op === "issue.comment")
+  expect(posts).toHaveLength(2)
+  expect(posts[1]).toEqual(posts[0])
+  expect(field().read()).toBe(accepted ? "" : "Only for the original")
+  expect(field().conflict()).toBe(!accepted)
+  const read = h.core.handle({ type: "core.get", id: "check", query: { op: "read", kind: "issue", id: issue } }, "mac")
+  expect(read.type === "core" && read.events?.map(e => e.body.type)).toEqual(["changed"])
+  expect(store.read().issues.find(i => i.id === issue)?.comments).toEqual([])
+})
+
+it.each(["assignment", "start"])("saves an offline draft on a closed unchanged import before %s", async action => {
+  const h = await open()
+  await h.connect()
+  const store = new WorkStore(h.source, h.error, undefined, () => h.client.words)
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ title: "Review", source: { app: "tracker", id: "19" } }] }).imported![0].issue
+  const close = h.source.open(issue)
+  await settle()
+  const field = lineAt(h.client.words, "comment:" + issue, h.source.commentTarget(issue))
+  h.drop()
+  field.write("Before starting")
+  let original = ""
+  expect(await field.send((text, key) => {
+    original = key
+    return store.run({ type: "issue.comment", issue, key, text })
+  })).toBe(false)
+  await h.connect()
+  close()
+  const result = action === "start"
+    ? await store.run({ type: "thread.start", issue, agent: "remy", text: "Start" })
+    : await store.run({ type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } })
+  expect(result?.id).toBeDefined()
+  const posts = h.mac.sent.flatMap(m => m.type === "core.change" && m.command.op === "issue.comment" ? [m.key] : [])
+  expect(posts).toEqual([original])
+  expect(field.read()).toBe("")
+  h.source.open(issue)
+  await settle()
+  expect(store.read().issues.find(i => i.id === issue)?.comments?.map(c => c.text)).toEqual(["Before starting"])
+  expect(h.core.store.all("run", { issue })).toHaveLength(1)
+})
+
+it.each([[0, 1], [1, 1], [0, 3], [1, 3]])("keeps both pending posts across an unrelated revision (press %i first)", async (first, gap) => {
+  const h = await open()
+  await h.connect()
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ title: "Review", source: { app: "tracker", id: "17" } }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  for (let i = 0; i < gap; i++) h.elsewhere({ op: "issue.create", issue: { title: "Unrelated" } })
+  h.hold()
+  const sent = [1, 2].map(() => h.store.run({ type: "issue.comment", issue, text: "Thanks" }))
+  const deliver = h.take()
+  h.release()
+  const both = () => expect(h.read().issues.find(i => i.id === issue)?.comments?.map(c => c.text)).toEqual(["Thanks", "Thanks"])
+  both()
+  for (const i of [first, 1 - first]) {
+    deliver[i]()
+    expect(await sent[i]).toEqual({})
+    both()
+    await settle()
+    both()
+  }
+})
+
+it.each([true, false])("never counts an older own comment in a late first read as an echo", async settled => {
+  const h = await open()
+  await h.connect()
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Review" } }).made!
+  h.elsewhere({ op: "issue.comment", issue, text: "Thanks" })
+  if (settled) await settle()
+  h.hold()
+  h.source.open(issue)
+  const initial = h.take()
+  const sent = [1, 2].map(() => h.store.run({ type: "issue.comment", issue, text: "Thanks" }))
+  const deliver = h.take()
+  h.release()
+  const count = () => h.read().issues.find(i => i.id === issue)?.comments?.length
+  expect(count()).toBe(2)
+  initial.forEach(send => send())
+  await settle()
+  expect(count()).toBe(3)
+  for (const i of [0, 1]) {
+    deliver[i]()
+    expect(await sent[i]).toEqual({})
+    expect(count()).toBe(3)
+  }
+})
+
+it("does not show or replay an unanswered post on a replacement with the same source", async () => {
+  const h = await open()
+  await h.connect()
+  const draft = { key: "BUG-15", source: { app: "tracker", id: "15" }, created_at: 1000 }
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ ...draft, title: "Original" }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  h.hold()
+  const sent = h.store.run({ type: "issue.comment", issue, text: "For the original" })
+  expect(h.read().issues[0].comments?.map(c => c.text)).toEqual(["For the original"])
+  h.take()
+  h.release()
+  h.drop()
+  h.elsewhere({ op: "issue.delete", issue })
+  h.elsewhere({ op: "issue.import", issues: [{ ...draft, title: "Replacement" }] })
+  await settle()
+  const mixed: string[] = []
+  const off = h.store.subscribe(() => {
+    const shown = h.read().issues[0]
+    if (shown?.title === "Replacement") for (const c of shown.comments ?? []) mixed.push(c.text)
+  })
+  await h.connect()
+  expect(await sent).toBeUndefined()
+  off()
+  expect(mixed).toEqual([])
+  expect(h.read().issues[0]).toMatchObject({ title: "Replacement", comments: [] })
+  expect(h.mac.sent.filter(m => m.type === "core.change" && m.command.op === "issue.comment")).toHaveLength(1)
+})
+
+it("retries a missing discussion once, then restores the loaded pages on the next online change", async () => {
+  const h = await open()
+  await h.connect()
+  const comments = Array.from({ length: 70 }, (_, i) => ({ from: "me", text: "Note " + i, at: i }))
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ title: "Review", source: { app: "tracker", id: "12" }, comments }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  await h.source.earlier(issue)!()
+  const shown = () => h.read().issues.find(i => i.id === issue)!.comments
+  expect(shown()).toHaveLength(70)
+  let reads = 0
+  h.before(message => {
+    if (message.type === "core.get" && message.query.op === "read" && message.query.id === issue) reads++
+  })
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  h.mac.deaf = true
+  h.elsewhere({ op: "issue.create", issue: { title: "Unrelated" } })
+  h.elsewhere({ op: "issue.comment", issue, text: "First" })
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(reads).toBe(2)
+  expect(shown()).toBeUndefined()
+  vi.useRealTimers()
+  h.mac.deaf = false
+  h.elsewhere({ op: "issue.comment", issue, text: "Second" })
+  await settle()
+  expect(shown()?.map(c => c.text)).toEqual([...comments.map(c => c.text), "First", "Second"])
+  expect(h.source.earlier(issue)).toBeUndefined()
+})
+
+it("restores the loaded pages of an imported issue when more comments arrive offline", async () => {
+  const h = await open()
+  await h.connect()
+  const comments = Array.from({ length: 70 }, (_, i) => ({ from: "other", text: "Note " + i, at: i }))
+  const imported = { key: "BUG-7", title: "Review", source: { app: "tracker", id: "7" }, created_at: 1000, comments }
+  const issue = h.elsewhere({ op: "issue.import", issues: [imported] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  await h.source.earlier(issue)!()
+  h.drop()
+  h.elsewhere({ op: "issue.comment", issue, text: "Another" })
+  await settle()
+  await h.connect()
+  expect(h.read().issues[0].comments?.map(c => c.text)).toEqual([...comments.map(c => c.text), "Another"])
+  expect(h.source.earlier(issue)).toBeUndefined()
+})
+
+it("ignores an old issue read when the same source and creation time have been imported again", async () => {
+  const h = await open()
+  await h.connect()
+  const imported = { key: "BUG-8", title: "Review", source: { app: "tracker", id: "8" }, created_at: 1000 }
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ ...imported, comments: [{ from: "me", text: "Old", at: 1000 }] }] }).imported![0].issue
+  await settle()
+  h.mac.deaf = true
+  h.source.open(issue)
+  const pending = h.mac.sent.at(-1)!
+  expect(pending).toMatchObject({ type: "core.get", query: { op: "read", kind: "issue", id: issue } })
+  const old = h.core.handle(pending, "mac")
+  h.mac.online = false
+  h.elsewhere({ op: "issue.delete", issue })
+  h.elsewhere({ op: "issue.import", issues: [{ ...imported, title: "Imported again", comments: [] }] })
+  await settle()
+  h.mac.online = true
+  h.mac.deaf = false
+  h.source.reload()
+  await settle()
+  h.push(old)
+  await settle()
+  expect(h.read().issues[0]).toMatchObject({ title: "Imported again", comments: [] })
+})
+
+it("replaces a watched discussion even when the import lands just after the sync snapshot", async () => {
+  const h = await open()
+  await h.connect()
+  const base = { key: "BUG-9", source: { app: "tracker", id: "9" }, created_at: 1000 }
+  const note = (text: string) => ({ from: "me", text, at: 1000 })
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ ...base, title: "Original", body: "Old details", comments: [note("Old"), note("Tail")] }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  const mixed: string[] = []
+  const off = h.source.subscribe(() => {
+    const row = h.source.read().issues.find(i => i.id === issue)
+    if (row?.title !== "Replacement") return
+    if (row.body === "Old details") mixed.push(row.body)
+    for (const c of row.comments ?? []) if (c.text !== "New") mixed.push(c.text)
+  })
+  h.drop()
+  let replaced = false
+  h.before(message => {
+    if (replaced || message.type !== "core.get" || message.query.op !== "read") return
+    replaced = true
+    h.elsewhere({ op: "issue.delete", issue })
+    const next = h.elsewhere({ op: "issue.import", issues: [{ ...base, title: "Replacement", body: "New details", comments: [note("New")] }] })
+    h.push({ type: "core.changed", revision: next.revision, changes: next.changes, events: [] })
+  })
+  await h.connect()
+  off()
+  expect(mixed).toEqual([])
+  expect(h.read().issues[0]).toMatchObject({ title: "Replacement", body: "New details", comments: [{ text: "New" }] })
+})
+
+it("ignores a previous issue's edits batched ahead of the replacement already read", async () => {
+  const h = await open()
+  const features = [CORE, "issue.comment.update"]
+  await h.connect(features)
+  const draft = { key: "BUG-11", title: "Export", source: { app: "tracker", id: "11" } }
+  const note = (text: string) => ({ from: "me", text, at: 1000 })
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ ...draft, comments: [note("Old")] }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  const first = h.read().issues[0].comments![0]
+  expect(first.seq).toBe(2)
+  h.drop()
+  const edit = h.elsewhere({ op: "issue.comment.update", issue, seq: first.seq, comment: first.id, was: first.text, text: "Old correction" })
+  const tail = h.elsewhere({ op: "issue.comment", issue, text: "Old tail" })
+  h.elsewhere({ op: "issue.delete", issue })
+  const next = h.elsewhere({ op: "issue.import", issues: [{ ...draft, comments: [note("New")] }] })
+  await settle()
+  await h.connect(features)
+  const comments = () => h.read().issues.find(i => i.id === issue)?.comments?.map(c => c.text)
+  expect(comments()).toEqual(["New"])
+  const added = h.elsewhere({ op: "issue.comment", issue, text: "More" })
+  h.push({ type: "core.changed", revision: added.revision, changes: added.changes, events: [...edit.events!, ...tail.events!, ...next.events!, ...added.events!] })
+  await vi.waitFor(() => expect(comments()).toEqual(["New", "More"]))
+})
+
+it("keeps the first loaded comment across a second drop during history recovery", async () => {
+  const h = await open()
+  await h.connect()
+  const notes = Array.from({ length: 110 }, (_, i) => ({ from: "other", text: "Note " + i, at: i }))
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ title: "Review", source: { app: "tracker", id: "10" }, comments: notes }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  while (h.source.earlier(issue)) await h.source.earlier(issue)!()
+  expect(h.read().issues[0].comments).toHaveLength(110)
+  h.drop()
+  const added = Array.from({ length: 7 }, (_, i) => "Extra " + i)
+  for (const text of added) h.elsewhere({ op: "issue.comment", issue, text })
+  await settle()
+  let interrupted = false
+  h.before(message => {
+    if (interrupted || message.type !== "core.get" || message.query.op !== "events" || !message.query.before) return
+    interrupted = true
+    h.drop()
+  })
+  await h.connect()
+  expect(interrupted).toBe(true)
+  await h.connect()
+  expect(h.read().issues[0].comments?.map(c => c.text)).toEqual([...notes.map(c => c.text), ...added])
+  expect(h.source.earlier(issue)).toBeUndefined()
+})
+
 it("keeps an open issue's whole description when it changes elsewhere", async () => {
   const h = await open()
   await h.connect()
@@ -1937,6 +2400,27 @@ it("finds and loads conversations older than the first ones", async () => {
   await h.source.older()!()
   expect(h.read().threads).toHaveLength(270)
   expect(h.source.older()).toBeUndefined()
+})
+
+it("counts an older project's task when opening its issue brings the task into view", async () => {
+  const h = await open()
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Plan the launch", project } }).made!
+  const task = h.elsewhere({ op: "thread.create", issue, project, text: "Check the dates" }).made!
+  h.core.change((work) => {
+    const run = h.runOf(task)
+    work.moveRun(run.id, "running")
+    h.core.store.set("run", h.core.store.need("run", run.id), { usage: { input: 30, output: 10 } })
+    work.moveRun(run.id, "done")
+    h.core.store.set("thread", h.core.store.need("thread", task), { last_at: 1 })
+  })
+  for (let n = 0; n < 200; n++) h.elsewhere({ op: "run.stop", thread: h.elsewhere({ op: "thread.create", text: "Later " + n }).made! })
+  await settle()
+  await h.connect()
+  const shown = () => h.read().threads.find((t) => t.id === task)
+  expect(shown()).toBeUndefined()
+  h.source.open(issue)
+  await vi.waitFor(() => expect(shown()?.spent).toMatchObject({ tokens: 40, runs: 1, reported: 1 }))
 })
 
 it("asks for his latest chat first and counts the open task before batching the other histories", async () => {

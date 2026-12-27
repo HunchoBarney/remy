@@ -178,9 +178,15 @@ function Notes({ list }: { list: MailList }) {
   const desk = useDesk()
   const client = useClient()
   const online = useMail((state) => state.online)
+  const trouble = useMail((state) => state.accountsError)
+  const single = useMail((state) => state.accounts?.length === 1 ? state.accounts[0] : undefined)
+  const errors = single?.error && !trouble && !list.error && !list.errors.some(({ account }) => account === single.key)
+    ? [...list.errors, { account: single.key, error: single.error }]
+    : list.errors
   const lines = [
+    ...(online && trouble && !list.error ? [{ key: "accounts", text: trouble, account: undefined, out: false }] : []),
     ...list.waiting.map((account) => ({ key: "w" + account, text: "Reading " + (desk.address(account) ?? "Gmail"), waiting: true as const })),
-    ...(online ? list.errors.map(({ account, error }) => ({ key: "e" + account, account, text: [desk.address(account), error].filter(Boolean).join(" · "), out: /signed Remy out/.test(error) })) : list.rows.length ? [{ key: "offline", text: "Offline" }] : []),
+    ...(online ? errors.map(({ account, error }) => ({ key: "e" + account, account, text: [desk.address(account), error].filter(Boolean).join(" · "), out: /signed Remy out/.test(error) })) : list.rows.length ? [{ key: "offline", text: "Offline" }] : []),
   ]
   if (list.view.query && list.loading && list.rows.length) lines.push({ key: "search", text: "Searching Gmail", waiting: true as const })
   return lines.map((line) => (
