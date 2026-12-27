@@ -100,9 +100,9 @@ export class PlanCache {
   outlookRead(calendar: string, from: number, to: number, today?: boolean, kind?: "year" | "duplicate" | "delete") {
     const prefix = `cal:outlook:events:${calendar}:`;
     const range = kind ? `${kind}:${from}:${to}` : today ? `today:${from}-${to}` : `${from}:${to}`;
-    const order = ++this.root.providerOrder, apps = this.root.apps, until = this.now() + this.keeps;
+    const order = ++this.root.providerOrder, current = this.providerCurrent("cal:outlook:events:");
     return (rows: unknown[]) => {
-      if (!this.observers.size || apps !== this.root.apps || this.now() >= until) return;
+      if (!this.observers.size || !current()) return;
       this.pruneProviderPages();
       const previous = kind ? undefined : this.root.providerPages.get(this.own(prefix + range));
       for (const observe of this.observers) {

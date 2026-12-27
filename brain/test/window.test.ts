@@ -7029,13 +7029,13 @@ const overlapReads = ["Move", "Delete", "cold Delete", "cold Delete after partia
 for (const scenario of ["Move", "Delete", "cold Delete"]) for (const source of ["year", "duplicate"]) {
   for (const after of [false, true]) overlapReads.push({ scenario, source, after });
 }
-for (const { scenario, source, after } of overlapReads) for (const changed of [false, true])
-test(`Google create during Outlook ${scenario} allowance: changed=${changed}${source === "week" ? "" : `, ${after ? "after" : "before"} ${source}`}`, async (t) => {
+for (const { scenario, source, after } of overlapReads) for (const changed of [false, true]) for (const write of ["create", "delete"])
+test(`Google ${write} during Outlook ${scenario} allowance: changed=${changed}${source === "week" ? "" : `, ${after ? "after" : "before"} ${source}`}`, async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const move = scenario === "Move", partial = scenario.endsWith("partial");
   const refill = Promise.withResolvers<void>(), releaseCalls = Promise.withResolvers<void>();
   const directoryStub = directory(), client = directoryStub.get();
-  const { instance, say, sent } = home({ DIRECTORY: { ...directoryStub, get: () => ({ ...client, callsTake: async () => {
+  const { instance, say, sent, ws } = home({ DIRECTORY: { ...directoryStub, get: () => ({ ...client, callsTake: async () => {
     refill.resolve();
     await releaseCalls.promise;
     return { granted: 1 };
@@ -7101,19 +7101,31 @@ test(`Google create during Outlook ${scenario} allowance: changed=${changed}${so
     else assert.ok(result.existing);
   };
   if (after) await finish();
-  const run = async (tool: string) => {
-    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "work", primary: true, accessRole: "owner" }] };
-    assert.equal(tool, "GOOGLECALENDAR_CREATE_EVENT");
-    return {};
-  };
-  await calendar.create(["googlecalendar"], run, { calendar: googleId("ca-cal", "work"), title: "Other", start: event.start }, "UTC", false,
-    { key: accountKey("ca-cal"), account: { app: "googlecalendar", id: "ca-cal" }, writable: true, run });
-  const retried = !partial && !after && source !== "duplicate";
+  const googleCurrent = calendar.cache.providerCurrent(`cal:googlecalendar:${accountKey("ca-cal")}:events:`);
+  if (write === "delete") {
+    inside.changed = async () => {};
+    await inside.approved(ws, "owner", "UTC", ["GOOGLECALENDAR_DELETE_EVENT: done"]);
+  } else {
+    const run = async (tool: string) => {
+      if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "work", primary: true, accessRole: "owner" }] };
+      assert.equal(tool, "GOOGLECALENDAR_CREATE_EVENT");
+      return {};
+    };
+    await calendar.create(["googlecalendar"], run, { calendar: googleId("ca-cal", "work"), title: "Other", start: event.start }, "UTC", false,
+      { key: accountKey("ca-cal"), account: { app: "googlecalendar", id: "ca-cal" }, writable: true, run });
+  }
+  assert.equal(googleCurrent(), false);
+  const interrupted = !partial && !after && source !== "duplicate";
   if (source === "duplicate" && !after) await finish();
-  if (retried) {
+  if (interrupted) {
     reply.resolve();
-    await Promise.race([retry.promise, pending]);
-    assert.equal(attempts, 2);
+    if (write === "delete") {
+      await assert.rejects(pending, /apps changed/);
+      assert.equal(attempts, 1);
+    } else {
+      await Promise.race([retry.promise, pending]);
+      assert.equal(attempts, 2);
+    }
     assert.equal(calendar.cache.saved(key), undefined);
   }
   assert.equal(fetch.mock.callCount(), 0);
@@ -7122,8 +7134,10 @@ test(`Google create during Outlook ${scenario} allowance: changed=${changed}${so
   assert.equal(fetch.mock.callCount(), changed ? 0 : 1);
   assert.equal(sent.find((frame) => frame.id === "press")?.type, changed ? "error" : "calendar");
   releaseRetry.resolve();
-  if (retried && !move) await assert.rejects(pending, /apps changed/);
-  else await pending;
+  if (interrupted && write === "create") {
+    if (!move) await assert.rejects(pending, /apps changed/);
+    else await pending;
+  }
 });
 
 const outlookOverlaps: {
