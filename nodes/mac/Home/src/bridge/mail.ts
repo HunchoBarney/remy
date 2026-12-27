@@ -819,11 +819,12 @@ export class MailDesk extends MailReader {
     if (!was || was.other || !this.writable(was.account)) return
     const key = was.pressed === "changed" ? newKey() : at
     const composer = { ...was, key, pressed: undefined }
+    if (composer.kind === "new" && key !== at) this.writing.moveSave(at, composer)
     this.sentFrom.set(key, composer)
     this.composer(at, null)
     this.untoast()
     if (composer.draft && composer.thread) this.dropDraft(composer.account, composer.thread, composer.draft)
-    void this.sendMail(this.withShown(composeOf(composer), composer.shown), undefined, was.pressed === "same", at)
+    void this.sendMail(this.withShown(composeOf(composer), composer.shown), undefined, was.pressed === "same", composer.kind === "new" ? key : at)
   }
 
   private async discardWritten(composer: Composer, draft: string, opened?: string) {

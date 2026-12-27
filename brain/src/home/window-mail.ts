@@ -11,7 +11,7 @@ import { RANK, type Rank } from "../line.ts";
 import { OVER_ERROR } from "../mail-contract.ts";
 import type { MailDesk } from "../mail-desk.ts";
 import { approvalHashes, resolveApproval } from "../mail-outbox.ts";
-import { gmailId, messageAt, deliveryText, unseen } from "../mail-read.ts";
+import { DisputedCopy, gmailId, messageAt, deliveryText, unseen } from "../mail-read.ts";
 import type { MailSource } from "../mail-source.ts";
 import type { MailTaught } from "../mail-taught.ts";
 import type { OpenMail, RecentMails } from "../recent-mail.ts";
@@ -283,7 +283,9 @@ async function precheckFeedReply(
   if (earlier) {
     const earlierScope = unsent && approval && unsent.text !== reply.text ? await homeApprovals(host.feed, desk, item, mailbox, unsent.text) : approvals;
     const attempt = replay ?? (unsent ? earlierScope?.find(undefined, unsent.at) ?? earlierScope?.find() : undefined);
-    const read = await within(source.sent!(run, sinceApproval(item, attempt), earlier.text, earlier.at, attempt?.disputed), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+    const distinct = approval && !replay && attempt && deliveryText(earlier.text) !== deliveryText(reply.text);
+    const read = await within(source.sent!(run, sinceApproval(item, attempt), earlier.text, earlier.at, attempt?.disputed), SEND_TIMEOUT_MS)
+      .then((proof) => ({ proof }), (error) => distinct && error instanceof DisputedCopy ? { proof: undefined } : undefined);
     const found = unsent?.confirmed && unsent.at === earlier.at && unsent.text === earlier.text ? { proof: { verified: true } } : read;
     const conflict = replay && !replay.confirmed && unsent && deliveryText(unsent.text) !== deliveryText(replay.text);
     if (!found || (replay && !found.proof) || conflict || (found.proof && attempt?.disputed())) {

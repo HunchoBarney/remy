@@ -608,10 +608,12 @@ async function exactMessage(run: MailRun, id: string, mail: MailCompose, sent?: 
   return matchesMessage(raw, id, mail, sent) === true;
 }
 
+export class DisputedCopy extends Error {}
+
 export async function sentEvidence(run: MailRun, id: string) {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
   if (!raw || messageId(raw) !== id || !gmailLabels(raw).has("SENT")) return;
-  return (mail: MailCompose) => {
+  const matches = (mail: MailCompose) => {
     if (mail.forward) {
       const title = subject(raw);
       return !title || /^\s*fwd?\s*:/i.test(title);
@@ -619,6 +621,7 @@ export async function sentEvidence(run: MailRun, id: string) {
     if (mail.thread && !threadId(raw)) return true;
     return matchesMessage(raw, id, mail, raw) !== false;
   };
+  return { thread: threadId(raw), matches };
 }
 
 function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sent?: Raw): boolean | undefined {

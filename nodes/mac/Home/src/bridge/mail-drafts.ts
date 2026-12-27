@@ -89,6 +89,13 @@ export class MailDrafts {
 
   saving(key: string) { return this.saves.get(key) }
 
+  moveSave(key: string, to: Composer) {
+    const saving = this.saves.get(key)
+    if (!saving) return
+    this.saves.delete(key)
+    this.saves.set(to.key, Object.assign(saving, { key: to.key, next: saving.next && composeOf(to) }))
+  }
+
   /** The reply to a conversation, also one still on its way to Gmail after he closed it. */
   find(account?: string, thread?: string) { return replyFor(this.desk.composers(), account, thread) }
 
@@ -341,11 +348,7 @@ export class MailDrafts {
       ...(newer ? { other: card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
     }
     // A save under way is of the new one, so its draft is too.
-    const saving = this.saves.get(key)
-    if (saving) {
-      this.saves.delete(key)
-      this.saves.set(left.key, Object.assign(saving, { key: left.key, next: saving.next && composeOf(left) }))
-    }
+    this.moveSave(key, left)
     this.desk.composer(left.key, left)
   }
 }
