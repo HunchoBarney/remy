@@ -1399,6 +1399,57 @@ describe("sending again", () => {
     expect(t.count("mail.send")).toBe(0)
   })
 
+  it.each([false, true])("keeps sole upload removal over another restart (offline: %s)", async (offline) => {
+    const words = new Words()
+    const t = setup(["work"], words)
+    void t.desk.loadOutbox()
+    const saved = compose({ draft: "d1", opened: "a-1", files: [{ key: "uploaded", name: "menu.pdf", mime: "application/pdf", size: 10 }] })
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [{ key: "k1", account: "work", state: "failed", to: saved.to, subject: saved.subject, at: NOW, compose: saved }] })
+    await flush()
+    t.desk.reopen("k1")
+    const composer = Object.values(t.desk.snapshot().composers)[0]
+    if (offline) t.sync({ connection: "offline" })
+    t.desk.unattach(composer.key, composer.files![0].id)
+    t.desk.dispose()
+    const next = setup(["work"], words)
+    await vi.advanceTimersByTimeAsync(1_500)
+    const request = next.last("mail.draft.save")
+    expect(request.compose.draft).toBeUndefined()
+    expect(request.compose.files).toBeUndefined()
+    expect(request.replaces).toEqual({ draft: "d1", opened: "a-1" })
+    expect(next.count("mail.draft.discard")).toBe(0)
+  })
+
+  it.each(["before", "after", "no Undo", "late save"])("discards a kept draft only once after both save and Undo deadline: %s", async (when) => {
+    const t = setup(["work"])
+    const draft = { ...thread("a").messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "One", files: [{ id: "f", name: "Lease.pdf", mime: "application/pdf" }] }
+    t.desk.resume({ ...thread("a"), messages: [draft] }, draft)
+    const key = Object.keys(t.desk.snapshot().composers)[0]
+    t.desk.composer(key, { text: "Two", touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    const request = t.last("mail.draft.save")
+    t.desk.discard(key)
+    const { onClick } = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    if (when === "before") onClick()
+    if (when === "late save") await vi.advanceTimersByTimeAsync(7_000)
+    expect(t.count("mail.draft.discard")).toBe(0)
+    t.say({ type: "mail.draft", id: request.id, draft: "d1", opened: "m2" })
+    await flush()
+    if (when === "after") onClick()
+    if (when !== "late save") {
+      await vi.advanceTimersByTimeAsync(6_999)
+      expect(t.count("mail.draft.discard")).toBe(0)
+    }
+    await vi.advanceTimersByTimeAsync(1_000)
+    if (when === "before" || when === "after") {
+      expect(t.count("mail.draft.discard")).toBe(0)
+      expect(Object.values(t.desk.snapshot().composers)).toMatchObject([{ text: "Two", draft: "d1", opened: "m2" }])
+    } else {
+      expect(t.count("mail.draft.discard")).toBe(1)
+      expect(t.last("mail.draft.discard").draft).toEqual({ id: "d1", opened: "m2" })
+    }
+  })
+
   it.each([false, true])("removes the sole upload before the first autosave after a restart (compact: %s)", async (more) => {
     const saved = compose({ draft: "d1", opened: "a-1", files: [{ key: "uploaded", name: "menu.pdf", mime: "application/pdf", size: 10 }] })
     const t = await stuck("failed", more ? { more, compose: undefined } : { compose: saved })

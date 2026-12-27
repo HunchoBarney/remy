@@ -934,6 +934,37 @@ test("a reply he turned down doesn't go from a Home that hasn't heard", async (t
 
 const fromHome = (item: string, text: string, more: Record<string, unknown> = {}) => ({ type: "feed.send", replies: [{ item, text, key: "compose-1", seen: [], ...more }] });
 
+test("a Home receipt cannot settle an independent standalone send after Home history expires", async (t) => {
+  const { say, item, compose, mine, inside, composio, restart, said, out } = await both(t);
+  const mail = compose("Noon?", { key: "standalone-1", thread: undefined });
+  const { draft, opened } = await say({ type: "mail.draft.save", compose: mail });
+  assert.ok(draft && opened);
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
+  await say({ type: "mail.send", compose: { ...mail, draft, opened }, hold: 0 });
+  await until(() => said("mail.outbox").some((one) => one.items.some((out: any) => out.state === "unsure")));
+  composio.fault = undefined;
+  assert.deepEqual((await say(fromHome(item, mail.text))).sent, [item]);
+  const sql = inside.feed.sql;
+  sql.exec("UPDATE mail_from_home SET at = at - 991000");
+  await say({ type: "mail.outbox" });
+  assert.equal(sql.exec("SELECT id FROM mail_from_home").toArray().length, 0);
+  restart();
+  const check = await say({ type: "mail.outbox", check: mail.key });
+  assert.deepEqual([check.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, out()], ["unsure", opened, 0, ["Noon?"]]);
+});
+
+test("opposite words never confirm an uncertain Home approval", async (t) => {
+  const { say, item, mine, composio, restart, replies } = await both(t);
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+  const press = () => say(fromHome(item, "Approve"));
+  assert.equal((await press()).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  mine.add({ from: mine.address, thread: "a", to: "dana@acme.example", text: "Do not approve", at: Date.now(), labels: ["SENT"] });
+  restart();
+  const again = await press();
+  assert.deepEqual([again.sent, again.failed?.[0]?.maybe_sent, replies()], [[], true, ["Approve"]]);
+});
+
 test("a refused second approval doesn't erase the first while Gmail's Sent copy is delayed", async (t) => {
   const { item, say, mine, composio, restart, replies, out } = await both(t);
   const thread = mine.thread.bind(mine);

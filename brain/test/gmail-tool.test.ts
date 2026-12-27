@@ -154,6 +154,20 @@ test("the same approval can confirm a delayed Sent copy but cannot send it again
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
 });
 
+test("an approved Chat reply cannot claim an opposite answer in the same thread", async () => {
+  const { composio, mine, give, asked, ask, desk } = asking();
+  await give("all", undefined, undefined, { ask })!.use({ action: "send", id: `${W}:w`, body: "Approve" }).catch(() => {});
+  const approve = () => sendApproved(desk, "all", asked[0].action.arguments);
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+  assert.equal((await approve()).unsure, true);
+  composio.fault = undefined;
+  mine.add({ from: mine.address, thread: "w", to: "desk@acme.example", text: "Do not approve", at: Date.now(), labels: ["SENT"] });
+  assert.equal((await approve()).unsure, true);
+  mine.add({ from: mine.address, thread: "w", to: "desk@acme.example", text: "Approve", at: Date.now(), labels: ["SENT"] });
+  assert.equal((await approve()).ok, true);
+  assert.equal(composio.of("GMAIL_REPLY_TO_THREAD").length, 1);
+});
+
 test("an empty send receipt does not confirm an approval or cause another write on replay", async (t) => {
   const { composio, mine, give, asked, ask, desk } = asking();
   await give("all", undefined, undefined, { ask })!.use({ action: "send", id: `${W}:w`, body: "Friday works" }).catch(() => {});

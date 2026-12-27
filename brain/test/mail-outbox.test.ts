@@ -549,6 +549,53 @@ for (const route of ["saved files", "reply"]) test("the same Sent evidence from 
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
 });
 
+for (const timing of ["before", "during"]) test("a standalone draft changes " + timing + " dispatch", async () => {
+  const { ask, mine, send, rest, composio } = setup();
+  const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  const next = mine.add({ from: mine.address, subject: "Lunch", text: "One?", labels: ["DRAFT"] });
+  if (timing === "before") mine.drafts.set(draft, next.id);
+  else composio.delay = (tool) => { if (tool === "GMAIL_SEND_EMAIL") mine.drafts.set(draft, next.id); };
+  await send({ ...compose, draft, opened });
+  const [out] = await rest();
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [next.id, 0]);
+  assert.deepEqual([out.state, composio.of("GMAIL_SEND_EMAIL").length], timing === "before" ? ["failed", 0] : ["sent", 1]);
+});
+
+for (const other of ["Do not approve", "Approve", "same prefix"]) test("a reply cannot reuse another approval's receipt: " + other, async () => {
+  const { ask, mine, send, rest, composio, restart } = setup();
+  const { thread } = mine.add({ from: "priya@acme.example", subject: "Lunch" });
+  const prefix = other === "same prefix" ? "x".repeat(300) : "";
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+  await send({ thread, text: prefix + "Approve" });
+  assert.equal((await rest())[0].state, "unsure");
+  composio.fault = undefined;
+  await send({ thread, text: prefix + other, key: "compose-2" });
+  assert.equal((await rest()).find((out) => out.key === "compose-2")?.state, "sent");
+  await ask({ type: "mail.outbox.clear", key: "compose-2" });
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: "compose-1" });
+  assert.deepEqual([checked.items[0].state, composio.of("GMAIL_REPLY_TO_THREAD").length], ["unsure", 2]);
+});
+
+for (const attachment of ["none", "different"]) test("complete attachment evidence distinguishes a delayed send from a later one: " + attachment, async (t) => {
+  const { ask, mine, send, rest, composio, restart } = setup();
+  const run = mine.run.bind(mine);
+  const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+  const file = { key: "first", name: "menu.pdf", mime: "application/pdf", size: 10 };
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  await send({ files: [file] });
+  assert.equal((await rest())[0].state, "unsure");
+  composio.fault = undefined;
+  await send({ key: "compose-2", files: attachment === "none" ? undefined : [{ ...file, key: "second" }] });
+  assert.equal((await rest()).find((out) => out.key === "compose-2")?.state, "sent");
+  await ask({ type: "mail.outbox.clear", key: "compose-2" });
+  hidden.mock.restore();
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: "compose-1" });
+  assert.deepEqual([checked.items[0].state, composio.of("GMAIL_SEND_EMAIL").length], ["sent", 2]);
+});
+
 test("a later reply in the same thread does not own an earlier standalone copy", async (t) => {
   const { ask, send, mine, composio, rest, restart } = setup();
   const run = mine.run.bind(mine);
