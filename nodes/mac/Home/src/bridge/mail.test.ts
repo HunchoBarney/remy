@@ -1072,6 +1072,29 @@ describe("files", () => {
     expect(t.writer()).toBeUndefined()
   })
 
+  it.each([true, false])("sends without the last removed upload before autosave, save acknowledged %s", async (ack) => {
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Without it" })
+    t.desk.attach(t.key, [file("Wrong.pdf")])
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "k1" })
+    await flush()
+    void t.desk.saveDraft(composeOf(t.writer()))
+    const finish = () => t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "v1" })
+    if (ack) finish()
+    await flush()
+    t.desk.unattach(t.key, t.writer().files![0].id)
+    t.desk.submit(t.key)
+    if (!ack) {
+      expect(t.count("mail.send")).toBe(0)
+      finish()
+    }
+    await flush()
+    expect(t.last("mail.send").compose).toMatchObject({ text: "Without it", draft: "d1", opened: "v1", files: [] })
+    expect(t.count("mail.draft.save")).toBe(1)
+    expect(t.count("mail.draft.discard")).toBe(0)
+  })
+
   it("leaves no file behind in Gmail's draft once he has removed them all", async () => {
     const t = await reply()
     t.desk.attach(t.key, [file("Wrong.pdf")])

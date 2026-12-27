@@ -424,6 +424,7 @@ for (const primary of [true, false]) for (const change of ["add", "remove", "rep
       inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
       await inside.mailDesk.desk.outbox.run();
       assert.deepEqual(mine.messages.filter((one) => one.labels.includes("SENT")).map((one) => one.files?.map((file) => file.id)), [files.map((one) => one.key)]);
+      assert.equal(mine.drafts.has(draft), false);
     }
   } else {
     await say({ type: "mail.send", compose: edit, hold: 10_000 });
@@ -434,6 +435,41 @@ for (const primary of [true, false]) for (const change of ["add", "remove", "rep
   }
   if (change === "replace") assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [before.revision, 1, 0]);
   if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
+});
+
+for (const primary of [true, false]) for (const edit of ["empty", "omitted", "during", "unrelated"]) test(`last upload at Send: ${edit}, primary ${primary}`, async (t) => {
+  const { mine, compose, say, composio, inside, out } = await both(t);
+  if (!primary) mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+  const tracked = await say({ type: "mail.draft.save", compose: compose(primary ? OLD : "Other reply"), base: 0 });
+  const [draft] = mine.drafts.keys();
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const opened = thread.messages.find((one: any) => one.draft === draft).id;
+  const a = { key: "local-a", name: "terms.pdf", mime: "application/pdf", size: 10 };
+  const key = "compose-edit";
+  const saved = await say({ type: "mail.draft.save", compose: compose(OLD, { key, draft, opened, files: [a] }), base: primary ? tracked.version : undefined });
+  assert.equal(saved.revision, mine.drafts.get(draft));
+  if (!primary) assert.equal(saved.version, undefined);
+  let revision = saved.revision;
+  if (edit === "during") composio.delay = async (tool) => {
+    if (tool !== "GMAIL_REPLY_TO_THREAD") return;
+    mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: "New in Gmail", thread_id: "a", recipient_email: "dana@acme.example" });
+    revision = mine.drafts.get(draft);
+  };
+  const send = compose(NEW, { key: edit === "unrelated" ? "compose-other" : key, draft, opened: saved.revision,
+    base: edit === "unrelated" ? undefined : saved.version, files: edit === "omitted" ? undefined : edit === "unrelated" ? [a] : [] });
+  await say({ type: "mail.send", compose: send, hold: 10_000 });
+  inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
+  await inside.mailDesk.desk.outbox.run();
+  assert.deepEqual(out(), edit === "omitted" ? [] : [NEW]);
+  assert.deepEqual(mine.messages.filter((one) => one.labels.includes("SENT")).map((one) => one.files?.map((file) => file.id) ?? []),
+    edit === "omitted" ? [] : edit === "unrelated" ? [[a.key]] : [[]]);
+  if (edit === "during") assert.notEqual(revision, saved.revision);
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").map(({ args }) => args.draft_id)],
+    edit === "empty" ? [undefined, [draft]] : [revision, []]);
+  if (!primary) {
+    assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
+    assert.equal(inside.feed.sql.exec("SELECT draft FROM feed_saved").toArray()[0]?.draft, tracked.draft);
+  }
 });
 
 for (const primary of [true, false]) for (const external of [false, true]) test(`editing a reply with a local upload after Gmail saves it: primary ${primary}, external ${external}`, async (t) => {
