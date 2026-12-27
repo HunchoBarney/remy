@@ -1,7 +1,8 @@
 import { written, composeOf, newKey, replySubject, sameAddress, savedDraft, theirs, uploading } from "@/lib/mail-compose"
 import { OVER_ERROR, type MailAnswer, type MailCompose, type MailThread, type MailUpload } from "@/lib/mail"
 import type { Composer } from "./mail-unsent"
-import type { FeedItem } from "./types"
+import type { FeedItem, KeptBase } from "./types"
+import type { RemyState } from "./client"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
 interface Saving { key: string; account: string; next?: MailCompose; saved?: Pick<Saved, "draft" | "revision">; running: Promise<string | undefined> }
@@ -84,6 +85,40 @@ export class MailDrafts {
 
   /** Whether Home can show this one as the reply to an item. */
   fits(composer: Composer, item: FeedItem) { return forItem(composer, item) }
+
+  forCard(item: FeedItem) {
+    const found = item.app === "gmail" ? this.find(item.connection_key, item.conversation) : undefined
+    return found && this.fits(found, item) ? found : undefined
+  }
+
+  toHome(items: FeedItem[], { replyEdits, replyBases }: Pick<RemyState, "replyEdits" | "replyBases">, busy: (id: string) => boolean) {
+    const composers = this.desk.composers()
+    const edits = { ...replyEdits }, bases = { ...replyBases }
+    let changed = false
+    for (const [id, { key, typed }] of Object.entries(bases)) if (key && !typed && !composers[key] && !busy(id)) {
+      delete edits[id]
+      delete bases[id]
+      changed = true
+    }
+    for (const item of items) {
+      const { id } = item, composer = this.forCard(item)
+      if (busy(id)) continue
+      if (!composer) {
+        if (!bases[id]?.key || bases[id].typed) continue
+        delete edits[id]
+        delete bases[id]
+        changed = true
+        continue
+      }
+      if (!composer.text.trim() && !composer.draft && edits[id] === undefined) continue
+      const base: KeptBase = { key: composer.key, ...(composer.base && { over: composer.base }), ...(composer.other && { other: { text: composer.other.text } }) }
+      if (edits[id] === composer.text && JSON.stringify(bases[id]) === JSON.stringify(base)) continue
+      edits[id] = composer.text
+      bases[id] = base
+      changed = true
+    }
+    if (changed) return { replyEdits: edits, replyBases: bases }
+  }
 
   /** Called on every change: what he has changed is saved once he pauses. */
   follow() {
