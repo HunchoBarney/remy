@@ -24,7 +24,10 @@ type Props = Pick<Note, "body"> & {
   onBack?: () => void
   onSelection: (selection: string) => void
   readOnly: boolean
+  historyKeys?: boolean
   ref?: Ref<{
+    cursor: () => { anchor: number; head: number } | undefined
+    resume: (cursor: { anchor: number; head: number }) => void
     /** Puts him at the start of the text. */
     start: () => void
     /** Puts words from the title before the text, with him `caret` characters in. */
@@ -87,6 +90,18 @@ const access = (readOnly: boolean) => [
 
 function useEditorHandle(ref: Props["ref"], editor: RefObject<EditorView | null>) {
   useImperativeHandle(ref, () => ({
+    cursor() {
+      const view = editor.current
+      if (!view?.hasFocus) return
+      const { anchor, head } = view.state.selection.main
+      return { anchor, head }
+    },
+    resume(selection) {
+      const view = editor.current
+      if (!view || Math.max(selection.anchor, selection.head) > view.state.doc.length) return
+      view.dispatch({ selection })
+      view.focus()
+    },
     start() {
       editor.current?.dispatch({ selection: { anchor: 0 }, scrollIntoView: true })
       editor.current?.focus()
@@ -112,7 +127,7 @@ function useEditorHandle(ref: Props["ref"], editor: RefObject<EditorView | null>
   }), [editor])
 }
 
-export function NoteEditor({ body, onChange, onTitle, onBack, onSelection, readOnly, ref }: Props) {
+export function NoteEditor({ body, onChange, onTitle, onBack, onSelection, readOnly, historyKeys, ref }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView | null>(null)
   const file = useRef<HTMLInputElement>(null)
@@ -132,7 +147,8 @@ export function NoteEditor({ body, onChange, onTitle, onBack, onSelection, readO
     })
   }
 
-  const initial = useRef({ body, readOnly })
+  const initial = useRef({ body, readOnly, historyKeys })
+  useLayoutEffect(() => { initial.current = { body, readOnly, historyKeys } })
   useLayoutEffect(() => {
     const view = new EditorView({
       parent: host.current!,
@@ -169,7 +185,8 @@ export function NoteEditor({ body, onChange, onTitle, onBack, onSelection, readO
         keymap.of([
           { key: "Mod-b", run: view => emphasis(view, "**") },
           { key: "Mod-i", run: view => emphasis(view, "*") },
-          ...defaultKeymap, ...historyKeymap,
+          ...defaultKeymap.filter(({ key }) => !initial.current.historyKeys || (key !== "Mod-[" && key !== "Mod-]")),
+          ...historyKeymap,
         ]),
         EditorView.updateListener.of(({ state, docChanged, selectionSet, transactions }) => {
           if (transactions.some(tr => tr.effects.some(effect => effect.is(overLimit)))) {

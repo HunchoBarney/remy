@@ -2,7 +2,8 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
-import { Notebook } from "@/bridge/notes"
+import { EditorView } from "@codemirror/view"
+import { Notebook, type Note, type NotesRequest, type NotesReply } from "@/bridge/notes"
 import { RemyClient } from "@/bridge/client"
 import { FRAME_KEY } from "@/bridge/snapshot"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -596,6 +597,90 @@ it("keeps the bar and areas for the next opening with nothing that counts, names
     await pass(1100)
     expect(saved()).toBeNull()
   } finally { app.remove(); delete window.remyHomeKey; delete window.webkit }
+})
+
+it("returns from search to a scrolled note before its Mac save finishes", async () => {
+  const { el, client, route, pass } = await open()
+  const body = Array.from({ length: 80 }, (_, i) => `Stop ${i}: plan the walk`).join("\n")
+  const a = { id: "a", version: 1, title: "Walking tour", body, links: [], createdAt: 1, editedAt: 1, pinned: false, trashed: false }
+  const b = { ...a, id: "b", title: "Funicular", body: "Last ride at six", pinned: true }
+  const saves: Note[] = []
+  let release!: () => void
+  const pending = new Promise<void>(done => { release = done })
+  const postMessage = async ({ request }: { request: NotesRequest }): Promise<NotesReply> => {
+    if (request.op === "list") return { notes: [a, b] }
+    if (request.op !== "save") throw new Error(request.op)
+    saves.push(request.note)
+    await pending
+    return { note: { ...request.note, version: request.note.version + 1 } }
+  }
+  const selection = (e: Event) => e.stopImmediatePropagation()
+  window.addEventListener("selectionchange", selection, true)
+  window.webkit = { messageHandlers: { remy: { postMessage() {} }, remyNotes: { postMessage } } }
+  const view = () => EditorView.findFromDOM(el.querySelector<HTMLElement>(".cm-content")!)!
+  const title = () => el.querySelector<HTMLInputElement>('[aria-label="Note title"]')!
+  const status = () => el.querySelector("article [role=status]")?.textContent
+  const key = async (key: string, ctrl = false) => act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: key !== "Enter" && !ctrl, ctrlKey: ctrl, bubbles: true, cancelable: true }))
+  })
+  try {
+    await act(async () => {
+      (client as unknown as { set: (state: object) => void }).set({ settings: { notes_session: "test", hotkey: "", apps: [] } })
+      route.go({ area: "notes" })
+    })
+    await act(async () => { await vi.dynamicImportSettled() })
+    await pass(500)
+    await act(async () => { [...el.querySelectorAll("button")].find(b => b.textContent.startsWith(a.title))!.click() })
+    const at = body.indexOf("plan the walk", body.indexOf("Stop 33:"))
+    const first = body.slice(0, at) + "é" + body.slice(at)
+    act(() => {
+      view().focus()
+      view().dispatch({ changes: { from: at, insert: "é" }, selection: { anchor: at + 1 } })
+      title().parentElement!.scrollTop = 640
+    })
+    await key("k")
+    await pass(300)
+    const search = document.querySelector<HTMLInputElement>("[cmdk-input]")!
+    expect(document.activeElement).toBe(search)
+    expect(saves).toMatchObject([{ id: a.id, body: first, version: 1 }])
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, b.title)
+      search.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await pass(400)
+    await key("Enter")
+    expect(title().value).toBe(b.title)
+    expect(view().state.doc.toString()).toBe(b.body)
+    await key("[")
+    expect(title().value).toBe(a.title)
+    expect(view().state.doc.toString()).toBe(first)
+    expect(status()).toBe("Saving…")
+    expect(title().parentElement!.scrollTop).toBe(640)
+    expect(document.activeElement).toBe(view().contentDOM)
+    expect(view().state.selection.main.head).toBe(at + 1)
+    act(() => view().dispatch(view().state.replaceSelection("!")))
+    const second = first.slice(0, at + 1) + "!" + first.slice(at + 1)
+    await key("]", true)
+    expect(title().value).toBe(b.title)
+    await key("[")
+    expect(view().state.doc.toString()).toBe(second)
+    await act(async () => {
+      release()
+      expect(await window.remyFlushNotes?.()).toBe(true)
+    })
+    expect(status()).toBe("Saved")
+    expect(saves).toMatchObject([{ id: a.id, body: first, version: 1 }, { id: a.id, body: second, version: 2 }])
+    act(() => view().dispatch(view().state.replaceSelection("?")))
+    await act(async () => route.go({ area: "home" }))
+    await key("[")
+    expect(view().state.doc.toString()).toBe(second.slice(0, at + 2) + "?" + second.slice(at + 2))
+    expect(document.activeElement).toBe(view().contentDOM)
+  } finally {
+    release()
+    window.removeEventListener("selectionchange", selection, true)
+    delete window.webkit
+    delete window.remyFlushNotes
+  }
 })
 
 it("opens what Remy remembers from Settings, not his notes, each time he asks", async () => {

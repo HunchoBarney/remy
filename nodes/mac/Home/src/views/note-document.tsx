@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ClipboardEvent, type ComponentRef, type KeyboardEvent } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type ComponentRef, type KeyboardEvent } from "react"
 import { Brain, Download, Ellipsis, History, Network, Pin, PinOff, Trash2, Undo2 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -44,7 +44,14 @@ function Revisions({ book, note, restore }: { book: Notebook; note: Note; restor
   </>
 }
 
+export type NotePosition = {
+  id?: string
+  expanded?: boolean
+  view?: { id: string; top: number; title?: [number, number]; cursor?: { anchor: number; head: number } }
+}
+
 type Props = {
+  position?: NotePosition
   note: Note
   book: Notebook
   openNote: (id: string) => void
@@ -157,7 +164,30 @@ function TrashActions({ book, note }: { book: Notebook; note: Note }) {
   </>
 }
 
-export function NoteDocument({ note, book, openNote, localGraph, openCode, reviewFacts }: Props) {
+function useNotePosition(position: NotePosition | undefined, id: string, { text, title }: ReturnType<typeof useNoteTitle>) {
+  const page = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = page.current, input = title.current, editor = text.current
+    if (!position || !el || !input || !editor) return
+    const view = position.view
+    if (view?.id === id) {
+      if (view.title) {
+        input.focus({ preventScroll: true })
+        input.setSelectionRange(...view.title)
+      } else if (view.cursor) editor.resume(view.cursor)
+      el.scrollTop = view.top
+    }
+    return () => {
+      position.view = {
+        id, top: el.scrollTop, cursor: editor.cursor(),
+        title: document.activeElement === input ? [input.selectionStart ?? 0, input.selectionEnd ?? 0] : undefined,
+      }
+    }
+  }, [position, id, text, title])
+  return page
+}
+
+export function NoteDocument({ position, note, book, openNote, localGraph, openCode, reviewFacts }: Props) {
   const { notes, saves } = book.get()
   const { id, trashed } = note
   const saving = saves[id]
@@ -169,7 +199,9 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
   // What he changed in the words he picked, there again when he picks the same ones
   const [fact, keepFact] = useWords<{ from: string; text: string }>("note:" + id + ":fact")
   const excerpt = fact?.from === picked ? fact.text : picked
-  const { text, title, held, toTitle, moveTitle, titleKey, titlePaste } = useNoteTitle(note, book)
+  const fields = useNoteTitle(note, book)
+  const { text, title, held, toTitle, moveTitle, titleKey, titlePaste } = fields
+  const page = useNotePosition(trashed ? undefined : position, id, fields)
   const [generation, resetEditor] = useState(0)
   const [exporting, setExporting] = useState(false)
   const normalized = excerpt.replace(/\s+/g, " ").trim()
@@ -220,11 +252,11 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
           <Button size="xs" variant="ghost" onClick={() => setDialog("discard")}>Discard edits</Button>
         </>}
       </div>}
-      <div className="min-h-0 flex-1 overflow-y-auto pt-2 pr-1 pb-12" onBlur={e => {
+      <div ref={page} className="min-h-0 flex-1 overflow-y-auto pt-2 pr-1 pb-12" onBlur={e => {
         if (!e.currentTarget.contains(e.relatedTarget) && saving === "saving") void book.save(id)
       }}>
         <input ref={title} aria-label="Note title" className="mb-2 w-full bg-transparent text-[26px] leading-tight font-semibold tracking-tight outline-none placeholder:text-faint focus-visible:underline decoration-ring/40 underline-offset-4" readOnly={trashed} value={note.title} placeholder="Untitled" maxLength={titleLimit} autoFocus={!note.version && !note.body} onChange={e => book.edit(id, { title: e.target.value })} onKeyDown={titleKey} onPaste={titlePaste} />
-        <NoteEditor ref={text} key={trashed ? `trash:${note.version}:${note.editedAt}` : generation} body={note.body} readOnly={trashed} onChange={body => book.edit(id, { body })} onTitle={moveTitle} onBack={() => { held.current = true; toTitle(title.current!.value.length) }} onSelection={setSelection} />
+        <NoteEditor ref={text} historyKeys={!!position} key={trashed ? `trash:${note.version}:${note.editedAt}` : generation} body={note.body} readOnly={trashed} onChange={body => book.edit(id, { body })} onTitle={moveTitle} onBack={() => { held.current = true; toTitle(title.current!.value.length) }} onSelection={setSelection} />
         {!trashed && <div className="mt-5 flex flex-wrap items-center gap-2">
           <NoteLinks note={note} change={links => book.edit(id, { links })} openCode={openCode} />
         </div>}
