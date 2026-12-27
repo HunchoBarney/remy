@@ -1259,7 +1259,7 @@ export class RemyClient {
       this.fail(target, "A reply is already being sent.")
       return
     }
-    const generation = this.state.homeGeneration
+    const { homeGeneration: generation, feed, mail, foundMail, newerMail } = this.state
     const done = () => replies.forEach(({ item }) => this.sending.delete(item))
     for (const reply of replies) this.sending.add(reply.item)
     const pressing = this.replies.press(replies)
@@ -1267,8 +1267,8 @@ export class RemyClient {
     if (generation !== this.state.homeGeneration) return
     if (!pressed) return done(), this.replies.follow(), this.fail(target, "Your reply changed in Mail. Check it, then send.")
     const shown = pressed.map((reply) => {
-      const item = [this.state.feed, this.state.mail ?? [], this.state.foundMail].flat().find(({ id }) => id === reply.item)
-      return item?.app === "gmail" ? { ...reply, seen: this.state.newerMail[reply.item]?.seen ?? [] } : reply
+      const item = [feed, mail ?? [], foundMail].flat().find(({ id }) => id === reply.item)
+      return item?.app === "gmail" ? { ...reply, seen: newerMail[reply.item]?.seen ?? [] } : reply
     })
     const result = await this.write({ type: "feed.send", replies: shown }, target, "feed", 60_000 * replies.length + 15_000)
     if (generation !== this.state.homeGeneration) return
