@@ -7,6 +7,7 @@ import { Kbd } from "@/components/ui/kbd"
 import { Spinner } from "@/components/ui/spinner"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import type { Composer, ComposerFile } from "@/bridge/mail"
+import type { MailThread } from "@/lib/mail"
 import { ready } from "@/lib/mail-compose"
 import { fileSize } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
@@ -49,12 +50,12 @@ function Attached({ composer, file }: { composer: Composer; file: ComposerFile }
 
 const carriesFiles = (data: DataTransfer) => data.types.includes("Files")
 
-export function Writer({ composer, onClose }: { composer: Composer; onClose: () => void }) {
+export function Writer({ composer, thread, onClose }: { composer: Composer; thread?: MailThread; onClose: () => void }) {
   const desk = useDesk()
   const accounts = useMail((state) => state.accounts) ?? []
   const online = useMail((state) => state.online)
   const { key, card } = composer
-  const [copies, setCopies] = useState(composer.cc.length > 0 || composer.bcc.length > 0)
+  const [copies, setCopies] = useState(composer.cc.length > 0 || composer.bcc.length > 0 || !!composer.typing?.cc || !!composer.typing?.bcc)
   const area = useRef<HTMLTextAreaElement>(null)
   const box = useRef<HTMLDivElement>(null)
   const picker = useRef<HTMLInputElement>(null)
@@ -71,7 +72,9 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
   /** The conversation opened by itself, so the keys aren't his reply's yet. */
   const passing = !card && desk.snapshot().open?.auto === true
-  const able = ready(composer) && online && !composer.other && !paused
+  const seen = thread && thread.account === composer.account && thread.id === composer.thread ? thread.seen : undefined
+  const check = desk.writing.needsReview(composer, seen)
+  const able = !check && ready(composer) && online && !composer.other && !paused
 
   useLayoutEffect(() => {
     const el = area.current
@@ -83,7 +86,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   }, [composer.text, card])
 
   const focusComposer = useEffectEvent(() => {
-    if (passing || composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
+    if (passing || desk.writing.typing(composer) || composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
     const el = area.current
     el?.focus({ preventScroll: true })
     el?.setSelectionRange(composer.text.length, composer.text.length)
@@ -98,7 +101,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   }, [composer.drafting, card])
 
   const send = () => {
-    if (![to, cc, bcc].every((line) => line.current?.settle() ?? true)) return
+    if (check || ![to, cc, bcc].every((line) => line.current?.settle() ?? true)) return
     const now = desk.snapshot().composers[key]
     if (now && online && ready(now)) desk.submit(key)
   }
@@ -152,6 +155,12 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
           </div>
           <Button disabled={paused} size="xs" variant="ghost" className="rounded-full" onClick={() => review ? desk.writing.separate(key) : desk.writing.settle(key, true)}>{review ? "Keep separate" : "Keep this one"}</Button>
           {(!review || composer.draft) && <Button disabled={paused} size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => review ? void desk.useGmailDraft(key) : desk.writing.settle(key, false)}>{review ? "Use Gmail draft" : "Use the other one"}</Button>}
+        </div>
+      )}
+      {check && !composer.other && (
+        <div role="status" className="mt-3 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
+          <p className="min-w-0 flex-1 basis-48 text-muted-foreground">{seen?.length ? "Check the conversation above before saving these addresses." : "Reopen the conversation to check it before saving these addresses."}</p>
+          {thread && !!seen?.length && <Button disabled={paused || !!composer.pressed} size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => desk.writing.review(key, thread)}>Save changes</Button>}
         </div>
       )}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />

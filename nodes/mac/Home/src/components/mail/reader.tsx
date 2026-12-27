@@ -224,7 +224,7 @@ function Conversation({ thread, row, drafting, asks }: { thread: MailThread; row
           </button>
         ))}
       </div>
-      {composer && <div className="mt-3 px-5"><Writer key={composer.key} composer={composer} onClose={close} /></div>}
+      {composer && <div className="mt-3 px-5"><Writer key={composer.key} composer={composer} thread={thread} onClose={close} /></div>}
     </div>
   )
 }

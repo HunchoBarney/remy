@@ -110,7 +110,26 @@ export class MailDrafts {
     }
   }
 
+  needsReview(composer: Composer, seen?: string[]) {
+    const { thread, draft, shown, saved, sourceRecipients } = composer
+    if (!thread || !draft || (shown && !(saved === "failed" && seen?.some((id) => !shown.includes(id))))) return false
+    return !!recipientEdit(sourceRecipients, composer).opened_people
+  }
+
+  review(key: string, thread: MailThread) {
+    const composer = this.desk.composers()[key]
+    if (!composer || !thread.seen?.length || composer.account !== thread.account || composer.thread !== thread.id
+      || composer.other || composer.pressed || !this.needsReview(composer, thread.seen)) return
+    this.failed.delete(key)
+    this.desk.composer(key, { shown: thread.seen.slice(), saved: undefined, touched: true })
+  }
+
+  typing(composer: Composer) {
+    return (composer.kind === "reply" || composer.kind === "all") && Object.values(composer.typing ?? {}).some(Boolean)
+  }
+
   deferred(composer: Composer) {
+    if (this.typing(composer) || this.needsReview(composer)) return true
     if (this.saves.get(composer.key)?.pressing) return true
     return !!composer.pressed && (composer.pressed === "same" || !composer.pressedTo || !plain(composer) || !sameAddress(composer.pressedTo, composer.to[0]))
   }
@@ -146,6 +165,11 @@ export class MailDrafts {
     return entry.running
   }
 
+  private retryCurrent(entry: Saving) {
+    this.saves.delete(entry.key)
+    this.desk.composer(entry.key, { saved: undefined, touched: true })
+  }
+
   private async run(compose: MailCompose, entry: Saving) {
     let draft = compose.draft
     let next: MailCompose | undefined = compose
@@ -155,6 +179,7 @@ export class MailDrafts {
       try {
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
         if (this.saves.get(entry.key) !== entry) return
+        if (next.key !== entry.key) return this.retryCurrent(entry)
         if (!active()) throw new Error("Mailbox unavailable")
         if (this.desk.sent(entry.key)) break
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
@@ -171,16 +196,16 @@ export class MailDrafts {
         const receipt = queued ? entry.opened : current?.draft === draft ? current?.sourceRecipients?.id : undefined
         const request = { ...next, ...source, ...(shown && draft && { shown }),
           ...(shown && receipt && !next.files?.length && !next.draft_files && (queued || !next.opened) && { opened: receipt }), ...(old && { opened: undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined, opened_uploads: undefined }), draft: old ? undefined : draft }
+        if (request.opened_people && !shown) {
+          if (queued) this.desk.composer(entry.key, { sourceRecipients: entry.sourceRecipients })
+          return this.retryCurrent(entry)
+        }
         const base = old ? undefined : current?.base
         entry.pending = shown && request.draft && request.thread ? { draft: request.draft, thread: request.thread, account: request.account, opened: request.opened, base } : undefined
         const answer = await this.desk.save(request, base)
         if (this.saves.get(entry.key) !== entry) return
         const { key } = entry
-        if (key !== request.key && (!answer.draft || answer.draft === request.draft)) {
-          this.saves.delete(key)
-          this.desk.composer(key, { saved: undefined, touched: true })
-          return
-        }
+        if (key !== request.key && (answer.changed || !answer.draft || answer.draft === request.draft)) return this.retryCurrent(entry)
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]
           this.saves.delete(key)
@@ -188,7 +213,7 @@ export class MailDrafts {
           return
         }
         if (entry.pending) {
-          const replacing = request.opened_files !== undefined && !request.files?.length
+          const replacing = key !== request.key || request.opened_files !== undefined && !request.files?.length
           const valid = base === undefined ? answer.version === undefined : answer.version !== undefined && answer.version > base
           if (!valid || !answer.opened || answer.opened === request.opened || !answer.draft || (answer.draft !== request.draft) !== replacing) {
             throw new Error("Check your draft in Gmail before continuing.")
@@ -211,12 +236,15 @@ export class MailDrafts {
         }
       } catch (error) {
         if (this.saves.get(entry.key) !== entry) return
+        if (next.key !== entry.key) return this.retryCurrent(entry)
         if (draft && !next.thread && next.account !== entry.account && active() && !this.desk.sent(entry.key)) this.desk.discard(next.account, draft)
         this.saves.delete(entry.key)
-        this.missed(entry.key, next.account, next.text, error as Error & { kind?: string })
+        this.missed(entry.key, next.account, next.text, this.queuedEdit(next, entry.next), error as Error & { kind?: string })
         throw error
       }
       next = entry.next
+      const current = this.desk.composers()[entry.key]
+      if (next && current && this.typing(current)) return this.retryCurrent(entry)
     }
     const { key } = entry
     this.saves.delete(key)
@@ -226,10 +254,18 @@ export class MailDrafts {
     return draft
   }
 
-  private missed(key: string, account: string, text: string, { kind, message }: Error & { kind?: string }) {
+  private queuedEdit(last: MailCompose, next?: MailCompose) {
+    if (!next) return false
+    return (["to", "cc", "bcc"] as const).some((field) => {
+      const before = last[field] ?? [], after = next[field] ?? []
+      return before.length !== after.length || before.some((one, i) => !sameAddress(one, after[i]))
+    })
+  }
+
+  private missed(key: string, account: string, text: string, queued: boolean, { kind, message }: Error & { kind?: string }) {
     const composer = this.desk.composers()[key]
     // He sent it, or another in its place, somewhere this window hadn't heard of.
-    if (Object.values(OVER_ERROR).includes(message)) return composer && this.end(composer, composer.pressed === "changed" || composer.touched === true || composer.text !== text)
+    if (Object.values(OVER_ERROR).includes(message)) return composer && this.end(composer, queued || composer.pressed === "changed" || composer.touched === true || composer.text !== text)
     const was = this.failed.get(key)
     const { times, refused } = was?.text === text ? was : { times: 0, refused: 0 }
     this.failed.set(key, { account, times: times + 1, text, refused: refused + Number(kind === "answer") })
@@ -295,15 +331,16 @@ export class MailDrafts {
   }
 
   /** He writes a reply on Home: it is the one Mail has too. Answers with nothing when Home can't show that one. */
-  fromHome(item: FeedItem, text: string, base = 0): string | undefined {
+  fromHome(item: FeedItem, text: string, base = 0, seen?: string[]): string | undefined {
     const { connection_key: account, conversation: thread, from } = item
     const held = this.find(account, thread)
     if (!account || !thread || !from?.handle || (held && !forItem(held, item))) return
     const key = held?.key ?? newKey()
     const read = this.desk.held(account, thread)
     const draft = base > 0 && read?.saved === base ? savedDraft(read) : undefined
-    this.desk.composer(key, held ? { text, touched: true, shut: undefined } : {
-      key, kind: "reply", account, to: [from.handle], cc: [], bcc: [], subject: replySubject(read?.subject ?? item.title), text, thread, base, draft, touched: true, ...(item.seen && { shown: item.seen }),
+    const review = !held?.shown && seen?.length ? { shown: seen.slice() } : {}
+    this.desk.composer(key, held ? { text, touched: true, shut: undefined, ...review } : {
+      key, kind: "reply", account, to: [from.handle], cc: [], bcc: [], subject: replySubject(read?.subject ?? item.title), text, thread, base, draft, touched: true, ...review,
     })
     if (!held) this.newer(item)
     return key
@@ -334,9 +371,10 @@ export class MailDrafts {
   }
 
   /** Home is about to send this one: nothing of it is saved from here on. Answers with it, unless he has to pick first. */
-  async press(key: string) {
+  async press(key: string, seen?: string[]) {
     const before = this.desk.composers()[key]
-    if (!before || before.other || !plain(before)) return
+    if (!before || before.other || !plain(before) || this.typing(before)) return
+    if (!before.shown && seen?.length) this.desk.composer(key, { shown: seen.slice() })
     const saving = this.saves.get(key)
     if (saving) {
       saving.pressing = true

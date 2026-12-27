@@ -557,6 +557,7 @@ export class MailDesk extends MailReader {
       return
     }
     if (was && ("opened" in change || "base" in change || "draft" in change)) change = { reviewed: undefined, sourceRecipients: undefined, sourceFiles: undefined, ...change }
+    if (was && change.typing && this.writing.typing({ ...was, typing: change.typing })) change = { ...change, touched: true }
     if (was?.reviewed === null && change.touched && !("draft" in change)) change = { ...change, other: { version: 0 } }
     if (was && (was.kind === "reply" || was.kind === "all") && change.text !== undefined && change.text !== was.text) {
       change = { ...change, cleared: Boolean(change.touched && !change.text.trim() && (was.text.trim() || was.cleared)) }
@@ -610,6 +611,10 @@ export class MailDesk extends MailReader {
     }
     const people = replyPeople(message, kind === "all", this.mine)
     const open = this.replyIn(thread) ?? this.writing.find(thread.account, thread.id)
+    if (open?.shut && open.kind === kind) {
+      this.composer(open.key, { shut: undefined })
+      return open.key
+    }
     const begun = open ? undefined : this.writing.begun(thread)
     const draft = open || begun ? undefined : lastDraft(thread)
     const out = draft && this.state.outbox.find((one) => one.compose?.draft === draft.draft)
@@ -778,7 +783,7 @@ export class MailDesk extends MailReader {
   close(key: string) {
     const was = this.state.composers[key]
     if (!was) return
-    if (!this.writable(was.account)) return this.composer(key, { shut: true })
+    if (!this.writable(was.account) || this.writing.typing(was)) return this.composer(key, { shut: true })
     const composer = withTyped(was)
     if (composer !== was) this.composer(key, composer)
     if (this.writing.deferred(composer)) return this.composer(key, { shut: true })
@@ -854,7 +859,7 @@ export class MailDesk extends MailReader {
 
   submit(at: string) {
     const was = this.state.composers[at]
-    if (!was || was.other || this.unsent.checking(at) || !this.writable(was.account) || was.files?.some((file) => !file.key)) return
+    if (!was || was.other || this.writing.needsReview(was) || this.writing.typing(was) || this.unsent.checking(at) || !this.writable(was.account) || was.files?.some((file) => !file.key)) return
     if (was.reviewed === null) return this.composer(at, { other: { version: 0 } })
     const key = was.pressed === "changed" ? newKey() : at
     const composer = { ...was, key, pressed: undefined, pressedTo: undefined }

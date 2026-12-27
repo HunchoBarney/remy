@@ -5,7 +5,7 @@ import type { Composer } from "./mail-unsent"
 import type { FeedItem, KeptBase, ReplyBase } from "./types"
 import type { Words } from "./words"
 
-type Shown = Pick<RemyState, "features" | "feed" | "mail" | "foundMail" | "replyEdits" | "replyBases">
+type Shown = Pick<RemyState, "features" | "feed" | "mail" | "foundMail" | "newerMail" | "replyEdits" | "replyBases">
 type Reply = { item: string; text: string } & ReplyBase
 
 /** What this needs of the rest of Home. */
@@ -124,7 +124,7 @@ export class HomeReplies {
   /** He typed on a card. Answers with whether Mail has it, or the base to keep with it on the card. */
   type(item: FeedItem | undefined, text: string, { saved }: ReplyBase): true | KeptBase | undefined {
     if (!item) return
-    if (this.desk && (text.trim() || this.composer(item)) && this.desk.writing.fromHome(item, text, saved)) return true
+    if (this.desk && (text.trim() || this.composer(item)) && this.desk.writing.fromHome(item, text, saved, this.home.state().newerMail[item.id]?.seen ?? item.seen)) return true
     const kept = this.home.state().replyBases[item.id]
     return kept?.key ? { ...kept, typed: true } : undefined
   }
@@ -146,6 +146,7 @@ export class HomeReplies {
   }
 
   private async take<T extends Reply>(replies: T[]): Promise<T[] | undefined> {
+    const { newerMail } = this.home.state()
     if (!this.home.mail.desk && this.one) await this.home.mail.load().catch(() => {})
     const pressed: T[] = []
     for (const { key: _, ...reply } of replies as (T & { key?: string })[]) {
@@ -156,7 +157,7 @@ export class HomeReplies {
         pressed.push(reply as unknown as T)
         continue
       }
-      const its = await this.desk?.writing.press(composer.key)
+      const its = await this.desk?.writing.press(composer.key, newerMail[reply.item]?.seen)
       if (its) pressed.push({ item: reply.item, text: reply.text, key: its.key, ...(its.base && { over: its.base }) } as unknown as T)
       if (its?.text.trim() === reply.text) continue
       this.release(pressed)
