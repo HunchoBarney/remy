@@ -6602,6 +6602,77 @@ function beforeCalendarDispatch(instance: ReturnType<typeof home>["instance"], t
   };
 }
 
+for (const change of ["same", "guests", "stop", "expired", "changed"]) test(`an Outlook move waits for its metered call (${change})`, async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+  const row = { id: "reading", subject: "Reading", start: at(3), end: at(4) };
+  const gate = () => ({ entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() });
+  const week = gate(), month = gate(), refill = gate();
+  const hold = (point: ReturnType<typeof gate>) => {
+    point.entered.resolve();
+    return point.release.promise;
+  };
+  const wait = (point: ReturnType<typeof gate>, work: Promise<void>) =>
+    Promise.race([point.entered.promise, work.then(() => assert.fail("missed the held call: " + change))]);
+  let views = 0, updating = false;
+  const provider = homeReadProvider(async (tool) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "OUTLOOK_LIST_CALENDARS") return done({ value: [{ id: "work", canEdit: true }] });
+    if (tool !== "OUTLOOK_GET_CALENDAR_VIEW") return done({});
+    const view = ++views;
+    if (view === 2) await hold(week);
+    if (view === 3) await hold(month);
+    return done({ value: [view === 3 && change === "guests" ? { ...row, attendees: [{ emailAddress: { address: "guest@example.test" } }] }
+      : view === 2 && change === "changed" ? { ...row, subject: "New" } : row] });
+  });
+  const route = globalThis.fetch;
+  globalThis.fetch = (async (input, init) => new URL(String(input)).pathname.endsWith("/connected_accounts")
+    ? Response.json({ items: [{ id: "ca-out", toolkit: { slug: "outlook" }, status: "ACTIVE", user_id: "owner" }] })
+    : route(input, init)) as typeof fetch;
+  try {
+    const meter = directory();
+    const DIRECTORY = { ...meter, get: () => ({ ...meter.get(), callsTake: async () => {
+      if (updating) await hold(refill);
+      return { granted: 1 };
+    } }) };
+    const { instance, ws, say, sent } = home({ COMPOSIO_API_KEY: "fixture", DIRECTORY });
+    ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac", timeZone: "UTC" });
+    const read = (id: string, days: number) => say({ type: "calendar.get", id, from: now, to: now + days * DAY });
+    await read("day", 1);
+    const [event] = sent.find((frame) => frame.id === "day").events;
+    t.mock.timers.tick(60_000);
+    const earlier = read("week", 7);
+    await wait(week, earlier);
+    t.mock.timers.tick(60_000);
+    const newer = read("month", 28);
+    await wait(month, newer);
+    beforeCalendarDispatch(instance, "OUTLOOK_UPDATE_CALENDAR_EVENT", async () => { updating = true; });
+    const move = say({ type: "calendar.update", id: "move", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } });
+    await wait(refill, move);
+    month.release.resolve();
+    await newer;
+    week.release.resolve();
+    await earlier;
+    assert.equal(sent.find((frame) => frame.id === "week").events[0].title, change === "changed" ? "New" : row.subject);
+    const pages = instance.calendar.cache.values<{ rows: { guests?: boolean }[]; outdated?: boolean }>("cal:outlook:events:");
+    assert.equal(pages.some((page) => page.outdated && page.rows.some((item) => item.guests)), change === "guests");
+    if (change === "stop") await say({ type: "stop" });
+    t.mock.timers.tick(58 * 60_000 - (change === "expired" ? 0 : 1));
+    assert.equal(instance.calendar.cached(event.id), true);
+    updating = false;
+    refill.release.resolve();
+    await move;
+    assert.equal(provider.calls.filter(({ tool }) => tool === "OUTLOOK_UPDATE_CALENDAR_EVENT").length, change === "same" ? 1 : 0);
+    assert.equal(sent.find((frame) => frame.id === "move")?.type, change === "same" ? "calendar" : "error");
+  } finally {
+    week.release.resolve();
+    month.release.resolve();
+    refill.release.resolve();
+    provider.restore();
+  }
+});
+
 test("Outlook checks a new Today copy after the live view and before metered delete", async () => {
   for (const outdated of [false, true]) for (const guests of [false, true]) {
     const now = Date.now(), at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });

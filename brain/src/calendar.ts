@@ -895,9 +895,10 @@ export class Calendar {
     return item;
   }
 
-  press(id: string, prefix: string, calendar?: string): EventPress {
+  press(id: string, prefix: string, calendar?: string, guestFree = false): EventPress {
     return this.cache.press(prefix, () => {
       const { current, matches, recheck } = this.cachedCopies(id, prefix, calendar);
+      if (guestFree && (!current || matches.some((row) => row.cached.guests))) return { recheck: false, variants: [] };
       const value = (row: typeof matches[number]) => row.calendar + ":" + eventDigest(row.cached);
       const until = current?.until ?? (matches.length ? Math.min(...matches.map((row) => row.until)) : undefined);
       return { current: current && value(current), until, recheck, variants: matches.map(value) };
@@ -917,7 +918,7 @@ export class Calendar {
       return activity({ app: REMY, text: said(Number(before.start_at)), undoable: false, verified: true });
     }
     const source = google && changed.id.startsWith(googleScope(google)) ? google : undefined;
-    const valid = source && (press ?? this.press(changed.id, eventKey("googlecalendar", source)));
+    const valid = press ?? (source && this.press(changed.id, eventKey("googlecalendar", source)));
     const target = await this.writable(changed.calendar, apps, run, google, valid);
     const app = target.source;
     const route = app === "googlecalendar" ? google : undefined;
