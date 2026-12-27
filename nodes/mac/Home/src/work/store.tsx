@@ -230,7 +230,7 @@ export class WorkStore {
     ]
     const drafts = fields.flatMap((at) => { const draft = words.get<Draft>(at.place); return draft ? [{ ...at, draft, text: draft.text.trim() }] : [] })
     const unsaved = drafts.filter(({ draft, text, value, field }) => !draft.sending && text !== value && text !== draft.was.trim() && (text || field === "body"))
-    const going = [...drafts.map(({ draft }) => draft.sending), ...this.pending.map(({ command: c, done }) => (c.type === "issue.comment" && c.issue === issue?.id ? done : undefined))].filter((save) => save !== undefined)
+    const going = [...drafts.map(({ draft }) => draft.sending), ...this.pending.map(({ command: c, done }) => ((c.type === "issue.comment" || c.type === "issue.comment.update") && c.issue === issue?.id ? done : undefined))].filter((save) => save !== undefined)
     const comment = issue && lineAt(words, "comment:" + issue.id)
     if (!going.length && !unsaved.length && !comment?.read().trim()) return undefined
     const stop = (why = "") => { throw new Error(("Nothing started, because what you wrote isn’t saved yet. " + why).trim()) }

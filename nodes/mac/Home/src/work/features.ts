@@ -12,6 +12,7 @@ export const FILES = "core.files.v1"
 /** What a brain has to say it has before it can take `command`, for those not every brain with the core takes. */
 export function neededBy(command: CoreCommand): string | undefined {
   const { op } = command
+  if (op === "issue.comment.update") return op
   if (op === "run.tell") return TELL
   if (op === "plan.rename" || op === "thread.delete" || op === "project.delete" || (op === "plan.delete" && command.everything)) return DELETE
   if (op.startsWith("plan.")) return PLAN

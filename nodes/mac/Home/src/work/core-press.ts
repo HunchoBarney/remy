@@ -126,6 +126,12 @@ export class CorePress {
         await this.host.change({ op: "issue.remind", issue: command.issue, at: command.at ?? null, was: command.was })
         return {}
       }
+      case "issue.comment.update": {
+        const { type: op, ...change } = command
+        if (!this.host.features.includes(op)) throw new Refused("Update Remy to change comments.", "unsent")
+        await this.host.change({ op, ...change })
+        return {}
+      }
       case "issue.comment": await this.host.change({ op: "issue.comment", issue: command.issue, text: command.text }, command.key); return {}
       case "agent.create": {
         const { name, instructions, face, kind, project, schedule, connections } = command.agent

@@ -42,6 +42,48 @@ const type = (name: string, text: string) => act(async () => {
 const answered = () => act(() => new Promise<void>((done) => setTimeout(done, 60)))
 const saved = (id: string) => source.read().issues.find((i) => i.id === id)!
 
+it("keeps Start off while a correction is dirty, including after a failed save, until Save or Cancel", async () => {
+  await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Deploy now." }) })
+  await open("i218")
+  await press("Edit comment")
+  await type("Edit comment", "Do not deploy.")
+  const start = () => button("Start with Patch")!
+  expect(start().disabled).toBe(true)
+  expect(card().textContent).toContain("Save or cancel your comment changes")
+  await press("Start with Patch")
+  expect(saved("i218").state).not.toBe("doing")
+  source.failing = true
+  await press("Save")
+  await answered()
+  expect(start().disabled).toBe(true)
+  source.failing = false
+  await press("Save")
+  await answered()
+  expect(saved("i218").comments![0].text).toBe("Do not deploy.")
+  expect(start().disabled).toBe(false)
+  await press("Edit comment")
+  await type("Edit comment", "Another correction")
+  await press("Cancel")
+  expect(start().disabled).toBe(false)
+  expect(saved("i218").comments![0].text).toBe("Do not deploy.")
+})
+
+it.each(["Edit comment", "Remove comment"])("explains why %s is unavailable when the server loses support", async (action) => {
+  await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Only on the Mac." }) })
+  await open("i218")
+  await press(action)
+  if (action === "Edit comment") await type("Edit comment", "Also on the phone.")
+  const submit = () => button(action === "Edit comment" ? "Save" : "Remove comment")!
+  expect(submit().disabled).toBe(false)
+  delete saved("i218").comments![0].seq
+  await act(async () => { await source.run({ type: "issue.update", issue: "i218", patch: { priority: 2 } }) })
+  expect(submit().disabled).toBe(true)
+  expect(card().textContent).toContain("This version of Remy can’t change comments")
+  await press("Cancel")
+  expect(button(action)).toBeUndefined()
+  expect(saved("i218").comments![0].text).toBe("Only on the Mac.")
+})
+
 it("keeps what he didn't save with its own issue until he saves or cancels it", async () => {
   await open("i218")
   await press("Edit description")
