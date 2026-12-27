@@ -99,23 +99,14 @@ export function readSnapshot(now: number, today: number, key: string | null): (S
   }
 }
 
-function fields<T, K extends keyof T>(row: T, ...keys: K[]): Pick<T, K> {
-  const result = {} as Pick<T, K>
-  for (const key of keys) result[key] = row[key]
-  return result
-}
-
-const feedRow = (row: FeedItem): FeedItem => ({
-  ...fields(row, "id", "connection_key", "app", "kind", "title", "at", "due_at", "end_at", "all_day", "clash", "rank", "chip", "bundle", "reply_expected"),
-  under: Boolean(row.under || row.ask || row.snippet || row.draft?.trim()) || undefined,
-  from: row.from && { name: row.from.name, ...(row.from.id ? { id: row.from.id } : {}) },
-})
-const mailRow = (row: MailRow): MailRow => ({ ...feedRow(row), ...fields(row, "mail_kind", "matters", "unread", "answered", "can_reply") })
+const feedRow = ({ id, connection_key, app, kind, from, title, at, due_at, end_at, all_day, clash, rank, chip, bundle, reply_expected, ask, snippet, draft, under }: FeedItem): FeedItem =>
+  ({ id, connection_key, under: Boolean(under || ask || snippet || draft?.trim()) || undefined, app, kind, from: from && { name: from.name, ...(from.id ? { id: from.id } : {}) }, title, at, due_at, end_at, all_day, clash, rank, chip, bundle, reply_expected })
+const mailRow = ({ mail_kind, matters, unread, answered, can_reply, ...row }: MailRow): MailRow => ({ ...feedRow(row), mail_kind, matters, unread, answered, can_reply })
 const suggestionRow = ({ id, connection_key, kind, title, at, expires_at, rule, catchup, mail_actions, items, source }: Suggestion): Suggestion =>
   ({ id, connection_key, kind, title, at, expires_at, rule, catchup, mail_actions: mail_actions?.map(({ kind, label }) => ({ kind, label })), items: items?.map(({ app, title, due_at, connection_key }) => ({ app, title, why: "", due_at, connection_key })),
     source: source?.map(({ from, at, app, text }, i) => ({ from: { name: from.name, ...(from.avatar ? { avatar: from.avatar } : {}), ...(from.you ? { you: true } : {}) }, at, app, text: mail_actions === undefined && i === source.length - 1 ? text : "" })) })
-const taskRow = (row: Task): Task => fields(row, "id", "list", "title", "due", "due_all_day", "done", "priority")
-const eventRow = (row: CalEvent): CalEvent => fields(row, "id", "calendar", "title", "start", "end", "all_day", "place")
+const taskRow = ({ id, list, title, due, due_all_day, done, priority }: Task): Task => ({ id, list, title, due, due_all_day, done, priority })
+const eventRow = ({ id, calendar, title, start, end, all_day, place }: CalEvent): CalEvent => ({ id, calendar, title, start, end, all_day, place })
 const halves = <T, R>(value: Halves<T>, slim: (half: T) => R): Halves<R> =>
   Object.fromEntries(Object.entries(value).filter(([, half]) => half).map(([part, half]) => [part, slim(half as T)]))
 
@@ -133,19 +124,17 @@ export function writeSnapshot(snapshot: Snapshot) {
 }
 
 export function clearSnapshot() {
-  for (const key of [SNAPSHOT_KEY, ROOM_KEY, FRAME_KEY, WHOOP_LINE_KEY, PEOPLE_KEY]) {
-    try { localStorage.removeItem(key) } catch {}
-  }
+  try { localStorage.removeItem(SNAPSHOT_KEY); localStorage.removeItem(ROOM_KEY); localStorage.removeItem(FRAME_KEY); localStorage.removeItem(WHOOP_LINE_KEY); localStorage.removeItem(PEOPLE_KEY) } catch {}
   clearing.forEach((clear) => clear())
 }
 
 /** The parts this message brings fresh from the brain: a whole list, not a partial push or the Mac's half alone. */
-export function freshParts(message: Inbound, calendar: Range): SnapshotPart[] {
+export function freshParts(message: Inbound, calendar: { from: number; to: number } | null): SnapshotPart[] {
   switch (message.type) {
     case "feed": return Array.isArray(message.items) ? ["feed"] : []
     case "suggestions": return Array.isArray(message.suggestions) ? ["suggestions"] : []
-    case "tasks":
-    case "calendar": return message.part !== "mac" && complete(message, calendar) ? [message.type] : []
+    case "tasks": return message.part !== "mac" && Array.isArray(message.tasks) && Array.isArray(message.lists) ? ["tasks"] : []
+    case "calendar": return message.part !== "mac" && Array.isArray(message.events) && Array.isArray(message.calendars) && (!calendar || (calendar.from === message.from && calendar.to === message.to)) ? ["calendar"] : []
     case "apps": return Array.isArray(message.apps) ? ["apps"] : []
     case "devices": return Array.isArray(message.devices) ? ["devices"] : []
     default: return []
@@ -159,15 +148,10 @@ export function homeChanged(previous: Settings | null, next: Settings) {
   return !next.account_key && !previous.epoch && Boolean(previous.account?.home) && previous.account?.home !== next.account?.home
 }
 
-type Range = { from: number; to: number } | null
-
-function complete(message: Extract<Inbound, { type: "tasks" | "calendar" }>, calendar: Range) {
-  if (message.type === "tasks") return Array.isArray(message.tasks) && Array.isArray(message.lists)
-  return Array.isArray(message.events) && Array.isArray(message.calendars) && (!calendar || (calendar.from === message.from && calendar.to === message.to))
-}
-
-export function wholeMacPart(message: Inbound, calendar: Range) {
-  if ((message.type === "tasks" || message.type === "calendar") && message.part === "mac" && complete(message, calendar)) return message.type
+export function wholeMacPart(message: Inbound, calendar: { from: number; to: number } | null) {
+  if (message.type === "tasks" && message.part === "mac" && Array.isArray(message.tasks) && Array.isArray(message.lists)) return "tasks"
+  if (message.type === "calendar" && message.part === "mac" && Array.isArray(message.events) && Array.isArray(message.calendars)
+      && (!calendar || (calendar.from === message.from && calendar.to === message.to))) return "calendar"
 }
 
 export function calendarRows({ mac, brain }: NonNullable<Snapshot["calendar"]>["parts"]) {

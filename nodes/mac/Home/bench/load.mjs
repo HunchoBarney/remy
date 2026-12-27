@@ -397,7 +397,7 @@ const bundle = await bundleStats()
 const median = (xs) => { const v = xs.filter((x) => typeof x === "number").sort((a, b) => a - b); return v.length ? v[Math.floor((v.length - 1) / 2)] : null }
 const kb = (n) => (n / 1024).toFixed(0) + " KB"
 function rows(res, b) {
-  const out = [["Initial JS+CSS (raw / gzip)", kb(b.entry.raw) + " / " + kb(b.entry.gz)], ["Initial JS gzip", kb(b.entryJs.gz)], ["All JS (raw / gzip)", kb(b.allJs.raw) + " / " + kb(b.allJs.gz)]]
+  const out = [["Initial JS+CSS (raw / gzip)", kb(b.entry.raw) + " / " + kb(b.entry.gz)], ["Initial JS gzip", kb(b.entryJs.gz) + " (" + b.entryJs.gz + " bytes)"], ["All JS (raw / gzip)", kb(b.allJs.raw) + " / " + kb(b.allJs.gz)]]
   for (const [key, list] of Object.entries(res)) {
     if (key.startsWith("soak")) {
       const first = list[1] ?? list[0], last = list.at(-1)
