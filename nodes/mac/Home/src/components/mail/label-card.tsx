@@ -16,15 +16,18 @@ const count = (n: number) => n === 1 ? "1 conversation" : n + " conversations"
 export function LabelCard({ rows, onClose }: { rows: MailRow[]; onClose: () => void }) {
   const desk = useDesk()
   const state = useMail((s) => s)
-  const [boxes] = useState(() => state.accounts?.filter((box) => rows.some((row) => row.account === box.key)) ?? [])
-  const [chosen, choose] = useState(boxes.length === 1 ? boxes[0] : undefined)
+  const keys = new Set(rows.map((row) => row.account))
+  const boxes = state.accounts?.filter((box) => keys.has(box.key)) ?? []
+  const missing = boxes.length !== keys.size || boxes.some((item) => item.error || item.labelsFor === null || (!item.labelsFor && !item.address))
+  const [chosen, choose] = useState(!missing && keys.size === 1 ? boxes[0] : undefined)
+  const [refreshing, setRefreshing] = useState(false)
   const box = state.accounts?.find((item) => item.key === chosen?.key)
   const current = targets(desk)
   const selected = new Set(current.map(mailKey))
   const changed = rows.length !== selected.size || rows.some((row) => !selected.has(mailKey(row)))
   const [offline, setOffline] = useState(false)
   if (!state.online && !offline) setOffline(true)
-  const error = box?.labelsFor === null ? "Gmail couldn’t verify this mailbox. Refresh Mail and try again." : offline ? "Connection interrupted. Reopen Labels when you’re connected." : !boxes.length || changed || (chosen && (!box || box.error || box.labelsFor !== chosen.labelsFor || box.address !== chosen.address))
+  const error = box?.labelsFor === null ? "Gmail couldn’t verify this mailbox. Refresh Mail and try again." : offline ? "Connection interrupted. Reopen Labels when you’re connected." : !keys.size || changed || (chosen && (!box || box.error || box.labelsFor !== chosen.labelsFor || box.address !== chosen.address))
     ? "The mailbox or selection changed. Reopen Labels." : undefined
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState("")
@@ -35,13 +38,22 @@ export function LabelCard({ rows, onClose }: { rows: MailRow[]; onClose: () => v
           <DialogTitle className="text-body">Labels</DialogTitle>
           <Button size="sm" variant="ghost" disabled={busy && !error} onClick={onClose}>Close</Button>
         </div>
-        {result || error ? <p role="alert" className="text-body">{result || error}</p> : box ? (
+        {result || error ? <p role="alert" className="text-body">{result || error}</p> : !chosen && missing ? (
+          <>
+            <p role="status" className="text-body">Some mailbox details are unavailable. Refresh to try again.</p>
+            <Button disabled={refreshing} onClick={async () => {
+              setRefreshing(true)
+              await desk.accounts(true).catch(() => {})
+              setRefreshing(false)
+            }}>{refreshing ? "Refreshing…" : "Refresh mailboxes"}</Button>
+          </>
+        ) : box ? (
           <MailboxLabels box={box} rows={current.filter((row) => row.account === box.key)} busy={busy} setBusy={setBusy} setResult={setResult} onClose={onClose} />
         ) : (
           <>
             <p className="text-small text-muted-foreground">Choose one mailbox</p>
             {boxes.map((item) => (
-              <Button key={item.key} variant="ghost" className="h-auto justify-start whitespace-normal py-2 text-left [overflow-wrap:anywhere]" disabled={item.labelsFor === null || (!item.labelsFor && !item.address)} onClick={() => choose(item)}>
+              <Button key={item.key} variant="ghost" className="h-auto justify-start whitespace-normal py-2 text-left [overflow-wrap:anywhere]" onClick={() => choose(item)}>
                 {item.labelsFor ?? item.address ?? "Mailbox unavailable"}
               </Button>
             ))}

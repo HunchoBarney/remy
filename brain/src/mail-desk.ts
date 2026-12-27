@@ -520,7 +520,7 @@ export class MailDesk {
     const { id } = message;
     switch (message.type) {
       case "mail.accounts": {
-        const accounts = await Promise.all((await this.accounts()).map((route) => this.from(route, (run) => mailAccount(run, route.key))
+        const accounts = await Promise.all((await this.accounts()).map((route) => this.from(route, (run) => mailAccount(run, route.key, undefined, message.check?.account === route.key ? message.check.label : undefined))
           .catch(async (error) => ({ key: route.key, labels: [], error: await this.failed(message.type, error) }))));
         return send({ type: "mail.accounts", id, accounts });
       }

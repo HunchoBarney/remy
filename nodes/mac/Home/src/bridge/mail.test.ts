@@ -1314,6 +1314,45 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
 
 describe("label deletion", () => {
   it.each([
+    { search: false, folder: "work", evidence: "absent", back: "INBOX" },
+    { search: true, folder: "work", evidence: "absent", back: "INBOX" },
+    { search: true, folder: "home", evidence: "absent", back: "Label_1" },
+    { search: false, folder: "work", evidence: "unknown", back: "Label_1" },
+    { search: true, folder: "work", evidence: "changed", back: "Label_1" },
+    { search: false, folder: "work", evidence: "error", back: "Label_1" },
+  ])("checks a lost delete without repeating it (%o)", async ({ search, folder, evidence, back }) => {
+    const t = setup()
+    const label = "Label_1"
+    const labelsFor = "work@example.com"
+    const labels = [{ id: label, name: "Trips", kind: "user" as const }]
+    const home = { key: "home", labelsFor: "home@example.com", labels }
+    const pending = t.desk.accounts(true)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: "work", labelsFor, labels }, home] })
+    await pending
+    t.desk.open({ label }, folder)
+    if (search) t.desk.search("trip", true)
+    const deleted = t.desk.editLabel("work", labelsFor, { kind: "delete", label, before: "Trips" })
+    const failed = expect(deleted).rejects.toThrow("Gmail didn't answer")
+    await vi.advanceTimersByTimeAsync(50_000)
+    await failed
+    const request = t.last("mail.accounts")
+    expect(request.check).toEqual({ account: "work", label })
+    t.say({ type: "mail.accounts", id: request.id, accounts: [
+      { key: "work", labels: [], labelsFor: evidence === "changed" ? "new@example.com" : labelsFor,
+        absentLabel: evidence === "unknown" ? undefined : label, error: evidence === "error" ? "Unavailable" : undefined },
+      evidence === "unknown" ? { ...home, labels: [], absentLabel: label } : home,
+    ] })
+    await flush()
+    if (search) {
+      expect(t.desk.snapshot().list.view).toEqual({ query: "trip" })
+      t.desk.search("")
+    }
+    expect(t.desk.snapshot().list.view).toEqual({ label: back })
+    expect(t.desk.snapshot().list.account).toBe(back === "INBOX" ? undefined : folder)
+    expect(t.count("mail.label")).toBe(1)
+  })
+
+  it.each([
     { search: false, folder: "work", selected: undefined, back: undefined },
     { search: true, folder: "work", selected: undefined, back: undefined },
     { search: true, folder: "work", selected: "work", back: "work" },

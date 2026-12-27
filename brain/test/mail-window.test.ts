@@ -310,6 +310,30 @@ test("label actions require a device key, current mailbox, exact user label and 
   assert.equal(composio.calls.filter(({ tool }) => /CREATE|DELETE|PATCH|MODIFY/.test(tool)).length, 0);
 });
 
+test("a lost deletion is not retried; only a complete Gmail list can confirm absence", async (t) => {
+  const { mine, composio, say } = brain(t);
+  const other = composio.connect("ca_home", new FakeMailbox("kay@home.example"));
+  const label = "Label_1";
+  mine.add({ id: "a", from: "team@example.org", labels: ["INBOX", label] });
+  composio.fault = (tool) => tool === "GMAIL_DELETE_LABEL" ? "lost" : undefined;
+  const [answer] = await say({ type: "mail.label", account: work, address: mine.address, id: "1", edit: { kind: "delete", label, before: "Work/Clients" } });
+  assert.equal(answer.type, "error");
+  assert.deepEqual(mine.get("a")?.labels, ["INBOX"]);
+  const read = async () => (await say({ type: "mail.accounts", id: "2", check: { account: work, label } }))[0].accounts;
+  const accounts = await read();
+  assert.deepEqual(accounts.map((box: { absentLabel?: string }) => box.absentLabel).filter(Boolean), [label]);
+  assert.equal(accounts.find((box: { key: string }) => box.key === work).labelsFor, mine.address);
+  assert.ok(other.labels.some((item) => item.id === label));
+  const original = mine.run.bind(mine);
+  for (const raw of [{ labels: [...mine.labels, { id: label, name: "Hidden", type: "user", labelListVisibility: "labelHide" }] },
+    { labels: [...mine.labels, null] }, { labels: [] }, { labels: mine.labels, nextPageToken: "more" }]) {
+    mine.run = (tool, args) => tool === "GMAIL_LIST_LABELS" ? raw : original(tool, args);
+    const box = (await read()).find((item: { key: string }) => item.key === work);
+    assert.equal(box.absentLabel, undefined);
+  }
+  assert.equal(composio.of("GMAIL_DELETE_LABEL").length, 1);
+});
+
 test("a partial application reports only confirmed conversations; a lost creation is never repeated", async (t) => {
   const { mine, say, composio } = brain(t);
   for (const id of ["a", "b"]) mine.add({ id, from: "team@example.org" });

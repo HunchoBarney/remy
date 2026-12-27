@@ -847,6 +847,38 @@ const fillLabel = async (name: string, value: string) => {
   })
 }
 
+test("a mixed selection waits for both mailboxes before offering a choice", async () => {
+  let ready = false
+  const { client, of } = await open((message) => {
+    const reply = labelFixture(message)
+    return reply.type === "mail.accounts" && !ready ? { ...reply, accounts: reply.accounts.slice(0, 1) } : reply
+  })
+  await see(() => {
+    const state = client.mail.desk?.snapshot()
+    expect(state?.accounts?.length).toBe(1)
+    expect(new Set(state?.list.rows.map((row) => row.account)).size).toBe(2)
+  })
+  const desk = client.mail.desk!
+  const first = desk.snapshot().accounts![0]
+  const rows = desk.snapshot().list.rows
+  const a = rows.find((row) => row.account === first.key)!
+  const b = rows.find((row) => row.account !== first.key)!
+  act(() => desk.select([a.account + ":" + a.id, b.account + ":" + b.id]))
+  await key("l")
+  await see(() => expect(named("Refresh mailboxes")).toBeTruthy())
+  expect(document.querySelector('input[aria-label="Find a label"]')).toBeNull()
+  expect(named(first.labelsFor!)).toBeUndefined()
+  expect(of("mail.label")).toHaveLength(0)
+  ready = true
+  await pressLabel("Refresh mailboxes")
+  await see(() => expect(named(first.labelsFor!)).toBeTruthy())
+  await pressLabel("jo@example.org")
+  await fillLabel("Find a label", "Trips")
+  await pressLabel("Create “Trips”")
+  await pressLabel("Create and apply")
+  expect(of("mail.label")).toMatchObject([{ account: b.account, address: "jo@example.org", edit: { threads: [b.id] } }])
+})
+
 test("creating from a mixed selection reviews just one mailbox, and a partial result isn't success", async () => {
   const { client, of } = await open(labelFixture)
   await see(() => {

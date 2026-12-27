@@ -1,23 +1,16 @@
 import { Refusal } from "./calendar-store.ts";
 import { isGmailRow } from "./gmail-metadata.ts";
 import type { LabelEdit } from "./mail-contract.ts";
-import { addresses, gmailId, type MailRun, messageId, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, gmailId, labelIndex, type MailRun, messageId, threadId, threadMessages, userLabelId } from "./mail-read.ts";
 
-const userId = (id: unknown): id is string => typeof id === "string" && /^Label_[\w-]{1,194}$/.test(id);
 const same = (name: string) => name.trim().normalize("NFKC").toLowerCase();
 const stale = () => new Refusal("The labels changed. Reopen Labels to check them.");
 const unavailable = () => new Refusal("This label change isn’t available through Gmail.");
 const uncertain = () => new Refusal("Gmail didn’t confirm the change. Check your labels before trying again.");
 
 async function labels(run: MailRun) {
-  const raw = await run("GMAIL_LIST_LABELS", {});
-  if (!isGmailRow(raw) || !Array.isArray(raw.labels) || !raw.labels.length || raw.nextPageToken || raw.next_page_token) throw stale();
-  const found = new Map<string, { name: string; user: boolean }>();
-  for (const item of raw.labels) {
-    if (!isGmailRow(item) || typeof item.id !== "string" || !item.id || found.has(item.id) || typeof item.name !== "string" || !item.name) throw stale();
-    found.set(item.id, { name: item.name, user: String(item.type).toLowerCase() === "user" && userId(item.id) });
-  }
-  if (!found.has("INBOX")) throw stale();
+  const found = labelIndex(await run("GMAIL_LIST_LABELS", {}));
+  if (!found) throw stale();
   return found;
 }
 
@@ -77,7 +70,7 @@ export async function editLabel(run: MailRun, address: string, edit: LabelEdit, 
     const result = await run(tool, args).catch(() => { throw uncertain(); });
     if (edit.kind === "create") {
       const made = isGmailRow(result) && isGmailRow(result.label) ? result.label : result;
-      if (!isGmailRow(made) || !userId(made.id) || before.has(made.id)) throw uncertain();
+      if (!isGmailRow(made) || !userLabelId(made.id) || before.has(made.id)) throw uncertain();
       label = made.id;
     }
     const after = await labels(run).catch(() => { throw uncertain(); });

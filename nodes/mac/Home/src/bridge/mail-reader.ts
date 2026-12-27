@@ -145,6 +145,7 @@ export abstract class MailReader {
   private retired = new Map<string, { left: boolean }>()
   private accountsAsked = 0
   private labelsChanged = 0
+  private checkDeletion?: { account: string; address: string; label: string }
   protected local = new Map<string, MailOut>()
   /** The last count, the same list until a count in it changes. */
   private sorted?: { revision: number; parts: Part[] }
@@ -197,6 +198,7 @@ export abstract class MailReader {
     this.pictures.clear()
     this.current = listKey(INBOX)
     this.accountsAsked = 0
+    this.checkDeletion = undefined
   }
 
   protected follow(apps: RemyState["apps"], unsent: UnsentMail) {
@@ -220,6 +222,7 @@ export abstract class MailReader {
   }
 
   protected retire(key: string, unsent: UnsentMail) {
+    if (this.checkDeletion?.account === key) this.checkDeletion = undefined
     if (!this.retired.has(key)) this.retired.set(key, { left: !this.connected?.has(key) })
     this.fail((entry) => entry.account === key, new MailError("Mailbox removed", "gone"))
     const mine = (id: string) => id.startsWith(key + ":")
@@ -296,16 +299,38 @@ export abstract class MailReader {
     if (this.state.accounts && !fresh) return Promise.resolve(this.state.accounts)
     const at = ++this.seq
     this.accountsAsked = Date.now()
-    return this.ask({ type: "mail.accounts" }, "mail.accounts").then(({ accounts }) => {
+    const pending = this.checkDeletion
+    const check = pending && { account: pending.account, label: pending.label }
+    return this.ask({ type: "mail.accounts", check }, "mail.accounts").then(({ accounts }) => {
       if (at < this.labelsChanged) return this.state.accounts ?? []
       const allowed = accounts.filter((account) => this.allows(account.key))
       this.shifts = this.shifts.filter((shift) => shift.seq > at)
+      if (pending && pending === this.checkDeletion) {
+        const box = allowed.find((item) => item.key === pending.account)
+        if (box?.labelsFor && !box.error) {
+          if (box.labelsFor !== pending.address || box.labels.some((item) => item.id === pending.label)) this.checkDeletion = undefined
+          else if (box.absentLabel === pending.label) {
+            this.labelsChanged = at
+            this.deletedLabel(pending.account, pending.label)
+          }
+        }
+      }
       this.set({ accounts: allowed, accountsError: undefined })
       return allowed
     }, (error: MailError) => {
       if (error.kind !== "gone" && !this.state.accounts) this.set({ accountsError: error.message })
       throw error
     })
+  }
+
+  private deletedLabel(account: string, label: string) {
+    if (this.checkDeletion?.account === account && this.checkDeletion.label === label) this.checkDeletion = undefined
+    const keys = [...this.known].filter(([, row]) => row.account === account).map(([key]) => key)
+    this.settle(keys, [{ label, on: false }])
+    const { list, mailbox } = this.state
+    if (this.before?.account === account && this.before.view.label === label) this.before = { view: INBOX, account: mailbox }
+    if (list.account === account && list.view.label === label) this.open(INBOX, mailbox)
+    else this.show()
   }
 
   async editLabel(account: string, address: string, edit: LabelEdit) {
@@ -324,17 +349,21 @@ export abstract class MailReader {
         }
         return box
       })
-      const keys = edit.kind === "delete" ? [...this.known].filter(([, row]) => row.account === account).map(([key]) => key) : done.map((thread) => account + ":" + thread)
+      if (edit.kind === "delete") {
+        this.set({ accounts })
+        this.deletedLabel(account, label)
+        return done.length
+      }
+      const keys = done.map((thread) => account + ":" + thread)
       const change = { label, on: edit.kind === "create" || edit.kind === "apply" }
       const { list } = this.state
       const after = list.account === account && edit.kind === "remove" ? this.follower(keys.flatMap((key) => this.row(key) ?? []), [change]) : {}
       this.settle(keys, [change])
       this.show({ accounts, ...after })
-      if (edit.kind === "delete") {
-        if (this.before?.account === account && this.before.view.label === label) this.before = { view: INBOX, account: this.state.mailbox }
-        if (list.account === account && list.view.label === label) this.open(INBOX, this.state.mailbox)
-      }
       return done.length
+    } catch (error) {
+      if (edit.kind === "delete" && current()) this.checkDeletion = { account, address, label: edit.label }
+      throw error
     } finally {
       if (current()) {
         this.labelsChanged = ++this.seq

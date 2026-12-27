@@ -521,6 +521,19 @@ export function draftMade(data: unknown): { draft: string; message: string } | u
 
 const HIDDEN_LABELS = /^(?:UNREAD|CHAT|[A-Z]+_(?:STAR|CIRCLE|SQUARE|CHECK|BANG|INFO|GUILLEMET|QUESTION))$/;
 
+export const userLabelId = (id: unknown): id is string => typeof id === "string" && /^Label_[\w-]{1,194}$/.test(id);
+
+export function labelIndex(raw: unknown) {
+  if (!isGmailRow(raw) || !Array.isArray(raw.labels) || !raw.labels.length || [raw.nextPageToken, raw.next_page_token].some((token) => token != null && token !== "")) return;
+  const found = new Map<string, { name: string; user: boolean }>();
+  for (const item of raw.labels) {
+    if (!isGmailRow(item) || typeof item.id !== "string" || !item.id || found.has(item.id) || typeof item.name !== "string" || !item.name) return;
+    found.set(item.id, { name: item.name, user: String(item.type).toLowerCase() === "user" && userLabelId(item.id) });
+  }
+  if (!found.has("INBOX")) return;
+  return found;
+}
+
 function mailLabels(data: unknown): MailLabel[] {
   const labels = (data as Raw | null)?.labels;
   if (!Array.isArray(labels)) throw new Error("Gmail did not return its labels");
@@ -532,15 +545,19 @@ function mailLabels(data: unknown): MailLabel[] {
 }
 
 /** One mailbox: its labels with what's unread, and who he is there. Only the labels have to answer. */
-export async function mailAccount(run: MailRun, key: string, signal?: AbortSignal): Promise<MailAccount> {
-  const [labels, me] = await Promise.all([
-    run("GMAIL_LIST_LABELS", { include_details: true }, signal).then(mailLabels).catch(async (error) => {
+export async function mailAccount(run: MailRun, key: string, signal?: AbortSignal, check?: string): Promise<MailAccount> {
+  const read = (raw: unknown) => ({
+    labels: mailLabels(raw),
+    ...(userLabelId(check) && labelIndex(raw)?.has(check) === false ? { absentLabel: check } : {}),
+  });
+  const [result, me] = await Promise.all([
+    run("GMAIL_LIST_LABELS", { include_details: true }, signal).then(read).catch(async (error) => {
       if (signal?.aborted) throw error;
-      return mailLabels(await run("GMAIL_LIST_LABELS", {}, signal));
+      return read(await run("GMAIL_LIST_LABELS", {}, signal));
     }),
     mailSender(run, signal, true),
   ]);
-  return { key, labels, ...me };
+  return { key, ...result, ...me };
 }
 
 /** Who mail sent from this mailbox comes from. */
