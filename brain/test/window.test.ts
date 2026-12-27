@@ -6686,6 +6686,39 @@ test("a connected window can review another invite when the first expires", asyn
   assert.deepEqual(writes, ["Second"]);
 });
 
+for (const stage of ["fresh", "setup", "live read", "dispatch", "clear", "cold", "cold clear"]) test(`a pressed Outlook delete preserves its original review through ${stage}`, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const { instance, say, sent } = home();
+  const inside = instance as any;
+  const event = { id: "outlook:meeting", calendar: "outlook:work", title: "Review", start: NOW + 2 * HOUR, end: NOW + 3 * HOUR };
+  const dateTime = (time: number) => ({ dateTime: new Date(time).toISOString() });
+  const row = { id: "meeting", subject: event.title, start: dateTime(event.start), end: dateTime(event.end) };
+  if (!stage.startsWith("cold")) await inside.calendar.cache.read("cal:outlook:events:work:1:2", async () => ({ rows: [event], checked_at: NOW }));
+  const writes: unknown[] = [];
+  inside.cloudReads = async (_home: string, _selected: boolean, current?: () => boolean) => {
+    if (stage === "setup") t.mock.timers.tick(1000);
+    return { apps: ["outlook"], run: async (tool: string, args: Record<string, unknown>) => {
+      if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "work", name: "Work", canEdit: true }] };
+      if (tool === "OUTLOOK_GET_CALENDAR_VIEW") {
+        if (stage === "live read") t.mock.timers.tick(1000);
+        if (stage.endsWith("clear")) inside.calendar.cache.clearProviderPages();
+        return { value: [row] };
+      }
+      assert.equal(tool, "OUTLOOK_DELETE_CALENDAR_EVENT");
+      await Promise.resolve();
+      if (stage === "dispatch") t.mock.timers.tick(1000);
+      if (current?.() === false) throw new Error("Approval expired before dispatch.");
+      writes.push(args.event_id);
+      return {};
+    } };
+  };
+  t.mock.timers.tick(HOUR - 1000);
+  await say({ type: "calendar.delete", id: "delete", event, seen: [] });
+  const allowed = stage === "fresh" || stage === "cold";
+  assert.deepEqual(writes, allowed ? ["meeting"] : []);
+  assert.equal(sent.find((frame) => frame.id === "delete")?.type, allowed ? "calendar" : "error");
+});
+
 test("a legacy Outlook cancellation with no guest evidence needs a fresh review", async () => {
   const { say, sent } = home();
   const event = { id: "outlook:meeting", calendar: "outlook:work", title: "Review", start: NOW, end: NOW + HOUR };
