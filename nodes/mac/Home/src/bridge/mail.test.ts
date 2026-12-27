@@ -1538,6 +1538,17 @@ describe("sending again", () => {
     return { ...t, item }
   }
 
+  for (const compact of [true, false]) it(`checks an uncertain Q1 reply with its original key and incoming IDs, compact ${compact}`, async () => {
+    const mail = compose({ thread: "a", draft: "d1", opened: "v1", base: 1, shown: ["a1"] })
+    const t = await stuck("unsure", { thread: "a", ...(compact ? { more: true, compose: undefined } : { compose: mail }) })
+    const sending = t.desk.sendAgain("k1")
+    if (compact) t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...t.item, more: undefined, compose: mail } })
+    await sending
+    expect(t.last("mail.send")).toMatchObject({ compose: mail, hold: 0 })
+    expect(t.count("mail.send")).toBe(1)
+    expect(t.count("mail.draft.discard")).toBe(0)
+  })
+
   for (const compact of [true, false]) it(`uses the checked revision from a refused reply on Send again: compact ${compact}`, async () => {
     const mail = { ...compose({ thread: "a", draft: "d1", opened: "v3", draft_files: true, shown: ["a1"], base: 47 }), draft_evidence: "0".repeat(64) }
     const t = await stuck("failed", { thread: "a", ...(compact ? { more: true, compose: undefined } : { compose: mail }) })

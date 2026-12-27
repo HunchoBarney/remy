@@ -103,6 +103,34 @@ for (const timing of ["before", "during", "unchanged"]) it(`holds the incoming m
   expect(t.composers()).toEqual([])
 })
 
+for (const field of ["to", "cc", "bcc", "typing", "files", "text", "unchanged"]) it(`rechecks the Mail composer after Home waits for a save: ${field}`, async () => {
+  const t = open()
+  await flush()
+  t.client.setReplyDraft(ana.id, "Noon works")
+  await vi.advanceTimersByTimeAsync(1_550)
+  const key = t.composers()[0].key
+  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  await flush()
+  const change = field === "text" ? { text: "Try tomorrow" } : field === "typing" ? { typing: { bcc: "private@" } }
+    : field === "files" ? { files: [{ id: "file", name: "terms.pdf", mime: "application/pdf", key: "A", size: 10 }] } : { [field]: ["lee@example.com"] }
+  if (field !== "unchanged") t.client.mail.desk!.composer(key, { ...change, ...(field !== "typing" && { touched: true }) })
+  t.push({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "m1", version: 1 } as never)
+  await flush()
+  if (t.count("feed.send")) t.push({ type: "feed", id: t.last("feed.send").id, sent: [ana.id] })
+  await sending
+  if (field === "unchanged") {
+    expect(t.count("feed.send")).toBe(1)
+    expect(t.composers()).toEqual([])
+    return
+  }
+  expect(t.composers()).toMatchObject([{ key, ...change, opened: "m1", draft: "d1" }])
+  expect(t.composers()[0].pressed).toBeUndefined()
+  expect(t.count("feed.send")).toBe(0)
+  expect(t.count("mail.send")).toBe(0)
+  expect(t.count("mail.draft.discard")).toBe(0)
+  expect(t.client.state.errors.send).toBe("Your reply changed in Mail. Check it, then send.")
+})
+
 it("doesn't send words that changed in Mail after he read them on the card", async () => {
   const t = open()
   await flush()
