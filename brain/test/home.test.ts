@@ -13,11 +13,12 @@ registerHooks({
     : next(specifier, context),
 });
 const { default: worker, Home } = await import("../src/index.ts");
-test("Calendar storage expires on the idle Home alarm without delaying earlier work", async (t) => {
+test("Calendar cleans up on an existing Home alarm without scheduling its own", async (t) => {
   const now = Date.parse("2026-11-25T10:00:00Z"), hour = 3_600_000;
   t.mock.timers.enable({ apis: ["Date"], now });
   const sql = memorySql(), pending: Promise<unknown>[] = [];
-  let alarm: number | null = now + 15 * 60_000;
+  const deadline = now + hour + 5 * 60_000;
+  let alarm: number | null = deadline;
   const storage = {
     sql, get: async () => undefined, put: async () => {}, delete: async () => {},
     getAlarm: async () => alarm, setAlarm: async (at: number) => { alarm = at; },
@@ -33,21 +34,17 @@ test("Calendar storage expires on the idle Home alarm without delaying earlier w
     rows: ["Fresh", "Carried"], checked_at, oldest_at: now, carried_at: [now], incomplete: true,
   }));
   await Promise.all(pending);
-  assert.equal(alarm, now + 15 * 60_000);
-  alarm = null;
+  assert.equal(alarm, deadline);
   const restarted = new Home(ctx as never, {} as never) as any;
   await Promise.all(pending);
-  assert.equal(alarm, now + hour);
+  assert.equal(alarm, deadline);
   t.mock.timers.setTime(now + hour);
   assert.deepEqual(stored(), [[now, ["Fresh", "Carried"]]]);
+  t.mock.timers.setTime(deadline);
   alarm = null;
   await restarted.alarm();
   assert.deepEqual(stored(), [[checked_at, ["Fresh"]]]);
-  assert.equal(alarm, checked_at + hour);
-  t.mock.timers.setTime(checked_at + hour);
-  alarm = null;
-  await restarted.alarm();
-  assert.deepEqual(stored(), []);
+  assert.equal(alarm, null);
 });
 
 test("a device push drops stale sockets without skipping a healthy device", async (t) => {

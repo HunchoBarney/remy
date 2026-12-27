@@ -278,13 +278,8 @@ export class PlanCache {
   readonly keeps = FEED_CACHE_MS;
 
   /** `scope`: the accounts an agent was given. What was read with them is kept apart from what every account shows. */
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, private readonly scope = "", private readonly wake?: (at: number) => void) {
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, private readonly scope = "") {
     sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
-  }
-
-  nextCalendar(): number {
-    const [row] = this.sql.exec("SELECT MIN(at) AS at FROM plan_cache WHERE substr(key, 1, 4) = 'cal:'").toArray();
-    return row?.at == null ? Infinity : Number(row.at) + this.keeps;
   }
 
   expireCalendars(now = this.now()): void {
@@ -345,7 +340,6 @@ export class PlanCache {
     const at = page?.oldest_at ?? page?.checked_at ?? now;
     if (now - at >= this.keeps) return value;
     this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, at, JSON.stringify(value));
-    if (calendar) this.wake?.(at + this.keeps);
     onSaved?.();
     return value;
   }
@@ -646,8 +640,8 @@ export class Calendar {
   private readonly undos: Undos;
   private readonly prep: CalendarPrep;
 
-  constructor(private readonly sql: Sql, readonly now: () => number = Date.now, scope?: string, wake?: (at: number) => void) {
-    this.cache = new PlanCache(sql, now, scope, wake);
+  constructor(private readonly sql: Sql, readonly now: () => number = Date.now, scope?: string) {
+    this.cache = new PlanCache(sql, now, scope);
     this.cache.expireCalendars();
     this.undos = new Undos(sql, now);
     this.prep = new CalendarPrep(sql, now, this.cache);

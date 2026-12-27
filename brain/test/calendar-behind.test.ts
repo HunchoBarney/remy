@@ -323,8 +323,8 @@ for (const cleanup of ["write", "restart", "mixed"]) test(`Calendar storage expi
     await calendar.cache.read("other", async () => true);
   } else {
     at.now += 30_000;
-    const reopened = new Calendar(sql, () => at.now);
-    assert.equal(reopened.cache.nextCalendar(), NOW + HOUR);
+    new Calendar(sql, () => at.now);
+    assert.deepEqual(stored(), [[NOW, ["Old"]], [NOW, ["New"]]]);
     if (cleanup === "mixed") google.rows = [event("b", NOW + 2 * HOUR, "Fresh")];
     await get(...WEEK, true);
     const checked = at.now;
@@ -336,6 +336,28 @@ for (const cleanup of ["write", "restart", "mixed"]) test(`Calendar storage expi
       next.cache.expireCalendars();
     }
   }
+  assert.deepEqual(stored(), []);
+});
+
+test("Calendar does not serve expired events even when idle storage has not been swept", async () => {
+  const { at, google, week, get, sql, calendar } = open([event("a", NOW + HOUR, "Old")]);
+  await week();
+  at.now += 10 * 60_000;
+  google.rows = [event("a", NOW + HOUR, "New")];
+  await get(...WEEK, true);
+  at.now += 49 * 60_000;
+  google.rows = [];
+  google.cut = "events";
+  await get(...WEEK, true);
+  const stored = () => sql.exec("SELECT at, value FROM plan_cache WHERE instr(key, ':events:') > 0 ORDER BY key").toArray();
+  const before = stored();
+  assert.equal(before.length, 2);
+  at.now = NOW + 7 * DAY;
+  assert.deepEqual(stored(), before);
+  await assert.rejects(calendar.get(["googlecalendar"], (async () => { throw new Error("Unavailable"); }) as never,
+    ...WEEK, PACIFIC, true), /Connected app read failed/);
+  assert.deepEqual(stored(), before);
+  await calendar.cache.read("other", async () => true);
   assert.deepEqual(stored(), []);
 });
 
