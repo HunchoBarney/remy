@@ -117,6 +117,7 @@ export const REMY_DELETE_EVENT = "REMY_DELETE_EVENT";
 export const REMY_DELETE_GOOGLE_EVENT = "REMY_DELETE_GOOGLE_EVENT";
 
 const calendarEvents = /^cal:(?:googlecalendar:(?:~[^~]*~:)?(?:(?:view:)?[^:]+:)?|outlook:(?:~[^~]*~:)?)events:/;
+const calendarList = /^cal:.*:calendars(?::today)?$/;
 const outlookEvent = /^cal:outlook:(?:~[^~]*~:)?events:/;
 const legacyCalendarEvents = /^cal:(?:googlecalendar:(?:~[^~]*~:)?(?:(?:view:)?[0-9a-f]{64}:)?|outlook:(?:~[^~]*~:)?)events:[^]+:(?:\d+:\d+(?::year)?|today:\d+-\d+)$/;
 type EventRead = { at: number; value: unknown };
@@ -136,7 +137,7 @@ export class PlanCache {
   private generation = 0;
   /** Bumped by the drops that are of more than events: an account came, went or changed. */
   private apps = 0;
-  private readonly refreshing = new Map<string, Promise<unknown>>();
+  private readonly refreshing = new Map<string, { work: Promise<unknown>; reset: number | undefined }>();
   /** How long a read is reused, in ms. */
   readonly keeps = FEED_CACHE_MS;
 
@@ -213,8 +214,9 @@ export class PlanCache {
   async read<T>(name: string, find: () => Promise<T>, ttl = FEED_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
     const key = this.own(name);
     if (calendarEvents.test(key)) return this.readCalendarPage(key, find, ttl, onSaved, refresh);
+    const reset = calendarList.test(key) ? this.calendarPages.resets : undefined;
     const pending = this.refreshing.get(key);
-    if (pending) return pending as Promise<T>;
+    if (pending && pending.reset === reset) return pending.work as Promise<T>;
     const row = this.sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()[0];
     if (row && this.now() - Number(row.at) < ttl) {
       const cached = JSON.parse(String(row.value)) as T;
@@ -222,10 +224,11 @@ export class PlanCache {
     }
     const started = this.generation;
     const work = find();
-    if (refresh) this.refreshing.set(key, work);
+    if (refresh) this.refreshing.set(key, { work, reset });
     let value: T;
     try { value = await work; }
-    finally { if (this.refreshing.get(key) === work) this.refreshing.delete(key); }
+    finally { if (this.refreshing.get(key)?.work === work) this.refreshing.delete(key); }
+    if (reset !== undefined && reset !== this.calendarPages.resets) throw new Refusal("Your apps changed. Refresh and try again.");
     if (started !== this.generation) return value;
     const now = this.now(), cutoff = now - FEED_CACHE_MS;
     const at = key.startsWith("cal:") ? this.pageTime(value, now) : now;
