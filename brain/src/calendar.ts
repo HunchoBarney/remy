@@ -1,6 +1,6 @@
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { type CalendarRead, type Check, googleCalendarEvidence, readPage } from "./calendar-behind.ts";
+import { type Check, googleCalendarEvidence, readPage } from "./calendar-behind.ts";
 import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
 import { type CardMadeItem, PlanCache, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, Undos } from "./calendar-store.ts";
@@ -158,6 +158,7 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
 type ProviderEvent = CalEvent & { feedTitle?: string };
+type CalendarRead = { checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
 type CachedPage<T> = CalendarPage<T> & { outdated?: true; row_origins?: number[] } | T[];
 
