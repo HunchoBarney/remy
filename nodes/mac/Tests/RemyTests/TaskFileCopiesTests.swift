@@ -191,4 +191,89 @@ struct TaskFileCopiesTests {
         #expect(!fm.fileExists(atPath: copy.image.path))
         #expect(fm.fileExists(atPath: copy.helper.path))
     }
+
+    @Test func restartWithoutASignInWaitsForTheOtherProcessAndBlocksRejoin() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let other = try fixture(home("two", account: "other"))
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let copy = try fixture(link)
+        let harness = copy.helper.appending(path: "harness")
+        let marker = harness.appending(path: "files/.cleanup-pending")
+        let helper = Process()
+        let input = Pipe()
+        helper.executableURL = URL(filePath: "/usr/bin/sqlite3")
+        helper.currentDirectoryURL = harness
+        helper.arguments = ["-batch", "-cmd", "BEGIN EXCLUSIVE;", "-cmd", ".once ready", "-cmd", "SELECT 1;", "helper-owner.sqlite"]
+        helper.standardInput = input
+        try helper.run()
+        defer { if helper.isRunning { helper.terminate() } }
+        let ready = harness.appending(path: "ready")
+        for _ in 0..<200 {
+            if (try? String(contentsOf: ready, encoding: .utf8)) == "1\n" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(helper.isRunning && fm.fileExists(atPath: ready.path))
+
+        _ = await Account.signOut(home: link, install: { "twosame" }, request: { _ in (200, ["signed_out": true]) })
+        link.forgetSavedHome()
+        #expect(try Data(contentsOf: marker).isEmpty)
+        let fresh = CodeHost()
+        fresh.directory = { root.appending(path: "two") }
+        fresh.helperExecutable = { nil }
+        fresh.resumeTaskCleanup()
+        #expect(throws: (any Error).self) { try fresh.attach(to: WKWebView(), account: owner) }
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        #expect(fm.fileExists(atPath: marker.path))
+
+        try input.fileHandleForWriting.close()
+        helper.waitUntilExit()
+        #expect(helper.terminationStatus == 0)
+        fresh.resumeTaskCleanup()
+        for url in [marker, copy.picture, copy.image, copy.partial] { #expect(!fm.fileExists(atPath: url.path)) }
+        for url in [other.picture, other.image, other.partial] { #expect(fm.fileExists(atPath: url.path)) }
+
+        try fresh.attach(to: WKWebView(), account: owner)
+        let rejoined = try fixture(home("two", account: "same"))
+        link.window.codeHost.resumeTaskCleanup()
+        #expect(fm.fileExists(atPath: rejoined.picture.path))
+        #expect(await fresh.shutdown())
+        #expect(fm.fileExists(atPath: rejoined.image.path))
+    }
+
+    @Test func incompleteCleanupKeepsTheFlagAndTheSourceForRetry() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let copy = try fixture(link)
+        let marker = copy.helper.appending(path: "harness/files/.cleanup-pending")
+        let shown = copy.image.deletingLastPathComponent()
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: shown.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shown.path) }
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        #expect(fm.fileExists(atPath: marker.path))
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        #expect(fm.fileExists(atPath: copy.image.path))
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shown.path)
+        let fresh = CodeHost()
+        fresh.directory = { root.appending(path: "two") }
+        fresh.resumeTaskCleanup()
+        for url in [marker, copy.picture, copy.image, copy.partial] { #expect(!fm.fileExists(atPath: url.path)) }
+    }
+
+    @Test func aLookalikeFlagCannotAuthorizeRemoval() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let marker = copy.helper.appending(path: "harness/files/.cleanup-pending")
+        try fm.createSymbolicLink(at: marker, withDestinationURL: copy.picture)
+        link.window.codeHost.resumeTaskCleanup()
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        try fm.removeItem(at: marker)
+        try Data([1]).write(to: marker)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: marker.path)
+        link.window.codeHost.resumeTaskCleanup()
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        #expect(fm.fileExists(atPath: copy.image.path))
+    }
 }

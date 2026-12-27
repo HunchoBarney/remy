@@ -10,19 +10,49 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     private var sessions: (any CodeServing)? {
         didSet {
             if sessions !== oldValue { tasks = [] }
-            if sessions == nil, let owner = retiredFileOwner {
-                retiredFileOwner = nil
-                forgetTaskFiles(of: owner)
-            }
+            if sessions == nil, let owner = account { _ = finishTaskCleanup(owner) }
         }
     }
-    private var retiredFileOwner: UUID?
+    private var unmarked = Set<UUID>()
+    private var cleanupRetry: Task<Void, Never>?
 
     func forgetTaskFiles(of owner: UUID) {
-        if account == owner, sessions != nil {
-            retiredFileOwner = owner
-        } else if let root = try? directory() {
-            TaskFileCopies.remove(in: root, account: owner)
+        unmarked.insert(owner)
+        _ = finishTaskCleanup(owner)
+    }
+
+    func resumeTaskCleanup() {
+        do {
+            let owners = try TaskFileCopies.accounts(in: directory())
+            for owner in unmarked.union(owners) { _ = finishTaskCleanup(owner) }
+        } catch { retryTaskCleanup() }
+    }
+
+    private func finishTaskCleanup(_ owner: UUID) -> Bool {
+        do {
+            let copies = try TaskFileCopies(in: directory(), account: owner)
+            if unmarked.contains(owner) {
+                try copies?.mark()
+                unmarked.remove(owner)
+            }
+            guard let copies, try copies.pending() != nil else { return true }
+            guard account != owner || sessions == nil else { return false }
+            try copies.finish()
+            return true
+        } catch {
+            retryTaskCleanup()
+            return false
+        }
+    }
+
+    private func retryTaskCleanup() {
+        guard cleanupRetry == nil else { return }
+        cleanupRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self else { return }
+            self.cleanupRetry = nil
+            self.resumeTaskCleanup()
+            if self.sessions == nil { self.serveBrain() }
         }
     }
 
@@ -95,7 +125,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     func attach(to page: WKWebView, account: UUID) throws {
         guard self.page == nil, closing == nil, !sealed, !terminalRunning else { throw CodeError.unavailable }
         if sessions != nil {
-            guard self.account == account else { throw CodeError.unavailable }
+            guard self.account == account, finishTaskCleanup(account) else { throw CodeError.unavailable }
         } else {
             try open(account)
         }
@@ -122,6 +152,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     private func open(_ account: UUID) throws {
+        guard finishTaskCleanup(account) else { throw CodeError.unavailable }
         let generation = UUID()
         let directory = try directory()
         let pick: CodeSessions.PickFolder = { [weak self] in await self?.pick(generation) }

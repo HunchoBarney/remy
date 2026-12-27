@@ -1,5 +1,6 @@
 import { linkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { basename, extname, join } from "node:path";
+import { checkTaskFiles } from "../owner.ts";
 import type { ChatAttachment, ChatAttachmentId } from "@t3tools/contracts";
 import { FileStore } from "../../../../../runner/src/files.ts";
 import type { FileRef } from "../../../../../runner/src/protocol.ts";
@@ -17,12 +18,15 @@ export class SentFiles extends FileStore {
     this.shown = shown;
   }
 
+  protected override checkAccess = () => checkTaskFiles(this.root);
+
   /** The pictures that came with these words, for T3 to show the model. The agent opens every other file by its path. */
   attach(threadId: string, text: string): ChatAttachment[] {
     return this.pictures(text).flatMap(({ path, id, type, bytes }) => {
       const uuid = uuidOf(id);
       if (!uuid) return [];
       const name = `${threadId}-${uuid}`;
+      this.checkAccess();
       mkdirSync(this.shown, { recursive: true });
       try {
         linkSync(path, join(this.shown, name + ENDS[type]));

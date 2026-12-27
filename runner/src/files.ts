@@ -47,7 +47,8 @@ export function nameOnDisk(name: string): string {
  * or another program has to carry along. They stay until the Brain says to forget them.
  */
 export class FileStore {
-  private readonly root: string;
+  protected readonly root: string;
+  protected checkAccess?: () => void;
   private readonly ask: (message: Extract<Up, { type: "file" }>) => void;
   private readonly waiting = new Map<string, { ask(): void; got(part: Part): void }>();
   private asked = 0;
@@ -66,11 +67,13 @@ export class FileStore {
     const at = (file: FileRef) => join(this.root, work, file.id, nameOnDisk(file.name));
     const missed = new Set<FileRef>();
     for (const file of files) {
+      this.checkAccess?.();
       if (!existsSync(at(file))) await this.fetch(runId, file, at(file), as, signal).catch((error) => {
         if (!late || signal.aborted) throw error;
         missed.add(file);
       });
     }
+    this.checkAccess?.();
     // One that came first can be removed while a later one is still on its way.
     const lines = files.map((file) => (existsSync(at(file)) ? `- ${JSON.stringify(at(file))} (${/^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "file"}, ${sized(file.size)})`
       : missed.has(file) ? `- A file that this computer couldn't store. Tell him, so he can make room and send it again: ${JSON.stringify(nameOnDisk(file.name))}` : "- A file that he removed again."));
@@ -85,6 +88,7 @@ export class FileStore {
 
   /** Those that a message with these words has, as far as a model takes them. With `work`, only what was sent there: the words can repeat what another agent said. */
   pictures(text: string, work?: string): Picture[] {
+    this.checkAccess?.();
     let left = MAX_SHOWN;
     return [...text.matchAll(LINE)].flatMap(([, quoted]) => {
       let path: string;
@@ -132,6 +136,7 @@ export class FileStore {
       writeFileSync(coming, "", { mode: 0o600 });
       for (let at: number | undefined = 0, had = 0; at !== undefined; ) {
         const part: Part = await this.part(runId, id, at, signal);
+        this.checkAccess?.();
         if (part.error !== undefined) return void rmSync(folder, { recursive: true, force: true });
         const bytes = Buffer.from(part.data ?? "", "base64");
         appendFileSync(coming, bytes);
@@ -140,6 +145,7 @@ export class FileStore {
         at = part.next;
       }
       if (as) chownSync(coming, as.uid, as.gid);
+      this.checkAccess?.();
       renameSync(coming, path);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOSPC") throw new Error(`There is no room for ${name} on this computer.`);

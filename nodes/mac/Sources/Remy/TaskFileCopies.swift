@@ -23,73 +23,105 @@ extension HomeLink {
     }
 }
 
-enum TaskFileCopies {
-    static func remove(in directory: URL, account: UUID) {
-        guard let helper = Folder(directory.path)?.child(account.uuidString)?.child("Helper"),
-              let files = helper.child("harness")?.child("files") else { return }
-        let shown = helper.child("userdata")?.child("attachments")
-        let links = Dictionary(grouping: shown?.names ?? []) { String(($0 as NSString).deletingPathExtension.suffix(37)) }
-        for run in files.names where run.hasPrefix("run_") && UUID(uuidString: String(run.dropFirst(4))) != nil {
-            guard let work = files.child(run) else { continue }
-            for entry in work.names {
+struct TaskFileCopies {
+    let helper: Folder
+    let harness: Folder
+    let files: Folder
+
+    init?(in directory: URL, account: UUID) throws {
+        guard let root = try Folder(directory.path),
+              let helper = try root.child(account.uuidString)?.child("Helper"),
+              let harness = try helper.child("harness"),
+              let files = try harness.child("files") else { return nil }
+        self.helper = helper
+        self.harness = harness
+        self.files = files
+    }
+
+    func remove() throws {
+        let shown = try helper.child("userdata")?.child("attachments")
+        let links = Dictionary(grouping: try shown?.names() ?? []) { String(($0 as NSString).deletingPathExtension.suffix(37)) }
+        for run in try files.names() where run.hasPrefix("run_") && UUID(uuidString: String(run.dropFirst(4))) != nil {
+            guard let work = try files.child(run, entry: true) else { continue }
+            for entry in try work.names() {
                 let parts = entry.split(separator: ".", omittingEmptySubsequences: false)
                 guard let id = parts.first, id.hasPrefix("fil_"), UUID(uuidString: String(id.dropFirst(4))) != nil else { continue }
-                if parts.count == 3, UInt(parts[1]) != nil, UInt(parts[2]) != nil, work.file(entry) != nil {
-                    work.unlink(entry)
-                } else if parts.count == 1, let copy = work.child(entry) {
-                    let names = copy.names
-                    if names.count == 1, let name = names.first, let source = copy.file(name) {
+                if parts.count == 3, UInt(parts[1]) != nil, UInt(parts[2]) != nil, try work.file(entry) != nil {
+                    try work.unlink(entry)
+                } else if parts.count == 1, let copy = try work.child(entry, entry: true) {
+                    let names = try copy.names()
+                    guard names.count <= 1 else { throw CocoaError(.fileWriteUnknown) }
+                    if let name = names.first, let source = try copy.file(name) {
                         for link in links["-" + id.dropFirst(4)] ?? [] {
-                            guard let image = shown?.file(link), image.st_dev == source.st_dev, image.st_ino == source.st_ino,
+                            guard let image = try shown?.file(link), image.st_dev == source.st_dev, image.st_ino == source.st_ino,
                                   ["png", "jpg", "gif", "webp"].contains((link as NSString).pathExtension) else { continue }
-                            shown?.unlink(link)
+                            try shown?.unlink(link)
                         }
-                        copy.unlink(name)
+                        try copy.unlink(name)
                     }
-                    work.unlink(entry, emptyFolder: true)
+                    try work.unlink(entry, emptyFolder: true)
                 }
             }
-            files.unlink(run, emptyFolder: true)
+            try files.unlink(run, emptyFolder: true)
         }
     }
 
-    private final class Folder {
+    final class Folder {
         let fd: Int32
 
-        init?(_ name: String, in parent: Int32 = AT_FDCWD) {
+        init?(_ name: String, in parent: Int32 = AT_FDCWD) throws {
             fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            if fd < 0 { return nil }
+            if fd < 0 {
+                if errno == ENOENT { return nil }
+                throw CocoaError(.fileReadUnknown)
+            }
         }
 
         deinit { close(fd) }
 
-        func child(_ name: String) -> Folder? { Folder(name, in: fd) }
+        func child(_ name: String, entry: Bool = false) throws -> Folder? {
+            if entry {
+                guard let info = try attributes(name), info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { return nil }
+            }
+            return try Folder(name, in: fd)
+        }
 
-        var names: [String] {
+        func names() throws -> [String] {
             let copy = dup(fd)
-            guard copy >= 0 else { return [] }
-            guard let entries = fdopendir(copy) else { close(copy); return [] }
+            guard copy >= 0 else { throw CocoaError(.fileReadUnknown) }
+            guard let entries = fdopendir(copy) else { close(copy); throw CocoaError(.fileReadUnknown) }
             defer { closedir(entries) }
             var result: [String] = []
             while true {
                 errno = 0
-                guard let entry = readdir(entries) else { return errno == 0 ? result : [] }
+                guard let entry = readdir(entries) else {
+                    if errno != 0 { throw CocoaError(.fileReadUnknown) }
+                    return result
+                }
                 let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
                     bytes.baseAddress.flatMap { String(validatingCString: $0.assumingMemoryBound(to: CChar.self)) }
                 }
-                guard let name else { return [] }
+                guard let name else { throw CocoaError(.fileReadUnknown) }
                 if name != ".", name != ".." { result.append(name) }
             }
         }
 
-        func file(_ name: String) -> stat? {
+        func attributes(_ name: String) throws -> stat? {
             var info = stat()
-            guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { return nil }
+            if fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 { return info }
+            if errno == ENOENT { return nil }
+            throw CocoaError(.fileReadUnknown)
+        }
+
+        func file(_ name: String) throws -> stat? {
+            guard let info = try attributes(name), info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { return nil }
             return info
         }
 
-        func unlink(_ name: String, emptyFolder: Bool = false) {
-            _ = unlinkat(fd, name, emptyFolder ? AT_REMOVEDIR : 0)
+        func unlink(_ name: String, emptyFolder: Bool = false) throws {
+            if unlinkat(fd, name, emptyFolder ? AT_REMOVEDIR : 0) == 0 || errno == ENOENT { return }
+            if emptyFolder && errno == ENOTEMPTY { return }
+            throw CocoaError(.fileWriteUnknown)
         }
     }
 }

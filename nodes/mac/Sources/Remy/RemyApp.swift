@@ -446,6 +446,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func restoreAccount() {
+        home.window.codeHost.resumeTaskCleanup()
         Task { [weak self] in
             guard let self else { return }
             if self.signOutIntent.pending {
