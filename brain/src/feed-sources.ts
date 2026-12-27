@@ -2,7 +2,7 @@ import { type AppRead, automated, DAY, type Detail, endOfDay, type Execute, feed
   type Kept, line, list, mailbox, type Message, own, person, type Proof, recipient, type Related, same, sender, type SlackMatch, type SlackSearch, slackUser, time } from "./feed-core.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, marketingAddress } from "./gmail-metadata.ts";
 import { gmailMailKind } from "./mail-kind.ts";
-import { gmailId, type Raw, sentProof, threadMessages, type UnsentDraft, unsentDraft } from "./mail-read.ts";
+import { gmailId, messageId, type Raw, sentProof, threadMessages, type UnsentDraft, unsentDraft } from "./mail-read.ts";
 import { type IncomingMail, mailBody, MAIL_HISTORY_DAYS, mailSettled, type MailSource } from "./mail-source.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 
@@ -225,12 +225,15 @@ export const SOURCES: Record<string, {
     },
     async sent(run, item, text, since, inspect) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
-      const data = inspect ? { messages: await threadMessages(run, item.ref.thread, undefined, "receipt") }
-        : await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as MessagePage;
-      if (inspect && Array.isArray(data?.messages)) inspect(data.messages);
+      const thread = item.ref.thread;
+      const data = inspect ? { messages: await threadMessages(run, thread, undefined, "receipt") }
+        : await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: thread }) as MessagePage;
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
       const copies = list(data.messages).filter((message: Raw) => labelled(message, "SENT") && same(message.messageText ?? message.preview?.body, text));
-      return sentProof(copies, { to: [item.from.handle] }, since, item.at, (message) => time(message.messageTimestamp, 0)) ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
+      const found = sentProof(copies, { to: [item.from.handle] }, since, item.at, (message) => time(message.messageTimestamp, 0));
+      if (found) return { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
+      if (inspect && data.messages.some((message: Raw) => !messageId(message))) throw new Error("Gmail didn't identify every message.");
+      inspect?.(data.messages);
     },
     async detail(run, item) {
       const threadId = item.ref?.thread;

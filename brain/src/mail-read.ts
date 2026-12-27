@@ -427,6 +427,7 @@ const oldestFirst = (found: Map<string, Raw>) => [...found.values()].sort((a, b)
 /** Every message Gmail has for a conversation, oldest first. With `whole`, one too long to read to its end fails. */
 export async function threadMessages(run: MailRun, thread: string, signal?: AbortSignal, whole: boolean | "receipt" = false): Promise<Raw[]> {
   const found = new Map<string, Raw>();
+  const unidentified: Raw[] = [];
   const seen = new Set<string>();
   let cursor = "";
   for (let page = 0; page < 5; page++) {
@@ -436,7 +437,11 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
     if (whole === "receipt" && (rows.length !== data.messages.length || [data.nextPageToken, data.next_page_token].some((token) => token != null && typeof token !== "string"))) throw new Unproven("Gmail did not return the whole conversation", oldestFirst(found));
     for (const raw of rows) {
       const id = messageId(raw);
-      if (whole === "receipt" && (!id || found.has(id) || (threadId(raw) && threadId(raw) !== thread))) throw new Unproven("Gmail did not identify every message", oldestFirst(found));
+      if (whole === "receipt") {
+        const inThread = threadId(raw);
+        if ((id && found.has(id)) || (inThread && inThread !== thread)) throw new Unproven("Gmail did not identify every message", oldestFirst(found));
+        if (!id) unidentified.push(raw);
+      }
       if (whole && !id && gmailLabels(raw).has("DRAFT")) throw new Refusal("Check the draft in Gmail first");
       if (id && !found.has(id)) found.set(id, raw);
     }
@@ -445,7 +450,7 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
     seen.add(cursor);
   }
   if (whole && cursor) throw new Unproven("Gmail did not return all of that conversation", oldestFirst(found));
-  return oldestFirst(found);
+  return oldestFirst(found).concat(unidentified);
 }
 
 /** Told of the unsent drafts in a conversation, says which are over and so aren't shown, and which version his reply is. */

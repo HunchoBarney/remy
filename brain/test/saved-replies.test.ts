@@ -1939,7 +1939,7 @@ test("a reply that may have gone isn't sent again from her next email, also when
   }
 });
 
-for (const change of ["question", "saved and question", "draft", "removed", "mailbox", "unknown", "missing id", "duplicate id"]) {
+for (const change of ["question", "saved and question", "draft", "removed", "mailbox", "unknown", "missing id", "duplicate id", "unrelated Sent without id"]) {
   test(`Home checks the conversation that ruled out an earlier delivery: ${change}`, async (t) => {
     const { save, say, mine, inside, composio, asksAgain, item, row, out, settle } = await both(t);
     const draft = ["saved and question", "draft", "removed"].includes(change) && await save(NEW);
@@ -1955,6 +1955,7 @@ for (const change of ["question", "saved and question", "draft", "removed", "mai
       else if (change === "removed") mine.run("GMAIL_DELETE_DRAFT", { draft_id: draft });
       else if (change === "mailbox") await inside.mailDesk.desk.forget();
       else if (change === "unknown") throw new Error("offline");
+      else if (change === "unrelated Sent without id") mine.add({ id: "", thread: "a", from: mine.address, text: OLD, labels: ["SENT"] });
       else mine.add({ id: change === "missing id" ? "" : change === "duplicate id" ? "a1" : "a3", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "What about May?", at: Date.now() + 100, labels: ["INBOX", "UNREAD"] });
     };
     const result = await say(fromHome(next.id, NEW, { over }));
