@@ -198,11 +198,16 @@ test("a mixed page leaves the oldest event deadline separate from placement and 
   assert.deepEqual(mixed.calendar_evidence?.[id], { list_at: at.now, events_from: NOW, events_at: at.now });
   assert.equal(mixed.oldest_at, NOW);
 
-  const kept = () => calendar.cache.entries("cal:googlecalendar:events:me@example.com:");
+  const kept = () => calendar.cache.entries<{ rows: { title: string }[] }>("cal:googlecalendar:events:me@example.com:")
+    .map(([, page]) => page.rows.map(row => row.title));
   at.now = NOW + HOUR - 1;
   assert.equal((await get(...NEXT, false)).oldest_at, NOW);
-  assert.equal(kept().length, 2);
+  assert.deepEqual(kept(), [["retained"], ["moved"]]);
   assert.deepEqual(sql.exec("SELECT key FROM plan_cache WHERE key GLOB 'cal:*:events:*'").toArray(), []);
+  at.now++;
+  assert.deepEqual(kept(), [["moved"]]);
+  at.now += 2 * 60_000 - 1;
+  assert.deepEqual(kept(), [["moved"]]);
   at.now++;
   assert.deepEqual(kept(), []);
 });
