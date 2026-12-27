@@ -369,6 +369,67 @@ for (const mode of ["To to Cc", "To to Bcc", "Cc to Bcc", "typed", "remove", "pr
   expect(of("mail.send")).toEqual([])
 })
 
+for (const mode of ["first", "cancel", "replace", "remove", "phone", "cold", "other", "reply", "subject", "to", "cc", "bcc", "missing", "incomplete"]) it(`restarts a file edit from a standalone Drafts item: ${mode}`, async () => {
+  const start = () => open("home-a", ["work"], false, true)
+  const first = start()
+  const draft = (extra: object = {}) => {
+    const { thread } = inGmail({ text: "Friday", ...extra })
+    return { ...thread, messages: thread.messages.slice(1), seen: [] } as MailThread
+  }
+  const original = draft({ id: "m0", text: "Thursday" })
+  first.desk.resume(original, original.messages[0])
+  const [key] = Object.keys(first.composers())
+  expect(first.composers()[key]).toMatchObject({ kind: "new", thread: "t1", draft: "d1", opened: "m0" })
+  const prior = mode === "replace" || mode === "remove"
+  const pdf = { id: "old", name: "old.pdf", size: 5, mime: "application/pdf" }
+  first.desk.composer(key, { text: "Friday", touched: true, ...(prior && { files: [{ ...pdf, key: "old" }] }) })
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(first.of("mail.draft.save")[0].compose).toMatchObject({ draft: "d1", text: "Friday", opened: "m0" })
+  await first.say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m2" })
+  if (prior) first.desk.unattach(key, "old")
+  if (mode !== "remove") {
+    first.desk.attach(key, [new File(["first"], "A.pdf", { type: "application/pdf" })])
+    await vi.waitFor(() => expect(first.of("mail.attach")).toHaveLength(1))
+    if (mode !== "incomplete") await first.say("mail.attach", { type: "mail.attached", key: "A" })
+    if (mode === "cancel") first.desk.unattach(key, first.composers()[key].files![0].id)
+  }
+  const text = mode === "first" ? "Friday" : "Friday at seven"
+  if (mode !== "first") first.desk.composer(key, { text, touched: true })
+  first.desk.dispose()
+  expect(first.of("mail.draft.save")).toHaveLength(1)
+  const next = start()
+  const thread = draft({
+    ...(prior ? { files: [pdf] } : mode === "reply" ? { plain_key: key } : mode === "phone" ? { id: "m3" } :
+      mode === "cold" ? {} : { standalone_key: mode === "other" ? "elsewhere" : key }),
+    ...(["to", "cc", "bcc"].includes(mode) && { [mode]: [{ email: "lee@example.com" }] }),
+  })
+  if (mode === "subject") thread.subject = "Lunch"
+  if (mode === "missing") thread.messages[0].draft = "d2"
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", { type: "mail.thread", thread })
+  next.desk.go({ account: "work", id: "t1" })
+  await vi.advanceTimersByTimeAsync(5_000)
+  const local = next.composers()[key]
+  const files = mode === "remove" || mode === "cancel" ? [] : mode === "incomplete" ? [{ name: "A.pdf" }] : [{ key: "A" }]
+  expect(local).toMatchObject({ text, files, draft: "d1" })
+  expect(next.of("mail.draft.save")).toEqual([])
+  const ok = mode === "first" || mode === "cancel"
+  expect(next.desk.writing.canKeep(local)).toBe(ok)
+  next.desk.writing.settle(key, true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  if (ok) {
+    const [{ compose }] = next.of("mail.draft.save")
+    expect(compose).toMatchObject({ draft: "d1", opened: "m2", subject: "Dinner", text })
+    expect([compose.thread, compose.shown, compose.files?.[0].key, first.of("mail.attach")[0].source]).toEqual([undefined, undefined, mode === "first" ? "A" : undefined, undefined])
+    await next.say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m4" })
+  } else {
+    expect(next.of("mail.draft.save")).toEqual([])
+    expect(next.composers()[key]).toBe(local)
+  }
+  expect(next.of("mail.send")).toEqual([])
+  expect(next.of("mail.draft.discard")).toEqual([])
+})
+
 for (const action of ["add", "cancel"]) for (const proof of ["plain", "reopened", "cold", "wrong", "changed", "unlisted"]) it(`restarts a first upload: ${action}, ${proof}`, async () => {
   const start = () => open("home-a", ["work"], false, true)
   const first = start()

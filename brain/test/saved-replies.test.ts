@@ -2767,6 +2767,34 @@ for (const primary of [true, false]) for (const change of ["same", "first", "kee
   assert.deepEqual([composio.of("GMAIL_DELETE_DRAFT"), out()], [[], []]);
 });
 
+for (const mode of ["same", "phone", "after", "cold", "files", "mixed"]) test(`standalone first upload uses the plain revision it resumed: ${mode}`, async (t) => {
+  const { say, compose, mine, restart, out, composio } = await both(t);
+  const files = [{ name: "A.pdf", mime: "application/pdf", size: 10, key: "local-a" }];
+  const draft = "r-solo";
+  const opened = mine.add({ from: mine.address, text: OLD, labels: ["DRAFT"] }).id;
+  mine.drafts.set(draft, opened);
+  const mail = compose(NEW, { thread: undefined, draft, opened });
+  const saved = await say({ type: "mail.draft.save", compose: { ...mail, ...(mode === "files" && { files }) } });
+  assert.ok(saved.revision && saved.draft === draft);
+  const thread = mine.get(saved.revision)!.thread;
+  const phone = () => mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: NEW, thread_id: thread });
+  if (mode === "phone") phone();
+  if (mode === "cold") restart();
+  if (mode === "mixed") mine.add({ thread, from: "lee@example.com" });
+  const read = await say({ type: "mail.thread", account: work, thread });
+  const message = read.thread.messages.find((one: any) => one.draft === draft);
+  assert.deepEqual([message.standalone_key, message.upload_key, message.plain_key],
+    [mode === "same" || mode === "after" ? mail.key : undefined, undefined, undefined]);
+  if (mode === "after") phone();
+  if (mode === "same" || mode === "after") {
+    const result = await say({ type: "mail.draft.save", compose: { ...mail, opened: saved.revision, files } });
+    assert.equal(result.type, mode === "same" ? "mail.draft" : "error");
+    assert.equal(composio.of("GMAIL_UPDATE_DRAFT").length, mode === "same" ? 2 : 1);
+    if (mode === "same") assert.deepEqual([result.draft, mine.get(result.revision)?.files?.[0].id], [draft, "local-a"]);
+  }
+  assert.deepEqual([composio.of("GMAIL_CREATE_EMAIL_DRAFT"), composio.of("GMAIL_DELETE_DRAFT"), out()], [[], [], []]);
+});
+
 for (const change of ["same", "phone", "cold"]) test(`reopening a plain reply identifies only its acknowledged copy: ${change}`, async (t) => {
   const { say, compose, mine, restart, out, composio } = await both(t);
   const saved = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
