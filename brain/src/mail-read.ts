@@ -166,32 +166,57 @@ export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial
   return proof;
 }
 
-export async function sentMessage(run: MailRun, ...args: Parameters<typeof sentProof>): Promise<Raw | undefined> {
+async function sentDetail(run: MailRun, row: Raw, id: string, mail: Parameters<typeof sentProof>[1]): Promise<{ raw: Raw; full: Raw }> {
+  const data = await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }) as Raw | undefined;
+  const full = answered(data) ?? (Array.isArray(data?.messages) && data.messages.length === 1 ? answered(data.messages[0]) : undefined);
+  if (!full || data?.nextPageToken || data?.next_page_token || messageId(full) !== id || !gmailLabels(full).has("SENT") ||
+      gmailLabels(full).has("TRASH") || gmailLabels(full).has("DRAFT") || !named(header(full, "to")).some((email) => EMAIL.test(email)) ||
+      (threadId(row) && threadId(full) !== threadId(row)) || (mail.thread && !mail.forward && threadId(full) !== mail.thread) ||
+      ((!mail.thread || mail.forward) && (typeof full.subject !== "string" || (mail.subject && !full.subject)))) throw new Error("Gmail didn't identify the sent message");
+  const body = hasParts(full) || full.payload?.mimeType || full.payload?.parts || full.payload?.body ? parts(full) : undefined;
+  const words = body ? body.text : full.messageText;
+  if (body?.incomplete || typeof words !== "string" || (!body && !words.trim() && mail.text?.trim()) || (body?.html && !unchanged(htmlText(body.html), words))) {
+    throw new Error("Gmail didn't return the whole message");
+  }
+  return { raw: full, full: { ...full, messageText: words } };
+}
+
+export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean, ...args: Parameters<typeof sentProof>): Promise<Raw | undefined> {
   const [copies, mail, since, after, stamp = messageAt] = args;
   const near = nearSent(copies, since, stamp);
-  const current = near.filter((one) => !stamp(one) || stamp(one) >= since);
-  let match: Raw | undefined, conflict = false;
-  for (const row of current.length ? current : near) {
-    const at = stamp(row);
-    if (!at || at >= Date.now() + 86_400_000) throw new Error("Gmail didn't date a sent message");
-    const id = messageId(row);
-    if (!id) throw new Error("Gmail didn't identify a sent message");
+  if (near.length > 20) throw new Error("Too many sent messages to check");
+  let match: Raw | undefined, conflict = false, earlier = false;
+  for (const row of near) {
+    const at = stamp(row), id = messageId(row);
+    if (!id || !at || at >= Date.now() + 86_400_000) throw new Error("Gmail didn't identify a sent message");
     if (mail.revision && id !== mail.revision) continue;
-    const missing = mail.thread && !mail.forward && typeof row.messageText !== "string";
-    const full = !missing && header(row, "to") ? row : answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
-    const lower = current.length ? since : at;
-    if (!full || messageId(full) !== id || !gmailLabels(full).has("SENT") || !header(full, "to") ||
-        (threadId(row) && threadId(full) !== threadId(row)) || (mail.thread && !mail.forward && threadId(full) !== mail.thread) ||
-        (row.subject !== undefined && full.subject !== row.subject) ||
-        !sentProof([missing ? { ...row, messageText: full.messageText } : row], mail, lower, after, stamp) ||
+    const { raw, full } = await sentDetail(run, row, id, mail);
+    const time = stamp(full);
+    if (!time || time >= Date.now() + 86_400_000 || (time < since) !== (at < since)) throw new Error("Gmail didn't confirm when it went");
+    if (!possible(full)) {
+      if (typeof raw.messageText === "string" && possible(raw)) throw new Error("Gmail didn't confirm the message body");
+      continue;
+    }
+    const to = shown([row, full], "to").map((email) => email.toLowerCase());
+    if (mail.thread && !mail.forward && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length &&
+        shown(row, "to").length && new Set(to).size === 1 && EMAIL.test(to[0]) && to[0] !== mail.to[0].toLowerCase() &&
+        !shown([row, full], "cc").length && !shown([row, full], "bcc").length) continue;
+    const lower = Math.min(at, since);
+    const summary = mail.thread || typeof row.messageText === "string" ? { ...row, messageText: full.messageText } : row;
+    if ((row.subject !== undefined && full.subject !== row.subject) || !sentProof([summary], mail, lower, after, stamp) ||
         !sentProof([full], mail, lower, after, stamp)) throw new Error("Gmail didn't confirm the sent message");
-    if (match && messageId(match) !== id) conflict = true;
-    match = full;
+    if (at < since) earlier = true;
+    else {
+      if (match && messageId(match) !== id) conflict = true;
+      match = full;
+    }
   }
-  if (near.length && !match) throw new Error("Gmail didn't confirm the written message");
-  if (conflict || (match && !current.length)) throw new DisputedSent("Gmail couldn't tie the matching mail to this send.");
+  if (mail.revision && near.length && !match) throw new Error("Gmail didn't confirm the written message");
+  if (conflict || (earlier && !match)) throw new DisputedSent("Gmail couldn't tie the matching mail to this send.");
   return match;
 }
+
+export class DisputedSent extends Error {}
 
 export class DisputedSent extends Error {}
 
@@ -204,8 +229,8 @@ export async function sentReply(
   if (receipt) receipt.page = data;
   const messages = list(data.messages);
   if (messages.length !== data.messages.length || messages.some((one) => !Array.isArray(one.labelIds))) throw new Error("Gmail didn't identify the thread's messages.");
-  const copies = messages.filter((one) => one.labelIds.includes("SENT") && (typeof one.messageText !== "string" || same(one.messageText, mail.text)));
-  return !!(await sentMessage(run, copies, mail, since, after, stamp));
+  const copies = messages.filter((one) => one.labelIds.includes("SENT"));
+  return !!(await sentMessage(run, (one) => unchanged(one.messageText, mail.text) || same(one.messageText, mail.text), copies, mail, since, after, stamp));
 }
 
 function snippet(raw: Raw): string {

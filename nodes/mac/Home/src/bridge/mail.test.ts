@@ -1275,6 +1275,29 @@ describe("sending again", () => {
     expect(composeOf(t.desk.snapshot().composers[writer.key])).toMatchObject({ account: "work", draft: "d1", opened: "v1", draft_files: true })
   })
 
+  for (const base of [1, undefined]) for (const undo of [true, false]) it(`removes the last file immediately after restoring a failed reply, base ${base}, Undo ${undo}`, async () => {
+    const mail = compose({ thread: "a", draft: "d1", opened: "v1", base, files: [{ key: "A", name: "lease.pdf", mime: "application/pdf", size: 5 }] })
+    const t = await stuck("failed", { thread: "a", compose: mail })
+    if (undo) {
+      await t.desk.sendAgain("k1")
+      expect(t.last("mail.send").compose).toMatchObject(mail)
+      t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...t.item, state: "held" }] })
+      await flush()
+      const back = t.desk.takeBack("k1")
+      t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+      await back
+    } else t.desk.reopen("k1")
+    const [writer] = Object.values(t.desk.snapshot().composers)
+    expect(writer.key).not.toBe("k1")
+    expect(writer.files?.[0].key).toBe("A")
+    t.desk.unattach(writer.key, writer.files![0].id)
+    t.desk.submit(writer.key)
+    const sent = t.last("mail.send").compose
+    expect(sent).toMatchObject({ key: writer.key, draft: "d1", opened: "v1", thread: "a", text: mail.text, files: [] })
+    expect(sent.base).toBe(base)
+    expect(t.count("mail.draft.save")).toBe(0)
+  })
+
   for (const compact of [false, true]) for (const opened of ["v1", undefined]) it(`removes the last upload before the first save after reopen, compact: ${compact}, opened: ${opened}`, async () => {
     const mail = compose({ draft: "d1", opened, files: [{ key: "A", name: "lease.pdf", mime: "application/pdf", size: 5 }] })
     const t = await stuck("failed", compact ? { more: true, compose: undefined } : { compose: mail })

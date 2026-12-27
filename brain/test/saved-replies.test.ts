@@ -437,6 +437,41 @@ for (const primary of [true, false]) for (const change of ["add", "remove", "rep
   if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
 });
 
+for (const primary of [true, false]) for (const undo of [true, false]) for (const cold of [true, false]) test(`remove the final upload after a late hold: primary ${primary}, Undo ${undo}, Brain restart ${cold}`, async (t) => {
+  const { mine, compose, say, composio, inside, out, restart } = await both(t);
+  if (!primary) mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+  const tracked = await say({ type: "mail.draft.save", compose: compose(primary ? OLD : "Other reply"), base: 0 });
+  const [draft] = mine.drafts.keys();
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const opened = thread.messages.find((one: any) => one.draft === draft).id;
+  const a = { key: "local-a", name: "terms.pdf", mime: "application/pdf", size: 10 };
+  const key = "compose-edit";
+  const saved = await say({ type: "mail.draft.save", compose: compose(OLD, { key, draft, opened, files: [a] }), base: primary ? tracked.version : undefined });
+  assert.equal(saved.revision, mine.drafts.get(draft));
+  if (!primary) assert.equal(saved.version, undefined);
+  const first = compose(OLD, { key, draft, opened: saved.revision, base: saved.version, files: [a] });
+  await say({ type: "mail.send", compose: first, hold: 10_000 });
+  inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 4 * 60_000);
+  await inside.mailDesk.desk.outbox.run();
+  assert.deepEqual([inside.mailDesk.desk.outbox.item(key).state, out()], ["failed", []]);
+  const current = cold ? restart(true) : inside;
+  const { item } = await say({ type: "mail.outbox.item", key });
+  assert.deepEqual([item.compose.opened, item.compose.files], [saved.revision, [a]]);
+  if (undo) {
+    await say({ type: "mail.send", compose: item.compose, hold: 10_000 });
+    await say({ type: "mail.unsend", key });
+  } else await say({ type: "mail.outbox.clear", key });
+  const next = { ...item.compose, key: "compose-restored", files: [] };
+  await say({ type: "mail.send", compose: next, hold: 10_000 });
+  inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
+  const box = current.mailDesk.desk.outbox;
+  await box.run();
+  assert.deepEqual([box.item(next.key).state, out(), composio.of("GMAIL_REPLY_TO_THREAD").map(({ args }) => args.attachment)],
+    cold ? ["failed", [], []] : ["sent", [OLD], [undefined]]);
+  if (cold) assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT")], [saved.revision, []]);
+  if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
+});
+
 for (const primary of [true, false]) for (const edit of ["empty", "omitted", "during", "unrelated", "wrong receipt"]) test(`last upload at Send: ${edit}, primary ${primary}`, async (t) => {
   const { mine, compose, say, composio, inside, out } = await both(t);
   if (!primary) mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
@@ -1891,13 +1926,16 @@ for (const missing of ["summary", "full", "third"]) test(`a Sent preview with no
   }
 });
 
-for (const view of ["newline", "truncated", "different", "missing to", "missing MIME", "unrelated", "unrelated omitted"]) test(`Home checks full Sent evidence behind a ${view} summary`, async (t) => {
+for (const view of ["newline", "truncated", "different", "missing to", "missing MIME", "unrelated", "unrelated omitted", "unrelated person", "missing bounded proof"]) test(`Home checks full Sent evidence behind a ${view} summary`, async (t) => {
   const { mine, item, say, composio, restart, replies } = await both(t);
   const press = (key: string, text = NEW) => say(fromHome(item, text, { key }));
   const unrelated = view.startsWith("unrelated");
   composio.fault = unclear(unrelated ? { status: 503 } : "lost");
   assert.equal((await press("compose-1")).failed?.[0].maybe_sent, true);
-  if (unrelated) mine.add({ thread: "a", from: mine.address, to: "sam@acme.example", text: "A separate errand", labels: ["SENT"], at: Date.now() });
+  if (unrelated) mine.add({ thread: "a", from: mine.address, to: "sam@acme.example", text: view === "unrelated person" ? NEW : "A separate errand", labels: ["SENT"], at: Date.now() });
+  if (view === "missing bounded proof") for (let i = 0; i < 20; i++) {
+    mine.add({ thread: "a", from: mine.address, to: "dana@acme.example", text: "Different", labels: ["SENT"], at: Date.now() });
+  }
   restart();
   composio.fault = undefined;
   const run = mine.run.bind(mine);

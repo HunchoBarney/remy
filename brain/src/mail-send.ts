@@ -3,6 +3,7 @@ import { same } from "./feed.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import type { MailChange, MailCompose, MailFile, MailMessage, MailUpload } from "./mail-contract.ts";
 import { addresses, draftIndex, draftMade, gmailId, jsonBytes, mailBody, forwardSource, type MailRun, messageAt, messageId, sentMessage, threadId, threadMessages } from "./mail-read.ts";
+import { unchanged } from "./saved-replies.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -131,14 +132,14 @@ async function verifyFiles(run: MailRun, mail: MailCompose, copy: Raw | undefine
 
 /** Whether Gmail's Sent mail already holds it, and in which conversation: the answer to a send nobody confirmed. Only mail that is surely this one counts; throws when some may be. With `pressed`, a reply from before the last email he had by then answered something else. */
 export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number, written?: WrittenDraft): Promise<{ thread?: string } | undefined> {
-  const possible = (raw: Raw) => gmailLabels(raw).has("SENT") && (!mail.text.trim() || typeof raw.messageText !== "string" || same(raw.messageText, mail.text));
+  const possible = (raw: Raw) => !mail.text.trim() || unchanged(raw.messageText, mail.text) || same(raw.messageText, mail.text);
   if (mail.thread && !mail.forward) {
     const all = await threadMessages(run, mail.thread, undefined, true);
     if (all.some((raw) => !Array.isArray(raw.labelIds))) throw new Error("Gmail didn't identify every message");
     const asked = pressed === undefined ? 0 : Math.max(0, ...all.filter((raw) => !gmailLabels(raw).has("SENT") && !gmailLabels(raw).has("DRAFT")).map(messageAt).filter((at) => at <= pressed));
     const later = (at: number) => !at || at >= (at % 1000 ? asked : Math.floor(asked / 1000) * 1000);
-    const copies = all.filter((raw) => later(messageAt(raw)) && possible(raw));
-    const found = await sentMessage(run, copies, { ...mail, revision: written?.revision }, since);
+    const copies = all.filter((raw) => later(messageAt(raw)) && gmailLabels(raw).has("SENT"));
+    const found = await sentMessage(run, possible, copies, { ...mail, revision: written?.revision }, since);
     await verifyFiles(run, mail, found, written);
     return found ? { thread: mail.thread } : undefined;
   }
@@ -153,9 +154,8 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
   }
   if (data.messages.some((raw: Raw) => !raw || !messageId(raw) || !gmailLabels(raw).has("SENT")) ||
       Number(data.resultSizeEstimate ?? data.result_size_estimate) > data.messages.length) throw new Error("Gmail didn't identify every sent message");
-  const copies = data.messages.filter((raw: Raw) => raw && possible(raw) && (typeof raw.subject !== "string" ||
-    (topic(raw.subject) === about && (!mail.forward || /^\s*fwd?\s*:/i.test(raw.subject)))));
-  const found = await sentMessage(run, copies, { ...mail, revision: written?.revision, forwarded: source?.text }, since);
+  const matches = (raw: Raw) => possible(raw) && topic(raw.subject) === about && (!mail.forward || /^\s*fwd?\s*:/i.test(raw.subject));
+  const found = await sentMessage(run, matches, data.messages, { ...mail, revision: written?.revision, forwarded: source?.text }, since);
   await verifyFiles(run, mail, found, written);
   return found ? { ...(threadId(found) ? { thread: threadId(found) } : {}) } : undefined;
 }
