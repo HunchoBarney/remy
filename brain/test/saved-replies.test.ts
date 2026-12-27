@@ -2585,7 +2585,10 @@ for (const stage of ["check", "retry"]) for (const when of ["both rounded", "que
   assert.deepEqual([result.state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, out(), replies()], [before ? "sent" : "unsure", before ? undefined : revision, Number(before), ["Yes"], ["Yes"]]);
   if (!before) {
     assert.deepEqual(result.compose.shown, ["a1"]);
-    assert.equal((await send(restart(true), result.compose)).state, "unsure");
+    const again = restart(true);
+    const { item } = await say({ type: "mail.outbox.item", key: mail.key });
+    assert.deepEqual(item.compose, result.compose);
+    assert.equal((await send(again, item.compose)).state, "unsure");
     assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT"), replies()], [revision, [], ["Yes"]]);
   }
 });

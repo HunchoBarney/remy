@@ -208,7 +208,10 @@ export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean,
     const { raw, full, inconsistent } = await sentDetail(run, row, id, mail);
     const time = stamp(full);
     if (!time || time >= Date.now() + 86_400_000 || (time < since) !== (at < since)) throw new Error("Gmail didn't confirm when it went");
-    if (mail.question && mail.question > since && at < mail.question && time < mail.question && at % 1000 && time % 1000) continue;
+    if (mail.question && at < mail.question && time < mail.question && at % 1000 && time % 1000) {
+      if (mail.question <= since && (inconsistent || possible(full) || (typeof raw.messageText === "string" && possible(raw)))) unmatched = true;
+      continue;
+    }
     const to = shown([row, full], "to").map((email) => email.toLowerCase());
     const elsewhere = mail.thread && !mail.forward && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length &&
         shown(row, "to").length && new Set(to).size === 1 && EMAIL.test(to[0]) && to[0] !== mail.to[0].toLowerCase() &&
