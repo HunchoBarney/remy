@@ -163,6 +163,25 @@ it.each([
   }
 })
 
+it.each([
+  { extend: false, shown: "10:00", expected: "2027-01-06T18:00Z" },
+  { extend: true, shown: "10:30", expected: "2027-01-06T18:30Z" },
+])("keeps the displayed end at $shown when moving a start with seconds", async ({ extend, shown, expected }) => {
+  vi.stubEnv("TZ", "America/Los_Angeles")
+  try {
+    const { type, press, field, last } = await open({ ...weekly, start: Date.parse("2027-01-05T17:00:01Z"), end: Date.parse("2027-01-05T18:00Z") })
+    if (extend) await type("End time", shown)
+    expect(field("Start time").value).toBe("09:00")
+    expect(field("End time").value).toBe(shown)
+    await type("Start date", "2027-01-06")
+    expect(field("End time").value).toBe(shown)
+    await press("Save")
+    expect(last("event.save")).toMatchObject({ scope: "one", change: { start: Date.parse("2027-01-06T17:00Z"), end: Date.parse(expected), all_day: false } })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
 it("keeps the exact second 01:30 when editing only the end", async () => {
   vi.stubEnv("TZ", "America/Los_Angeles")
   try {

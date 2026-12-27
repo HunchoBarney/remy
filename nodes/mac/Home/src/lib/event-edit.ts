@@ -70,6 +70,8 @@ export function timesOf({ from, to, all_day }: Pick<EventWords, "from" | "to" | 
   return { start: at([from?.[0] ?? "", "00:00"]), end: Number.isFinite(end) ? startOfDay(new Date(end).setDate(new Date(end).getDate() + 1)).getTime() : NaN }
 }
 
+const displayedDuration = (start: number, end: number) => (Math.floor(end / 60_000) - Math.floor(start / 60_000)) * 60_000
+
 function clockProblem(at: number, [day, time]: [string, string], field: string) {
   if (!Number.isFinite(at)) return
   const matches = (value: number) => dayOf(value) === day && format(value, "HH:mm") === time.slice(0, 5)
@@ -90,7 +92,7 @@ export interface EventPlan {
 }
 
 /** The event with his changes on it, and what Save would send: only what still differs from Google's. */
-export function planOf(words: EventWords, details: EventDetails, lastDuration = details.end - details.start): EventPlan {
+export function planOf(words: EventWords, details: EventDetails, lastDuration = displayedDuration(details.start, details.end)): EventPlan {
   const was = fieldsOf(details.start, details.end, details.all_day)
   const opened = dayOf(details.start), own = details.day ?? opened, kept = details.repeat ?? null
   let chosen = words.repeat !== undefined && !sameRepeat(words.repeat, kept, own) ? words.repeat : undefined
@@ -122,7 +124,7 @@ export function planOf(words: EventWords, details: EventDetails, lastDuration = 
   const left = details.guests.filter(({ email }) => !email || !has(remove.map((one) => ({ email: one })), email))
   return {
     title, from, to, all_day, place, notes, on, repeat, scope, scopes: offered,
-    duration: !all_day && (problem || !Number.isFinite(end - start) || end < start) ? lastDuration : end - start,
+    duration: !all_day && (problem || !Number.isFinite(end - start) || end < start) ? lastDuration : displayedDuration(start, end),
     guests: [...left, ...add.map(({ email, name }) => ({ name: name ?? email, email }))],
     change: {
       ...(title.trim() !== details.title && { title: title.trim() }), ...(moved && { start, end, all_day }),
