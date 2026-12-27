@@ -164,7 +164,7 @@ function TrashActions({ book, note }: { book: Notebook; note: Note }) {
   </>
 }
 
-function useNotePosition(position: NotePosition | undefined, id: string, { text, title }: ReturnType<typeof useNoteTitle>) {
+function useNotePosition(position: NotePosition | undefined, id: string, generation: number, { text, title }: ReturnType<typeof useNoteTitle>) {
   const page = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const el = page.current, input = title.current, editor = text.current
@@ -179,11 +179,11 @@ function useNotePosition(position: NotePosition | undefined, id: string, { text,
     }
     return () => {
       position.view = {
-        id, top: el.scrollTop, cursor: text.current?.cursor(),
+        id, top: el.scrollTop, cursor: editor.cursor(),
         title: document.activeElement === input ? [input.selectionStart ?? 0, input.selectionEnd ?? 0] : undefined,
       }
     }
-  }, [position, id, text, title])
+  }, [position, id, generation, text, title])
   return page
 }
 
@@ -201,8 +201,8 @@ export function NoteDocument({ position, note, book, openNote, localGraph, openC
   const excerpt = fact?.from === picked ? fact.text : picked
   const fields = useNoteTitle(note, book)
   const { text, title, held, toTitle, moveTitle, titleKey, titlePaste } = fields
-  const page = useNotePosition(trashed ? undefined : position, id, fields)
   const [generation, resetEditor] = useState(0)
+  const page = useNotePosition(trashed ? undefined : position, id, generation, fields)
   const [exporting, setExporting] = useState(false)
   const normalized = excerpt.replace(/\s+/g, " ").trim()
   const available = connection === "online" && features.includes("memory.remember")
