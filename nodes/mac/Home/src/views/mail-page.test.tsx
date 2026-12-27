@@ -1009,6 +1009,40 @@ test("deleting a label names the entire mailbox, cancel is harmless and a remove
   expect(of("mail.label")).toHaveLength(0)
 })
 
+test("a passing profile outage cannot hide a confirmed partial create", async () => {
+  let hold = false
+  const { client, of } = await open(labelFixture, "busy", (message, say) => {
+    if (!hold || message.type !== "mail.accounts") say()
+  })
+  await see(() => expect(client.mail.desk?.snapshot().accounts?.length).toBe(2))
+  const desk = client.mail.desk!
+  const box = desk.snapshot().accounts![0]
+  await see(() => expect(desk.snapshot().list.rows.filter((row) => row.account === box.key).length).toBeGreaterThan(1))
+  const rows = desk.snapshot().list.rows.filter((row) => row.account === box.key).slice(0, 2)
+  hold = true
+  const earlier = desk.accounts(true)
+  const id = of("mail.accounts").at(-1)!.id
+  act(() => desk.select(rows.map((row) => box.key + ":" + row.id)))
+  await key("l")
+  await see(() => expect(document.querySelector('input[aria-label="Find a label"]')).toBeTruthy())
+  await fillLabel("Find a label", "Trips")
+  await pressLabel("Create “Trips”")
+  await pressLabel("Create and apply")
+  await act(async () => {
+    desk.receive({ type: "mail.accounts", id, accounts: [{ ...box, labelsFor: null }] })
+    await earlier
+  })
+  expect(named("Saving…")).toBeTruthy()
+  const sent = of("mail.label")
+  expect(sent).toHaveLength(1)
+  await act(async () => {
+    desk.receive({ type: "mail.labelled", id: sent[0].id, label: "Label_76", done: [rows[0].id] })
+  })
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("Label created. Gmail confirmed 1 of 2 conversations")
+  expect(of("mail.accounts").at(-1)!.id).not.toBe(id)
+  expect(of("mail.label")).toHaveLength(1)
+})
+
 test("a partial removal stays visible as confirmed rows leave the label folder", async () => {
   const { client, of } = await open((message) => message.type === "mail.page" && message.page ? {
     ...message, page: { ...message.page, rows: message.page.rows.map((row) => ({ ...row, labels: [...row.labels, "Label_shared"] })) },

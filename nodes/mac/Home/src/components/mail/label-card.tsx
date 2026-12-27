@@ -21,7 +21,9 @@ export function LabelCard({ rows, onClose }: { rows: MailRow[]; onClose: () => v
   const missing = boxes.length !== keys.size || boxes.some((item) => item.error || item.labelsFor === null || (!item.labelsFor && !item.address))
   const [chosen, choose] = useState(!missing && keys.size === 1 ? boxes[0] : undefined)
   const [refreshing, setRefreshing] = useState(false)
-  const box = state.accounts?.find((item) => item.key === chosen?.key)
+  const [busy, setBusy] = useState(false)
+  const latest = state.accounts?.find((item) => item.key === chosen?.key)
+  const box = busy && !latest?.labelsFor ? chosen : latest
   const current = targets(desk)
   const selected = new Set(current.map(mailKey))
   const changed = rows.length !== selected.size || rows.some((row) => !selected.has(mailKey(row)))
@@ -29,7 +31,6 @@ export function LabelCard({ rows, onClose }: { rows: MailRow[]; onClose: () => v
   if (!state.online && !offline) setOffline(true)
   const error = box?.labelsFor === null ? "Gmail couldn’t verify this mailbox. Refresh Mail and try again." : offline ? "Connection interrupted. Reopen Labels when you’re connected." : !keys.size || changed || (chosen && (!box || box.error || box.labelsFor !== chosen.labelsFor || box.address !== chosen.address))
     ? "The mailbox or selection changed. Reopen Labels." : undefined
-  const [busy, setBusy] = useState(false)
   const [result, setResult] = useState("")
   return (
     <Dialog open onOpenChange={(open) => { if (!open && (!busy || error)) onClose() }}>

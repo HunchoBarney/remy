@@ -1640,6 +1640,81 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
   expect([...set("loads")].filter((type) => type.startsWith("mail.")).sort()).toEqual(["mail.accounts", "mail.body", "mail.file", "mail.list", "mail.outbox", "mail.thread"])
 })
 
+describe("label receipts during a profile outage", () => {
+  const overlap = async (tagged: boolean) => {
+    const t = setup(["work"])
+    const account = "work"
+    const address = "work@example.com"
+    const label = "Label_1"
+    const read = (labelsFor: string | null, name = "Travel", created = false) => {
+      t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: account, labelsFor, labels: [
+        { id: label, name, kind: "user" }, ...(created ? [{ id: "Label_2", name: "Plans", kind: "user" as const }] : []),
+      ] }] })
+    }
+    const initial = t.desk.accounts(true)
+    read(address, "Trips")
+    await initial
+    await t.open(["a", "b"].map((id) => row(id, 1, { labels: tagged ? ["INBOX", label] : ["INBOX"] })))
+    const rename = t.desk.editLabel(account, address, { kind: "rename", label, before: "Trips", name: "Travel" })
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label, done: [] })
+    await rename
+    return { ...t, account, address, label, read }
+  }
+
+  it.each(["create", "apply", "remove", "rename"] as const)("keeps the %s outcome but waits for its mailbox to update rows", async (kind) => {
+    const t = await overlap(kind === "remove")
+    const { label, account, address } = t
+    const threads = ["a", "b"]
+    const target = kind === "create" ? "Label_2" : label
+    const result = t.desk.editLabel(account, address, kind === "create" ? { kind, name: "Plans", threads }
+      : kind === "rename" ? { kind, label, before: "Travel", name: "Plans" } : { kind, label, before: "Travel", threads })
+    const older = t.last("mail.accounts")
+    t.read(null)
+    await flush()
+    expect(t.desk.snapshot().accounts?.[0].labelsFor).toBeNull()
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label: target, done: kind === "rename" ? [] : ["a"] })
+    await expect(result).resolves.toBe(kind === "rename" ? 0 : 1)
+    expect(t.last("mail.accounts").id).not.toBe(older.id)
+    const tagged = (id: string) => t.desk.row(account + ":" + id)?.labels.includes(target)
+    expect(tagged("a")).toBe(kind === "remove")
+    t.read(null)
+    await flush()
+    expect(tagged("a")).toBe(kind === "remove")
+    const healthy = t.desk.accounts(true)
+    t.read(address, kind === "rename" ? "Plans" : "Travel", kind === "create")
+    await healthy
+    expect(t.desk.labelName(account, target)).toBe(kind === "rename" || kind === "create" ? "Plans" : "Travel")
+    expect(tagged("a")).toBe(kind === "apply" || kind === "create")
+    expect(tagged("b")).toBe(kind === "remove")
+    expect(t.count("mail.label")).toBe(2)
+  })
+
+  it.each(["before receipt", "after receipt", "lost receipt"])("does not project a partial create across a changed profile or missing receipt (%s)", async (when) => {
+    const t = await overlap(false)
+    const created = t.desk.editLabel(t.account, t.address, { kind: "create", name: "Plans", threads: ["a", "b"] })
+    const id = t.last("mail.label").id
+    t.read(when === "before receipt" ? "other@example.com" : null)
+    await flush()
+    if (when === "lost receipt") {
+      t.say({ type: "error", id, error: "Unconfirmed" })
+      await expect(created).rejects.toThrow("Unconfirmed")
+    } else {
+      t.say({ type: "mail.labelled", id, label: "Label_2", done: ["a"] })
+      if (when === "before receipt") await expect(created).rejects.toThrow("Mailbox changed")
+      else await expect(created).resolves.toBe(1)
+    }
+    if (when !== "before receipt") {
+      t.read(when === "after receipt" ? "other@example.com" : t.address, "Travel", true)
+      await flush()
+    }
+    const restored = t.desk.accounts(true)
+    t.read(t.address, "Travel", true)
+    await restored
+    expect(t.desk.row("work:a")?.labels).toEqual(["INBOX"])
+    expect(t.count("mail.label")).toBe(2)
+  })
+})
+
 describe("label deletion", () => {
   it.each([
     { search: false, order: "read first" }, { search: true, order: "read first" },

@@ -13,7 +13,7 @@ import type { MailRow as HomeRow } from "./types"
 import {
   DRAFTS, INBOX, KnownMail, MailError, idle, initial, listKey, none,
   type Answer, type Ask, type Asking, type Aside, type Box, type Cached, type ChangeOptions, type MailList,
-  type MailState, type Op, type OpenThread, type Pending, type Place, type Said, type Sorted, type Step,
+  type MailState, type Op, type OpenThread, type Pending, type PendingLabel, type Place, type Said, type Sorted, type Step,
 } from "./mail-reader-state"
 
 export { DRAFTS, INBOX, MailError, initial } from "./mail-reader-state"
@@ -63,7 +63,7 @@ export abstract class MailReader {
   private retired = new Map<string, { left: boolean }>()
   private accountsAsked = 0
   private labelsChanged = 0
-  private deletions = new Set<{ account: string; address: string; label: string; ready: boolean }>()
+  private labelEdits = new Set<PendingLabel>()
   protected local = new Map<string, MailOut>()
   /** The last count, the same list until a count in it changes. */
   private sorted?: { revision: number; parts: Part[] }
@@ -118,7 +118,7 @@ export abstract class MailReader {
     this.current = listKey(INBOX)
     this.accountsAsked = 0
     this.accountsRequest = 0
-    this.deletions.clear()
+    this.labelEdits.clear()
     this.interrupted.clear()
   }
 
@@ -168,7 +168,7 @@ export abstract class MailReader {
   }
 
   private dropReads(key: string, unsent?: UnsentMail) {
-    for (const deletion of this.deletions) if (deletion.account === key) this.deletions.delete(deletion)
+    for (const op of this.labelEdits) if (op.account === key) this.labelEdits.delete(op)
     this.interrupted.set(key, ++this.seq)
     for (const entry of this.pending.values()) if (entry.waiting?.delete(key) && !entry.waiting.size) entry.done()
     const mine = (id: string) => id.startsWith(key + ":")
@@ -250,26 +250,35 @@ export abstract class MailReader {
     const at = ++this.seq
     this.accountsRequest = at
     this.accountsAsked = Date.now()
-    const pending = [...this.deletions].filter((deletion) => deletion.ready)
-    const checks = pending.length ? pending.map(({ account, label }) => ({ account, label })) : undefined
-    return this.ask({ type: "mail.accounts", checks }, "mail.accounts").then(({ accounts }) => {
+    const pending = [...this.labelEdits].filter((op) => op.receipt !== undefined)
+    const checks = pending.flatMap(({ account, edit }) => edit.kind === "delete" ? [{ account, label: edit.label }] : [])
+    return this.ask({ type: "mail.accounts", ...(checks.length && { checks }) }, "mail.accounts").then(({ accounts }) => {
       if (at !== this.accountsRequest || at < this.labelsChanged) return this.state.accounts ?? []
       const allowed = accounts.filter((account) => this.readable(account.key))
       this.shifts = this.shifts.filter((shift) => shift.seq > at)
-      for (const deletion of this.deletions) {
-        const box = allowed.find((item) => item.key === deletion.account)
-        if (box?.labelsFor && box.labelsFor !== deletion.address) this.deletions.delete(deletion)
-        else if (pending.includes(deletion) && box?.labelsFor === deletion.address && !box.error) {
-          if (box.labels.some((item) => item.id === deletion.label)) this.deletions.delete(deletion)
-          else if (box.absentLabels?.includes(deletion.label)) {
-            this.deletions.delete(deletion)
-            this.labelsChanged = at
-            this.deletedLabel(deletion.account, deletion.label)
+      let refresh = false
+      for (const op of this.labelEdits) {
+        const { account, address, edit, receipt } = op
+        const box = allowed.find((item) => item.key === account)
+        if (box?.labelsFor && box.labelsFor !== address) this.labelEdits.delete(op)
+        else if (pending.includes(op) && box?.labelsFor === address && !box.error) {
+          if (edit.kind === "delete") {
+            if (box.labels.some((item) => item.id === edit.label)) this.labelEdits.delete(op)
+            else if (box.absentLabels?.includes(edit.label)) {
+              this.labelEdits.delete(op)
+              this.labelsChanged = at
+              this.deletedLabel(account, edit.label)
+            }
+          } else {
+            this.labelEdits.delete(op)
+            if (receipt && box.labels.some((item) => item.id === receipt.label && item.kind === "user")) this.labelRows(op, receipt)
+            refresh = true
           }
         }
       }
       const missing = this.connected && this.expected().some((key) => !allowed.some((account) => account.key === key))
       this.set({ accounts: allowed, accountsError: missing ? "Couldn’t refresh all mailboxes" : undefined })
+      if (refresh) this.refresh()
       return allowed
     }, (error: MailError) => {
       if (at === this.accountsRequest && at >= this.labelsChanged && error.kind !== "gone") this.set({ accountsError: error.message })
@@ -292,37 +301,36 @@ export abstract class MailReader {
     const live = () => session === this.session && this.readable(account) && interrupted === this.interrupted.get(account)
     const current = () => live() && this.state.accounts?.some((box) => box.key === account && box.labelsFor === address)
     if (!this.writable(account) || !current()) throw new MailError("Reopen Labels to check the mailbox.", "gone")
-    const deletion = edit.kind === "delete" ? { account, address, label: edit.label, ready: false } : undefined
-    if (deletion) this.deletions.add(deletion)
+    const op: PendingLabel = { account, address, edit }
+    this.labelEdits.add(op)
     try {
-      const { label, done } = await this.ask({ type: "mail.label", account, address, edit }, "mail.labelled")
-      if (deletion && !this.deletions.has(deletion)) throw new MailError("Mailbox changed", "gone")
-      if (!current()) {
-        if (deletion && live()) return done.length
-        throw new MailError("Mailbox changed", "gone")
+      const receipt = await this.ask({ type: "mail.label", account, address, edit }, "mail.labelled")
+      if (!live() || !this.labelEdits.has(op)) throw new MailError("Mailbox changed", "gone")
+      if (!current()) op.receipt = receipt
+      else {
+        this.labelEdits.delete(op)
+        this.set({ accounts: this.state.accounts?.map((box) => changeLabel(box, account, receipt.label, edit)) })
+        if (edit.kind === "delete") this.deletedLabel(account, receipt.label)
+        else this.labelRows(op, receipt)
       }
-      const accounts = this.state.accounts?.map((box) => changeLabel(box, account, label, edit))
-      if (deletion) {
-        this.deletions.delete(deletion)
-        this.set({ accounts })
-        this.deletedLabel(account, label)
-        return done.length
-      }
-      const keys = done.map((thread) => account + ":" + thread)
-      const change = { label, on: edit.kind === "create" || edit.kind === "apply" }
-      const { list } = this.state
-      const after = list.account === account && edit.kind === "remove" ? this.follower(keys.flatMap((key) => this.row(key) ?? []), [change]) : {}
-      this.settle(keys, [change])
-      this.show({ accounts, ...after })
-      return done.length
+      return receipt.done.length
     } finally {
-      if (deletion && this.deletions.has(deletion) && live()) deletion.ready = true
-      if (deletion?.ready || current()) {
+      if (this.labelEdits.has(op)) op.receipt ??= null
+      if (live() && (this.labelEdits.has(op) || current())) {
         this.labelsChanged = ++this.seq
         void this.accounts(true).catch(() => {})
-        this.refresh()
+        if (current()) this.refresh()
       }
     }
+  }
+
+  private labelRows({ account, edit }: PendingLabel, { label, done }: Answer<"mail.labelled">) {
+    const keys = done.map((thread) => account + ":" + thread)
+    const change = { label, on: edit.kind === "create" || edit.kind === "apply" }
+    const { list } = this.state
+    const after = list.account === account && edit.kind === "remove" ? this.follower(keys.flatMap((key) => this.row(key) ?? []), [change]) : {}
+    this.settle(keys, [change])
+    this.show(after)
   }
 
   private reload() {

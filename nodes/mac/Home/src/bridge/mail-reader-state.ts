@@ -1,4 +1,4 @@
-import type { MailAccount, MailAnswer, MailChange, MailFileIn, MailFileOut, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
+import type { LabelEdit, MailAccount, MailAnswer, MailChange, MailFileIn, MailFileOut, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
 import type { Composer } from "./mail-unsent"
 
 export type Said = MailAnswer | MailFileIn
@@ -64,6 +64,13 @@ export interface Box { rows: MailRow[]; next?: string; oldest: number; error?: s
 export interface Cached { view: MailView; account?: string; boxes: Map<string, Box>; asked: number; loading?: { id: string; accounts?: string[]; seen: Set<string> }; more?: { id: string; accounts: string[]; seen: Set<string> }; error?: string }
 export interface Op { rows: Map<string, MailRow>; changes: MailChange[]; done: Promise<unknown> }
 export interface Pending { account?: string; waiting?: Set<string>; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
+export interface PendingLabel {
+  account: string
+  address: string
+  edit: LabelEdit
+  receipt?: Answer<"mail.labelled"> | null
+}
+
 export interface Step { rows: MailRow[]; changes: MailChange[] }
 export interface ChangeOptions { undo?: boolean; text?: string; quiet?: boolean }
 
