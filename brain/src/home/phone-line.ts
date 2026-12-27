@@ -42,7 +42,7 @@ export class PhoneLine extends DurableObject<SharedEnv> {
       response.webSocket.accept();
       return response.webSocket as unknown as PhoneSocket;
     };
-    const send = (request: Request) => home.phoneModel(request);
+    const send = (request: Request) => home.fetch(request);
     const turns = new ModelLine();
     const model = (rank: Rank, ms: number) => ({ client: keysClient(this.env, undefined, undefined, this.env.SERVICE_TIER, undefined, undefined, { line: turns, rank, ms, send }), model: this.env.SIMPLE_MODEL ?? this.env.MODEL });
     return this.made ??= new PhoneCalls({
@@ -52,7 +52,7 @@ export class PhoneLine extends DurableObject<SharedEnv> {
         const late = new AbortController();
         const timer = setTimeout(() => late.abort(), 6_000);
         try {
-          return await accept(await home.fetch(new Request(`${this.env.KEYS_URL}/v1/live/phone`, {
+          return await accept(await send(new Request(`${this.env.KEYS_URL}/v1/live/phone`, {
             headers: { authorization: `Bearer ${this.env.KEYS_TOKEN}`, upgrade: "websocket" }, signal: late.signal,
           })));
         } finally {

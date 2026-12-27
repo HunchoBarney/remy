@@ -18,7 +18,7 @@ import { RemoteUsage } from "./remote-usage.ts";
 import type { MailScope } from "./mail-actions.ts";
 import type { SpokenLine } from "./app-voice.ts";
 import { ModelLine, type Rank } from "./line.ts";
-import { type Budget, keysFetch, refusal } from "./keys.ts";
+import { type Budget, HOME_PAUSED, keysFetch, refusal } from "./keys.ts";
 import { PromptCache } from "./prompt-cache.ts";
 import type { PlanUsage, Service } from "./spend.ts";
 import { NOTICE_PERCENT, type Plan } from "./plans.ts";
@@ -195,19 +195,21 @@ export class Home extends ConnectedHome implements HomeRPC {
     receipts.tellCutOff(this, this.unheard);
   }
 
-  private phonePaused() {
-    return !phoneSetup(this.env) || this.wiped || usageOps.hostedState(this.ctx.storage).paused;
-  }
-
-  async phoneModel(request: Request): Promise<Response | "hosted_paused"> {
-    if (request.url !== `${this.env.KEYS_URL}/v1/responses` || this.phonePaused()) return "hosted_paused";
-    return keysFetch(this.env)(request);
-  }
-
   fetch(request: Request): Promise<Response> {
-    if (request.url === `${this.env.KEYS_URL}/v1/live/phone`) {
-      if (this.phonePaused()) return Promise.resolve(refusal("hosted_paused"));
-      return keysFetch(this.env)(request);
+    const model = request.url === `${this.env.KEYS_URL}/v1/responses`;
+    if (model || request.url === `${this.env.KEYS_URL}/v1/live/phone`) {
+      if (!phoneSetup(this.env) || this.wiped || usageOps.hostedState(this.ctx.storage).paused) {
+        const denied = refusal("hosted_paused");
+        if (model) denied.headers.set(HOME_PAUSED, "1");
+        return Promise.resolve(denied);
+      }
+      const sent = keysFetch(this.env)(request);
+      return !model ? sent : sent.then((reply) => {
+        if (reply.status !== 403 || !reply.headers.has(HOME_PAUSED)) return reply;
+        const upstream = new Response(reply.body, reply);
+        upstream.headers.delete(HOME_PAUSED);
+        return upstream;
+      });
     }
     return access.fetch(this, () => this.phoneSocket(), request);
   }

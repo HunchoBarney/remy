@@ -39,7 +39,6 @@ export interface HomeRPC extends DurableObject, RunnerHome {
   githubEvent(headers: { event: string | null; delivery: string | null; signature: string | null }, body: string): Promise<number>;
   whoopPage(name: string, query: Record<string, string>, cookie?: string): Promise<WhoopStep>;
   appsConnected(key: string, app?: string, callback?: ConnectCallback): Promise<ConnectResult>;
-  phoneModel(request: Request): Promise<Response | "hosted_paused">;
   phoneContext(): Promise<{ talk: { who: "you" | "remy"; text: string }[]; timeZone?: string }>;
   phoneShow(frames: Record<string, unknown>[]): Promise<void>;
   phoneCall(call: PhoneCall, lines?: PhoneSaid[]): Promise<void>;

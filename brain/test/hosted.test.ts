@@ -152,7 +152,7 @@ for (const reason of ["home", "provider", "after a send"] as const) {
     respond(ok);
     for (let i = 0; i < 19; i++) await next();
     if (reason === "home") assert.equal((await settings({ paused: true, expect: 0 })).paused, true);
-    else if (reason === "provider") respond(() => Response.json({ error: { code: "hosted_paused" } }, { status: 403 }));
+    else if (reason === "provider") respond(() => Response.json({ error: { code: "hosted_paused" } }, { status: 403, headers: { "x-remy-home-paused": "1" } }));
     else respond(async () => {
       assert.equal((await settings({ paused: true, expect: 0 })).paused, true);
       return Response.json({ error: { code: "busy" } }, { status: 503, headers: { "retry-after": "0.01" } });

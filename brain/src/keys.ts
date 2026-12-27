@@ -49,6 +49,8 @@ export interface KeysEnv {
   SERVICE_TIER?: string;
 }
 
+export const HOME_PAUSED = "x-remy-home-paused";
+
 /** Sends a request to jarvis-keys, through the service binding when there is one. */
 export const keysFetch = (env: KeysEnv) => (request: Request) => (env.KEYS ? env.KEYS.fetch(request) : fetch(request));
 
@@ -263,7 +265,7 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
 
 interface ClientOptions {
   paused?: () => boolean | Promise<boolean>;
-  send?: (request: Request) => Promise<Response | "hosted_paused">;
+  send?: ReturnType<typeof keysFetch>;
   line?: ModelLine;
   rank?: Rank | (() => Rank);
   ms?: number;
@@ -279,7 +281,7 @@ interface ClientOptions {
 }
 
 interface Client {
-  send: NonNullable<ClientOptions["send"]>;
+  send: ReturnType<typeof keysFetch>;
   line: ModelLine;
   work: string;
   cacheCalls: number;
@@ -424,9 +426,9 @@ async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof
       queued.dispatched = true;
       queued.outstanding = !!options?.settled;
       let reply = await send(request);
-      if (reply === "hosted_paused") {
+      if (options?.send && reply.status === 403 && reply.headers.get(HOME_PAUSED) === "1") {
         if (!sent) leave(0);
-        return refusal(reply);
+        return reply;
       }
       sent = true;
       if (reply.ok) line.learn(reply.headers);
