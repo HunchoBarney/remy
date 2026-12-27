@@ -492,3 +492,59 @@ test("an empty committed map is recovered on startup without sweeping neighborin
   assert.deepEqual(readdirSync(unrelated), []);
   assert.equal(readFileSync(path, "utf8"), "first");
 });
+
+test("an unrelated interrupted first write cannot hold up confirmation in another workspace", (t) => {
+  const { root, work, id, path, record, begin, restart } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  const other = "run_" + randomUUID();
+  const torn = join(root, "local-copies", other + ".next");
+  writeFileSync(torn, "");
+  restart().forget([id]);
+  assert.ok(!existsSync(path) && !existsSync(record) && !existsSync(join(root, "files", work)));
+  restart().forget([id]);
+  assert.equal(readFileSync(torn, "utf8"), "");
+  const dir = join(root, "files", other, id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "old.txt"), "old");
+  assert.throws(() => restart().forget([id]), /confirm/);
+  assert.equal(readFileSync(join(dir, "old.txt"), "utf8"), "old");
+  assert.equal(readFileSync(torn, "utf8"), "");
+});
+
+for (const reopen of [false, true]) {
+  test(`a busy last file directory is cleared before ${reopen ? "reopening and " : ""}retiring without a journal`, (t) => {
+    const { root, work, id, run, saved, path, begin, restart } = fixture(t);
+    const copy = begin();
+    copy.publish();
+    copy.close();
+    run.delete();
+    const store = restart();
+    const files = join(root, "files"), dir = join(files, work, id);
+    const unrelated = "run_" + randomUUID();
+    mkdirSync(join(files, unrelated));
+    const rmdir = fs.rmdirSync;
+    let busy = true;
+    const stop = t.mock.method(fs, "rmdirSync", (folder: string) => {
+      if (busy && folder === dir) {
+        busy = false;
+        throw new Error("busy");
+      }
+      rmdir(folder);
+    });
+    syncBuiltinESMExports();
+    try {
+      try { store.forget([id]); } catch (error) { assert.match((error as Error).message, /confirm/); }
+    } finally {
+      stop.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(busy, false);
+    assert.equal(existsSync(path), false);
+    assert.equal(saved()?.[id], undefined);
+    (reopen ? restart() : store).clear();
+    assert.deepEqual(readdirSync(files, { recursive: true }), [unrelated]);
+    assert.deepEqual(readdirSync(join(root, "local-copies")), []);
+  });
+}
