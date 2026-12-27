@@ -655,6 +655,7 @@ export function sameWords(raw: Raw, words: string) {
 
 export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt, eligible?: (thread: string | undefined, at: number) => Promise<boolean>) {
   if (!sentProof(copies, mail, since, after, stamp)) return;
+  const verified = new Set<string>();
   let found: Raw | undefined;
   for (const copy of copies) {
     const at = stamp(copy);
@@ -670,9 +671,11 @@ export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number
       if (!thread || (threadId(copy) && threadId(copy) !== thread)) throw new Error("Gmail didn't identify the conversation");
       if (!await eligible(thread, at)) continue;
     }
-    if (!match || found) throw new Error("Gmail didn't identify a single matching copy");
+    if (!match || verified.has(id)) throw new Error("Gmail didn't identify a single matching copy");
+    verified.add(id);
     found = eligible ? raw : copy;
   }
+  if (verified.size > 1) throw new DisputedCopy("More than one Sent copy matches this reply");
   return found;
 }
 

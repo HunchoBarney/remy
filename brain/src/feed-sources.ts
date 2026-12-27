@@ -225,8 +225,8 @@ export const SOURCES: Record<string, {
     },
     async sent(run, item, text, since, disputed) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
-      const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as MessagePage;
-      if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
+      const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as Raw | null;
+      if (!Array.isArray(data?.messages) || [data.nextPageToken, data.next_page_token].some((token) => token != null && token !== "")) throw new Error("Gmail didn't list the thread.");
       const copies = list(data.messages).filter((message: Raw) => labelled(message, "SENT") && sameWords(message, text));
       const found = await uniqueSent(copies, { key: item.id, account: item.gmailAccount ?? "", thread: item.ref.thread, subject: "", text, to: [item.from.handle] }, since, run, item.at, (message) => time(message.messageTimestamp, 0));
       if (!found) return;

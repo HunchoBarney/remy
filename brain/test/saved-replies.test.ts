@@ -1074,6 +1074,30 @@ for (const enabled of [false, true]) for (const seconds of [false, true]) for (c
   });
 }
 
+for (const incomplete of ["page", "repeated ID"]) {
+  test("an incomplete list of matching copies is not a dispute: " + incomplete, async (t) => {
+    const { item, say, mine, composio, restart, replies, open, inside } = await both(t);
+    await open();
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+    assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+    composio.fault = undefined;
+    const copy = mine.add({ from: mine.address, thread: "a", to: "dana@acme.example", text: NEW, at: Date.now(), labels: ["SENT"] });
+    if (incomplete === "page") mine.add({ ...copy, id: "another" });
+    restart();
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") {
+        if (incomplete === "page") data.nextPageToken = "more";
+        else data.messages.push(data.messages.find((one: any) => one.messageId === copy.id));
+      }
+      return data;
+    });
+    const fresh = await say(fromHome(item, "Later", { key: "compose-later" }));
+    assert.deepEqual([fresh.sent, fresh.failed?.[0]?.maybe_sent, replies(), inside.feed.hidden(item)], [[], true, [NEW], false]);
+  });
+}
+
 for (const position of [0, 2]) for (const failure of ["missing", "corrupt", "failed"]) {
   test("a fresh reply still waits for every earlier copy: " + JSON.stringify({ position, failure }), async (t) => {
     const { item, say, mine, composio, restart, replies, open, inside } = await both(t);
