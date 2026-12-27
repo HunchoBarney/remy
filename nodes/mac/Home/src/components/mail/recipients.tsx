@@ -11,28 +11,46 @@ import { useDesk, useMail } from "./use-mail"
 export interface Settles { settle(): boolean }
 
 /** One line of addresses, completed from his contacts and from who he's written with. With `without`, the addresses go to a list of the caller's instead of staying in the line. */
-export function Recipients({ ref, label, value, onChange, text = "", onText, autoFocus, without, children }: { ref?: Ref<Settles>; label: string; value: string[]; onChange: (value: string[], known: Map<string, Known>) => void; text?: string; onText: (text?: string) => void; autoFocus?: boolean; without?: string[]; children?: ReactNode }) {
+export function Recipients({ ref, label, value, onChange, text: typed = "", onText, autoFocus, without, children }: { ref?: Ref<Settles>; label: string; value: string[]; onChange: (value: string[], known: Map<string, Known>) => void; text?: string; onText: (text?: string) => void; autoFocus?: boolean; without?: string[]; children?: ReactNode }) {
   const desk = useDesk()
   const { people } = useDirectory()
   const accounts = useMail((state) => state.accounts)
   const [on, setOn] = useState(false)
-  const [choice, setChoice] = useState<string>()
+  const [choice, setChoice] = useState<{ email: string; auto?: true }>()
+  const [search, setSearch] = useState("")
+  const text = search || typed
   const field = useRef<HTMLInputElement>(null)
   const id = useId()
-  const { known, suggest } = useMemo(() => {
-    const known = mailPeople(people, desk.all(), (accounts ?? []).flatMap((account) => account.address ?? []))
-    return { known, suggest: on ? (query: string, omit: string[]) => matchPeople(known, query, omit) : undefined }
-  }, [people, desk, accounts, on])
-  const found = suggest && text.trim() ? suggest(text, without ?? value) : []
-  const at = choice ? found.findIndex((person) => sameAddress(person.email, choice)) : found.length === 1 && !isAddress(text) ? 0 : -1
-  const choose = found.length > 0 && at < 0 && !isAddress(text)
+  const known = useMemo(() => mailPeople(people, desk.all(), (accounts ?? []).flatMap((account) => account.address ?? [])), [people, desk, accounts, on])
+  const find = (query: string) => query.trim() ? matchPeople(known, query, without ?? value) : []
+  const matches = find(text)
+  const at = choice && (!choice.auto || matches.length === 1) ? matches.findIndex((person) => sameAddress(person.email, choice.email)) : -1
+  if (choice && at < 0) setChoice(undefined)
+  const found = on ? matches : []
+  const choose = at < 0 && (!!search || !isAddress(text))
   const add = (emails: string[], rest = "") => {
     onChange([...value, ...emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)], known)
+    setSearch("")
     onText(rest || undefined)
     setChoice(undefined)
   }
   const take = (person: Known) => add([person.email])
-  const commit = () => { const { found, rest } = readAddresses(text); if (found.length) add(found, rest); return !rest }
+  const edit = (next: string) => {
+    if (/[,;\n]/.test(next)) {
+      const { found, rest } = readAddresses(next)
+      return add(found, rest)
+    }
+    const options = isAddress(next) ? [] : find(next)
+    setSearch("")
+    setChoice(options.length === 1 ? { email: options[0].email, auto: true } : undefined)
+    onText(next || undefined)
+  }
+  const commit = () => {
+    if (search) return false
+    const { found, rest } = readAddresses(text)
+    if (found.length) add(found, rest)
+    return !rest
+  }
   useImperativeHandle(ref, () => ({ settle: () => { const all = commit(); if (!all) field.current?.focus(); return all } }))
   return (
     <div className={cn("relative flex min-h-8 items-start gap-2 py-1", without && "min-h-[28px] rounded-lg border border-input px-2.5 py-0.5 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); field.current?.focus() } }}>
@@ -44,11 +62,11 @@ export function Recipients({ ref, label, value, onChange, text = "", onText, aut
             <button type="button" tabIndex={-1} aria-label={"Remove " + email} onClick={() => onChange(value.filter((one) => one !== email), known)} className="grid size-4 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"><X className="size-2.5" /></button>
           </span>
         ))}
-        <input ref={field} id={id} value={text} placeholder={without && label} autoFocus={autoFocus} autoComplete="off" spellCheck={false} role="combobox" aria-expanded={found.length > 0} aria-controls={id + "-list"} aria-activedescendant={at >= 0 ? `${id}-${at}` : undefined}
+        <input ref={field} id={id} value={text} placeholder={without && label} autoFocus={autoFocus} autoComplete="off" spellCheck={false} role="combobox" aria-expanded={found.length > 0} aria-controls={id + "-list"} aria-activedescendant={found[at] ? `${id}-${at}` : undefined}
           className={cn("h-6 min-w-24 flex-1 bg-transparent text-body outline-none placeholder:text-muted-foreground", without && "h-[22px]")}
           onFocus={() => setOn(true)}
           onBlur={() => { commit(); setOn(false) }}
-          onChange={(e) => { const next = e.target.value; setChoice(undefined); if (/[,;\n]/.test(next)) { const { found, rest } = readAddresses(next); add(found, rest) } else onText(next || undefined) }}
+          onChange={(e) => edit(e.target.value)}
           onPaste={(e) => { const { found, rest } = readAddresses(e.clipboardData.getData("text")); if (found.length) { e.preventDefault(); add(found, rest) } }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
@@ -56,15 +74,20 @@ export function Recipients({ ref, label, value, onChange, text = "", onText, aut
               e.preventDefault()
               const down = e.key === "ArrowDown"
               const next = at < 0 ? (down ? 0 : found.length - 1) : (at + (down ? 1 : -1) + found.length) % found.length
-              setChoice(found[next].email)
+              if (!search && isAddress(text)) {
+                setSearch(text)
+                onText()
+              }
+              setChoice({ email: found[next].email })
             } else if ((e.key === "Enter" && !e.metaKey) || (e.key === "Tab" && text.trim())) {
               if (found[at]) { e.preventDefault(); take(found[at]) }
-              else if (isAddress(text)) { e.preventDefault(); commit() }
-              else if (choose && e.key === "Enter") e.preventDefault()
+              else if (!search && isAddress(text)) { e.preventDefault(); commit() }
+              else if ((found.length || search) && e.key === "Enter") e.preventDefault()
             } else if (e.key === "Backspace" && !text) onChange(value.slice(0, -1), known)
-            else if (e.key === "Escape" && found.length) { e.stopPropagation(); e.preventDefault(); setChoice(undefined); onText() }
+            else if (e.key === "Escape" && (found.length || search)) { e.stopPropagation(); e.preventDefault(); edit("") }
           }} />
       </div>
+      {on && search && !found.length && <span role="status" className="text-small text-muted-foreground">Edit or clear this address</span>}
       {children}
       {found.length > 0 && (
         <ul id={id + "-list"} role="listbox" className={cn("absolute top-full left-10 z-30 w-[min(320px,calc(100%-2.5rem))] rounded-xl bg-popover p-1 shadow-lg ring-1 ring-foreground/10", without && "left-0 w-full")}>

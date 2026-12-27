@@ -9,7 +9,7 @@ import type { Inbound, Outbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { toInbox } from "@/components/mail/actions"
 import type { MailRow } from "@/lib/mail"
-import { composeOf } from "@/lib/mail-compose"
+import { composeOf, withTyped } from "@/lib/mail-compose"
 import { setMailRoom } from "@/lib/mail-folders"
 import { RemyProvider } from "@/state"
 import { MailPage } from "@/views/mail"
@@ -50,7 +50,7 @@ async function open(change = (message: Inbound) => message, scene: Parameters<ty
 const see = (check: () => void) => vi.waitFor(async () => { await act(async () => { await new Promise((done) => setTimeout(done, 20)) }); check() }, 5_000)
 const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button")].find((one) => one.textContent === name || one.getAttribute("aria-label") === name || one.getAttribute("title") === name)
 
-test("choosing between two Alexes keeps the address, not its position in the suggestions", async () => {
+async function openRecipients(text = "How is noon?") {
   const { client, of } = await open(undefined, "empty")
   await see(() => {
     expect(client.mail.desk?.snapshot().accounts).toBeTruthy()
@@ -64,11 +64,12 @@ test("choosing between two Alexes keeps the address, not its position in the sug
     work: [{ ...display, name: display.handle, title: "Lunch", at: 1 }],
     names: [{ ...display, name: "Alex" }],
   }))
-  act(() => { desk.write({ subject: "Lunch", text: "How is noon?" }) })
+  act(() => { desk.write({ subject: "Lunch", text }) })
   await see(() => expect(document.querySelector("[data-mail-writer]")).toBeTruthy())
   const writer = document.querySelector<HTMLElement>("[data-mail-writer]")!
   const field = writer.querySelector<HTMLInputElement>("input[role=combobox]")!
-  const preview = () => composeOf(desk.snapshot().composers[writer.dataset.mailWriter!])
+  const composer = () => desk.snapshot().composers[writer.dataset.mailWriter!]
+  const preview = () => composeOf(composer())
   const type = (text: string) => act(() => {
     field.blur()
     field.focus()
@@ -78,6 +79,65 @@ test("choosing between two Alexes keeps the address, not its position in the sug
   const key = (key: string) => act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })) })
   const selected = () => writer.querySelector('[role=option][aria-selected=true]')?.textContent
 
+  return { client, of, east, west, display, refresh, writer, field, composer, preview, type, key, selected }
+}
+
+test("a refresh cannot substitute a different single match or decide between two Alexes", async () => {
+  const { refresh, east, west, type, field, selected, key, preview } = await openRecipients()
+  refresh(east)
+  type("Alex")
+  expect(selected()).toContain(east)
+  refresh(west)
+  expect(selected()).toBeUndefined()
+  key("Enter")
+  expect(preview().to).toEqual([])
+
+  refresh(east, west)
+  type("Ale")
+  act(() => field.blur())
+  refresh(west)
+  act(() => field.focus())
+  expect(selected()).toBeUndefined()
+  key("Tab")
+  expect(preview().to).toEqual([])
+
+  type("Alex")
+  refresh(west)
+  expect(selected()).toContain(west)
+  key("Tab")
+  expect(preview().to).toEqual([west])
+}, 20_000)
+
+test("a disappeared keyboard choice never falls back to a shorter typed address", async () => {
+  const { refresh, type, field, selected, key, preview, writer, composer, of } = await openRecipients("")
+  const address = "alex@example.com"
+  const longer = address + ".au"
+  refresh(longer)
+  type(address)
+  key("ArrowDown")
+  expect(selected()).toContain(longer)
+  refresh()
+  expect(writer.textContent).toContain("Edit or clear this address")
+  key("Enter")
+  key("Tab")
+  act(() => field.blur())
+  expect(field.value).toBe(address)
+  expect(preview().to).toEqual([])
+  expect(withTyped(composer()).to).toEqual([])
+  act(() => { writer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })) })
+  expect(document.activeElement).toBe(field)
+  expect(preview().to).toEqual([])
+  expect(of("mail.send")).toEqual([])
+
+  refresh(longer)
+  expect(selected()).toBeUndefined()
+  key("ArrowDown")
+  key("Enter")
+  expect(preview().to).toEqual([longer])
+}, 20_000)
+
+test("choosing between two Alexes keeps the address, not its position in the suggestions", async () => {
+  const { client, of, east, west, display, refresh, writer, field, preview, type, key, selected } = await openRecipients()
   refresh(east, west)
   expect(client.contacts.people(client.state.apps).named.some(person => person.name === "Alex" && person.emails.includes(display.handle))).toBe(true)
   type("Alex")
