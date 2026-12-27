@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { Calendar, type GoogleCalendarRoute, Undos } from "../src/calendar.ts";
 import { deletePressed } from "../src/calendar-delete.ts";
@@ -239,6 +240,51 @@ test("a new read after sign-out cannot restore the previous invitation review", 
   await read(WEEK);
   assert.equal(held.current(), false);
   assert.equal(calendar.reviews.get((await ask()).action)?.current(), true);
+});
+
+test("unanswered Calendar questions bind the whole event without keeping the event as proof", async (t) => {
+  for (const outlook of [false, true]) {
+    const { at, calendar, google, read, ask, id, patches } = invitation();
+    const note = "Synthetic private note";
+    google.rows[0].description = note;
+    const run = async (tool: string) => {
+      if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "c", name: "Main", canEdit: true }] };
+      assert.equal(tool, "OUTLOOK_GET_CALENDAR_VIEW");
+      return { value: [{ id: "e", subject: "Review", bodyPreview: note, start: { dateTime: "2026-11-25T10:00:00" },
+        end: { dateTime: "2026-11-25T11:00:00" }, attendees: [{ emailAddress: { address: "guest@example.com" } }] }] };
+    };
+    const [event] = (outlook ? await calendar.get(["outlook"], run, ...WEEK, "UTC") : await read(WEEK)).events;
+    const prefix = outlook ? "cal:outlook:events:" : "cal:googlecalendar:account:events:";
+    const [page] = calendar.cache.values<{ rows: { notes: string; attendees: { email: string }[] }[] }>(prefix);
+    const row = page.rows[0];
+    assert.equal(row.notes, note);
+    const checks = t.mock.method(calendar, "reviewCheck");
+    at.now = NOW + HOUR - 1000;
+    const question = outlook ? calendar.remove(event, "UTC") : await ask();
+    assert.ok("prompt" in question);
+    assert.deepEqual(checks.mock.calls[0].arguments, [{
+      id: outlook ? "outlook:e" : id, prefix, calendar: outlook ? "c" : "me@example.com", until: NOW + HOUR,
+      digest: createHash("sha256").update(JSON.stringify(row)).digest("hex"), ...(outlook && { deletion: { guests: true } }),
+    }]);
+    const held = calendar.reviews.get(question.action)!;
+    assert.equal(held.current(), true);
+    row.notes += " changed";
+    assert.equal(held.current(), false);
+    row.notes = note;
+    const email = row.attendees[0].email;
+    row.attendees[0].email = "other@example.com";
+    assert.equal(held.current(), false);
+    row.attendees[0].email = email;
+    assert.equal(held.current(), true);
+    if (outlook) calendar.cache.clearCalendarEvents();
+    else {
+      at.now = NOW + HOUR;
+      calendar.cache.expireCalendarEvents();
+    }
+    assert.deepEqual(calendar.cache.values(prefix), []);
+    assert.equal(calendar.reviews.get(question.action)?.current(), false);
+    assert.deepEqual(patches, []);
+  }
 });
 
 test("an unrelated Today change leaves an Outlook press to the live attendee check, never a legacy question", async () => {

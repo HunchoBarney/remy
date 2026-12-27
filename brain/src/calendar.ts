@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
 import { type Check, readPage } from "./calendar-behind.ts";
@@ -158,6 +159,8 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
 type ProviderEvent = CalEvent & { feedTitle?: string };
+type EventProof = { id: string; prefix: string; calendar: string; until: number; digest: string; deletion?: { guests: boolean } };
+const eventDigest = (event: ProviderEvent) => createHash("sha256").update(JSON.stringify(event)).digest("hex");
 type CalendarRead = { checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
 type CachedPage<T> = CalendarPage<T> & { outdated?: true; row_origins?: number[] } | T[];
@@ -691,10 +694,15 @@ export class Calendar {
     const prefix = eventKey(id.split(":")[0], google);
     const found = this.cachedEvent(id, prefix);
     if (!found) return () => false;
-    const { calendar, until } = found, snapshot = JSON.stringify(found.cached), valid = this.reviewGuard();
+    return this.reviewCheck({ id, prefix, calendar: found.calendar, until: found.until, digest: eventDigest(found.cached) });
+  }
+
+  private reviewCheck({ id, prefix, calendar, until, digest, deletion }: EventProof): (shown?: Kept, timeZone?: string) => boolean {
+    const valid = this.reviewGuard();
     return (shown, timeZone = "UTC") => {
-      const next = this.cachedEvent(id, prefix);
-      if (!valid() || this.now() >= until || next?.calendar !== calendar || JSON.stringify(next.cached) !== snapshot) return false;
+      const { current: next, copies } = this.cachedCopies(id, prefix, deletion ? calendar : undefined);
+      if (!valid() || this.now() >= until || next?.calendar !== calendar || eventDigest(next.cached) !== digest) return false;
+      if (deletion) return deletion.guests || !copies.some((copy) => copy.guests);
       if (!shown) return true;
       const event = next.cached;
       const at = (ms: number) => shown.all_day ? startOfDay(new Date(ms).toISOString().slice(0, 10), timeZone) : ms;
@@ -981,12 +989,9 @@ export class Calendar {
     const eventId = route ? gone.id.slice(scope.length).replace(/^(?:p:|c:[^:]+:)/, "") : native(gone.id);
     const action = { ...CALENDAR_APPS[app].remove(calendar, eventId), ...(route ? { account: route.account } : {}) };
     if (app === "outlook" && current) {
-      const { until } = current, snapshot = JSON.stringify(current.cached), valid = this.reviewGuard();
-      this.reviews.set(action, { until, current: () => {
-        const next = this.cachedCopies(gone.id, eventKey(app), calendar);
-        return valid() && this.now() < until && JSON.stringify(next.current?.cached) === snapshot
-          && (guests || !next.copies.some((copy) => copy.guests));
-      } });
+      const check = this.reviewCheck({ id: gone.id, prefix: eventKey(app), calendar, until: current.until,
+        digest: eventDigest(current.cached), deletion: { guests: !!guests } });
+      this.reviews.set(action, { until: current.until, current: check });
     }
     return {
       prompt: prompt(CALENDAR_APPS[app].name, guests ? " Outlook will tell its guests it's cancelled." : ""), app: CALENDAR_APPS[app].name,
