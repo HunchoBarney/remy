@@ -159,7 +159,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
   /** Its row from the saved Home lacks its notes, guests and repeats, so nothing can be changed by it until the real one comes. */
   const refreshing = useCallback((id: string) => {
     const event = byId.get(id)
-    return !!event && (client.grid.preview(event, calendars) || saved?.includes(event.calendar.startsWith("mac:") ? "mac" : "brain") === true)
+    return !!event && client.grid.held(event, calendars, saved)
   }, [byId, calendars, client, saved])
   const infos: CalendarInfo[] = useMemo(() => calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account })), [calendars])
   const mapped: DetailedCalendarEvent[] = useMemo(() => {
@@ -197,6 +197,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     const event = byId.get(id)
     if (!event) return
     if (refreshing(id)) return client.sayHeld()
+    if (calendars.some(c => c.id === event.calendar && !c.writable)) return toast("This calendar is read-only.")
     // A question is asked where he pressed; a plain event of his own just goes, with Undo
     if (isShared(event) || offline({ calendarId: event.calendar })) return setOpen({ event, deleting: true })
     void client.deletes.remove(event, inWindow(event.calendar), takenBack(`Deleting “${event.title}”`))

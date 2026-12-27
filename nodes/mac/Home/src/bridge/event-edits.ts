@@ -275,7 +275,7 @@ export class EventEdits {
   /** Whether it isn't where he left it: moved some other way, gone, or on its way out. */
   private astray(change: Change) {
     const { calendarGrid: grid, calendar } = this.client.shown, days = grid ?? calendar, row = this.found(change), at = now(change)
-    if (this.leaving(change)) return true
+    if (this.leaving(change) || days?.calendars.some(c => c.id === change.calendar && !c.writable)) return true
     return row ? !sameTimes(row, at) : Boolean(days && !grid?.loading && at.start < days.to && at.end > days.from)
   }
 
