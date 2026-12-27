@@ -6,27 +6,20 @@ export interface MailDeadline {
   stop?: () => void
 }
 
-export function findPage(cursors: Record<string, string> | undefined, live: () => string[] | undefined, current: (key: string) => boolean) {
-  const waiting = cursors && new Set(Object.keys(cursors))
-  const initial = !waiting ? live() : undefined
+export function firstPage(live: () => string[] | undefined, interrupted: (key: string) => boolean) {
+  const initial = live()
   let missing = initial && new Set(initial)
 
-  function accept(account: string, left: number) {
-    if (waiting) return waiting.delete(account)
+  function note(account: string, left: number) {
     if (missing && (!missing.delete(account) || missing.size !== left)) missing = undefined
-    return true
   }
 
-  function finished(stopped?: string) {
-    if (waiting) {
-      if (stopped !== undefined) waiting.delete(stopped)
-      return !waiting.size
-    }
+  function onlyStopped() {
     if (!initial || !missing || missing.size === initial.length) return false
-    return [...missing].every(key => !current(key)) && live()?.every(key => initial.includes(key)) === true
+    return [...missing].every(interrupted) && live()?.every(key => initial.includes(key)) === true
   }
 
-  return { waiting, accept, finished }
+  return { note, onlyStopped }
 }
 
 export function mergeFound(rows: MailRow[]) {

@@ -7,7 +7,7 @@ import { verdicts } from "@/lib/mail-needs"
 import { kinds, needsOf, onTop, type Part, partsOf } from "@/lib/mail-order"
 import { doing, said } from "@/lib/mail-words"
 import { mailMatcher } from "@/lib/mail-search"
-import { findPage, mergeFound, type MailDeadline } from "./mail-find"
+import { firstPage, mergeFound, type MailDeadline } from "./mail-find"
 import type { RemyState } from "./client"
 import type { MailRow as HomeRow } from "./types"
 
@@ -73,7 +73,7 @@ export interface MailState {
 interface Box { rows: MailRow[]; next?: string; oldest: number; error?: string }
 interface Cached { view: MailView; account?: string; boxes: Map<string, Box>; asked: number; loading?: { id: string; accounts?: string[]; seen: Set<string> }; more?: { id: string; accounts: string[]; seen: Set<string> }; error?: string }
 interface Op { rows: Map<string, MailRow>; changes: MailChange[]; done: Promise<unknown> }
-interface Pending { account?: string; stopped?(key: string): boolean; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
+interface Pending { account?: string; waiting?: Set<string>; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
 interface Step { rows: MailRow[]; changes: MailChange[] }
 interface ChangeOptions { undo?: boolean; text?: string; quiet?: boolean }
 
@@ -253,7 +253,7 @@ export abstract class MailReader {
 
   private dropReads(key: string, unsent?: UnsentMail) {
     this.interrupted.set(key, ++this.seq)
-    for (const entry of this.pending.values()) if (entry.stopped?.(key)) entry.done()
+    for (const entry of this.pending.values()) if (entry.waiting?.delete(key) && !entry.waiting.size) entry.done()
     const mine = (id: string) => id.startsWith(key + ":")
     for (const map of [this.known, this.threads, this.files, this.summaries, this.peeked]) for (const id of map.keys()) if (mine(id)) map.delete(id)
     for (const [id, list] of this.lists) {
@@ -291,7 +291,7 @@ export abstract class MailReader {
     })
   }
 
-  protected ask<T extends Said["type"]>(message: Ask, type: T, each?: (answer: Answer<T>) => boolean, id = `mail-${this.session}-${++this.seq}`, stopped?: Pending["stopped"]): Promise<Answer<T>> {
+  protected ask<T extends Said["type"]>(message: Ask, type: T, each?: (answer: Answer<T>) => boolean, id = `mail-${this.session}-${++this.seq}`, waiting?: Set<string>): Promise<Answer<T>> {
     const account = "account" in message ? message.account : "compose" in message ? message.compose.account : undefined
     if (!this.state.on) return Promise.reject(new MailError("Mail isn't available", "gone"))
     if (account && !this.allows(account)) return Promise.reject(new MailError("Mailbox removed", "gone"))
@@ -303,7 +303,7 @@ export abstract class MailReader {
         this.pending.delete(id)
       }
       const entry: Pending = {
-        account, stopped, again: AGAIN.has(message.type),
+        account, waiting, again: AGAIN.has(message.type),
         wait: (ms = WAIT[message.type]) => {
           clearTimeout(entry.timer)
           entry.timer = setTimeout(() => entry.fail(new MailError("Gmail didn't answer", "timeout")), ms)
@@ -758,19 +758,28 @@ export abstract class MailReader {
     for (let page = 0; page < 3; page++) {
       const at = ++this.seq
       const next: Record<string, string> = {}
-      const { waiting, accept, finished } = findPage(cursors, () => this.freshInventory && this.inventory ? this.expected() : undefined, current)
-      const id = `mail-${session}-${at}`
       if (deadline?.expired) break
-      if (deadline) deadline.stop = () => this.pending.get(id)?.fail(new MailError("Gmail didn't answer", "timeout"))
+      const waiting = cursors && new Set(Object.keys(cursors))
+      const first = deadline && !waiting ? firstPage(
+        () => this.freshInventory && this.inventory ? this.expected() : undefined,
+        key => (this.interrupted.get(key) ?? 0) > since,
+      ) : undefined
+      const id = `mail-${session}-${at}`
+      if (deadline) deadline.stop = () => {
+        const entry = this.pending.get(id)
+        if (first?.onlyStopped()) entry?.done()
+        else entry?.fail(new MailError("Gmail didn't answer", "timeout"))
+      }
       try {
         await this.ask({ type: "mail.list", view: { query }, ...(waiting && { accounts: [...waiting], cursors }) }, "mail.page", ({ page: part, left }) => {
-          if (part && accept(part.account, left) && current(part.account)) {
+          if (part) first?.note(part.account, left)
+          if (part && (!waiting || waiting.delete(part.account)) && current(part.account)) {
             rows.push(...this.catchUp(part.rows.filter(row => row.account === part.account), at, { query }))
             if (part.next) next[part.account] = part.next
             if (part.error) errors.push({ account: part.account, message: [(this.state.accounts?.length ?? 0) > 1 && this.address(part.account), part.error].filter(Boolean).join(": ") })
           }
-          return left <= 0 || finished()
-        }, id, finished)
+          return left <= 0 || waiting?.size === 0
+        }, id, waiting)
       } catch (error) {
         if ((error as MailError).kind !== "gone" && (!waiting || [...waiting].some(current))) errors.push({ message: (error as MailError).message })
         break
