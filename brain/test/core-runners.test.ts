@@ -14,7 +14,7 @@ import { RunnerStandIn } from "./runner-standin.ts";
 const MAC = "dev_mac";
 
 /** A brain that can restart and a Mac that can drop off, with every message between them put in a queue the test runs. */
-function pair(standIn = new RunnerStandIn(), clock?: () => number, body?: Body) {
+function pair(standIn = new RunnerStandIn(), clock?: () => number, body?: Body, peer?: { id: string; receive: (message: RunnerOutbound) => void }) {
   const db = new DatabaseSync(":memory:");
   const sql: Sql = { exec: (query, ...bindings) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
   const transaction = <T>(work: () => T): T => {
@@ -25,8 +25,9 @@ function pair(standIn = new RunnerStandIn(), clock?: () => number, body?: Body) 
   let up = false, connection = 0;
   const heard: CoreOutbound[] = [], logs: string[] = [];
   const devices = {
-    online: () => (up ? [MAC] : []),
-    send: (_: string, message: RunnerOutbound) => {
+    online: () => [...(up ? [MAC] : []), ...(peer ? [peer.id] : [])],
+    send: (id: string, message: RunnerOutbound) => {
+      if (peer?.id === id) { wire.push(() => peer.receive(structuredClone(message))); return true; }
       if (!up) return false;
       const on = connection;
       wire.push(() => { if (up && on === connection) standIn.hear(structuredClone(message)); });
@@ -971,6 +972,34 @@ test("a folder is known by its id, not its name, and work starts in one the Mac 
   const many = project("m0")!;
   assert.equal(many.folders.length, 50);
   it.change({ op: "project.update", project: many.id, set: { folders: many.folders.slice(1) } });
+});
+
+test("folder work waits for the chosen Mac even with the same project open on a PC", () => {
+  const PC = "dev_pc", heard: RunnerOutbound[] = [];
+  const it = pair(undefined, undefined, undefined, { id: PC, receive: (message) => void heard.push(message) });
+  it.connect();
+  it.run();
+  it.core.runners.handle(PC, "pc", { type: "runner.hello", name: "Studio PC", engines: ["codex"], parallel: 2, folders: [{ folder: "pc-folder", name: "remy", repo: "HunchoBarney/remy" }], runs: [] });
+  it.run();
+  assert.ok(heard.some((message) => message.type === "runner.ready"), "the other computer can receive commands");
+  heard.length = 0;
+
+  const project = it.change({ op: "project.create", project: { name: "Shared project", repos: [{ repo: "HunchoBarney/remy" }], folders: [{ runner: MAC, folder: "f1", name: "remy" }, { runner: PC, folder: "pc-folder", name: "remy" }] } }).made!;
+  it.drop();
+  const { run } = start(it, "Check the folder on the Mac", { project });
+  const queued = it.object("run", run);
+  assert.deepEqual([queued.runner, queued.state, Boolean(queued.sent)], [MAC, "queued", false]);
+  assert.match(queued.reason ?? "", /Waiting for Studio Mac to come online/);
+  assert.equal(it.object("runner", PC).online, true);
+  assert.equal(it.core.store.orders(PC).length, 0);
+  assert.equal(it.mac.started.length, 0);
+
+  it.connect();
+  it.run();
+  assert.deepEqual(it.mac.started.map((command) => [command.run, command.folder]), [[run, "f1"]]);
+  assert.deepEqual([it.object("run", run).runner, it.object("run", run).state], [MAC, "running"]);
+  assert.equal(it.core.store.orders(PC).length, 0);
+  assert.ok(!heard.some((message) => (message.type === "runner.command" && message.command.op === "start") || (message.type === "runner.ready" && message.commands.some((command) => command.op === "start"))));
 });
 
 test("work waiting for a computer keeps the repository it was sent for, and doesn't start in another once that one left the project", () => {

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
+import { globSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { person } from "../lib/person.mjs"
 import { addPc, Runner } from "../lib/runner.mjs"
@@ -194,9 +196,15 @@ test("Create makes a project, messages one helper and stops the group without st
 })
 
 test("one message goes to the tasks he picks in Create, once each, and he sees which got it", async () => {
+  const placeholder = "What should we build?"
   await codes()
-  await me.reopen()
-  await me.go("Create")
+  for (const width of [320, 1263]) {
+    await me.reopen()
+    await me.page.setViewportSize({ width, height: 686 })
+    await me.go("Create")
+    await me.page.getByPlaceholder(placeholder).and(me.page.locator(":focus")).waitFor()
+    console.log("Create initial composer focus", width)
+  }
   const main = me.page.getByRole("main")
   const button = (name) => main.getByRole("button", { name, exact: true })
   const first = (await get({ op: "list", kind: "project" })).changes.map(({ object }) => object)
@@ -233,32 +241,147 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
   await got.getByText("Didn’t get it. That work already ended.").waitFor()
   await main.getByText("1 of 2 got it").waitFor()
 
+  const { changes: receipts } = await get({ op: "list", kind: "instruction", project })
+  const receipt = receipts.find(({ object }) => object.title === "Call it Northstar everywhere")?.object
+  assert.ok(receipt, "the synthetic receipt exists before reconnect")
+
   await codes()
   await me.reopen()
-  await me.page.emulateMedia({ colorScheme: "dark" })
-  await me.go("Create")
-  const history = me.page.getByRole("button", { name: "Group messages" })
-  const panel = me.page.getByRole("dialog", { name: "Group messages" })
-  for (const width of [1263, 320]) {
-    await me.page.setViewportSize({ width, height: 686 })
-    if (width === 320) await me.page.getByRole("button", { name: "Show sidebar" }).click()
-    await history.press("Enter")
-    const summary = panel.locator("summary").filter({ hasText: "Call it Northstar everywhere" })
-    await summary.focus()
-    await me.page.getByPlaceholder("What should we build?").focus()
-    assert.ok(await summary.evaluate((el) => el === document.activeElement))
-    await me.page.keyboard.press("Space")
-    await panel.getByText("Got it", { exact: true }).waitFor()
-    await panel.getByText("Didn’t get it. That work already ended.").waitFor()
-    assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
-    await me.page.keyboard.press("Escape")
-    await panel.waitFor({ state: "hidden" })
-    await history.and(me.page.locator(":focus")).waitFor({ state: "visible" })
+  const page = me.page
+  await page.setViewportSize({ width: 1263, height: 686 })
+  await page.emulateMedia({ colorScheme: "dark" })
+  const composer = page.getByPlaceholder(placeholder)
+  const history = page.getByRole("button", { name: "Group messages" })
+  const panel = page.getByRole("dialog", { name: "Group messages" })
+  const chunks = globSync("assets/*.js", { cwd: rig.mac.home }).filter((name) => readFileSync(join(rig.mac.home, name), "utf8").includes(placeholder))
+  assert.equal(chunks.length, 1, "find the lazy Create chunk in the rig build")
+  const script = new URL(chunks[0], rig.url).href
+  const { promise: mount, resolve: release } = Promise.withResolvers()
+  let held = 0
+  await page.route(script, async (route) => {
+    held++
+    await mount
+    await route.continue()
+  })
+  try {
+    await me.go("Create")
+    for (const width of [1263, 320]) {
+      if (width === 320) {
+        await page.setViewportSize({ width, height: 686 })
+        await page.getByRole("button", { name: "Show sidebar" }).click()
+      }
+      await history.waitFor()
+      const trigger = await history.elementHandle()
+      const trace = await trigger.evaluateHandle((el, placeholder) => {
+        const dialog = () => document.getElementById(el.getAttribute("aria-controls"))
+        const who = (node) => node === el ? "trigger" : node?.getAttribute?.("placeholder") === placeholder ? "composer" : dialog()?.contains(node) ? "dialog" : "other"
+        const state = () => ({ width: innerWidth, active: who(document.activeElement), connected: el.isConnected, expanded: el.getAttribute("aria-expanded"), mounted: Boolean(dialog()) })
+        const keys = []
+        for (const type of ["keydown", "keyup"]) document.addEventListener(type, (event) => keys.push({ type, key: event.key, target: who(event.target), ...state() }), { capture: true, once: true })
+        return { state, keys }
+      }, placeholder)
+      await trigger.focus()
+      assert.deepEqual(await trace.evaluate(({ state }) => state()), { width, active: "trigger", connected: true, expanded: "false", mounted: false })
+      if (width === 1263) {
+        assert.equal(await composer.count(), 0, "wait to mount the composer until focus is already in Create’s sidebar")
+        release()
+        await composer.waitFor()
+        assert.equal(held, 1, "gate the one lazy script that renders the Create composer")
+      }
+      await page.keyboard.press("Enter")
+      const keys = await trace.evaluate(({ keys }) => keys)
+      console.log("Group messages Enter", JSON.stringify({ width, receipt: receipt.id, keys }))
+      assert.deepEqual(keys.map(({ type, key }) => [type, key]), [["keydown", "Enter"], ["keyup", "Enter"]])
+      assert.equal(keys[0].target, "trigger", "mounting Create must not steal focus from Group messages")
+      await panel.waitFor()
+      const opened = await trace.evaluate(({ state }) => state())
+      assert.ok(opened.connected && opened.expanded === "true" && opened.mounted)
+      console.log("Group messages open", JSON.stringify(opened))
+      const summary = panel.locator("summary").filter({ hasText: "Call it Northstar everywhere" })
+      await summary.focus()
+      await composer.focus()
+      assert.ok(await summary.evaluate((el) => el === document.activeElement))
+      await page.keyboard.press("Space")
+      await panel.getByText("Got it", { exact: true }).waitFor()
+      await panel.getByText("Didn’t get it. That work already ended.").waitFor()
+      assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+      await page.keyboard.press("Escape")
+      await panel.waitFor({ state: "hidden" })
+      await page.waitForFunction((el) => !document.getElementById(el.getAttribute("aria-controls")), trigger)
+      await history.and(page.locator(":focus")).waitFor({ state: "visible" })
+      const closed = await trace.evaluate(({ state }) => state())
+      assert.deepEqual(closed, { width, active: "trigger", connected: true, expanded: "false", mounted: false })
+      console.log("Group messages Escape", JSON.stringify(closed))
+      await trace.dispose()
+      await trigger.dispose()
+    }
+  } finally {
+    release()
+    await page.unrouteAll({ behavior: "wait" })
   }
   assert.deepEqual(heard("Call it Northstar everywhere"), [guide.run])
   assert.ok((await thread(guide.thread)).said.includes("me: Call it Northstar everywhere"))
   for (const { thread: id } of [links, map, alone, { thread: lead }]) assert.ok(!(await thread(id)).said.some((line) => line.includes("Call it Northstar everywhere")))
   assert.equal((await get({ op: "read", kind: "thread", id: links.thread })).changes.filter(({ kind }) => kind === "run").length, 1, "nothing started for the one that missed it")
+
+  await page.setViewportSize({ width: 1263, height: 686 })
+  const sidebar = page.getByRole("navigation", { name: "Create" })
+  await sidebar.getByRole("button", { name: /Check the launch plan/ }).first().click()
+  await composer.waitFor({ state: "hidden" })
+  await sidebar.getByRole("button", { name: "Find a goal" }).click()
+  const search = sidebar.getByRole("textbox", { name: "Find a goal" })
+  await search.and(page.locator(":focus")).waitFor()
+  await page.keyboard.press("Meta+n")
+  await composer.and(page.locator(":focus")).waitFor()
+  const draft = await composer.inputValue()
+  await page.keyboard.insertText("x")
+  assert.equal(await composer.inputValue(), draft + "x")
+  assert.equal(await search.inputValue(), "")
+  await page.keyboard.press("Backspace")
+  assert.equal(await composer.inputValue(), draft)
+  console.log("Create New goal shortcut focus", 1263)
+
+  async function pressAndTrace(key) {
+    const trace = await page.evaluateHandle(() => {
+      const hit = []
+      document.addEventListener("keydown", ({ target, key }) => {
+        hit.push({ key, target: target.getAttribute("aria-label") ?? target.localName })
+      }, { capture: true, once: true })
+      return hit
+    })
+    await page.keyboard.press(key)
+    const hit = await trace.jsonValue()
+    await trace.dispose()
+    return hit
+  }
+
+  const create = page.getByRole("main")
+  await create.locator("[data-box]").filter({ has: composer }).getByRole("button", { name: /^(Northstar|Project|notes-api)$/ }).click()
+  await page.getByRole("option", { name: "New project" }).click()
+  const projectName = create.getByRole("textbox", { name: "Project name" })
+  await projectName.and(page.locator(":focus")).waitFor()
+  const oldName = await projectName.inputValue()
+  await page.keyboard.press("Meta+n")
+  const projectKey = await pressAndTrace("y")
+  const projectValue = await projectName.inputValue()
+  console.log("Create New goal with inline project", JSON.stringify({ keydown: projectKey, before: oldName, value: projectValue }))
+
+  await sidebar.getByRole("button", { name: /Check the launch plan/ }).first().click()
+  await projectName.waitFor({ state: "hidden" })
+  await search.click()
+  await search.and(page.locator(":focus")).waitFor()
+  await page.keyboard.press("Meta+[")
+  await composer.waitFor()
+  const backKey = await pressAndTrace("z")
+  const searchValue = await search.inputValue()
+  const backDraft = await composer.inputValue()
+  console.log("Create Back from goal after inline project", JSON.stringify({ keydown: backKey, search: searchValue, composer: backDraft }))
+
+  assert.deepEqual(projectKey, [{ key: "y", target: "Project name" }])
+  assert.equal(projectValue, oldName + "y")
+  assert.deepEqual(backKey, [{ key: "z", target: "Find a goal" }])
+  assert.equal(searchValue, "z")
+  assert.equal(backDraft, draft)
 })
 
 test("Create keeps the selected helper and its draft while sizing the panes, including a narrow window", async () => {
@@ -367,4 +490,98 @@ test("Create keeps the selected helper and its draft while sizing the panes, inc
     assert.equal(await restored.inputValue(), draftLines)
     assert.ok(await reachable(button("Send")))
   } finally { runner.write = write; await who.close() }
+})
+
+test("Devices shows why work waits or fails and keeps keyboard focus as tasks finish in a wide and narrow window", async () => {
+  const name = "開発室" + "NorthwestBuildHost".repeat(3)
+  const folder = "長い名前" + "UnbrokenWorkspace".repeat(8)
+  const first = "確認" + "UnbrokenTaskTitle".repeat(9)
+  const second = "点検" + "AnotherUnbrokenTaskTitle".repeat(7)
+  const third = "Check the archive"
+  const reason = "The test fixture is missing."
+  const pc = await addPc(rig, name)
+  pc.folders = [{ folder: "layout-fixture", name: folder }]
+  pc.hello()
+  const who = await person(rig, { width: 1263, height: 686, dark: true })
+  try {
+    const page = who.page
+    await who.go("Devices")
+    const device = page.getByRole("navigation", { name: "Your devices" }).getByRole("button").filter({ hasText: name })
+    await device.click()
+    const group = (label) => page.getByRole("region", { name: label, exact: true })
+    const active = (title) => group("Active tasks").getByRole("button").filter({ hasText: title })
+    const recent = (title) => group("Recent tasks").getByRole("button").filter({ hasText: title })
+    const focused = (row) => row.and(page.locator(":focus"))
+    const heading = page.getByRole("heading", { name, exact: true })
+    const folderLabel = group("Folders").getByText(folder, { exact: true })
+    await folderLabel.waitFor()
+    assert.ok(await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches))
+
+    const begin = async (title) => {
+      const { made, error } = await change({ op: "thread.create", runner: pc.id, title, text: title })
+      assert.ok(made, error)
+      return made
+    }
+    const started = (id) => until("the PC never started " + id, () => pc.started.find((run) => run.thread === id))
+    const one = await started(await begin(first))
+    const two = await started(await begin(second))
+    const three = await begin(third)
+    const waiting = active(third).getByText("Waiting for other work on " + name + " to finish.", { exact: true })
+    await waiting.waitFor()
+
+    const fits = async (label, width) => {
+      await label.waitFor()
+      const measure = () => label.evaluate((el) => {
+        const { left, right } = el.getBoundingClientRect()
+        const { left: paneLeft, right: paneRight } = el.closest('[data-shell="devices"]').getBoundingClientRect()
+        const text = document.createRange()
+        text.selectNodeContents(el)
+        const lines = [...text.getClientRects()].map(({ left, right }) => [left, right])
+        return { left, right, paneLeft, paneRight, viewport: innerWidth, client: el.clientWidth, scroll: el.scrollWidth, lines }
+      })
+      const settled = (m) => m.viewport === width && m.left >= m.paneLeft - 1 && m.right <= Math.min(m.paneRight, width) + 1 &&
+        m.scroll <= m.client + 1 && (width !== 392 || m.lines.length > 1) &&
+        m.lines.every(([left, right]) => left >= m.left - 1 && right <= m.right + 1)
+      const end = Date.now() + 2_000
+      let m = await measure()
+      while (!settled(m) && Date.now() < end) {
+        await label.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+        m = await measure()
+      }
+      assert.ok(settled(m), "name or title did not fit at " + width + "px: " + await label.textContent() + " " + JSON.stringify(m))
+    }
+    await fits(heading, 1263)
+    await fits(folderLabel, 1263)
+    await fits(active(first).getByText(first, { exact: true }), 1263)
+    await active(first).focus()
+    await focused(active(first)).waitFor()
+    pc.report(one.run, { type: "state", state: "failed", reason })
+    const outcome = "Failed · " + reason
+    const failed = group("Recent tasks").getByRole("button", { name: first + " " + outcome, exact: true })
+    await failed.getByText(outcome, { exact: true }).waitFor()
+    await focused(failed).waitFor()
+
+    const last = await started(three)
+    await page.setViewportSize({ width: 392, height: 686 })
+    await fits(heading, 392)
+    await fits(folderLabel, 392)
+    await fits(active(second).getByText(second, { exact: true }), 392)
+    await fits(failed.getByText(first, { exact: true }), 392)
+    await failed.getByText(outcome, { exact: true }).waitFor()
+    await active(second).focus()
+    await focused(active(second)).waitFor()
+    pc.report(two.run, { type: "state", state: "done" })
+    await recent(second).getByText("Done", { exact: true }).waitFor()
+    await focused(recent(second)).waitFor()
+
+    await device.focus()
+    await focused(device).waitFor()
+    pc.report(last.run, { type: "state", state: "done" })
+    await recent(third).waitFor()
+    await focused(device).waitFor()
+    await group("Active tasks").waitFor({ state: "hidden" })
+  } finally {
+    pc.close()
+    await who.close()
+  }
 })

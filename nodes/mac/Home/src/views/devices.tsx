@@ -343,7 +343,7 @@ function tvEntry(tv: TvSettings, state: DeviceState | undefined, offline: boolea
 export function DevicesView({ more, computers, adding: given }: { more?: (device: Device) => ReactNode; computers?: Computers; /** Kept by the new app, so another screen can open it. */ adding?: { on: boolean; set: (on: boolean) => void } }) {
   const seen = useDevices()
   const client = useClient()
-  const { settings, deviceStates, features, connection, errors } = useRemyState()
+  const { settings, deviceStates, features, connection, errors, stale } = useRemyState()
   const [chosen, setChosen] = useState<string | null>(null)
   const own = useState(false)
   const [adding, setAdding] = given ? [given.on, given.set] : own
@@ -355,7 +355,7 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
     ...(seen ?? []).map((s): Entry => {
       const codes = both.get(s.d.id)
       const separate = !codes && s.d.kind === "windows" && coders.some((c) => c.pc && c.name.toLowerCase() === s.d.computer?.toLowerCase())
-      return { id: s.d.id, separate, kind: kindOf(s.d), name: labels.get(s.d.id)!, status: codes?.online && !s.runs.length ? codes.status : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
+      return { id: s.d.id, separate, kind: kindOf(s.d), name: labels.get(s.d.id)!, status: codes?.online && !s.online ? "Coding online" : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
     }),
     ...coders.filter((c) => ![...both.values()].includes(c)).map((c): Entry => ({ id: c.id, kind: "windows", name: labels.get(c.id)!, status: c.status, dim: !c.online, stuck: false, runs: [], codes: c })),
   ]
@@ -373,10 +373,10 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   useEffect(() => { if (!keepsAdding) close() }, [keepsAdding])
   const show = (id: string) => { setAdding(false); setChosen(id) }
   return (
-    <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] group-data-[room~=760]/view:grid-cols-[292px_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,40%)_minmax(0,1fr)] group-data-[room~=580]/view:grid-rows-1 group-data-[room~=580]/view:grid-cols-[232px_minmax(0,1fr)] group-data-[room~=760]/view:grid-cols-[292px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col px-3 pt-1 pb-4">
         {links && <NewButton label="Add a device" className="mb-3" disabled={adding || connection !== "online"} aria-pressed={adding} onClick={() => setAdding(true)} />}
-        <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{offline || !seen || listError ? "" : onlineWords(seen, coders)}</p>
+        <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{connection !== "online" || !seen || listError || stale.devices !== undefined || (computers && !computers.ready) ? "" : onlineWords(seen, coders)}</p>
         <nav aria-label="Your devices" className="-m-1 min-h-0 flex-1 p-1 space-y-0.5 overflow-y-auto">
           {!offline && listError && <div className="mb-2 rounded-lg bg-card wrap-anywhere"><InlineError message={listError} onRetry={() => client.loadDevices()} /></div>}
           {!seen && [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />)}
