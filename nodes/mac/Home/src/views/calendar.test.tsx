@@ -1455,11 +1455,14 @@ describe("an event he moves or stretches", () => {
 
   it("takes its message down when he moves it again, or it is moved somewhere else", async () => {
     const view = grid()
+    const publish = () => act(() => vi.advanceTimersByTimeAsync(0))
     await move(view, at(16), at(17))
+    await publish()
     expect(toast.dismiss).not.toHaveBeenCalled()
     drop(18)
     expect(toast.dismiss).toHaveBeenCalledTimes(1)
     await saved(view)
+    await publish()
     vi.mocked(toast.dismiss).mockClear()
     act(() => view.client.refreshCalendar())
     for (const read of view.reads().slice(-2)) view.answer(read, [{ ...review, start: at(20), end: at(21) }])
