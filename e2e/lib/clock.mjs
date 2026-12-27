@@ -43,6 +43,15 @@ export const clocked = (Class: any) => class extends Class {
   }
   async rested() { await this.ctx.storage.delete("rateBuckets"); }
   async aged(ms: number) {
+    for (const page of this.calendar?.cache.providerPages?.values() ?? []) {
+      page.at -= ms;
+      for (const key of ["checked_at", "oldest_at", "rows_at"]) {
+        if (typeof page.value[key] === "number") page.value[key] -= ms;
+      }
+      for (const key of ["carried_at", "matched_at"]) {
+        if (page.value[key]) page.value[key] = page.value[key].map((at: number) => at ? at - ms : at);
+      }
+    }
     this.ctx.storage.sql.exec("UPDATE plan_cache SET at = at - ?1, value = CASE WHEN json_type(value, '$.checked_at') IS NULL THEN value ELSE json_set(value, '$.checked_at', json_extract(value, '$.checked_at') - ?1) END", ms);
   }
 };
