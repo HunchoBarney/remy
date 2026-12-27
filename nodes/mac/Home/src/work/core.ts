@@ -93,6 +93,7 @@ export class CoreSource implements WorkSource {
   private starting = 0
   private revision?: number
   private syncedAt = 0
+  private issueStarts = new Map<string, number>()
   private hydrating?: Promise<void>
   /** Where the conversations that aren't here yet go on from. */
   private past?: { cursor?: string }
@@ -111,6 +112,7 @@ export class CoreSource implements WorkSource {
   private inviting?: Promise<void>
   /** What arrived while opening, kept so nothing falls between the answer and the first change after it. */
   private early: Extract<CoreOutbound, { type: "core.changed" }>[] = []
+  generation = 0
   private home: number
   private timers = new Map<"live" | "retry" | "people" | "outbox", ReturnType<typeof setTimeout>>()
   /** Steps or words came while the window was out of sight. */
@@ -152,6 +154,7 @@ export class CoreSource implements WorkSource {
       this.outbox?.close()
       this.outbox = undefined
       this.cache.cancel()
+      this.carrier.forget()
       this.drop(() => true, OFFLINE)
       this.ready = this.synced = false
       this.starting++
@@ -161,13 +164,13 @@ export class CoreSource implements WorkSource {
   private openOutbox() {
     if (this.cache.outbox && this.cacheKey) {
       this.outbox = new Outbox(this.cache.outbox, this.cacheKey, () => this.cache.currentKey(), () => this.changed())
+      void this.outbox.load()
     }
   }
 
   private openCache() {
     this.openOutbox()
     if (this.cache.available && this.cacheKey) {
-      void this.outbox?.load()
       this.hydrating = this.revision === undefined ? this.hydrate(this.home) : undefined
     }
   }
@@ -317,6 +320,7 @@ export class CoreSource implements WorkSource {
       if (left) return void this.shown.set(log, left)
       this.look(log)
       this.shown.delete(log)
+      this.issueStarts.delete(log)
       this.part(log)
       this.talks.delete(log)
       this.said.delete(log)
@@ -341,12 +345,16 @@ export class CoreSource implements WorkSource {
   }
 
   earlier = (log: string) => {
-    const held = this.copy.logs.get(log)
+    const { copy } = this
+    const held = copy.logs.get(log)
     if (!held?.more) return undefined
     return async () => {
+      if (copy !== this.copy) return
+      if (!log.startsWith("thr_")) return this.loadIssue(log, Math.max(1, held.events[0].seq - 50))
       const reply = await this.get({ op: "events", log, before: held.events[0].seq })
-      this.copy.prepend(log, reply.events ?? [], reply.more ?? false)
-      this.cache.touchLog(log, this.copy.logs.get(log))
+      if (copy !== this.copy) return
+      copy.prepend(log, reply.events ?? [], reply.more ?? false)
+      this.cache.touchLog(log, copy.logs.get(log))
       this.changed()
       this.persist()
     }
@@ -433,7 +441,8 @@ export class CoreSource implements WorkSource {
     const current = () => this.copy === copy && this.outbox === outbox && this.cache.currentKey() === this.cacheKey
     return new CorePress({
       copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, current, features, durable: Boolean(outbox),
-      changed: () => this.changed(), take: (reply) => this.take(reply),
+      queued: (id) => Boolean(outbox?.saving(id)),
+      changed: () => this.changed(), take: (reply) => { if (current()) this.take(reply) },
       removeRunner: (runner) => this.ask({ type: "runners.remove", runner }),
       change: (op, key, limit) => {
         if (!current()) throw new Refused("That was for another home.")
@@ -459,6 +468,7 @@ export class CoreSource implements WorkSource {
     const key = this.cache.currentKey()
     if (state.homeGeneration !== this.home || this.cacheKey !== key) {
       this.starting++
+      this.generation++
       this.home = state.homeGeneration
       this.outbox?.close(true)
       this.outbox = undefined
@@ -471,9 +481,15 @@ export class CoreSource implements WorkSource {
       this.carrier.forget()
       this.lives.clear()
       this.kept.clear()
+      this.steps.clear()
+      this.said.clear()
+      this.was = undefined
+      this.early = []
       this.ended.clear()
-      this.bodies.clear()
+      this.bodies = new Map()
       this.shown.clear()
+      this.issueStarts.clear()
+      this.syncedAt = 0
       this.left.clear()
       this.told = undefined
       // Where his words went was the last home's.
@@ -525,9 +541,7 @@ export class CoreSource implements WorkSource {
       if (reply?.reset) void this.cache.wipe()
       if (!reply || reply.reset) reply = await this.get({ op: "open" })
       if (turn !== this.starting) return
-      const previous = new Map([...this.shown.keys()].map(log => [log, this.copy.get("issue", log)]))
       if (fresh) {
-        this.copy.clear()
         // What belongs to these went with it, so they are read whole again.
         for (const log of [...this.copy.logs.keys()]) if (!this.shown.has(log)) this.forget(log)
         this.left.clear()
@@ -539,18 +553,7 @@ export class CoreSource implements WorkSource {
       // After this long nothing says whether a computer came and went.
       if (fresh) this.code = undefined
       if (fresh) this.people = false
-      this.copy.apply(reply.changes)
-      const restore = new Map<string, number>()
-      for (const [log, issue] of previous) {
-        if (!issue) continue
-        const next = this.copy.get("issue", log)
-        if (next && (!next.source || next.revision === issue.revision)) continue
-        const first = this.copy.logs.get(log)?.events[0]?.seq
-        const sameSource = next?.source?.app === issue.source?.app && next?.source?.id === issue.source?.id
-        if (first && (!next || (sameSource && next.created_at === issue.created_at))) restore.set(log, first)
-        this.forget(log)
-        this.bodies.delete(log)
-      }
+      this.apply(reply.changes, fresh)
       this.syncedAt = this.revision = reply.revision
       this.synced = true
       this.cachedFeatures = this.client.state.features
@@ -568,7 +571,7 @@ export class CoreSource implements WorkSource {
       }, UNSURE)
       for (const { message, durable } of this.waiting.values()) if (!durable && message.type === "core.change") this.post(message)
       this.replay()
-      for (const log of this.shown.keys()) void this.load(log, restore.get(log))
+      for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
         // His latest chat with Remy may be older than everything opened.
         ...(reply.more ? [this.list({ op: "list", kind: "thread", agent: "remy", project: "", limit: 20 })] : [])])
@@ -596,9 +599,10 @@ export class CoreSource implements WorkSource {
   private async list(query: CoreQuery) {
     const history = this.history
     const { changes, cursor } = await this.get(query)
+    if (history !== this.history) return
     if (query.op === "list" && (query.kind === "run" || query.kind === "result")) history[query.kind] = cursor
     if (query.op === "list" && query.kind === "run") history.since = cursor ? (changes!.at(-1) as { object: Run }).object.created_at : 0
-    this.copy.apply(changes)
+    this.apply(changes)
     this.changed()
     this.persist(changes)
     return cursor
@@ -648,52 +652,96 @@ export class CoreSource implements WorkSource {
     this.bridge.send({ type: "core.watch", id: "core-" + uuid(), logs: [], talk: next, aim: this.aim } as unknown as Outbound)
   }
 
+  private apply(changes: Reply["changes"] = [], fresh = false) {
+    const previous = new Map<string, Issue | undefined>()
+    for (const log of this.shown.keys()) if (!log.startsWith("thr_")) previous.set(log, this.copy.get("issue", log))
+    if (fresh) this.copy.clear()
+    this.copy.apply(changes)
+    for (const [log, issue] of previous) {
+      const next = this.copy.get("issue", log)
+      if (next?.revision === issue?.revision) continue
+      if (next && (!next.source || (this.synced && issue?.source && next.revision === issue.revision + 1))) continue
+      const first = this.copy.logs.get(log)?.events[0]?.seq
+      if (first) this.issueStarts.set(log, first)
+      this.forget(log)
+      this.bodies.delete(log)
+      if (this.synced && next) void this.load(log)
+    }
+  }
+
+  private async loadIssue(log: string, through?: number): Promise<void> {
+    const { copy, starting } = this
+    const current = () => this.copy === copy && starting === this.starting && this.shown.has(log)
+    const issueOf = (reply: Reply) => reply.changes?.flatMap(c => c.kind === "issue" && "object" in c && c.object.id === log ? [c.object as Issue] : [])[0]
+    const query = { op: "read", kind: "issue", id: log } as const
+    const reply = await this.get(query)
+    const issue = issueOf(reply)
+    if (!issue || !current()) return
+    const first = through ?? this.issueStarts.get(log) ?? copy.logs.get(log)?.events[0]?.seq
+    const pages = [reply.events ?? []]
+    let more = reply.more ?? false
+    let before = pages[0][0]?.seq
+    let check = false
+    while (more && first && before && before > first) {
+      const page = await this.get({ op: "events", log, before, limit: Math.min(50, before - first) })
+      if (!current()) return
+      check ||= page.revision !== reply.revision
+      pages.push(page.events ?? [])
+      more = page.more ?? false
+      before = page.events?.[0]?.seq
+    }
+    if (check && issueOf(await this.get(query))?.revision !== issue.revision) {
+      if (current()) void this.load(log)
+      return
+    }
+    if (!current()) return
+    const held = copy.logs.get(log)?.events[0]?.seq
+    if (more && held && before && held < before) return this.loadIssue(log, held)
+    copy.apply(reply.changes)
+    if (copy.get("issue", log)?.revision !== issue.revision) {
+      if (copy.get("issue", log)) void this.load(log)
+      return
+    }
+    this.issueStarts.delete(log)
+    this.stale.delete(log)
+    this.kept.delete(log)
+    this.bodies.set(log, { at: issue.body_at, text: reply.body ?? "" })
+    copy.begin(log, { events: pages.reverse().flat(), more })
+    this.changed()
+    this.persist(reply.changes)
+  }
+
   /** Shows one log: watched first, so nothing falls between the read and the next event. */
-  private async load(log: string, restoreFrom?: number) {
-    const kind = log.startsWith("thr_") ? "thread" : "issue"
-    this.copy.expect(log)
+  private async load(log: string) {
+    const { copy } = this
+    if (log.startsWith("thr_")) copy.expect(log)
     void this.watch()
     try {
+      if (!log.startsWith("thr_")) return await this.loadIssue(log)
       if (this.copy.logs.has(log)) {
         this.keep(log)
         await this.catchUp(log)
-        if (kind === "thread" && !this.stale.has(log)) return
+        if (copy !== this.copy || !this.stale.has(log)) return
       }
       const [reply] = await Promise.all([
-        this.get({ op: "read", kind, id: log }),
-        kind === "thread" && this.get({ op: "list", kind: "request", thread: log, limit: 100 }).then((r) => this.copy.apply(r.changes)),
+        this.get({ op: "read", kind: "thread", id: log }),
+        this.get({ op: "list", kind: "request", thread: log, limit: 100 }).then((r) => copy.apply(r.changes)),
       ])
-      this.copy.apply(reply.changes)
+      if (copy !== this.copy) return
+      copy.apply(reply.changes)
       this.stale.delete(log)
-      const read = reply.changes?.flatMap((c) => ("object" in c && c.kind === "issue" && c.object.id === log ? [c.object as Issue] : [])).at(0)
-      if (read && reply.body !== undefined) this.bodies.set(log, { at: read.body_at, text: reply.body })
-      if (this.shown.has(log)) {
-        if (!this.copy.logs.has(log)) {
-          for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)
-        } else if (read) this.copy.append(reply.events)
+      if (this.shown.has(log) && !this.copy.logs.has(log)) {
+        for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)
       }
       this.cache.touchLog(log, this.copy.logs.get(log))
       this.changed()
       this.persist(reply.changes)
       void this.count()
-      if (read && this.shown.has(log)) {
-        if (this.copy.get("issue", log)!.body_at > read.body_at) void this.load(log)
-        const copy = this.copy
-        const first = restoreFrom ?? copy.logs.get(log)?.events[0]?.seq
-        let before = reply.events?.[0]?.seq
-        while (first && before && before > first) {
-          const page = await this.get({ op: "events", log, before, limit: Math.min(50, before - first) })
-          if (copy !== this.copy || !this.shown.has(log)) return
-          if (restoreFrom && copy.logs.get(log)?.events[0]?.seq === before) copy.prepend(log, page.events ?? [], page.more ?? false)
-          else copy.append(page.events)
-          this.changed()
-          before = page.more ? page.events?.[0]?.seq : undefined
-        }
-      }
     } catch { /* The next connection loads what is on screen again. */ }
   }
 
   private async catchUp(log: string) {
+    if (!log.startsWith("thr_")) return this.load(log)
     if (this.catching.has(log)) return
     this.catching.add(log)
     try {
@@ -715,9 +763,10 @@ export class CoreSource implements WorkSource {
   }
 
   private take({ changes = [], events = [], revision }: Pick<Reply, "changes" | "events"> & { revision?: number }) {
-    if (revision !== undefined && revision <= this.syncedAt) events = events.filter(event => event.log.startsWith("thr_"))
+    if (revision !== undefined) events = events.filter(({ log }) => log.startsWith("thr_") ||
+      (revision > this.syncedAt && revision >= (this.copy.get("issue", log)?.revision ?? 0)))
     this.spend(changes, (id) => this.copy.has("runner", id))
-    this.copy.apply(changes)
+    this.apply(changes)
     for (const change of changes) if (change.kind === "file" && "gone" in change) this.carrier.forget(change.gone)
     for (const change of changes) if (change.kind === "issue" && "object" in change) {
       const { id, body_at } = change.object as Issue
@@ -738,7 +787,8 @@ export class CoreSource implements WorkSource {
   private receive(raw: Inbound) {
     if (raw.type === "home.key") return this.follow()
     if (raw.type === "connection" || raw.type === "features") {
-      this.offered = raw.type === "features" && raw.types.includes(CORE)
+      if (raw.type === "features") this.offered = raw.types.includes(CORE)
+      else if (raw.state !== "online") this.offered = false
       return this.follow()
     }
     const message = raw as unknown as CoreOutbound | Invited | { type: "ok"; id: string }
@@ -768,7 +818,7 @@ export class CoreSource implements WorkSource {
         if (message.type === "core" && message.revision < this.syncedAt && waiting.message.type === "core.get") {
           const { query } = waiting.message
           const issue = query.op === "read" ? query.kind === "issue" : query.op === "events" && !query.log.startsWith("thr_")
-          if (issue) return waiting.fail(new Refused(OFFLINE))
+          if (issue) return waiting.fail(new Refused("That issue changed. Check it and try again.", "conflict"))
         }
         if (message.type !== "error") return waiting.done(message as never)
         if (message.current) this.take({ changes: [message.current] })
@@ -781,13 +831,14 @@ export class CoreSource implements WorkSource {
 
   private get = (query: CoreQuery) => this.ask({ type: "core.get", query })
   private async change(command: CoreCommand, key: string = uuid(), limit?: number, intent?: Command): Promise<Reply> {
+    const { copy } = this
     const op: Mutation = { type: "core.change", key, command: JSON.parse(JSON.stringify(command)) as CoreCommand }
     const outbox = intent && canQueue(intent, command) && this.outbox?.active ? this.outbox : undefined
     let failure: Error | undefined
     if (this.synced && (!outbox || outbox.canSendDirectly)) {
       try {
         const reply = await this.ask(op, limit, Boolean(outbox))
-        if (outbox && !outbox.active) throw new Refused("That was for another home.")
+        if (copy !== this.copy || (outbox && !outbox.active)) throw new Refused("That was for another home.")
         this.take(reply)
         return reply
       } catch (error) {
@@ -801,7 +852,8 @@ export class CoreSource implements WorkSource {
     await outbox.enqueue(op, intent, failure)
     this.persist(undefined, true)
     await this.cache.flush()
-    if (this.synced && outbox.active) this.retryOutbox()
+    if (!outbox.active) throw new Refused("That was for another home.", "unsent")
+    if (this.synced) this.retryOutbox()
     return { type: "core", id: key, revision: this.revision ?? 0 }
   }
   private retryOutbox = () => {
@@ -834,7 +886,10 @@ export class CoreSource implements WorkSource {
       }
     })
   }
-  private post(message: Asked) { this.bridge.send(message as unknown as Outbound) }
+  private post(message: Asked) {
+    const owner = message.type === "core.get" || message.type === "core.change" ? this.cacheKey : undefined
+    this.bridge.send(message as unknown as Outbound, owner)
+  }
   private drop(which: (waiting: Waiting) => boolean, why: string) {
     for (const [id, waiting] of this.waiting) if (which(waiting)) {
       this.waiting.delete(id)

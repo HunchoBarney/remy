@@ -32,12 +32,12 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const now = useMinute()
   const [text, setText, sendText] = useLine("comment:" + id)
   const composer = useRef<HTMLInputElement>(null)
-  const [dirtyComments, setDirtyComments] = useState(0)
-  const blockStart = useCallback(() => {
-    setDirtyComments((count) => count + 1)
-    return () => setDirtyComments((count) => count - 1)
+  const [dirtyComments, setDirtyComments] = useState<string[]>([])
+  const blockStart = useCallback((key: string) => {
+    setDirtyComments((keys) => [...keys, key])
+    return () => setDirtyComments((keys) => keys.filter(k => k !== key))
   }, [])
-  const blocked = dirtyComments > 0
+  const blocked = dirtyComments.length > 0
   const beforeStart = "Save or cancel your comment changes before starting work."
   const [sub, setSub, sendSub] = useLine("smaller:" + id)
   const { source } = useStore()
@@ -64,6 +64,8 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const noun = issue.key ? "issue" : "to-do"
   const from = issue.source === "remy" ? undefined : issue.source
   const rewrite = async (field: "title" | "body", text: string, was: string) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { [field]: text }, was: { [field]: was } }))
+  const comments = new Map(issue.comments?.map(c => [issue.id + ":" + (c.by === "me" ? "me:" : "other:") + c.id, c]))
+  const rows = new Set([...comments.keys(), ...dirtyComments.filter(key => key.startsWith(issue.id + ":"))])
   const remove = () => {
     if (running) return void toast.error(`Stop the work on this ${noun} before removing it.`)
     const undone = takenBack("Removing " + (issue.key || issue.title))
@@ -128,7 +130,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         </form>}
       </section>
       {own && <section aria-label="Comments" className="mt-5 border-t pt-4">
-        {issue.comments?.map((c) => <IssueComment key={c.id} issue={issue.id} comment={c} now={now} blockStart={blockStart} onRemoved={() => composer.current?.focus()} />)}
+        {[...rows].map(key => <IssueComment key={key} row={key} issue={issue.id} comment={comments.get(key)} loading={!issue.comments} now={now} blockStart={blockStart} onRemoved={() => composer.current?.focus()} />)}
         <form onSubmit={(e) => { e.preventDefault(); void sendText((text, key) => run({ type: "issue.comment", key, issue: issue.id, text })) }}>
           <input ref={composer} aria-label="Comment" placeholder="Comment" value={text} onChange={(e) => setText(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>
@@ -137,23 +139,29 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   )
 }
 
-function IssueComment({ issue, comment, now, blockStart, onRemoved }: {
-  issue: string; comment: NonNullable<Issue["comments"]>[number]; now: number; blockStart: () => () => void; onRemoved: () => void
+function IssueComment({ issue, row, comment, loading, now, blockStart, onRemoved }: {
+  issue: string; row: string; comment?: NonNullable<Issue["comments"]>[number]; loading: boolean; now: number; blockStart: (key: string) => () => void; onRemoved: () => void
 }) {
   const work = useWork()
   const run = useRun()
-  const { by, name, at, text, seq } = comment
   const [draft, setDraft] = useState<{ was: string; text: string | null }>()
   const [saving, setSaving] = useState(false)
   const action = useRef<HTMLButtonElement>(null)
   const removing = draft?.text === null
-  const changed = draft && draft.was !== text
   const dirty = draft && draft.text !== null && draft.text.trim() !== draft.was
-  useLayoutEffect(() => dirty ? blockStart() : undefined, [dirty, blockStart])
+  useLayoutEffect(() => dirty ? blockStart(row) : undefined, [dirty, row, blockStart])
   const cancel = () => {
     setDraft(undefined)
     requestAnimationFrame(() => action.current?.focus())
   }
+  if (!comment) return loading || !dirty ? null : (
+    <div className="mb-3 flex flex-wrap items-center gap-2 text-small">
+      <p role="status">The comment you edited is no longer here. Your changes weren’t saved.</p>
+      <Button size="xs" variant="ghost" disabled={saving} onClick={cancel}>Discard changes</Button>
+    </div>
+  )
+  const { by, name, at, text, seq } = comment
+  const changed = draft && draft.was !== text
   const save = async () => {
     if (!draft || saving || changed || seq === undefined) return
     const next = draft.text === null ? null : draft.text.trim()

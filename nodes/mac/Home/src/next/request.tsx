@@ -92,7 +92,7 @@ export function RequestCard({ request, route, inThread, bare: inBlock, inCard, l
       ) : (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <Button key={version} size="sm" variant={request.kind === "delete" ? "destructive" : inCard ? "primary" : "default"} disabled={request.edited?.trim() === ""} className="rounded-full px-3.5" onClick={(e) => { if (e.detail < 2) say(true) }}>{request.yes}</Button>
-          <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={(e) => { if (e.detail < 2) say(false) }}>Not now</Button>
+          <Button key={"no:" + version} size="sm" variant="ghost" className="rounded-full px-3" onClick={(e) => { if (e.detail < 2) say(false) }}>Not now</Button>
           {request.before && <span className="text-small text-muted-foreground">{request.before}</span>}
           {open}
         </div>

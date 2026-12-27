@@ -1801,6 +1801,62 @@ it("ignores an old issue read when the same source and creation time have been i
   expect(h.read().issues[0]).toMatchObject({ title: "Imported again", comments: [] })
 })
 
+it("replaces a watched discussion even when the import lands just after the sync snapshot", async () => {
+  const h = await open()
+  await h.connect()
+  const base = { key: "BUG-9", source: { app: "tracker", id: "9" }, created_at: 1000 }
+  const note = (text: string) => ({ from: "me", text, at: 1000 })
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ ...base, title: "Original", body: "Old details", comments: [note("Old"), note("Tail")] }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  const mixed: string[] = []
+  const off = h.source.subscribe(() => {
+    const row = h.source.read().issues.find(i => i.id === issue)
+    if (row?.title !== "Replacement") return
+    if (row.body === "Old details") mixed.push(row.body)
+    for (const c of row.comments ?? []) if (c.text !== "New") mixed.push(c.text)
+  })
+  h.drop()
+  let replaced = false
+  h.before(message => {
+    if (replaced || message.type !== "core.get" || message.query.op !== "read") return
+    replaced = true
+    h.elsewhere({ op: "issue.delete", issue })
+    const next = h.elsewhere({ op: "issue.import", issues: [{ ...base, title: "Replacement", body: "New details", comments: [note("New")] }] })
+    h.push({ type: "core.changed", revision: next.revision, changes: next.changes, events: [] })
+  })
+  await h.connect()
+  off()
+  expect(mixed).toEqual([])
+  expect(h.read().issues[0]).toMatchObject({ title: "Replacement", body: "New details", comments: [{ text: "New" }] })
+})
+
+it("keeps the first loaded comment across a second drop during history recovery", async () => {
+  const h = await open()
+  await h.connect()
+  const notes = Array.from({ length: 110 }, (_, i) => ({ from: "other", text: "Note " + i, at: i }))
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ title: "Review", source: { app: "tracker", id: "10" }, comments: notes }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  while (h.source.earlier(issue)) await h.source.earlier(issue)!()
+  expect(h.read().issues[0].comments).toHaveLength(110)
+  h.drop()
+  const added = Array.from({ length: 7 }, (_, i) => "Extra " + i)
+  for (const text of added) h.elsewhere({ op: "issue.comment", issue, text })
+  await settle()
+  let interrupted = false
+  h.before(message => {
+    if (interrupted || message.type !== "core.get" || message.query.op !== "events" || !message.query.before) return
+    interrupted = true
+    h.drop()
+  })
+  await h.connect()
+  expect(interrupted).toBe(true)
+  await h.connect()
+  expect(h.read().issues[0].comments?.map(c => c.text)).toEqual([...notes.map(c => c.text), ...added])
+  expect(h.source.earlier(issue)).toBeUndefined()
+})
+
 it("keeps an open issue's whole description when it changes elsewhere", async () => {
   const h = await open()
   await h.connect()

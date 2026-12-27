@@ -68,6 +68,32 @@ it("keeps Start off while a correction is dirty, including after a failed save, 
   expect(saved("i218").comments![0].text).toBe("Do not deploy.")
 })
 
+it("keeps the editor and Start guard through a refresh, but never gives a replacement the draft", async () => {
+  await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Deploy now." }) })
+  await open("i218")
+  await press("Edit comment")
+  await type("Edit comment", "Check the release first.")
+  const start = () => button("Start with Patch")!
+  const first = saved("i218").comments![0]
+  const refresh = (comments: typeof first[] | undefined) => act(async () => {
+    saved("i218").comments = comments
+    await source.run({ type: "issue.update", issue: "i218", patch: { priority: 2 } })
+  })
+  await refresh(undefined)
+  expect(start().disabled).toBe(true)
+  const another = { ...first, id: "another", seq: 3, text: "New comment" }
+  await refresh([first, another])
+  expect(field("Edit comment")?.value).toBe("Check the release first.")
+  expect(start().disabled).toBe(true)
+  await refresh([{ ...first, id: "replacement" }])
+  expect(field("Edit comment")).toBeNull()
+  expect(card().textContent).toContain("The comment you edited is no longer here")
+  await press("Discard changes")
+  expect(start().disabled).toBe(false)
+  await press("Edit comment")
+  expect(field("Edit comment")?.value).toBe("Deploy now.")
+})
+
 it.each(["Edit comment", "Remove comment"])("explains why %s is unavailable when the server loses support", async (action) => {
   await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Only on the Mac." }) })
   await open("i218")

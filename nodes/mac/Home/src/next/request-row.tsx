@@ -80,7 +80,7 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
     : request.questions ? !inline && act("Answer", one && !one.options ? () => setWriting(true) : show)
     : whole ? act(request.yes, once(() => say(true)), request.kind === "delete" ? "destructive" : "pill", version) : act("Review", show)
   const more: ReactNode = !request.closed && options && one?.open && !inline ? <Button size="icon-xs" variant="ghost" aria-label="Something else" title="Something else" className="rounded-full text-muted-foreground" onClick={() => setWriting(true)}><Pencil /></Button>
-    : !request.closed && !request.questions && <Button size="xs" variant="ghost" className="rounded-full px-2.5" onClick={once(() => say(false))}>Not now</Button>
+    : !request.closed && !request.questions && <Button key={"no:" + version} size="xs" variant="ghost" className="rounded-full px-2.5" onClick={once(() => say(false))}>Not now</Button>
 
   const when = ago(request.at, now)
   const to = mail?.to ?? (request.mail && factOf(request, "To")?.match(/[^\s,;"'<>]+@[^\s,;"'<>]+/)?.[0])

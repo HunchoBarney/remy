@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
-import { clearSnapshot } from "@/bridge/snapshot"
+import { Words } from "@/bridge/words"
+import { lineAt } from "@/lib/line"
+import { clearSnapshot, homeKey } from "@/bridge/snapshot"
 import type { Inbound, Outbound } from "@/bridge/types"
 import type { CoreInbound, Issue } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
@@ -73,6 +75,7 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
   const listeners = new Set<(message: Inbound) => void>()
   const push = (message: unknown) => listeners.forEach(listener => listener(message as Inbound))
   const changes: Change[] = []
+  const owners: (string | null | undefined)[] = []
   const queries: string[] = []
   let issue: Issue = {
     id: "REM-1", revision: 1, title: "Original", state: "todo", priority: "none", ready: true,
@@ -84,19 +87,20 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
     }
     push({ type: "core", id: message.id, revision: issue.revision, changes: [{ kind: "issue", object: issue }] })
   }
-  const mac = { send: accept }
+  const mac = { send: accept, reply: push }
   const bridge = {
     subscribe: (listener: (message: Inbound) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
-    send(raw: Outbound) {
+    send(raw: Outbound, owner?: string | null) {
       const message = raw as unknown as CoreInbound
       if (message.type === "core.change") {
+        owners.push(owner)
         changes.push(message)
         mac.send(message)
       }
       if (message.type !== "core.get") return
       queries.push(message.query.op)
       const rows = message.query.op === "open" || message.query.op === "read" ? [{ kind: "issue", object: issue }] : []
-      queueMicrotask(() => push({ type: "core", id: message.id, revision: issue.revision, changes: rows }))
+      queueMicrotask(() => mac.reply({ type: "core", id: message.id, revision: issue.revision, changes: rows }))
     },
   }
   const client = new RemyClient(bridge)
@@ -105,7 +109,8 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
   const source = new CoreSource(bridge, client, cache)
   const stop = source.start()
   const error = vi.fn()
-  const store = new WorkStore(source, error)
+  const words = new Words()
+  const store = new WorkStore(source, error, undefined, () => words)
   const close = () => { stop(); client.dispose() }
   stops.push(close)
   const online = (types = [CORE]) => {
@@ -125,7 +130,7 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
       { kind: "project", object: { ...row, id: "p", name: "Shop", prefix: "SHOP", folders: [], repos: [] } },
     ] })
   }
-  return { cache, mac, source, store, online, connect, drop, change, close, accept, push, error, changes, queries, shop }
+  return { cache, mac, source, store, words, online, connect, drop, change, close, accept, push, error, changes, queries, shop, owners }
 }
 
 describe("Home mutation outbox", () => {
@@ -138,6 +143,210 @@ describe("Home mutation outbox", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     return db
   }
+
+  it("replays in order when the Mac sends fresh features before online, but never on online alone", async () => {
+    const db = database(), h = open(db)
+    await h.connect()
+    h.drop()
+    await h.change("One")
+    await h.change("Two")
+    const ops = db.pending().map(entry => entry.op)
+    expect(ops).toHaveLength(2)
+    h.push({ type: "connection", state: "online" })
+    await new Promise(done => setTimeout(done))
+    expect(h.changes).toEqual([])
+    h.drop()
+    h.push({ type: "features", types: [CORE] })
+    h.push({ type: "connection", state: "online" })
+    await vi.waitFor(() => expect(db.pending()).toEqual([]))
+    expect(h.changes).toMatchObject(ops)
+    expect(h.owners).toEqual(["a", "a"])
+    expect(h.store.read().issues[0].title).toBe("Two")
+  })
+
+  it("leaves an unfinished offline save behind even when both homes have the same issue id", async () => {
+    vi.stubGlobal("window", { remyHomeKey: "a", webkit: { messageHandlers: { remy: {} } } })
+    vi.stubGlobal("localStorage", { getItem: () => null, removeItem: vi.fn(), setItem: vi.fn() })
+    const db = database(), h = open(db, homeKey)
+    await h.connect()
+    h.drop()
+    const release = db.delayWrite(OUTBOX_STORE)
+    const edit = h.change("Only A")
+    await vi.waitFor(() => expect(db.pending("a")).toHaveLength(1))
+    expect(h.store.read().issues[0].title).toBe("Only A")
+    h.push({ type: "snapshot.clear" })
+    expect(homeKey()).toBeNull()
+    h.push({ type: "home.key", key: "b" })
+    expect(homeKey()).toBe("b")
+    await h.connect()
+    expect(h.store.read().issues[0].title).toBe("Original")
+    release()
+    expect(await edit).toBeUndefined()
+    expect(h.changes).toEqual([])
+    expect(db.pending("a")).toEqual([])
+    expect(db.pending("b")).toEqual([])
+    await h.change("Only B")
+    expect(h.owners).toEqual(["b"])
+    expect(h.changes).toMatchObject([{ command: { set: { title: "Only B" } } }])
+  })
+
+  it("does not fold a just-answered list into the next home's cached rows", async () => {
+    let key = "b"
+    const db = database(), first = open(db, () => key)
+    await first.connect()
+    await first.cache.flush()
+    first.close()
+    key = "a"
+    const h = open(db, () => key)
+    await h.connect()
+    h.mac.reply = reply => {
+      h.push({ ...reply as object, changes: [{ kind: "thread", object: {
+        id: "thr_old", revision: 2, created_at: 1, updated_at: 2, title: "Only A", agent: "remy", state: "done", active: 0, last_at: 2,
+      } }] })
+      h.drop()
+      key = "b"
+      h.push({ type: "home.key", key })
+    }
+    await h.source.find("Only A")
+    await vi.waitFor(() => expect(h.store.read().issues).toHaveLength(1))
+    expect(h.store.read().threads).toEqual([])
+    await h.cache.flush()
+    expect(JSON.stringify(await h.cache.read())).not.toContain("Only A")
+  })
+
+  it("does not queue an old description against an import while its new body is loading", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const h = open(database())
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    h.source.open("REM-1")
+    await vi.advanceTimersByTimeAsync(0)
+    let old: unknown
+    h.mac.reply = reply => { old = reply }
+    const write = h.store.run({ type: "issue.update", issue: "REM-1", patch: { body: "Old edit" }, was: { body: "" } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(old).toMatchObject({ revision: 1 })
+    const row = (old as { changes: { object: Issue }[] }).changes[0].object
+    const replacement = { ...row, revision: 3, body_at: 3, source: { app: "tracker", id: "1" }, title: "Replacement" }
+    h.mac.reply = reply => {
+      if ((reply as { changes: unknown[] }).changes.length) return
+      h.push({ ...reply as object, revision: 3, changes: [{ kind: "issue", object: replacement }] })
+    }
+    h.source.reload()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.source.read().issues[0].title).toBe("Replacement")
+    h.push({ ...old as object, body: "" })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await write).toBeUndefined()
+    expect(h.changes).toEqual([])
+    expect(h.store.read().pendingCount).toBeFalsy()
+    expect(h.error).toHaveBeenCalledWith("That issue changed. Check it and try again.")
+  })
+
+  it("ignores an issue read completed just before switching to a cached profile", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    let key = "b"
+    const db = database(), first = open(db, () => key)
+    first.online()
+    await vi.advanceTimersByTimeAsync(0)
+    await first.cache.flush()
+    first.close()
+    key = "a"
+    const h = open(db, () => key)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    h.mac.reply = reply => {
+      const frame = reply as { changes: { object: Issue }[] }
+      const row = { ...frame.changes[0].object, revision: 9, title: "First profile" }
+      h.push({ ...frame, changes: [{ kind: "issue", object: row }], body: "First description" })
+      h.drop()
+      key = "b"
+      h.push({ type: "home.key", key })
+    }
+    expect(await h.store.run({ type: "issue.update", issue: "REM-1", patch: { title: "Edited" }, was: { title: "Original" } })).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.store.read().issues).toMatchObject([{ title: "Original" }])
+    expect(JSON.stringify(h.store.read().issues)).not.toContain("First description")
+    expect(h.changes).toEqual([])
+  })
+
+  it("keeps a comment pending and refuses Start until its queued issue edit is acknowledged", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const db = database(), release = db.delayRead(OUTBOX_STORE)
+    const h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    const start: Command = { type: "thread.start", issue: "REM-1", text: "Begin", agent: "remy" }
+    h.words.set("issue:REM-1:title", { text: "Saved first", was: "Original" })
+    const comment = lineAt(h.words, "comment:REM-1")
+    comment.write("After the save")
+    expect(await h.store.run(start)).toBeUndefined()
+    expect(comment.read()).toBe("After the save")
+    expect(h.changes).toEqual([])
+    expect(db.pending()).toHaveLength(1)
+    h.mac.send = () => {}
+    release()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(h.changes).toMatchObject([{ command: { op: "issue.update" } }])
+    expect(await h.store.run(start)).toBeUndefined()
+    expect(comment.read()).toBe("After the save")
+    expect(h.changes).toHaveLength(1)
+    h.mac.send = h.accept
+    h.accept(h.changes[0])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(db.pending()).toEqual([])
+    await h.store.run(start)
+    expect(h.changes.map(({ command }) => command.op)).toEqual(["issue.update", "issue.comment", "thread.create"])
+    expect(comment.read()).toBe("")
+  })
+
+  it("ignores a completed earlier page after the Work copy changes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    let key = "a"
+    const h = open(database(), () => key)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    const log = "thr_example"
+    const event = (seq: number) => ({ log, seq, at: seq, body: { type: "message", from: "me", text: "Line " + seq } })
+    h.mac.reply = frame => h.push({ ...frame as object, changes: [], events: [event(2)], more: true })
+    h.source.open(log)
+    await vi.advanceTimersByTimeAsync(0)
+    const earlier = h.source.earlier(log)!
+    let finish!: () => void
+    h.mac.reply = frame => { finish = () => h.push({ ...frame as object, events: [event(1)] }) }
+    const page = earlier()
+    await vi.advanceTimersByTimeAsync(0)
+    const touched = vi.spyOn(h.cache, "touchLog")
+    finish()
+    h.drop()
+    key = "b"
+    h.push({ type: "home.key", key })
+    await page
+    expect(touched).not.toHaveBeenCalled()
+    expect(h.source.entries(log)).toBeUndefined()
+    await earlier()
+    expect(h.queries.filter(op => op === "events")).toHaveLength(1)
+  })
+
+  it("loads a replacement outbox after a local clear without waiting for another connection", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const db = database(), h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    const release = db.delayRead(OUTBOX_STORE)
+    clearSnapshot()
+    await vi.advanceTimersByTimeAsync(0)
+    const start: Command = { type: "thread.start", issue: "REM-1", agent: "remy", text: "Begin" }
+    const comment: Command = { type: "issue.comment", issue: "REM-1", text: "Note" }
+    expect(await h.store.run(comment)).toBeUndefined()
+    expect(await h.store.run(start)).toBeUndefined()
+    expect(h.changes).toEqual([])
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    await h.store.run(comment)
+    await h.store.run(start)
+    expect(h.changes.map(({ command }) => command.op)).toEqual(["issue.comment", "thread.create"])
+  })
 
   it("opens after the cache deadline without losing the queued edit or restoring old rows", async () => {
     const db = await savedEdit(), release = db.delayRead(WORK_CACHE_STORE)
