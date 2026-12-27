@@ -95,6 +95,20 @@ const left = (found, run) => trial(found, async (mac, again) => {
 
 const pinnedUnread = { task: { pinned: true, sent: [{ ...word("Words.", "swift-1", "remy-one"), checkPin: true }] } };
 
+const makePinned = async (first) => {
+  const h = first.adapter.harness;
+  const folder = plainRepo(first.state.task("task").root);
+  const { projectId } = await h.handle("project.open", { path: folder });
+  const [{ repository, folder: offered }] = await h.offered([projectId]);
+  const base = git(folder, "rev-parse", "HEAD");
+  const plan = await h.plan({ projectId, repository, pinned: true, base }, "Words.", undefined);
+  first.state.dropTask("task", false);
+  h.begin(plan, { threadId: "task", turnId: "one", prompt: "Words.", commandId: "core:run_x", mode: "readOnly", model: "m" });
+  await h.build(plan, new AbortController().signal, () => {});
+  h.update("task", { ready: true });
+  return { h, folder, projectId, offered, base, plan };
+};
+
 describe("words that a closed run left", () => {
   for (const via of ["Code", "Brain"]) test(`keep the unread first turn pinned when he goes on from ${via}`, () =>
     left(pinnedUnread, async (first, again) => {
@@ -156,16 +170,7 @@ describe("words that a closed run left", () => {
 
   test("a refused queued original stays unsent after restoring the exact worktree, listing and reconnecting", () =>
     trial({}, async (first, again) => {
-      const h = first.adapter.harness;
-      const folder = plainRepo(first.state.task("task").root);
-      const { projectId } = await h.handle("project.open", { path: folder });
-      const [{ repository, folder: offered }] = await h.offered([projectId]);
-      const base = git(folder, "rev-parse", "HEAD");
-      const plan = await h.plan({ projectId, repository, pinned: true, base }, "Words.", undefined);
-      first.state.dropTask("task", false);
-      h.begin(plan, { threadId: "task", turnId: "one", prompt: "Words.", commandId: "core:run_x", mode: "readOnly", model: "m" });
-      await h.build(plan, new AbortController().signal, () => {});
-      h.update("task", { ready: true });
+      const { h, folder, projectId, offered, base, plan } = await makePinned(first);
       h.queue("task", { turnId: "later", text: "Another request." }, "swift-2");
       assert.equal((await h.checkout("task")).head, base);
       first.core.shut();
@@ -176,7 +181,8 @@ describe("words that a closed run left", () => {
       mac.ready();
       await until(() => mac.saved().state === "failed");
       assert.equal(mac.saved().pinRefused, true);
-      assert.deepEqual(mac.state.task("task").queue.map((one) => one.turnId), ["later"]);
+      assert.deepEqual(mac.state.task("task").queue, []);
+      assert.deepEqual(mac.state.task("task").refused.map((one) => one.turnId), ["one", "later"]);
       renameSync(plan.path + "-away", plan.path);
       const check = async (current) => {
         assert.equal((await current.adapter.harness.checkout("task")).head, base);
@@ -210,8 +216,53 @@ describe("words that a closed run left", () => {
       assert.deepEqual(await pending(), ["Words.", "Another request."]);
       assert.equal((await reopened.ask("turn.unqueue", { turnId: "one" })).result.removed, true);
       assert.deepEqual(await pending(), ["Another request."]);
+      await reopened.say("New", "swift-3", "queue");
       await reopened.rests();
-      assert.deepEqual(reopened.sent, ["Words."]);
+      assert.deepEqual(await pending(), ["Another request."]);
+      await reopened.say("New steer", "swift-4");
+      await reopened.rests();
+      assert.deepEqual(reopened.sent, ["Words.", "New", "New steer"]);
+      assert.deepEqual(await pending(), ["Another request."]);
+      assert.equal((await reopened.ask("turn.unqueue", { turnId: "later" })).result.removed, true);
+      assert.equal((await reopened.ask("turn.unqueue", { turnId: "later" })).result.removed, false);
+    }));
+
+  for (const delivery of ["steer", "queue"]) test(`a refused Code resume keeps every message separate across restart and a fresh ${delivery}`, () =>
+    trial({}, async (mac, again) => {
+      const { h, plan, base } = await makePinned(mac);
+      delete h.folder;
+      delete mac.adapter.checkFolder;
+      h.sending("task", word("Words.", "swift-1", "remy-one"), true);
+      mac.ready();
+      await until(() => mac.saved().state === "stopped");
+      git(plan.path, "commit", "-qm", "Changed", "--allow-empty");
+      assert.notEqual((await h.checkout("task")).head, base);
+      h.queue("task", { turnId: "later", text: "Other." }, "swift-3");
+      h.queue("task", { turnId: "another", text: "More." }, "swift-4");
+      const { turnId } = (await mac.say("Go on.\n\nCheck both.", "swift-2")).result;
+      await mac.rests();
+      assert.deepEqual(mac.sent, []);
+      assert.equal(mac.state.task("task").outcome, "failed");
+      const expected = ["Words.", "Go on.\n\nCheck both.", "Other.", "More."];
+      assert.deepEqual(await mac.waits(), expected);
+      mac.core.shut();
+      const reopened = await again();
+      delete reopened.adapter.harness.folder;
+      delete reopened.adapter.checkFolder;
+      reopened.ready();
+      assert.deepEqual(await reopened.waits(), expected);
+      const take = async (turnId) => assert.equal((await reopened.ask("turn.unqueue", { turnId })).result.removed, true);
+      await take(turnId);
+      await take("later");
+      assert.deepEqual(await reopened.waits(), ["Words.", "More."]);
+      await reopened.say("New", "swift-5", delivery);
+      await reopened.rests();
+      assert.deepEqual(reopened.sent, ["New"]);
+      const [original] = (await reopened.ask("thread.list", {})).result.threads[0].queue;
+      await take(original.turnId);
+      assert.deepEqual(await reopened.waits(), ["More."]);
+      await take("another");
+      assert.equal(await reopened.waits(), undefined);
     }));
 
   test("the pinned checkout can also disappear just before the engine receives it", () =>

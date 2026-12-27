@@ -57,7 +57,7 @@ export interface Task {
   readonly watching?: { readonly autoFix: boolean; readonly pullRequest?: Seen };
   /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
   readonly queue?: readonly Queued[];
-  readonly refused?: Pick<Queued, "turnId" | "text">;
+  readonly refused?: readonly Pick<Queued, "turnId" | "text">[];
   /** Messages given to the engine, until the turn they are for has ended. One its agent never got still has to run. */
   readonly sent?: readonly Sent[];
   /** What T3 called messages that Codex never took and that were given to it again under another name. */
@@ -68,6 +68,7 @@ export interface Task {
 
 export interface Sent {
   readonly checkPin?: true;
+  readonly messageEnds?: readonly number[];
   /** What T3 calls it. */
   readonly messageId: string;
   readonly turnId: string;
@@ -83,6 +84,7 @@ export type Left = Pick<Task, "path" | "branch" | "baseCommit" | "copied">;
 
 export interface Queued {
   readonly checkPin?: true;
+  readonly messageEnds?: readonly number[];
   readonly turnId: string;
   readonly text: string;
   /** What T3 already calls it, when it was first meant for an earlier turn. */
@@ -149,6 +151,11 @@ export class State {
       const read = JSON.parse(text) as Partial<Saved>;
       if (read.version !== 1) throw new Error("unknown version");
       Object.assign(this.saved, read);
+      for (const task of this.tasks) {
+        if (task.refused && !Array.isArray(task.refused)) {
+          this.saved.tasks[task.threadId] = { ...task, refused: [task.refused, ...(task.queue ?? [])], queue: [] };
+        }
+      }
     } catch {
       // Worktrees and branches are still in the person's repository; keep the file for a look.
       renameSync(file, `${file}.unreadable`);

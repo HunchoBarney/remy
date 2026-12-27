@@ -581,6 +581,7 @@ export class Adapter extends TurnEngine {
         return harness.folder(task);
       } catch (error) {
         if (error instanceof ProtocolError && error.extra.reason === "workspaceMissing" && still() && task.pinned && (message.checkPin || waiting()?.checkPin)) {
+          if (!this.core?.drives(threadId)) this.core?.retireUnread(threadId);
           throw new ProtocolError(error.code, error.message, { ...error.extra, pinRefused: true });
         }
         throw error;
@@ -592,9 +593,12 @@ export class Adapter extends TurnEngine {
     if (!still() || !harness.task(threadId)) fail("stale", "This task was stopped.");
     const left = waiting();
     const words = left?.words.filter((text) => asked.run || text !== message.text) ?? [];
+    let offset = 0;
+    const messageEnds = words.map((text) => (offset += text.length + 2) - 2);
+    for (const end of message.messageEnds ?? []) messageEnds.push(offset + end);
     const prompt = [...words, message.text].join("\n\n");
     const first = task.pinned && (message.checkPin || left?.checkPin);
-    harness.resumed(threadId, { ...(left && { carries: left.run }), turnId: message.turnId, prompt, messageId: message.messageId, from: message.from, ...(first && { checkPin: true }), mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId);
+    harness.resumed(threadId, { ...(left && { carries: left.run }), turnId: message.turnId, prompt, messageId: message.messageId, from: message.from, ...(first && { checkPin: true, messageEnds }), mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId);
     this.waitNoMore(left);
     const turn = this.newTurn(threadId, cwd, mode, message.turnId, message.messageId);
     const ending = this.ending.get(threadId);
@@ -906,7 +910,7 @@ export class Adapter extends TurnEngine {
   private async runnerStop(harness: Harness, threadId?: string): Promise<boolean> {
     for (const task of harness.state.tasks) if ((threadId ?? task.threadId) === task.threadId) this.dropLeft(harness, task.threadId);
     const works = (id: string) => this.activeByThread.has(id) || (this.children?.active(id).length ?? 0) > 0;
-    const others = threadId === undefined ? harness.state.tasks.filter((task) => (task.queue?.length || task.sent || works(task.threadId)) && !this.core?.works(task.threadId)) : [];
+    const others = threadId === undefined ? harness.state.tasks.filter((task) => (task.queue?.length || task.refused?.length || task.sent || works(task.threadId)) && !this.core?.works(task.threadId)) : [];
     const ended = others.map(async ({ threadId }) => {
       const limit = works(threadId) ? WORK_STOP_MS : HELD_STOP_MS;
       return (await within(this.endedBy(threadId, this.stopWhole(harness, threadId)), limit))?.stopped === true;
@@ -928,7 +932,8 @@ export class Adapter extends TurnEngine {
     this.dropLeft(harness, threadId);
     this.stopped.set(threadId, (this.stopped.get(threadId) ?? 0) + 1);
     const turn = this.activeByThread.get(threadId);
-    const held = (harness.task(threadId)?.queue ?? []).filter(({ turnId }) => turnId !== turn?.turnId);
+    const task = harness.task(threadId);
+    const held = [...(task?.refused ?? []), ...(task?.queue ?? [])].filter(({ turnId }) => turnId !== turn?.turnId);
     this.note(() => harness.unqueue(threadId));
     // Swift may have heard only now that one of them waits.
     if (!harness.task(threadId)?.queue?.length) for (const { turnId } of held) this.emit("turn.finished", { turnId, outcome: "stopped" });

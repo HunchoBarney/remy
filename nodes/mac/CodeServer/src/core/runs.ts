@@ -849,11 +849,12 @@ export class CoreRuns {
 
   private retirePin(run: Run) {
     const threadId = this.look(run)?.threadId;
-    if (!threadId) return;
-    const pinned = this.newest(run)?.journal.saved.pinnedLeft;
-    const left = pinned && this.left(threadId)?.turns.find((one) => one.turnId === pinned.turnId);
-    this.host.retirePin(threadId, left);
-    if (left) this.forget(left.turnId);
+    if (threadId) this.retireUnread(threadId);
+  }
+
+  retireUnread(threadId: string) {
+    const left = this.left(threadId);
+    this.host.retirePin(threadId, left?.checkPin ? left : undefined);
   }
 
   /** `cut` tells the Brain that he can go on with it. */
@@ -949,6 +950,7 @@ export class CoreRuns {
 
   pinRefused(threadId: string) {
     this.at(threadId)?.journal.save({ pinRefused: true });
+    this.retireUnread(threadId);
   }
 
   /** A turn of the task is over. */
