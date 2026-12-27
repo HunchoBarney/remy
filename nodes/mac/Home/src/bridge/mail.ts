@@ -1430,7 +1430,7 @@ export class MailDesk {
     // A save still going when he pressed Send: Undo brings the message back on top of it.
     const sent = this.sentFrom.get(key)
     if (!was && !("kind" in change)) return void (sent && change.draft && change.opened && this.sentFrom.set(key, { ...sent, draft: change.draft, opened: change.opened, base: change.base }))
-    this.set({ composers: { ...this.state.composers, [key]: edited(was, change, review ? () => was && this.viewed(was) : undefined) } })
+    this.set({ composers: { ...this.state.composers, [key]: edited(was, change, review ? () => this.viewed(was) : null) } })
   }
 
   saveDraft(compose: MailCompose) { return this.writing.save(compose) }

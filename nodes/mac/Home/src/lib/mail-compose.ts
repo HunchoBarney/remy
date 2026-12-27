@@ -92,7 +92,7 @@ export const composerOf = (compose: MailCompose, key: string): Composer => ({
 
 export const reviewed = (message: MailMessage) => !!message.id && !message.more && !message.hidden && !message.clipped && !message.labels.includes("TRASH") && (message.text !== undefined || message.html !== undefined)
 
-export function edited(was: Composer | undefined, change: Partial<Composer>, viewed?: () => string[] | undefined): Composer {
+export function edited(was: Composer | undefined, change: Partial<Composer>, viewed: (() => string[] | undefined) | null = null): Composer {
   const next = { ...was, ...change, ...(was?.pressed && change.touched && { pressed: "changed" }) } as Composer
   const address = (["to", "cc", "bcc"] as const).some((field) =>
     change.typing?.[field] && change.typing[field] !== was?.typing?.[field] || change.touched && change[field] && !was?.typing?.[field])
