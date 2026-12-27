@@ -3,6 +3,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { toast } from "sonner"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { takenBack } from "@/next/undo"
 import { Toaster } from "./sonner"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -95,4 +96,31 @@ it("tells only Sonner, so nothing else takes it for the end of a press", async (
   await fire(page, "mouseover")
   for (const type of ["pointerup", "dragend"]) document.removeEventListener(type, heard)
   expect(heard).not.toHaveBeenCalled()
+})
+
+it("does not bring back a superseded move notice when dismiss frames run before publication", async () => {
+  const frames: FrameRequestCallback[] = []
+  const frame = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((draw) => frames.push(draw))
+  const draw = () => act(() => { for (const run of frames.splice(0)) run(performance.now()) })
+  try {
+    const superseded = new AbortController()
+    const old = takenBack(Promise.resolve("Moved to 2 PM"), superseded.signal)
+    await Promise.resolve()
+    superseded.abort()
+    expect(await old).toBe(false)
+    draw()
+    draw()
+
+    const current = takenBack(Promise.resolve("Moved to 3 PM"))
+    await Promise.resolve()
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    draw()
+    draw()
+    const active = [...document.querySelectorAll("[data-sonner-toast]:not([data-removed=true])")]
+    expect(active.map((node) => node.querySelector("[data-title]")?.textContent)).toEqual(["Moved to 3 PM"])
+    act(() => notice("Moved to 3 PM").querySelector<HTMLButtonElement>("button[data-action]")!.click())
+    expect(await current).toBe(true)
+  } finally {
+    frame.mockRestore()
+  }
 })

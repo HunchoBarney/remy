@@ -6,14 +6,15 @@ const waiting: ((undone: boolean) => void)[] = []
 
 /** Says what is going, with Undo, which ⌘Z presses too. Resolves true when he takes it back, and false once that is over, which `over` can make it early. Until its words come only ⌘Z takes it back. */
 export const takenBack = (words: string | Promise<string>, over?: AbortSignal) => new Promise<boolean>((resolve) => {
-  let notice: string | number | undefined, timer: ReturnType<typeof setTimeout> | undefined
+  let hide: (() => void) | undefined, timer: ReturnType<typeof setTimeout> | undefined
+  const deferred = typeof words !== "string"
   const end = (undone: boolean) => {
     if (!waiting.includes(end)) return
     waiting.splice(waiting.indexOf(end), 1)
     clearTimeout(timer)
     window.removeEventListener("keydown", key)
     window.removeEventListener("input", type, true)
-    if (timer) toast.dismiss(notice)
+    hide?.()
     resolve(undone)
   }
   // One that can end early, or gets its words late, may come when he is typing already
@@ -30,7 +31,12 @@ export const takenBack = (words: string | Promise<string>, over?: AbortSignal) =
   const say = (words: string) => {
     if (!waiting.includes(end)) return
     typed ||= typing()
-    notice = toast(<span className="line-clamp-2 wrap-anywhere">{words}</span>, { duration: Infinity, action: { label: "Undo", onClick: () => end(true) }, onDismiss: () => end(false) })
+    const notice = toast(<span className="line-clamp-2 wrap-anywhere">{words}</span>, { duration: Infinity, action: { label: "Undo", onClick: () => end(true) }, onDismiss: () => end(false) })
+    const dismiss = () => { toast.dismiss(notice) }
+    if (deferred) {
+      const published = new Promise<void>((ready) => setTimeout(ready))
+      hide = () => { void published.then(dismiss) }
+    } else hide = dismiss
     timer = setTimeout(() => end(false), UNDO_MS)
   }
   over?.addEventListener("abort", () => end(false))
