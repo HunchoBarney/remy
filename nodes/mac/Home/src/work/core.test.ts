@@ -1957,6 +1957,111 @@ it("counts an older project's task when opening its issue brings the task into v
   await vi.waitFor(() => expect(shown()?.spent).toMatchObject({ tokens: 40, runs: 1, reported: 1 }))
 })
 
+it("asks for his latest chat first and counts the open task before batching the other histories", async () => {
+  const h = await open()
+  const { store } = h.core
+  h.core.change((work) => {
+    const project = work.createProject({ name: "Northstar" }).id
+    const chat = work.createThread({ title: "Weekend" }).id
+    store.set("thread", store.need("thread", chat), { last_at: 1 })
+    const done = (thread: string, id: string) => store.add("run", {
+      id, thread, agent: "remy", runner: "brain", title: "Check", state: "done", root: id, depth: 0, access: "read", usage: { input: 8, output: 2 },
+    })
+    for (let i = 0; i < 10; i++) done(work.createThread({ title: "Check " + i, project }).id, "run_old_" + i)
+    for (let i = 0; i < 49; i++) work.createThread({ title: "Newer " + i })
+    const recent = work.createThread({ title: "Today" }).id
+    for (let i = 0; i < 200; i++) done(recent, "run_recent_" + i)
+  })
+  await settle()
+
+  const tasks = () => h.read().threads.filter((t) => t.project)
+  const counts = new Set<number>()
+  const off = h.source.subscribe(() => counts.add(tasks().filter((t) => t.spent).length))
+  const lists: string[] = []
+  let selected = ""
+  h.before((message) => {
+    if (message.type !== "core.get" || message.query.op !== "list") return
+    const query = message.query
+    if (query.kind === "thread" && query.agent === "remy") lists.push("chat")
+    if (query.kind !== "run") return
+    lists.push(query.thread ?? "recent")
+    if (!query.thread) {
+      selected = tasks().at(-1)!.id
+      h.source.open(selected)
+    }
+  })
+  await h.connect()
+  await vi.waitFor(() => expect(counts.has(10)).toBe(true))
+  off()
+  expect(lists.slice(0, 3)).toEqual(["chat", "recent", selected])
+  expect(lists).toHaveLength(12)
+  expect([...counts]).toEqual([0, 1, 10])
+  expect(tasks().map((t) => t.spent?.tokens)).toEqual(Array(10).fill(10))
+})
+
+it.each([1, 2])("retries the first run list just once without another change (%i failures)", async (failures) => {
+  const h = await open()
+  const id = h.core.change((work) => {
+    const project = work.createProject({ name: "Northstar" }).id
+    const thread = work.createThread({ title: "Check", project }).id
+    h.core.store.add("run", {
+      id: "run_old", thread, agent: "remy", runner: "brain", title: "Check", state: "done", root: "run_old", depth: 0, access: "read", usage: { input: 8, output: 2 },
+    })
+    return thread
+  }).value
+  await settle()
+
+  let attempts = 0
+  h.before((message) => {
+    if (message.type !== "core.get" || message.query.op !== "list" || message.query.kind !== "run" || message.query.thread) return
+    if (++attempts <= failures) h.push({ type: "error", id: message.id, error: "offline" })
+  })
+  await h.connect()
+  await vi.waitFor(() => expect(attempts).toBe(2))
+  await settle()
+  expect(attempts).toBe(2)
+  expect(h.read().threads.find((t) => t.id === id)?.spent?.tokens).toBe(failures === 1 ? 10 : undefined)
+})
+
+it.each([1, 2])("keeps the replacement history's retry when a stale run list finishes (%i failures)", async (failures) => {
+  const h = await open()
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const id = h.elsewhere({ op: "thread.create", text: "Check", project }).made!
+  h.core.change((work) => {
+    const run = h.runOf(id)
+    work.moveRun(run.id, "running")
+    h.core.store.set("run", h.core.store.need("run", run.id), { usage: { input: 8, output: 2 } })
+    work.moveRun(run.id, "done")
+  })
+  await settle()
+
+  let first: string | undefined
+  let opens = 0, attempts = 0
+  h.before((message) => {
+    if (message.type !== "core.get") return
+    const query = message.query
+    if (query.op === "sync") h.push({ type: "core", id: message.id, reset: true })
+    if (query.op === "open") opens++
+    if (query.op !== "list" || query.kind !== "run" || query.thread) return
+    if (!first) {
+      first = message.id
+      h.mac.deaf = true
+    } else if (++attempts <= failures) h.push({ type: "error", id: message.id, error: "offline" })
+  })
+  await h.connect()
+  expect(first).toBeDefined()
+  h.mac.deaf = false
+  h.source.reload()
+  await settle()
+  expect(opens).toBe(2)
+  expect(attempts).toBe(0)
+  h.push({ type: "core", id: first, changes: [] })
+  await vi.waitFor(() => expect(attempts).toBe(2))
+  await settle()
+  expect(attempts).toBe(2)
+  expect(h.read().threads.find((t) => t.id === id)?.spent?.tokens).toBe(failures === 1 ? 10 : undefined)
+})
+
 it("counts a project task's tokens only once every run of it is here", async () => {
   const h = await open()
   const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
