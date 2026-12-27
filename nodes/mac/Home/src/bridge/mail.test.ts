@@ -1823,23 +1823,31 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
 })
 
 describe("chip and picker label writes", () => {
-  const labelled = async () => {
+  const labelled = async (owner?: string | null) => {
     const t = setup(["work"])
     const account = "work", address = "work@example.com", label = "Label_1", other = "Label_2"
     const labels = [{ id: label, name: "Trips", kind: "user" as const }, { id: other, name: "Plans", kind: "user" as const }]
-    const read = async (labelsFor = address) => {
+    const read = async (labelsFor: string | null = address, unread = 7) => {
       const request = t.desk.accounts(true)
-      t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: account, labelsFor, labels }] })
+      t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: account, labelsFor, labels: labels.map((item) => ({ ...item, unread })) }] })
       await request
     }
-    await read()
+    await read(owner)
     await t.open([row("a", 1, { labels: ["INBOX", label] })])
     const has = (target = label) => t.desk.row("work:a")?.labels.includes(target)
     const chip = (target = label, on = false) => t.desk.change([t.desk.row("work:a")!], { label: target, on }, { undo: false })
     const picker = (kind: "apply" | "remove", target = label) => t.desk.editLabel(account, address, {
       kind, label: target, before: labels.find((entry) => entry.id === target)!.name, threads: ["a"],
     })
-    return { ...t, read, has, chip, picker, label, other }
+    const place = { account, id: "a" }
+    const openThread = async () => {
+      const pending = t.desk.thread(account, place.id)
+      const cached = thread(place.id, account)
+      t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...cached, labels: [...cached.labels, label] } })
+      await pending
+    }
+    const inThread = () => t.desk.threadOf(place).thread?.labels.includes(label)
+    return { ...t, read, has, chip, picker, label, other, openThread, inThread }
   }
 
   it.each([true, false])("does not send Apply while the same chip removal is pending (confirmed: %s)", async (confirmed) => {
@@ -1890,20 +1898,49 @@ describe("chip and picker label writes", () => {
     expect(t.count("mail.label")).toBe(1)
   })
 
-  it("drops an old chip reply after an identified profile switches, even if it switches back", async () => {
-    const t = await labelled()
+  it.each([false, true])("drops a chip and its unread adjustment on a newly verified profile (known before: %s)", async (known) => {
+    const t = await labelled(known ? undefined : null)
+    await t.openThread()
     const remove = t.chip()
     await flush()
     const id = t.last("mail.change").id
+    expect(t.has()).toBe(false)
+    expect(t.desk.unread(t.label, "work")).toBe(6)
     await t.read("replacement@example.com")
     expect(t.has()).toBe(true)
     expect(t.desk.snapshot().list.rows[0].labels).toContain(t.label)
+    expect(t.inThread()).toBe(true)
+    expect(t.desk.unread(t.label, "work")).toBe(7)
+    expect(toast.error).toHaveBeenCalledWith("Couldn’t verify the label change. Check Labels before trying again.", { id: "mail-undo" })
     await expect(t.picker("apply")).rejects.toThrow("Reopen Labels")
-    await t.read()
+    if (known) await t.read()
+    expect(t.desk.unread(t.label, "work")).toBe(7)
     t.say({ type: "mail.changed", id, done: ["a"], failed: [] })
     await expect(remove).resolves.toEqual({ done: [], failed: ["work:a"] })
     expect(t.has()).toBe(true)
+    expect(t.inThread()).toBe(true)
+    expect(t.desk.unread(t.label, "work")).toBe(7)
     expect(t.count("mail.label")).toBe(0)
+    expect(t.count("mail.change")).toBe(1)
+  })
+
+  it("recovers a legitimate chip write when the same verified profile returns", async () => {
+    const t = await labelled()
+    await t.openThread()
+    const remove = t.chip()
+    await flush()
+    const id = t.last("mail.change").id
+    await t.read(null)
+    await t.read()
+    expect(t.has()).toBe(false)
+    expect(t.desk.unread(t.label, "work")).toBe(6)
+    t.say({ type: "mail.changed", id, done: ["a"], failed: [] })
+    await expect(remove).resolves.toEqual({ done: ["work:a"], failed: [] })
+    expect(t.has()).toBe(false)
+    expect(t.inThread()).toBe(false)
+    await t.read(undefined, 6)
+    expect(t.desk.unread(t.label, "work")).toBe(6)
+    expect(toast.error).not.toHaveBeenCalled()
     expect(t.count("mail.change")).toBe(1)
   })
 })

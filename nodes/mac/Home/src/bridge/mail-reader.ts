@@ -246,7 +246,7 @@ export abstract class MailReader {
       if (at !== this.accountsRequest || at < this.labelsChanged) return this.state.accounts ?? []
       const allowed = accounts.filter((account) => this.readable(account.key))
       const chipsChanged = dropSwitchedChips(this.ops, allowed)
-      this.shifts = this.shifts.filter((shift) => shift.seq > at)
+      this.shifts = this.shifts.filter((shift) => shift.seq > at && shift.op.rows.size > 0)
       let refresh = false
       for (const op of this.labelEdits) {
         const { account, address, edit, receipt } = op
@@ -270,7 +270,10 @@ export abstract class MailReader {
       const missing = this.connected && this.expected().some((key) => !allowed.some((account) => account.key === key))
       this.set({ accounts: allowed, accountsError: missing ? "Couldn’t refresh all mailboxes" : undefined })
       if (refresh) this.refresh()
-      else if (chipsChanged) this.show()
+      if (chipsChanged) {
+        if (!refresh) this.show()
+        toast.error("Couldn’t verify the label change. Check Labels before trying again.", { id: "mail-undo" })
+      }
       return allowed
     }, (error: MailError) => {
       if (at === this.accountsRequest && at >= this.labelsChanged && error.kind !== "gone") this.set({ accountsError: error.message })

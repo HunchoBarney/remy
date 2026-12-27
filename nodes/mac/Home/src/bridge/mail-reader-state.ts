@@ -114,7 +114,7 @@ export function pickerHolds(pending: Set<PendingLabel>, rows: MailRow[], changes
 
 export function dropSwitchedChips(ops: Op[], accounts: MailAccount[]) {
   let changed = false
-  for (const op of ops) if (op.rows.size && op.address && accounts.some(({ key, labelsFor }) => key === op.account && labelsFor && labelsFor !== op.address)) {
+  for (const op of ops) if (op.rows.size && op.address !== undefined && accounts.some(({ key, labelsFor }) => key === op.account && labelsFor && labelsFor !== op.address)) {
     op.rows.clear()
     changed = true
   }
@@ -124,7 +124,7 @@ export function dropSwitchedChips(ops: Op[], accounts: MailAccount[]) {
 export function beginChange(ops: Op[], account: string, group: MailRow[], changes: MailChange[], accounts: MailAccount[] | null) {
   const rows = new Map(group.map((row) => [mailKey(row), row]))
   const earlier = ops.filter((op) => [...op.rows.keys()].some((key) => rows.has(key))).map((op) => op.done)
-  const address = changes.some((change) => typeof change === "object") ? accounts?.find((box) => box.key === account)?.labelsFor : undefined
+  const address = changes.some((change) => typeof change === "object") ? accounts?.find((box) => box.key === account)?.labelsFor ?? null : undefined
   let finish = () => {}
   const op: Op = { account, address, rows, changes, done: new Promise<void>((resolve) => { finish = resolve }) }
   return { earlier, op, finish }
