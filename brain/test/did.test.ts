@@ -1,3 +1,4 @@
+import { reviewing } from "./reviewing.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
@@ -53,11 +54,12 @@ function home(t: TestContext, accounts: FakeAccount[], env: Record<string, unkno
       const ws = { readyState: 1, send: (message: string) => { sent.push(JSON.parse(message)); }, close: () => {},
         serializeAttachment: (value: unknown) => { attachment = structuredClone(value); }, deserializeAttachment: () => structuredClone(attachment) };
       sockets.push(ws);
-      const say = async (message: Record<string, unknown>) => {
+      const wire = async (message: Record<string, unknown>) => {
         await instance.webSocketMessage(ws as never, JSON.stringify(message));
         while (work.size) await Promise.all(work);
         return sent.find((one) => one.id === message.id);
       };
+  const say = reviewing(wire);
       const did = async (query: object = {}): Promise<Did[]> => (await say({ type: "did.get", id: crypto.randomUUID(), ...query })).items;
       return { sent, say, did };
     };
@@ -68,7 +70,7 @@ function home(t: TestContext, accounts: FakeAccount[], env: Record<string, unkno
 
 const mailbox = (reply: unknown): FakeAccount => ({ app: "gmail", id: "box", mail: [
   { id: "m1", thread: "t1", from: "Dana Wu <dana@example.test>", subject: "Kitchen quote", text: "Can you confirm?", at: Date.now() - HOUR, labels: ["INBOX", "UNREAD"] },
-], tools: { GMAIL_REPLY_TO_THREAD: reply } });
+], tools: { GMAIL_GET_PROFILE: { emailAddress: "me@example.test" }, GMAIL_REPLY_TO_THREAD: reply } });
 const ITEM = `gmail:${hash("box")}:m1`;
 
 test("without Mail, a replay after restart still checks an uncertain approval without another write", async (t) => {

@@ -1,3 +1,4 @@
+import { type ReplyPermit, REVIEW_REPLY } from "./gmail-review.ts";
 import { Refusal } from "./calendar.ts";
 import { sha256 } from "./homes.ts";
 import { type MailCompose, type MailOut, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "./mail-contract.ts";
@@ -26,7 +27,7 @@ type SavedAttempt = { at: number; same: boolean };
 
 export interface MailCourier {
   /** Sends it, once. */
-  deliver(mail: MailCompose): Promise<Receipt | string | undefined>;
+  deliver(mail: MailCompose, approval?: ReplyPermit): Promise<Receipt | string | undefined>;
   evidence?(account: string, id: string): Promise<{ thread?: string; matches: (mail: MailCompose) => boolean } | undefined>;
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
   mailbox?(account: string): Promise<string>;
@@ -112,6 +113,15 @@ export class MailOutbox {
   private readonly working = new Set<string>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Conversations Home is sending a reply in, until Gmail answers. */
+  private readonly approvals = new Map<string, ReplyPermit>();
+  private readonly fresh = new Set<string>();
+
+  private release(key: string) {
+    this.approvals.get(key)?.release();
+    this.approvals.delete(key);
+    this.fresh.delete(key);
+  }
+
   private readonly fromHome = new Set<string>();
 
   constructor(private readonly sql: Sql, private readonly courier: MailCourier, private readonly now = () => Date.now(), private readonly recheckMs = 3000) {
@@ -125,7 +135,7 @@ export class MailOutbox {
 
   private rows(where = LIVE, ...values: string[]) {
     return this.sql.exec(`SELECT key, account, state, at, due, tried, mail, thread, error FROM mail_outbox WHERE ${where} ORDER BY at DESC`, ...values).toArray().map((row) => ({
-      key: String(row.key), account: String(row.account), state: String(row.state) as State, at: Number(row.at),
+      key: String(row.key), account: String(row.account), state: row.state === "failed" && row.due != null && this.approvals.has(String(row.key)) ? "held" as const : String(row.state) as State, at: Number(row.at),
       due: row.due == null ? undefined : Number(row.due), tried: row.tried == null ? undefined : Number(row.tried),
       mail: row.mail == null ? undefined : JSON.parse(String(row.mail)) as MailCompose, thread: row.thread == null ? undefined : String(row.thread), error: row.error == null ? undefined : String(row.error),
     }));
@@ -266,7 +276,7 @@ export class MailOutbox {
     this.prune();
     return this.rows().flatMap(({ key, account, state, at, due, mail, thread, error }): MailOut[] => state === "gone" || !mail ? [] : [{
       key, account, state, to: mail.to, subject: mail.subject, at, ...(thread ?? mail.thread ? { thread: thread ?? mail.thread } : {}), ...(state === "held" && due ? { due } : {}),
-      ...(error && state !== "sent" ? { error } : {}), ...(state === "held" || state === "failed" || state === "unsure" ? { compose: mail } : {}),
+      ...(error && state !== "sent" && state !== "held" ? { error } : {}), ...(state === "held" || state === "failed" || state === "unsure" ? { compose: mail } : {}),
     }]);
   }
 
@@ -277,16 +287,26 @@ export class MailOutbox {
   }
 
   /** Takes a message to send once Undo has passed. The same key again is the same message, unless he's trying one that failed again. */
-  hold(mail: MailCompose, hold: unknown = SEND_HOLD_MS): void {
+  hold(mail: MailCompose, hold: unknown = SEND_HOLD_MS, approval?: ReplyPermit): void {
     const before = this.row(mail.key);
-    if (before && (this.working.has(mail.key) || (before.state === "unsure" && before.error === AMBIGUOUS) || (before.state !== "failed" && before.state !== "unsure"))) return;
+    if (before && (this.working.has(mail.key) || (before.state === "unsure" && before.error === AMBIGUOUS) || (before.state !== "failed" && before.state !== "unsure"))) {
+      approval?.release();
+      return;
+    }
     const now = this.now();
     if (mail.thread && !mail.forward && this.fromHome.has(`${mail.account}:${mail.thread}`)) throw new Refusal("Your reply from Home is already on its way");
     const recheck = before?.state === "unsure";
     const due = recheck ? now : now + Math.min(SEND_HOLD_MAX_MS, Math.max(0, typeof hold === "number" && Number.isFinite(hold) ? hold : SEND_HOLD_MS));
-    if (recheck) this.sql.exec("UPDATE mail_outbox SET state = 'sending', error = NULL WHERE key = ?", mail.key);
-    else this.sql.exec("INSERT OR REPLACE INTO mail_outbox (key, account, state, at, due, mail) VALUES (?, ?, 'held', ?, ?, ?)",
-      mail.key, mail.account, now, due, JSON.stringify(mail));
+    if (recheck) {
+      approval?.release();
+      this.sql.exec("UPDATE mail_outbox SET state = 'sending', error = NULL WHERE key = ?", mail.key);
+    } else {
+      approval?.current();
+      this.sql.exec("INSERT OR REPLACE INTO mail_outbox (key, account, state, at, due, mail, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        mail.key, mail.account, approval ? "failed" : "held", now, due, JSON.stringify(mail), approval ? REVIEW_REPLY : null);
+      if (approval) this.approvals.set(mail.key, approval);
+      else if (mail.thread && !mail.forward) this.fresh.add(mail.key);
+    }
     this.courier.changed();
     this.start(mail.key, due);
     this.courier.wake(due);
@@ -431,12 +451,14 @@ export class MailOutbox {
   }
 
   private forget(key: string, why?: string): void {
+    this.release(key);
     this.sql.exec("UPDATE mail_outbox SET state = 'gone', mail = NULL, thread = NULL, error = ?, at = ? WHERE key = ?", why ?? null, this.now(), key);
     this.courier.changed();
   }
 
   /** A mailbox was removed: nothing goes out from it, and its words are deleted. */
   drop(account: string): void {
+    for (const row of this.rows("account = ?", account)) this.release(row.key);
     this.sql.exec("UPDATE mail_outbox SET state = 'gone', mail = NULL, thread = NULL, error = NULL, at = ? WHERE account = ? AND state != 'gone'", this.now(), account);
     this.sql.exec("DELETE FROM mail_from_home WHERE account = ?", account);
     this.courier.changed();
@@ -467,7 +489,8 @@ export class MailOutbox {
       // A timer can fire a millisecond early, and a restarted brain has none.
       if ((row.due ?? 0) > now) return this.start(row.key, row.due!);
       if (now - (row.due ?? 0) > LATE_MS) return this.set(row.key, "failed", "It wasn't sent in time");
-      return this.hands(row.key, () => this.send(row.mail!, row.at));
+      if (row.mail.thread && !row.mail.forward && !this.approvals.has(row.key) && !this.fresh.has(row.key)) return this.set(row.key, "failed", REVIEW_REPLY);
+      return this.hands(row.key, () => this.send(row.mail!, row.at).finally(() => this.release(row.key)));
     }));
   }
 
@@ -524,7 +547,7 @@ export class MailOutbox {
     this.courier.changed();
     let receipt: Receipt | string | undefined;
     try {
-      receipt = await this.courier.deliver(mail);
+      receipt = await this.courier.deliver(mail, this.approvals.get(mail.key));
     } catch (error) {
       return this.courier.unclear(error) ? this.settle(mail, started) : this.set(mail.key, "failed", this.courier.reason(error));
     }
@@ -565,6 +588,7 @@ export class MailOutbox {
   }
 
   private set(key: string, state: MailOut["state"], error?: string, thread?: string): void {
+    this.release(key);
     const mail = state === "sent" ? this.row(key)?.mail : undefined;
     if (mail) this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ?", JSON.stringify({ key, account: mail.account, to: mail.to, subject: mail.subject, text: "", ...(mail.thread ? { thread: mail.thread } : {}) } satisfies MailCompose), key);
     this.sql.exec("UPDATE mail_outbox SET state = ?, error = ?, thread = COALESCE(?, thread), at = ?, due = NULL WHERE key = ? AND state != 'gone'", state, error ?? null, thread ?? null, this.now(), key);

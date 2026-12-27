@@ -160,7 +160,17 @@ export type MailHelp =
   | { kind: "event"; event: MailEventDraft | null }
   | { kind: "task"; task: MailTaskDraft };
 
+export type GmailReview = {
+  ticket: string;
+  from: string;
+  to: string[];
+  messages: { id: string; from: string; text: string; sent: boolean; at: number }[];
+};
+
 export type MailRequest =
+  | { type: "mail.review"; id: string; compose: MailCompose }
+  | { type: "mail.submit"; id: string; compose: MailCompose; ticket: string; hold?: number }
+  | { type: "mail.review.cancel"; id: string; ticket: string }
   | { type: "mail.accounts"; id: string }
   | { type: "mail.list"; id: string; accounts?: string[]; view: MailView; /** By account: only the mailboxes named here are read, each from its cursor. */ cursors?: Record<string, string> }
   | { type: "mail.thread"; id: string; account: string; thread: string }
@@ -181,6 +191,7 @@ export type MailRequest =
 
 /** What the brain answers. A request that failed gets `{ type: "error", id, error }` like every other one. */
 export type MailAnswer =
+  | { type: "mail.review"; id: string; review: GmailReview }
   | { type: "mail.accounts"; id: string; accounts: MailAccount[] }
   /** One per mailbox as it arrives, `left` counting down to 0. With no mailbox connected: one with no page. */
   | { type: "mail.page"; id: string; page?: MailPage; left: number }

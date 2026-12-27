@@ -1,3 +1,4 @@
+import { reviewing } from "./reviewing.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
@@ -57,19 +58,20 @@ async function both(t: TestContext, mail = true, firstAt = Date.now() - HOUR) {
   t.after(settle);
   let asked = 0;
   /** What answers a request, once everything it started is done. */
-  const say = async (message: Record<string, unknown>) => {
-    const id = String(++asked);
+  const wire = async (message: Record<string, unknown>) => {
+    const id = String(message.id ?? ++asked);
     await instance.webSocketMessage(ws as never, JSON.stringify({ id, ...message }));
     await settle();
     return sent.filter((answer) => answer.id === id).at(-1);
   };
+  const say = reviewing(wire);
   mine.add({ id: "a1", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "Can you confirm the 60 day exit?", at: firstAt, labels: ["INBOX", "UNREAD"] });
   const row = async () => (await say({ type: "feed.get", mail: true })).mail.find((one: any) => one.title === "Contract");
   const { id: item } = await row();
   inside.feed.keepDraft(inside.feed.item(item, true) ?? inside.feed.listed(item), OLD);
   const compose = (text: string, more: Record<string, unknown> = {}) => ({ key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text, thread: "a", ...more });
   return {
-    composio, mine, inside, item, sent, row, say, settle, compose, desk: () => (instance as any).mailDeskFor("owner"),
+    composio, mine, inside, item, sent, row, say, wire, settle, compose, desk: () => (instance as any).mailDeskFor("owner"),
     restart: (enabled = mail) => { homes.push(instance = new Home(inside.ctx, { ...inside.env, MAIL_VIEW: enabled ? "on" : undefined })); },
     /** Another email from Dana in the same conversation, on Home. */
     asksAgain: async (at: number) => {
@@ -1302,7 +1304,8 @@ for (const mail of [false, true]) for (const seconds of [false, true]) for (cons
       for (const key of [first, first === "A" ? "B" : "A", ...(bothUnsure ? ["fresh"] : [])]) {
         const answer = await press(key);
         if (bothUnsure || key === "B") assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], later ? [[item], undefined] : [[], true]);
-        else if (!later) assert.deepEqual(answer.sent, [item]);
+        else if (!later) assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], [[], true],
+          "The confirmed key was deleted. A and an unrelated C now look identical while B is pending.");
         assert.deepEqual([replies(), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW, NEW], 0]);
       }
     });
@@ -2739,7 +2742,7 @@ test("review distinguishes a first reply from another window after history rolls
   t.mock.method(Date, "now", () => now);
   const scenario = async (recovered: boolean) => {
     now = start;
-    const { open, item, composio, compose, say, inside, restart, desk, mine, replies, settle } = await both(t);
+    const { open, item, composio, compose, say, wire, inside, restart, desk, mine, replies, settle } = await both(t);
     await open();
     const saved = await say({ type: "mail.draft.save", compose: compose(NEW) });
     const sql = inside.feed.sql;
@@ -2767,7 +2770,9 @@ test("review distinguishes a first reply from another window after history rolls
     const mail = compose(NEW, { draft: saved.draft, shown: ["a1"] });
     const state = { mail, messages: mine.messages.slice(), data: tables.map((name) => sql.exec("SELECT * FROM " + name).toArray()) };
     assert.equal(sql.exec("SELECT 1 FROM did WHERE app = 'gmail'").toArray().length, 0);
-    await say({ type: "mail.send", compose: mail, hold: 0 });
+    const frame = { type: "mail.send", compose: mail, hold: 0 };
+    assert.match((await wire(frame)).error, /update remy/i);
+    if (!recovered) await say(frame);
     await desk().outbox.run();
     await settle();
     return { state, count: replies().length };
@@ -2784,7 +2789,7 @@ for (const via of ["Mail", "Home", "Home alone"]) test("an opened conversation w
   t.mock.method(Date, "now", () => now);
   const scenario = async (again: boolean) => {
     now = start;
-    const { open, item, composio, compose, say, inside, restart, desk, mine, replies, settle, sent } = await both(t, via !== "Home alone");
+    const { open, item, composio, compose, say, wire, inside, restart, desk, mine, replies, settle, sent } = await both(t, via !== "Home alone");
     await open();
     const sql = inside.feed.sql;
     const home = { id: "original-press", ...fromHome(item, NEW, { key: undefined, edited: true }) };
@@ -2810,7 +2815,8 @@ for (const via of ["Mail", "Home", "Home alone"]) test("an opened conversation w
     const state = { frame, view: await open(), messages: mine.messages.slice(), data: tables.map((name) => sql.exec("SELECT * FROM " + name).toArray()) };
     assert.equal(sql.exec("SELECT 1 FROM did WHERE app = 'gmail'").toArray().length, 0);
     assert.equal(sql.exec("SELECT 1 FROM feed_unsure").toArray().length, 0);
-    await say(frame);
+    assert.match((await wire(frame)).error, /update remy/i);
+    if (!again) await say(frame);
     await desk()?.outbox.run();
     await settle();
     return { state, count: replies().length };
@@ -3178,10 +3184,76 @@ test("with Mail off an earlier key and a third key cannot be distinguished after
     };
     assert.equal(sql.exec("SELECT 1 FROM sqlite_master WHERE name IN ('mail_outbox', 'mail_from_home')").toArray().length, 0);
     const result = await say(state.request);
-    if (key !== "A") assert.deepEqual([result.sent, result.failed[0].maybe_sent], [[], true]);
+    assert.deepEqual([result.sent, result.failed[0].maybe_sent], [[], true]);
     assert.deepEqual(inside.feed.unsent(item), pending);
     assert.deepEqual([replies(), out(), said("mail.replied").length, composio.of("GMAIL_DELETE_DRAFT").length], [[NEW, NEW], [NEW], 0, 0]);
     return state;
   };
   assert.deepEqual(await run("A"), await run("C"));
+});
+
+for (const mail of [false, true]) for (const again of [false, true]) test("Mark done does not authorize a Gmail reply: " + JSON.stringify({ mail, again }), async (t) => {
+  const { item, open, wire, mine, restart, inside, replies, out, composio } = await both(t, mail);
+  await open();
+  const reply = { item, text: NEW, seen: ["a1"] };
+  const legacy = { type: "feed.send", replies: [reply] };
+  const prepare = async () => {
+    const { review } = await wire({ type: "feed.review", reply });
+    assert.deepEqual([review.from, review.to, review.messages.map((one: any) => one.id)], ["kay@work.example", ["dana@acme.example"], ["a1"]]);
+    return { type: "feed.submit", replies: [{ ...reply, ticket: review.ticket }] };
+  };
+  const old = await prepare();
+  assert.deepEqual(replies(), []);
+  if (again) {
+    assert.deepEqual((await wire(old)).sent, [item]);
+    const copy = mine.messages.findIndex((one) => one.labels.includes("SENT"));
+    assert.ok(copy >= 0);
+    mine.messages.splice(copy, 1);
+  } else await wire({ type: "feed.act", action: "done", item });
+  const sql = inside.feed.sql;
+  sql.exec(`WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 2000)
+    INSERT INTO did(id, at, agent, data) SELECT 'noise:' || n, ?, 'remy', '{"state":"done","text":"other"}' FROM ids`, Date.now() + 1);
+  inside.record.prune();
+  restart();
+  assert.equal(sql.exec("SELECT 1 FROM did WHERE app = 'gmail'").toArray().length, 0);
+  assert.match((await wire(legacy)).error, /update remy/i);
+  assert.equal((await wire(old)).type, "error");
+  assert.deepEqual(replies(), again ? [NEW] : []);
+  if (!again) {
+    const fresh = await prepare();
+    assert.deepEqual((await wire(fresh)).sent, [item]);
+    assert.equal((await wire(fresh)).type, "error");
+  }
+  assert.deepEqual([replies(), out(), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], again ? [] : [NEW], 0]);
+});
+
+for (const reason of ["text", "recipient", "files", "cancel", "incoming", "restart", "undo", "other view"]) test("a Mail review cannot be reused after " + reason, async (t) => {
+  const { item, open, wire, compose, desk, mine, restart, replies, composio } = await both(t);
+  await open();
+  const mail = compose(NEW, { shown: ["a1"] });
+  const { review } = await wire({ type: "mail.review", compose: mail });
+  assert.ok(review.ticket);
+  assert.deepEqual(replies(), []);
+  const frame = { type: "mail.submit", compose: mail, ticket: review.ticket, hold: 0 };
+  if (reason === "undo" || reason === "restart") {
+    await wire({ ...frame, hold: 5000 });
+    assert.equal(desk().outbox.items()[0].state, "held");
+    if (reason === "undo") await wire({ type: "mail.unsend", key: mail.key });
+    restart();
+    assert.equal(desk().outbox.items().some((one: any) => one.state === "held"), false);
+  } else if (reason === "cancel") await wire({ type: "mail.review.cancel", ticket: review.ticket });
+  else if (reason === "incoming") {
+    mine.add({ id: "a2", thread: "a", from: "Dana Wu <dana@acme.example>", text: "Wait", at: Date.now(), labels: ["INBOX"] });
+    await wire(frame);
+    await desk().outbox.run();
+  } else if (reason === "other view") {
+    const reply = { item, text: OLD };
+    await wire({ type: "feed.review", reply });
+  } else {
+    const change = reason === "files" ? { files: [{ key: "new", mime: "text/plain", name: "note.txt", size: 42 }] } : reason === "text" ? { text: OLD } : { to: ["pat@example.org"] };
+    assert.equal((await wire({ ...frame, compose: { ...mail, ...change } })).type, "error");
+  }
+  assert.equal((await wire(frame)).type, "error");
+  await desk().outbox.run();
+  assert.deepEqual([replies(), composio.of("GMAIL_DELETE_DRAFT").length], [[], 0]);
 });

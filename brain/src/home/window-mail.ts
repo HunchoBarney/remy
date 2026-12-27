@@ -6,6 +6,8 @@ import {
   type Execute, type Feed, feedFailure, type FeedItem, type Kept, mailMessage, type Message, type Proof,
   replyRequest, rsvpRequest, SOURCES,
 } from "../feed.ts";
+import { reviewConversation } from "../gmail-conversation.ts";
+import { cancelReply, prepareReply, type ReplyPermit, REVIEW_REPLY, takeReply, UPDATE_REPLY } from "../gmail-review.ts";
 import { sha256 } from "../homes.ts";
 import { RANK, type Rank } from "../line.ts";
 import { OVER_ERROR } from "../mail-contract.ts";
@@ -23,7 +25,7 @@ import type { WindowContext, WindowFeedResult, WindowInputMessage } from "./wind
 
 type MailWindowMessage = Extract<
   WindowInputMessage,
-  { type: "feed.get" | "feed.act" | "feed.draft" | "feed.find" | "feed.detail" | "feed.send" | "feed.mutes" | "feed.unmute" }
+  { type: "feed.get" | "feed.act" | "feed.draft" | "feed.find" | "feed.detail" | "feed.send" | "feed.review" | "feed.review.cancel" | "feed.submit" | "feed.mutes" | "feed.unmute" }
 >;
 
 interface WindowMailHost {
@@ -397,6 +399,7 @@ async function sendSingleFeedReply(
   totalReplies: number,
   sent: string[],
   failed: FeedSendFailure[],
+  ticket?: string,
 ): Promise<boolean> {
   const { ws, home } = ctx;
   const item = host.answerable(reply.item);
@@ -406,6 +409,10 @@ async function sendSingleFeedReply(
     return false;
   }
   const name = APP_NAMES[item.app] ?? item.app;
+  if (item.app === "gmail" && !ticket) {
+    failed.push({ item: item.id, error: UPDATE_REPLY });
+    return false;
+  }
   if (host.feed.legacyUnsent(item.id)) {
     failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
     return false;
@@ -432,8 +439,10 @@ async function sendSingleFeedReply(
   let settled: ((refused: boolean, unsure?: boolean) => void) | undefined;
   let went = false;
   const refused = false;
+  let permit: ReplyPermit | undefined;
   host.sending.add(item.id);
   try {
+    if (item.app === "gmail") permit = await takeReply(feedSession(host, ctx), homeReview(host, apps, item, reply), ticket!);
     const approval = item.app === "gmail" ? await sha256(JSON.stringify([item.id, reply.key ? "compose" : "request", reply.key ?? messageId])) : undefined;
     const checked = await precheckFeedReply(host, apps, desk, item, source, run, reply, approval, messageId, totalReplies, name, failed, answered);
     if (checked.stop) {
@@ -441,6 +450,7 @@ async function sendSingleFeedReply(
       return checked.refused;
     }
     const { mailbox, thread, used, approvals } = checked;
+    await permit?.verify();
     started = Date.now();
     settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.version, approval, approvals?.markers, started) : undefined;
     if (approval && approvals && !desk) {
@@ -482,6 +492,7 @@ async function sendSingleFeedReply(
     failed.push({ item: item.id, error: `That didn't send: ${error instanceof ComposioError ? error.refusedRemy ? REMY_FAULT : "the app refused it." : error instanceof Error ? error.message : "the app refused it."}` });
   } finally {
     const release = (wasRefused = false) => {
+      permit?.release();
       host.sending.delete(item.id);
       settled?.(wasRefused, !went);
     };
@@ -498,15 +509,34 @@ async function sendSingleFeedReply(
   return refused;
 }
 
-async function handleFeedSend(host: WindowMailHost, ctx: WindowContext, message: Extract<MailWindowMessage, { type: "feed.send" }>): Promise<void> {
-  const { send, home, feedForWindow } = ctx;
-  const batch = Array.isArray(message.replies) ? message.replies : [];
-  if (batch.length > DRAFTS_AT_ONCE) throw new Refusal(`Send up to ${DRAFTS_AT_ONCE} replies at a time.`);
-  if (!batch.length) throw new Refusal("Choose a reply to send.");
-  const gone = host.gone();
-  const apps = await host.apps(home);
-  if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
-  const replies: FeedReplyInput[] = batch.map((reply) => ({
+type FeedReview = Extract<MailWindowMessage, { type: "feed.review" }>;
+
+function feedSession(host: WindowMailHost, { ws, home }: WindowContext) {
+  const { conn } = attached(ws);
+  return { home: host, socket: ws, live: () => ws.readyState === 1 && attached(ws).home === home && attached(ws).conn === conn && host.mayApprove(ws) };
+}
+
+function homeReview(host: WindowMailHost, apps: ComposioApps, item: Kept, reply: FeedReplyInput) {
+  const account = item.gmailAccount, thread = item.ref?.thread, question = item.ref?.message, to = item.from?.handle;
+  if (item.app !== "gmail" || !account || !thread || !question || !to || !reply.text) throw new Refusal(REVIEW_REPLY);
+  const revision = () => {
+    const current = host.answerable(item.id), saved = host.feed.savedFor(item);
+    if (current?.gmailAccount !== account || current.ref?.thread !== thread || current.ref.message !== question || current.from?.handle !== to) throw new Refusal(REVIEW_REPLY);
+    return [saved?.version, saved?.draft, saved?.text, saved?.state, host.feed.draft(item)];
+  };
+  const run: Execute = (tool, args) => apps.execute(tool, args, undefined, account);
+  return { account, thread, body: ["home", reply], read: () => reviewConversation(run, thread, [to], revision, question) };
+}
+
+async function reviewFeedReply(host: WindowMailHost, ctx: WindowContext, message: FeedReview) {
+  const reply = asReply(message.reply), item = host.answerable(reply.item), apps = await host.apps(ctx.home);
+  if (!item || !apps) throw new Refusal(REVIEW_REPLY);
+  const review = await prepareReply(feedSession(host, ctx), homeReview(host, apps, item, reply));
+  ctx.send({ type: "feed.review", id: message.id, review });
+}
+
+function asReply(reply: FeedReview['reply']): FeedReplyInput {
+  return {
     item: String(reply?.item ?? ""),
     text: homeReplyText(String(reply?.text ?? "")),
     saved: reply?.saved,
@@ -515,14 +545,26 @@ async function handleFeedSend(host: WindowMailHost, ctx: WindowContext, message:
     key: typeof reply?.key === "string" && /^[\w-]{8,100}$/.test(reply.key) ? reply.key : undefined,
     seen: Array.isArray(reply?.seen) ? reply.seen.filter(gmailId) : [],
     shows: Array.isArray(reply?.seen),
-  }));
+  };
+}
+
+async function handleFeedSend(host: WindowMailHost, ctx: WindowContext, message: Extract<MailWindowMessage, { type: "feed.send" | "feed.submit" }>): Promise<void> {
+  const { send, home, feedForWindow } = ctx;
+  const batch = Array.isArray(message.replies) ? message.replies : [];
+  if (batch.length > DRAFTS_AT_ONCE) throw new Refusal(`Send up to ${DRAFTS_AT_ONCE} replies at a time.`);
+  if (!batch.length) throw new Refusal("Choose a reply to send.");
+  const gone = host.gone();
+  const apps = await host.apps(home);
+  if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
+  const replies = batch.map(asReply);
   const desk = await host.homeMailDesk();
   if (new Set(replies.map((reply) => reply.item)).size !== replies.length) throw new Refusal("Choose each reply only once.");
   const failed: FeedSendFailure[] = [];
   const sent: string[] = [];
   let refused = false;
-  for (const reply of replies) {
-    if (await sendSingleFeedReply(host, ctx, message.id, apps, desk, gone, reply, replies.length, sent, failed)) refused = true;
+  for (const [i, reply] of replies.entries()) {
+    const ticket = message.type === "feed.submit" ? message.replies[i]?.ticket : undefined;
+    if (await sendSingleFeedReply(host, ctx, message.id, apps, desk, gone, reply, replies.length, sent, failed, ticket)) refused = true;
   }
   console.log(JSON.stringify({ event: "feed_sent", sent: sent.length, failed: failed.length, unsure: failed.filter((failure) => failure.maybe_sent).length }));
   if (!sent.length && failed.length && !refused && !failed.some((failure) => failure.maybe_sent)) {
@@ -556,6 +598,12 @@ export async function handleMailWindow(host: WindowMailHost, ctx: WindowContext,
     }
     case "feed.detail":
       return handleFeedDetail(host, ctx, message);
+    case "feed.review":
+      return reviewFeedReply(host, ctx, message);
+    case "feed.review.cancel":
+      cancelReply(feedSession(host, ctx), message.ticket);
+      return send({ type: "ok", id: message.id });
+    case "feed.submit":
     case "feed.send":
       return handleFeedSend(host, ctx, message);
     case "feed.mutes":

@@ -4,6 +4,8 @@ import { Refusal } from "./calendar.ts";
 import { recordedReplies } from "./did.ts";
 import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
+import { reviewConversation } from "./gmail-conversation.ts";
+import { cancelReply, prepareReply, type ReplyPermit, REVIEW_REPLY, type Session, takeReply, UPDATE_REPLY } from "./gmail-review.ts";
 import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, OVER_ERROR } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
@@ -128,7 +130,7 @@ export class MailDesk {
   constructor(private readonly host: MailHost) {
     this.replies = new SavedReplies(host.sql);
     this.outbox = new MailOutbox(host.sql, {
-      deliver: (mail) => this.deliver(mail),
+      deliver: (mail, permit) => this.deliver(mail, permit),
       evidence: async (account, id) => sentEvidence(this.reader(await this.route(account)), id),
       mailbox: async (account) => (await this.route(account)).id,
       homeQuestion: async (mail, since) => this.homeQuestion(await this.route(mail.account), mail, since),
@@ -318,7 +320,7 @@ export class MailDesk {
     return (messages) => mailSort(messages, { sent, judged, timeZone }, whole);
   }
 
-  private async deliver(mail: MailCompose) {
+  private async deliver(mail: MailCompose, permit?: ReplyPermit) {
     const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
     const { thread, seen, shown } = mail;
     if (mail.draft_files && await this.rewritten(route, mail)) throw new Refusal("You changed this draft somewhere else. Open it again to check it, then send");
@@ -330,7 +332,11 @@ export class MailDesk {
       const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });
       if (unsent) throw new Refusal(unsent.why);
     }
-    return deliver(this.writer(route, false, !mail.thread ? mail : undefined), mail, timeZone).finally(() => this.sent.delete(mail.account));
+    const write = this.writer(route, false, !mail.thread ? mail : undefined);
+    return deliver(async (tool, args) => {
+      await permit?.verify();
+      return write(tool, args);
+    }, mail, timeZone).finally(() => this.sent.delete(mail.account));
   }
 
   private later(work: Promise<unknown>): void | Promise<void> {
@@ -585,11 +591,11 @@ export class MailDesk {
     return reason;
   }
 
-  async handle(message: MailRequest, send: Answer, mind?: MailMind): Promise<void> {
+  async handle(message: MailRequest, send: Answer, mind?: MailMind, session?: Session): Promise<void> {
     try {
       if (isMailRead(message)) await this.read(message, send);
       else if (message.type === "mail.help") send({ type: "mail.help", id: message.id, ...await this.help(message, mind) });
-      else await this.write(message, send);
+      else await this.write(message, send, session);
     } catch (error) {
       send({ type: "error", id: message.id, error: await this.failed(message.type, error) });
     }
@@ -684,7 +690,7 @@ export class MailDesk {
     return style;
   }
 
-  private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" }>, send: (answer: MailAnswer) => void): Promise<void> {
+  private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" }>, send: (answer: MailAnswer) => void, session?: Session): Promise<void> {
     const { id } = message;
     const outbox = (keys?: unknown, writing?: unknown, checked?: string) => send({ type: "mail.outbox", id, items: this.outbox.items(), ...(checked && { checked }), ...(keys ? { spent: this.outbox.spent(keys) } : {}),
       ...(Array.isArray(writing) ? { over: writing.slice(0, WRITING_MAX).filter((one) => typeof one === "string" && this.replies.ended(one)) } : {}) });
@@ -709,17 +715,43 @@ export class MailDesk {
         }));
         return send({ type: "mail.changed", id, done, failed });
       }
+      case "mail.review.cancel":
+        if (session) cancelReply(session, message.ticket);
+        return send({ type: "ok", id });
+      case "mail.review":
+      case "mail.submit":
       case "mail.send": {
         const mail = composeOf(message.compose);
-        const mailbox = await sha256((await this.route(mail.account)).id);
-        const over = this.replies.overAs(mailbox, mail);
-        if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);
-        if (mail.thread && !mail.forward && mail.base === undefined) {
-          const saved = this.replies.find(mailbox, mail.thread);
-          if (saved?.composer === mail.key && (!mail.draft || mail.draft === saved.draft)
-            && (!saved.tried || mail.seen || mail.shown || saved.triedHere)) mail.base = saved.version;
+        const reply = !!mail.thread && !mail.forward;
+        if (reply && message.type === "mail.send") throw new Refusal(UPDATE_REPLY);
+        const route = await this.route(mail.account);
+        const mailbox = await sha256(route.id);
+        let permit: ReplyPermit | undefined;
+        if (message.type !== "mail.send") {
+          const thread = mail.thread;
+          if (!session || !thread || !reply) throw new Refusal(REVIEW_REPLY);
+          const revision = () => {
+            const saved = this.replies.find(mailbox, thread);
+            return [saved?.version, saved?.draft, saved?.state, saved?.text, mail.draft && this.replies.messageIn(mail.draft)];
+          };
+          const source = { account: route.id, thread, body: ["mail", mail],
+            read: () => reviewConversation(this.reader(route), thread, mail.to, revision) };
+          if (message.type === "mail.review") return send({ type: "mail.review", id, review: await prepareReply(session, source) });
+          permit = await takeReply(session, source, message.ticket);
         }
-        this.outbox.hold(mail, message.hold);
+        try {
+          const over = this.replies.overAs(mailbox, mail);
+          if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);
+          if (mail.thread && !mail.forward && mail.base === undefined) {
+            const saved = this.replies.find(mailbox, mail.thread);
+            if (saved?.composer === mail.key && (!mail.draft || mail.draft === saved.draft)
+              && (!saved.tried || mail.seen || mail.shown || saved.triedHere)) mail.base = saved.version;
+          }
+          this.outbox.hold(mail, message.hold, permit);
+        } catch (error) {
+          permit?.release();
+          throw error;
+        }
         return outbox([mail.key]);
       }
       case "mail.unsend":

@@ -728,6 +728,9 @@ export async function handleInboundMessage(home: IngressHost, ws: WebSocket, mes
     case "mail.body":
     case "mail.file":
     case "mail.change":
+    case "mail.review":
+    case "mail.review.cancel":
+    case "mail.submit":
     case "mail.send":
     case "mail.unsend":
     case "mail.outbox":
@@ -773,7 +776,7 @@ export async function handleInboundMessage(home: IngressHost, ws: WebSocket, mes
     case "whoop.status": case "whoop.connect": case "whoop.disconnect": case "whoop.day":
     case "hosted.settings": case "usage.get": case "billing.open":
     case "feed.get": case "feed.act": case "feed.draft": case "feed.find":
-    case "feed.detail": case "feed.send": case "feed.mutes": case "feed.unmute":
+    case "feed.detail": case "feed.review": case "feed.review.cancel": case "feed.submit": case "feed.send": case "feed.mutes": case "feed.unmute":
     case "bots.get": case "bots.change": case "confirm.answer": case "activity.undo":
     case "run.review": case "suggestions.get": case "suggestion.act":
     case "suggestion.feedback": case "suggestions.settings": case "catchup.get":

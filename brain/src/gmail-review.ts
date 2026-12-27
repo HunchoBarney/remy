@@ -1,0 +1,91 @@
+import { Refusal } from "./calendar.ts";
+import { sha256 } from "./homes.ts";
+import type { GmailReview } from "./mail-contract.ts";
+
+export const UPDATE_REPLY = "Update Remy to send Gmail replies. Check Sent first. An earlier reply might not appear there.";
+export const REVIEW_REPLY = "Review this conversation again before sending. An earlier reply might not appear in Sent.";
+
+export type Session = { home: object; socket: object; live: () => boolean };
+type Ticket = { socket: object; scope: string; at: number; body: string; snapshot: string; busy: boolean };
+const books = new WeakMap<object, Map<string, Ticket>>();
+const lifetime = 5 * 60_000;
+
+export function closeReviews(home: object) {
+  books.get(home)?.clear();
+}
+
+function book(home: object) {
+  let rows = books.get(home);
+  if (!rows) books.set(home, rows = new Map());
+  const now = Date.now();
+  for (const [key, row] of rows) if (!row.busy && (row.at > now || row.at + lifetime <= now)) rows.delete(key);
+  return rows;
+}
+
+export type ReviewSource = {
+  account: string;
+  thread: string;
+  body: unknown;
+  read: () => Promise<{ snapshot: string; view: Omit<GmailReview, "ticket"> }>;
+};
+
+export async function prepareReply(session: Session, source: ReviewSource): Promise<GmailReview> {
+  const { home, socket, live } = session;
+  const rows = book(home);
+  const scope = await sha256(JSON.stringify([source.account, source.thread]));
+  for (const [id, row] of rows) if (row.scope === scope) {
+    if (row.busy) throw new Refusal("A reply is already on its way.");
+    if (row.socket === socket) rows.delete(id);
+  }
+  if (rows.size >= 64 || !live()) throw new Refusal(REVIEW_REPLY);
+  const ticket = crypto.randomUUID();
+  const row = { socket, scope, at: Date.now(), busy: false, body: "", snapshot: "" };
+  rows.set(ticket, row);
+  const timer: unknown = setTimeout(() => rows.delete(ticket), lifetime);
+  if (typeof timer === "object" && timer && "unref" in timer) (timer as { unref(): void }).unref();
+  try {
+    const { snapshot, view } = await source.read();
+    row.body = await sha256(JSON.stringify(source.body));
+    row.snapshot = snapshot;
+    if (book(home).get(ticket) !== row || !live()) throw new Refusal(REVIEW_REPLY);
+    return { ...view, ticket };
+  } catch (error) {
+    rows.delete(ticket);
+    throw error;
+  }
+}
+
+export function cancelReply(session: Session, ticket: string) {
+  const rows = book(session.home), row = rows.get(ticket);
+  if (row?.socket === session.socket && !row.busy) rows.delete(ticket);
+}
+
+export async function takeReply(session: Session, source: ReviewSource, ticket: string) {
+  const { home, socket, live } = session;
+  const rows = book(home), row = rows.get(ticket);
+  if (!row || row.socket !== socket || !row.snapshot || row.busy) throw new Refusal(REVIEW_REPLY);
+  row.busy = true;
+  for (const [key, other] of rows) if (other !== row && other.scope === row.scope) rows.delete(key);
+  const release = () => rows.delete(ticket);
+  const current = () => {
+    if (rows.get(ticket) !== row || !live() || Date.now() < row.at || Date.now() >= row.at + lifetime) throw new Refusal(REVIEW_REPLY);
+  };
+  try {
+    if (row.scope !== await sha256(JSON.stringify([source.account, source.thread])) || row.body !== await sha256(JSON.stringify(source.body))) throw new Refusal(REVIEW_REPLY);
+    current();
+    return {
+      current, release,
+      async verify() {
+        current();
+        const { snapshot } = await source.read().catch(() => { throw new Refusal(REVIEW_REPLY); });
+        if (row.snapshot !== snapshot) throw new Refusal(REVIEW_REPLY);
+        current();
+      },
+    };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+export type ReplyPermit = Awaited<ReturnType<typeof takeReply>>;
