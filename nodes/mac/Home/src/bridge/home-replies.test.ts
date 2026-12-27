@@ -409,12 +409,23 @@ it("never deletes a draft another window has put newer words in, unless he turne
     t.push(elsewhere(9))
     await flush()
     expect(t.composers()[0].other).toMatchObject({ version: 9 })
+    if (how === "from") {
+      desk.from(key, "home")
+      expect(t.composers()[0]).toMatchObject({ account: "work", draft: "d1", other: { version: 9 } })
+      expect(t.count("mail.draft.discard")).toBe(0)
+      t.push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected", accounts: [
+        { key: "work", account: "me@example.com", status: "connected" },
+        { key: "home", account: "home@example.com", status: "connected" },
+      ] }] } as Inbound)
+      await flush()
+    }
     if (how === "kept") desk.composer(key, { kept: [{ id: "f", name: "a.pdf", mime: "application/pdf", size: 1 }] as never })
     if (picked) desk.writing.settle(key, true)
     if (how === "from") desk.from(key, "home")
     else desk[how === "close" ? "close" : "discard"](key)
     await vi.advanceTimersByTimeAsync(8_000)
     expect.soft(t.sent.filter((m) => m.type === "mail.draft.discard").map((m) => m.draft), how).toEqual(picked ? ["d1"] : [])
+    if (how === "from") expect(t.composers()[0].account).toBe("home")
     if (picked) expect.soft(t.last("mail.draft.discard"), how).toMatchObject({ opened: "m-d1" })
     if (how === "from") expect.soft(t.composers()[0].other).toBeUndefined()
   }

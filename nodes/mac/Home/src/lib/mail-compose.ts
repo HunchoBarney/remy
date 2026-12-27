@@ -79,7 +79,7 @@ export const uploading = (composer: Composer) => (composer.files ?? []).some((fi
 export const composeOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,
   ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
-  ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.draft && composer.opened && { opened: composer.opened }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),
+  ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.draft && (composer.opened || composer.reviewed) && { opened: composer.opened ?? composer.reviewed ?? undefined }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),
   ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
 })
 

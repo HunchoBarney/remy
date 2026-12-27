@@ -536,7 +536,7 @@ export class MailDesk {
     if (!draft || (first.draft && first.draft !== draft) || (given.draft && given.draft !== draft)) throw check;
     if (other.state === "native") {
       if (given.draft) {
-        if (!(opened || (given.to.length === 1 && reviewable(other, given.to[0]))) || current.length !== 1 || !editingDraft(raw, other.copies[0], given)) throw check;
+        if (!opened || current.length !== 1 || !editingDraft(raw, other.copies[0], given)) throw check;
       } else if (!reviewable(other, given.to[0]) || current[0].plainTo !== given.to[0].toLowerCase()) throw check;
     }
     const beside = first.beside;

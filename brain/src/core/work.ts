@@ -10,6 +10,7 @@ import { lastEnd } from "./last-end.ts";
 import { Plans } from "./plans.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, neverBegan, NEXT, REMY_AGENT } from "./states.ts";
 import { dropFolders, expectCoder, expectRepo, folderOn, moveFolders, noCoder, PERSONAL, placeFolder, projectPrefix } from "./project-settings.ts";
+import { planPlace, unavailable } from "./plan-checkout.ts";
 
 export * from "./states.ts";
 export { firstLine };
@@ -302,7 +303,11 @@ export class Work {
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
     const settled = thread.workspace?.runner === run.runner;
     const repo = settled ? thread.workspace!.repo : run.repo;
-    const folder = folderOn(store, run.runner!, project, repo);
+    const pin = settled ? undefined : thread.pin;
+    const blocked = thread.pin && unavailable(store, thread.pin, run.runner, thread.project);
+    if (blocked) return void this.moveRun(run.id, "failed", { reason: blocked });
+    const folder = pin?.folder ?? folderOn(store, run.runner!, project, repo);
+    const place = planPlace(store, thread, run, folder);
     const asked = project?.repos.find(({ repo }) => repo.toLowerCase() === run.repo?.toLowerCase());
     if (run.repo && !asked && !folder && !settled) return void this.moveRun(run.id, "failed", { reason: `${run.repo} is no longer in ${project?.name ?? "its project"}, so this didn't start.` });
     // The agent or the issue may have changed while this waited.
@@ -313,11 +318,12 @@ export class Work {
     const access = this.mayWrite(thread, agent) && (run.access === "write" || !run.parent) ? "write" : "read";
     const files = this.files.of(run);
     const context = [issue ? this.brief(issue) : "", this.plans.brief(thread)].filter(Boolean).join("\n\n");
-    this.order(store.set("run", run, { sent: true, reason: undefined, access }), {
+    this.order(store.set("run", run, { sent: true, reason: undefined, access, planPlace: place }), {
       op: "start", thread: thread.id, title: run.title, text: this.files.words(run, store.body(run.id)), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access,
       project: project && { id: project.id, name: project.name, repos: repos! }, folder, repo: repo ?? null,
-      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(context ? { context } : {}), ...(files.length ? { files } : {}), parent: run.parent,
+      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: pin?.head ?? thread.base, issue: run.issue, ...(context ? { context } : {}), ...(files.length ? { files } : {}), parent: run.parent,
+      ...(pin && { pinned: true }), ...(place && { report_checkout: true }),
     });
   }
 
@@ -838,9 +844,12 @@ export class Work {
     return store.set("issue", issue, { remind_at: at ?? undefined });
   }
 
-  comment(name: string, text: string, from: "me" | "agent" = "me", run?: Run): void {
+  comment(name: string, text: string, from: "me" | "agent" = "me", run?: Run, post?: { discussion: number; id: string }): void {
     const issue = this.store.need("issue", name);
-    this.store.append(name, { type: "message", from, ...(from === "me" && { comment: id("comment") }), ...(run ? { agent: run.agent } : {}), text }, run?.id);
+    if (post && post.discussion !== (issue.source ? issue.discussion ?? issue.revision : 0)) {
+      throw new CoreError("conflict", "That issue was replaced. Check your comment before sending it.", { kind: "issue", object: issue });
+    }
+    this.store.append(name, { type: "message", from, ...(from === "me" && { comment: id("comment") }), ...(post && { post: post.id }), ...(run ? { agent: run.agent } : {}), text }, run?.id);
     this.store.set("issue", issue, {});
   }
 

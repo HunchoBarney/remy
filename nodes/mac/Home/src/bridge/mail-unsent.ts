@@ -1,6 +1,6 @@
 import { toast } from "sonner"
 import type { MailFile, MailMessage, MailOut, MailThread } from "@/lib/mail"
-import { savedDraft, written } from "@/lib/mail-compose"
+import { newKey, savedDraft, written } from "@/lib/mail-compose"
 import type { Words } from "./words"
 
 /** A file on a message he's writing. With a `key` it's ready to send. */
@@ -36,6 +36,7 @@ export interface Composer {
   draft?: string
   opened?: string
   discardRevision?: string
+  reviewed?: string | null
   cleared?: boolean
   files?: ComposerFile[]
   /** The files its Gmail draft already has, which go with it as they are. Nothing can be added to them. */
@@ -52,7 +53,7 @@ export interface Composer {
   /** The version of the conversation's reply these words build on, 0 when there was none. */
   base?: number
   /** He has since saved this reply somewhere else, and picks between the two. No `text` when only Gmail can show it; no `version` when it was typed on this Mac. */
-  other?: { version?: number; text?: string; draft?: string }
+  other?: { version?: number; text?: string; draft?: string; fresh?: boolean }
   /** Changed since it was last saved to Gmail. */
   touched?: boolean
   /** Remy is writing it. */
@@ -64,13 +65,21 @@ export interface Composer {
   card?: boolean
 }
 
+export const missingFile = "Remove this file or attach it again"
+
+export function withoutKept({ kept, files }: Composer) {
+  if (!kept) return {}
+  const missing = kept.length ? kept : [{ name: "Gmail attachment", mime: "", size: 0 }]
+  return { kept: undefined, files: [...files ?? [], ...missing.map(({ name, mime, size }) => ({ id: newKey(), name, mime, size: size ?? 0, error: missingFile }))] }
+}
+
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
+function unsentOf({ reviewed, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {
-    ...composer, ...(!saved && { saved: undefined, touched: true }), ...(pressed && { pressed: "same" }),
-    ...(composer.files && { files: composer.files.map(({ id, name, mime, size, key }) => ({ id, name, mime, size, ...(key ? { key } : { error: "Remy closed before it was attached" }) })) }),
+    ...composer, ...(!saved && { saved: undefined, touched: true, ...(reviewed && { opened: reviewed }) }), ...(pressed && { pressed: "same" }),
+    ...(composer.files && { files: composer.files.map(({ id, name, mime, size, key, error }) => ({ id, name, mime, size, ...(key ? { key } : { error: error === missingFile ? error : "Remy closed before it was attached" }) })) }),
   }
 }
 
@@ -153,12 +162,9 @@ export class UnsentMail {
     return composers
   }
 
-  /** A mailbox was removed. Answers with its messages that were still waiting for Gmail's copy. */
   retire(account: string) {
-    const gone = [...this.parked].filter(([, composer]) => composer.account === account)
-    for (const [key] of gone) this.parked.delete(key)
+    for (const [key, composer] of this.parked) if (composer.account === account) this.parked.delete(key)
     this.changed = this.changed.filter((composer) => composer.account !== account)
-    return gone
   }
 
   /** The reply saved as this draft, or from this message, is over. */
@@ -194,7 +200,11 @@ export class UnsentMail {
     this.changed = this.changed.filter((one) => one !== composer)
     const { key, draft, subject } = composer, composers = this.desk.composers()
     if (there || this.desk.saving(key) || composers[key]?.draft !== draft) return
-    this.desk.show({ ...composers, [key]: { ...composers[key], draft: undefined, saved: undefined } })
+    const current = composers[key]
+    const missing = current.kind === "reply" || current.kind === "all"
+      ? { ...withoutKept(current), other: { version: 0 }, base: undefined, opened: undefined, reviewed: undefined, discardRevision: undefined, shut: undefined }
+      : {}
+    this.desk.show({ ...composers, [key]: { ...current, draft: undefined, saved: undefined, ...missing } })
     toast("Gmail no longer has this draft", { id: "mail-draft-" + key, description: `“${subject}” may have been sent from somewhere else`, duration: 12_000 })
   }
 
@@ -220,8 +230,9 @@ export class UnsentMail {
     const files = whole.files
     const reply = composer.kind === "reply" || composer.kind === "all"
     const changed = reply && whole.id !== (composer.discardRevision ?? composer.opened)
+    const revision = whole.id === message.id ? shownRevision(whole) : undefined
     return {
-      ...(reply && { discardRevision: whole.id === message.id ? shownRevision(whole) : undefined }),
+      ...(reply && { opened: undefined, reviewed: whole.html ? null : revision ?? null, discardRevision: revision, base: undefined }),
       text: !changed && plain(text) === plain(composer.text) ? composer.text : text, to: whole.to.map((one) => one.email), cc: whole.cc.map((one) => one.email),
       bcc: whole.bcc?.map((one) => one.email) ?? (changed ? [] : composer.bcc), ...(!composer.thread && { subject }),
       ...(((changed && files.length) || files.length !== (composer.files ?? composer.kept ?? []).length) && { files: undefined, kept: files.length ? files : undefined }),

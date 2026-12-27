@@ -62,14 +62,16 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const cc = useRef<Settles>(null)
   const bcc = useRef<Settles>(null)
   const [over, setOver] = useState(false)
+  const review = composer.other && composer.other.text === undefined
   const takes = composer.kind !== "forward" && !composer.kept
   const from = accounts.find((account) => account.key === composer.account)
+  const paused = useMail((_, mail) => !mail.writable(composer.account))
   const reply = composer.thread !== undefined && composer.kind !== "new"
   const edit = (change: Partial<Composer>) => desk.composer(key, { ...change, touched: true })
   const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
   /** The conversation opened by itself, so the keys aren't his reply's yet. */
   const passing = !card && desk.snapshot().open?.auto === true
-  const able = ready(composer) && online && !composer.other
+  const able = ready(composer) && online && !composer.other && !paused
 
   useLayoutEffect(() => {
     const el = area.current
@@ -124,10 +126,10 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       {copies && <Recipients ref={bcc} label="Bcc" value={composer.bcc} onChange={(bcc) => edit({ bcc })} {...half("bcc")} />}
       {!reply && (
         <>
-          {accounts.length > 1 && (
+          {(paused || accounts.length > 1) && (
             <div className="flex h-8 items-center gap-2">
               <label htmlFor={key + "-from"} className="w-9 shrink-0 text-small text-muted-foreground">From</label>
-              {composer.forward || composer.thread ? <span className="truncate">{from?.address}</span> : (
+              {paused || composer.forward || composer.thread ? <span className="truncate">{desk.address(composer.account) ?? "Mailbox unavailable"}</span> : (
                 <select id={key + "-from"} value={composer.account} onChange={(e) => desk.from(key, e.target.value)} className="h-6 min-w-0 rounded bg-transparent text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
                   {accounts.filter((account) => !account.error).map((account) => <option key={account.key} value={account.key}>{account.address}</option>)}
                 </select>
@@ -145,11 +147,11 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       {composer.other && (
         <div role="status" className="mt-3 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
           <div className="min-w-0 flex-1 basis-48">
-            <p className="text-muted-foreground">{composer.other.version === 0 ? "Check the draft in Gmail before sending." : "You have another reply here"}</p>
-            {composer.other.text !== undefined && <p dir="auto" className="mt-0.5 line-clamp-3 whitespace-pre-line">{composer.other.text}</p>}
+            <p className="text-muted-foreground">{review ? composer.draft ? "Check the draft in Gmail before sending." : "Keep your words as a separate reply? Check Gmail first." : "You have another reply here"}</p>
+            {composer.other.text !== undefined && <p dir="auto" className="mt-0.5 max-h-32 overflow-y-auto whitespace-pre-wrap break-words">{composer.other.text}</p>}
           </div>
-          <Button size="xs" variant="ghost" className="rounded-full" onClick={() => desk.writing.settle(key, true)}>{composer.other.version === 0 ? "Keep separate" : "Keep this one"}</Button>
-          <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => composer.other?.version === 0 ? void desk.useGmailDraft(key) : desk.writing.settle(key, false)}>{composer.other.version === 0 ? "Use Gmail draft" : "Use the other one"}</Button>
+          <Button disabled={paused} size="xs" variant="ghost" className="rounded-full" onClick={() => review ? desk.writing.separate(key) : desk.writing.settle(key, true)}>{review ? "Keep separate" : "Keep this one"}</Button>
+          {(!review || composer.draft) && <Button disabled={paused} size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => review ? void desk.useGmailDraft(key) : desk.writing.settle(key, false)}>{review ? "Use Gmail draft" : "Use the other one"}</Button>}
         </div>
       )}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />
@@ -157,14 +159,14 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
         <Button variant="primary" size="sm" className="rounded-full pr-1.5 pl-3.5" disabled={!able} onClick={send}>Send <Kbd className="h-4.5 bg-background/20 text-inherit">⌘↩</Kbd></Button>
         {reply ? <RemyLine composer={composer} /> : <span className="flex-1" />}
         {composer.before !== undefined && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => edit({ text: composer.before, before: undefined })}><Undo2 /> Mine</Button>}
-        <span role="status" className={cn("shrink-0 text-small text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>
+        <span role="status" className={cn("shrink-0 text-small text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : paused ? "Saving paused" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>
         {takes && (
           <>
             <input ref={picker} type="file" multiple hidden onChange={(e) => { desk.attach(key, [...e.target.files ?? []]); e.target.value = "" }} />
             <Act label="Attach" onClick={() => picker.current?.click()}><Paperclip /></Act>
           </>
         )}
-        <Act label="Discard" onClick={() => { desk.discard(key); if (card) onClose() }}><Trash2 /></Act>
+        <Act label="Discard" disabled={paused} onClick={() => { desk.discard(key); if (card) onClose() }}><Trash2 /></Act>
       </div>
     </div>
   )

@@ -50,6 +50,94 @@ async function open(change = (message: Inbound) => message, scene: Parameters<ty
 const see = (check: () => void) => vi.waitFor(async () => { await act(async () => { await new Promise((done) => setTimeout(done, 20)) }); check() }, 5_000)
 const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button")].find((one) => one.textContent === name || one.getAttribute("aria-label") === name || one.getAttribute("title") === name)
 
+test.each([["Gmail didn't answer", "Retry"], ["Gmail signed Remy out", "Reconnect"]])("offers the right mailbox repair for %s", async (error, action) => {
+  let fail = true
+  const { client, of } = await open((message) => message.type === "mail.accounts" && fail ? {
+    ...message, accounts: message.accounts.map((box, i) => i ? { key: box.key, labels: [], error } : box),
+  } : message)
+  const repair = () => document.querySelector<HTMLButtonElement>(`nav[aria-label="Mail"] button[title="${error}"]`)
+  await see(() => expect(repair()?.textContent).toBe(action))
+  const desk = client.mail.desk!
+  const [first, second] = desk.snapshot().accounts!
+  expect(desk.address(second.key)).toBeTruthy()
+  act(() => desk.pick(first.key))
+  const reads = of("mail.accounts").length
+  const lists = of("mail.list").length
+  fail = false
+  act(() => repair()!.click())
+  if (action === "Retry") {
+    await see(() => expect(repair()).toBeNull())
+    expect(of("mail.accounts")).toHaveLength(reads + 1)
+    expect(of("apps.connect")).toHaveLength(0)
+    expect(of("mail.list").slice(lists).some((m) => m.accounts?.includes(second.key))).toBe(false)
+    expect(desk.snapshot().mailbox).toBe(first.key)
+  } else {
+    expect(of("apps.connect")).toMatchObject([{ slug: "gmail" }])
+    expect(of("mail.accounts")).toHaveLength(reads)
+  }
+  act(() => client.dispose())
+})
+
+test("retries one failed mailbox even when its Inbox loaded", async () => {
+  let fail = true
+  const { client, of } = await open((message) => message.type === "mail.accounts" && fail ? {
+    ...message, accounts: message.accounts.map(({ key }) => ({ key, labels: [], error: "Busy" })),
+  } : message, "one")
+  await see(() => {
+    expect(client.mail.desk?.snapshot().list.rows.length).toBeTruthy()
+    expect(page.textContent).toContain("Busy")
+    expect(named("Retry")).toBeTruthy()
+  })
+  const desk = client.mail.desk!
+  const [box] = desk.snapshot().accounts!
+  expect(desk.writable(box.key)).toBe(false)
+  const before = of("mail.accounts").length
+  fail = false
+  act(() => named("Retry")!.click())
+  await see(() => expect(desk.writable(box.key)).toBe(true))
+  expect(of("mail.accounts")).toHaveLength(before + 1)
+  expect(of("apps.connect")).toHaveLength(0)
+  expect(named("Retry")).toBeUndefined()
+  act(() => client.dispose())
+})
+
+test.each([0, 1])("retries a mailbox refresh without signing in again with %i accounts left", async (left) => {
+  let fail = true
+  const { client, of } = await open((message) => message.type === "mail.accounts" && fail
+    ? { ...message, accounts: message.accounts.slice(0, left) } : message)
+  await see(() => expect(page.textContent).toContain("Couldn’t refresh all mailboxes"))
+  expect(named("Connect Gmail")).toBeUndefined()
+  const desk = client.mail.desk!
+  expect(desk.snapshot().accounts).toHaveLength(left)
+  expect(named("Retry")).toBeTruthy()
+  fail = false
+  act(() => named("Retry")!.click())
+  await see(() => expect(desk.snapshot().accounts?.length).toBeGreaterThan(left))
+  expect(desk.snapshot().accountsError).toBeUndefined()
+  expect(of("apps.connect")).toHaveLength(0)
+  act(() => client.dispose())
+})
+
+test("shows the original From and pauses Send and Discard when a draft’s mailbox stops responding", async () => {
+  let paused = false
+  const { client } = await open((message) => message.type === "mail.accounts" && paused
+    ? { ...message, accounts: message.accounts.map((box, i) => i ? box : { ...box, error: "Busy" }) } : message)
+  await see(() => expect(client.mail.desk?.snapshot().accounts?.length).toBeGreaterThan(1))
+  const desk = client.mail.desk!
+  const [from] = desk.snapshot().accounts!
+  act(() => { desk.write({ account: from.key, to: "ana@example.com", text: "Lunch?" }) })
+  await see(() => expect(document.querySelector("[data-mail-writer] select")).toBeTruthy())
+  paused = true
+  await act(async () => { await desk.accounts(true) })
+  const writer = document.querySelector<HTMLElement>("[data-mail-writer]")!
+  expect(writer.textContent).toContain(from.address)
+  expect(writer.textContent).toContain("Saving paused")
+  expect(writer.querySelector("select")).toBeNull()
+  expect(writer.querySelector<HTMLButtonElement>('[aria-label="Discard"]')?.disabled).toBe(true)
+  expect([...writer.querySelectorAll("button")].find((button) => button.textContent?.startsWith("Send"))?.disabled).toBe(true)
+  act(() => client.dispose())
+})
+
 test("⌘Enter sends to the address still being typed, and never without one that isn't finished", async () => {
   const { client, of } = await open()
   await see(() => expect(client.mail.desk?.snapshot().accounts).toBeTruthy())

@@ -201,6 +201,55 @@ test("Keep this one: a second composer cannot replace a saved reply edited in Gm
   assert.ok(answer.changed?.version && answer.changed.version !== first.version);
 });
 
+test("Mail cannot save over a phone edit from the version-only autosave refusal", async (t) => {
+  const { say, compose, mine, composio, settle } = await both(t);
+  const args = { thread_id: "a", recipient_email: "dana@acme.example", body: OLD };
+  const { id: draft, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", args);
+  const read = async () => (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+  const first = await read();
+  const edit = (base: number, opened?: string) => say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened }), base });
+  const phone = () => mine.run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: draft, body: "Wait for me" }).message.id;
+  const second = phone();
+  const { changed } = await edit(first.saved, message.id);
+  assert.ok(changed.version > first.saved && changed.text === undefined);
+  for (const opened of [undefined, message.id]) assert.equal((await edit(changed.version, opened)).type, "error");
+  const seen = await read();
+  const current = seen.messages.find((one: any) => one.draft === draft);
+  assert.deepEqual([current.id, current.text], [second, "Wait for me"]);
+  const third = phone();
+  assert.ok((await edit(seen.saved, current.id)).changed);
+  assert.deepEqual([mine.drafts.get(draft), ...mutations(composio)], [third, 0, 0, 0, 0]);
+  const latest = await read();
+  assert.equal((await edit(latest.saved, latest.messages.find((one: any) => one.draft === draft).id)).draft, draft);
+  await settle();
+  assert.deepEqual([draftsOf(mine), ...mutations(composio)], [[NEW], 0, 1, 0, 0]);
+});
+
+for (const file of [false, true]) for (const changed of [false, true]) test(`a restored phone edit needs the same revision at dispatch (file: ${file}, changed: ${changed})`, async (t) => {
+  const { say, compose, mine, inside, composio, settle, out, mailed } = await both(t);
+  const { draft } = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const phone = () => mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW,
+    ...(file && { attachment: { s3key: "k", name: "terms.pdf", mimetype: "application/pdf" } }) }).message.id;
+  const second = phone();
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const current = thread.messages.find((one: any) => one.draft === draft);
+  assert.deepEqual([current.id, current.text, current.files.length], [second, NEW, Number(file)]);
+  const mail = compose(current.text, { draft, opened: current.id, base: thread.saved, ...(file && { draft_files: true }) });
+  await say({ type: "mail.send", compose: mail, hold: 30_000 });
+  const revision = changed ? phone() : second;
+  inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
+  await inside.mailDesk.desk.outbox.run();
+  await settle();
+  if (changed) {
+    assert.equal(inside.mailDesk.desk.outbox.item(mail.key).state, "failed");
+    assert.deepEqual([out(), mine.drafts.get(draft), ...mutations(composio)], [[], revision, 0, 0, 0, 0]);
+  } else {
+    await mailed();
+    assert.deepEqual(out(), [NEW]);
+    assert.equal(composio.of("GMAIL_SEND_DRAFT").length, Number(file));
+  }
+});
+
 test("a reply he picks over one written in Gmail replaces it", async (t) => {
   const { say, compose, mine } = await both(t);
   mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: "Written in Gmail" });
@@ -1476,7 +1525,10 @@ test("a saved reply without revision evidence needs a fresh choice even for iden
   const { changed } = await save(version);
   assert.ok(changed.version > version);
   assert.deepEqual([(await row()).saved_reply.gmail, draftsOf(mine), composio.of("GMAIL_UPDATE_DRAFT").length], [OLD, [OLD], 0]);
-  assert.equal((await save(changed.version)).draft, draft);
+  assert.equal((await save(changed.version)).type, "error");
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const opened = thread.messages.find((one: any) => one.draft === draft).id;
+  assert.equal((await say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened }), base: changed.version })).draft, draft);
   assert.deepEqual(draftsOf(mine), [NEW]);
 });
 

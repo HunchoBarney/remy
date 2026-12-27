@@ -18,12 +18,12 @@ beforeEach(() => { vi.useFakeTimers().setSystemTime(NOW) })
 afterEach(() => { vi.useRealTimers(); localStorage.clear() })
 
 /** Mail as a page opens it: nothing but what this Mac kept. */
-function open(key = "home-a", mailboxes = ["work", "home"]) {
+function open(key = "home-a", mailboxes = ["work", "home"], cached = false) {
   const sent: Sent[] = []
   let kept = new Words(key)
   const desk = new MailDesk((message) => { sent.push(message as Sent) }, () => kept)
-  const sync = (keys: string[]) => desk.sync({ connection: "online", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null, reading: [] })
-  sync(mailboxes)
+  const sync = (keys: string[], stale = {}) => desk.sync({ stale, connection: "online", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null, reading: [] })
+  sync(mailboxes, cached ? { apps: NOW } : {})
   return {
     desk, sent, sync, composers: () => desk.snapshot().composers,
     outbox: async (spent: string[] | undefined, ...items: Partial<MailOut>[]) => { await vi.advanceTimersByTimeAsync(5_000); desk.receive({ type: "mail.outbox", id: sent.filter((message) => message.type === "mail.outbox").at(-1)!.id, items: items.map((item) => ({ account: "work", state: "sent", at: NOW, ...item })), spent } as MailAnswer as Inbound); await flush() },
@@ -32,6 +32,25 @@ function open(key = "home-a", mailboxes = ["work", "home"]) {
     of: (type: string) => sent.filter((message) => message.type === type),
   }
 }
+
+it.each([false, true])("doesn't save restored words on cached Apps alone (stopped: %s)", async (stopped) => {
+  new Words("home-a").set("mail:k1", { ...words, draft: "d1", touched: true })
+  const next = open("home-a", ["work"], true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.of("mail.draft.save")).toEqual([])
+  expect(next.composers().k1).toMatchObject({ account: "work", draft: "d1", touched: true, text: words.text })
+  if (stopped) {
+    const app = gmail("work")
+    app.accounts![0].status = "needs_auth"
+    next.desk.sync({ connection: "online", features: ["mail.v1"], apps: [app], loaded: { apps: true } as never, settings: null as never })
+    next.sync(["work"])
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(next.of("mail.draft.save")).toEqual([])
+    await next.say("mail.accounts", { type: "mail.accounts", accounts: [{ key: "work", labels: [] }] })
+  } else next.sync(["work"])
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.of("mail.draft.save")).toMatchObject([{ compose: { account: "work", draft: "d1", text: words.text } }])
+})
 
 it("brings an unsent message back in its mailbox, and sends nothing by itself", async () => {
   open().desk.composer("k1", words)
@@ -253,6 +272,61 @@ const inGmail = (draft?: object) => ({ type: "mail.thread", thread: { id: "t1", 
   ...(draft ? [{ id: "m2", from: { email: "me@example.com" }, to: [{ email: "ana@example.com" }], cc: [], at: NOW, labels: ["DRAFT"], snippet: "", files: [], draft: "d1", ...draft }] : []),
 ] } })
 
+const phoneFile = { id: "f2", name: "phone.pdf", mime: "application/pdf", size: 5 }
+
+it.each(["plain", "file", "clipped"])("checks the restored phone reply before Send: %s", async (kind) => {
+  open().desk.composer("k1", { ...saved, opened: "m1", discardRevision: "m1", base: 1 })
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  const files = kind === "file" ? [phoneFile] : []
+  const read = inGmail({ text: "Saturday", files, clipped: kind === "clipped" })
+  await next.say("mail.thread", { ...read, thread: { ...read.thread, saved: 2 } })
+  expect(next.composers().k1).toMatchObject({ draft: "d1", text: "Saturday", base: 2, ...(files.length && { kept: files }) })
+  next.desk.composer("k1", { discardRevision: "discard-only" })
+  next.desk.submit("k1")
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.of("mail.draft.save")).toEqual([])
+  if (kind === "clipped") {
+    expect(next.of("mail.send")).toEqual([])
+    expect(next.composers().k1.other?.version).toBe(0)
+    return
+  }
+  expect(next.of("mail.send")).toHaveLength(1)
+  const { compose } = next.of("mail.send")[0]
+  expect(compose).toMatchObject({ draft: "d1", opened: "m2", base: 2, text: "Saturday" })
+  expect(Boolean(compose.draft_files)).toBe(Boolean(files.length))
+})
+
+it("waits for an explicit separate reply after a dirty secondary with a file disappears", async () => {
+  open().desk.composer("k1", { ...saved, touched: true, text: "Friday at seven", opened: "m1", discardRevision: "m1", kept: [phoneFile] })
+  const next = open()
+  const primary = inGmail({ draft: "primary", text: "Other reply" })
+  for (let i = 0; i < 2; i++) {
+    await vi.advanceTimersByTimeAsync(5_000)
+    await next.say("mail.thread", primary)
+  }
+  const local = next.composers().k1
+  expect(local).toMatchObject({ text: "Friday at seven", other: { version: 0 }, files: [{ name: phoneFile.name, error: expect.any(String) }] })
+  expect([local.draft, local.kept, local.opened, local.discardRevision, local.base]).toEqual(Array(5).fill(undefined))
+  next.desk.submit("k1")
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(next.of("mail.draft.save")).toEqual([])
+  next.desk.writing.settle("k1", true)
+  const [key] = Object.keys(next.composers())
+  expect(key).not.toBe("k1")
+  next.desk.submit(key)
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(next.of("mail.send")).toEqual([])
+  expect(next.of("mail.draft.save")).toEqual([])
+  next.desk.unattach(key, next.composers()[key].files![0].id)
+  next.desk.composer(key, { files: [{ ...phoneFile, key: "attached" }], touched: true })
+  await vi.advanceTimersByTimeAsync(2_000)
+  const { compose, base } = next.of("mail.draft.save")[0]
+  expect(compose).toMatchObject({ key, text: "Friday at seven", files: [{ key: "attached" }] })
+  expect([base, compose.draft, compose.opened, compose.draft_files]).toEqual(Array(4).fill(undefined))
+  expect(next.of("mail.draft.discard")).toEqual([])
+})
+
 it("shows a reply Gmail had saved as Gmail has it now", async () => {
   open().desk.composer("k1", saved)
   const next = open()
@@ -371,6 +445,24 @@ it("keeps a saved reply for next time when Gmail can't be read, and never hides 
   expect(later.composers().k1.text).toBe("Friday")
   later.desk.composer("k1", { text: "Friday at seven", touched: true })
   expect(open().composers().k1.text).toBe("Friday at seven")
+})
+
+it.each(["missing", "other", "error", "empty"])("only clears a saved new message after matching Drafts pages: %s", async (kind) => {
+  const draft = { ...words, draft: "d1", saved: "saved", touched: false }
+  new Words("home-a").set("mail:k1", draft)
+  const next = open()
+  await vi.advanceTimersByTimeAsync(500)
+  const page = kind === "missing" ? undefined : { account: kind === "other" ? "home" : "work", rows: [], ...(kind === "error" && { error: "Busy" }) }
+  for (let i = 0; i < 2; i++) {
+    const request = next.of("mail.list").filter((message) => message.view.label === "DRAFT")[i]
+    if (!request) break
+    next.desk.receive({ type: "mail.page", id: request.id, left: 0, page } as Inbound)
+    await flush()
+    await vi.advanceTimersByTimeAsync(3_100)
+  }
+  expect(next.of("mail.list").filter((message) => message.view.label === "DRAFT")).toHaveLength(kind === "empty" ? 2 : 1)
+  expect(new Words("home-a").get("mail:k1")).toEqual(kind === "empty" ? undefined : draft)
+  expect(next.of("mail.draft.discard")).toEqual([])
 })
 
 it("finds a new message Gmail had saved among the drafts", async () => {

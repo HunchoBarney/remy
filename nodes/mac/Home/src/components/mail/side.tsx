@@ -146,11 +146,15 @@ export function MailSide({ kept }: { kept?: boolean }) {
       {accounts.length > 1 && (
         <div className="mb-3">
           <Place quiet active={!mailbox} label="All mailboxes" icon={<Mails aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => desk.pick(undefined)} />
-          {accounts.map((account) => (
-            <Place quiet key={account.key} active={mailbox === account.key} label={account.address ?? "Gmail"} broken={account.error !== undefined} count={account.error ? undefined : desk.unread("INBOX", account.key)} onOpen={() => desk.pick(account.key)}
-              icon={<Mail aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />}
-              lead={account.error && <button type="button" title={account.error} className="absolute top-[5px] right-1.5 rounded-full px-1.5 text-small font-medium text-coral outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => client.connectApp("gmail")}>Reconnect</button>} />
-          ))}
+          {accounts.map((account) => {
+            const reconnect = /signed Remy out/.test(account.error ?? "")
+            const address = desk.address(account.key) ?? "Gmail"
+            return (
+              <Place quiet key={account.key} active={mailbox === account.key} label={address} broken={account.error !== undefined} count={account.error ? undefined : desk.unread("INBOX", account.key)} onOpen={() => desk.pick(account.key)}
+                icon={<Mail aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />}
+                lead={account.error && <button type="button" title={account.error} aria-label={`${reconnect ? "Reconnect" : "Retry"} ${address}`} className="absolute top-[5px] right-1.5 rounded-full px-1.5 text-small font-medium text-coral outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => reconnect ? client.connectApp("gmail") : desk.retry(account.key)}>{reconnect ? "Reconnect" : "Retry"}</button>} />
+            )
+          })}
         </div>
       )}
       {folder(inbox)}
