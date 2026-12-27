@@ -9,7 +9,7 @@ import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, c
 import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, question, receipt, repliesByMail, REMOVAL_GRACE_MS, type RemovalTarget, settle, UnconfirmedWrite, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, InviteMoved, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, type Related, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
+import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, MultipleSent, type Proof, type ReadCheck, ReadFailure, type Related, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { readYear } from "./calendar-year.ts";
 import { answerInvite, invitePress } from "./invites.ts";
@@ -5637,12 +5637,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
             continue;
           }
-          let receipt: unknown, independent = false;
-          const run: Execute = async (tool, args) => {
-            const data = await apps.execute(tool, args, undefined, item.gmailAccount);
-            if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") receipt = data;
-            return data;
-          };
+          const run: Execute = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
+          const receipt: { page?: Raw } = {};
+          let independent = false;
           const answered = (proof: Proof, text: string, used: SavedReply | undefined, recorded = false, done = true) => {
             if (!independent) this.feed.sure(item.id);
             if (done) {
@@ -5673,11 +5670,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const mailRival = (text: string) => !!(mailbox && thread && desk?.outbox.rivals({ account: mailbox, thread, to: [item.from?.handle ?? ""], text, subject: item.title }).length);
             const earlier = unsent ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
-              const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+              const found = await within(source.sent!(run, item, earlier.text, earlier.at, receipt), SEND_TIMEOUT_MS).then((proof) => ({ proof, multiple: false }), (error) => error instanceof MultipleSent ? { proof: undefined, multiple: true } : undefined);
               const replay = competing && (!approvals || approvals.length >= 8 || !approval || approvals.includes(approval));
-              const disputed = unsent?.disputed || mailRival(earlier.text) || (mailbox && thread && desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text)?.disputed);
+              const disputed = found?.multiple || unsent?.disputed || this.feed.unsent(item.id)?.disputed || mailRival(earlier.text) || (mailbox && thread && desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text)?.disputed);
               independent = !!(disputed && !competing && reply.key && approval && unsent?.approvals?.length && !unsent.approvals.includes(approval) && !before?.tried && !this.feed.hidden(item.id));
-              if (!found || (!found.proof && replay) || (found.proof && disputed && !independent)) {
+              if (!found || (!found.proof && replay) || ((found.proof || found.multiple) && disputed && !independent)) {
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }
@@ -5697,7 +5694,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
               { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at, replacing: !!before || reply.over !== undefined,
                 ...(before?.state === "native" && reply.over === before.version && { nativeTo: item.from?.handle?.toLowerCase() ?? "" }) }, (drafts) => this.feed.hisDrafts(item, reply, drafts)) : undefined;
-            const unshown = (receipt !== undefined && await review(receipt)) || await review();
+            const unshown = (receipt.page && await review(receipt.page)) || await review();
             const saved = this.feed.savedFor(item);
             const shown = saved && this.feed.reply(item).draft;
             const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
@@ -5733,7 +5730,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const doubt = unsure ?? (used && tried && (sameReceipt(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
             if (doubt) {
               // Sent for an earlier email here, so it counts whatever has come in since.
-              const found = await within(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+              const found = await within(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at, receipt), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
               if (!found || (found.proof && (doubt.disputed || mailRival(doubt.text)))) {
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
@@ -5747,7 +5744,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
                 continue;
               }
               // He may have sent or changed it in Mail while Sent was read.
-              const latest = await review(receipt);
+              const latest = await review(receipt.page);
               const since = outdated() ?? latest?.text;
               if (since) {
                 refused = true;
