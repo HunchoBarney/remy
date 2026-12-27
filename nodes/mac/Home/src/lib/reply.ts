@@ -20,6 +20,7 @@ export function replyOf(item: FeedItem, { replyEdits, replyBases }: Pick<RemySta
   const edit = replyEdits[item.id]
   const text = edit ?? (item.saved_reply ? undefined : held) ?? item.draft ?? ""
   const { key, other, ...kept } = replyBases[item.id] ?? {}
+  if (edit !== undefined && item.saved_reply && !item.draft) return { text, base: {}, behind: true }
   if (edit !== undefined && key) return { text, base: { key, ...(kept.over !== undefined && { over: kept.over }) }, behind: other !== undefined, other: other?.text }
   if (!item.saved_reply) return { text, base: {}, behind: false }
   const { version } = item.saved_reply

@@ -1153,12 +1153,48 @@ test("a saved draft edited in Gmail during Send survives cleanup even if the pre
 });
 
 test("a reply Home couldn't show him stays when an older Home sends another without asking", async (t) => {
-  const { save, row, reply, replies, mine } = await both(t);
-  await save(NEW, { cc: ["bob@acme.example"] });
+  const { save, row, reply, replies, mine, composio, say, compose, said } = await both(t);
+  const id = await save(NEW, { cc: ["bob@acme.example"] });
+  const message = mine.drafts.get(id)!;
   const { draft, saved_reply } = await row();
   assert.equal(draft, undefined);
-  await reply("Call me first.", { over: saved_reply.version });
+  const held = await reply("Call me first.", { over: saved_reply.version });
+  assert.match(held.failed[0].error, /Review it in Mail/);
+  assert.deepEqual([replies(), said("mail.replied"), mine.drafts.get(id), mine.get(message)?.cc], [[], [], message, "bob@acme.example"]);
+
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const opened = thread.messages.find((one: any) => one.draft === id);
+  const plain = await say({ type: "mail.draft.save", base: thread.saved, opened: opened.id, compose: compose(OLD, { key: "compose-2", draft: id }) });
+  assert.equal((await row()).draft, OLD);
+  composio.delay = async (tool) => {
+    if (tool === "GMAIL_REPLY_TO_THREAD") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: id, recipient_email: "dana@acme.example", thread_id: "a", body: NEW, cc: ["bob@acme.example"] });
+  };
+  await reply("Call me first.", { over: plain.version });
   assert.deepEqual([replies(), draftsOf(mine)], [["Call me first."], [NEW]]);
+});
+
+for (const field of ["cc", "bcc"] as const) for (const delayed of [false, true]) test(`Home holds hidden ${field} ${delayed ? "after autosave" : "immediately"} until review in Mail`, async (t) => {
+  const { say, compose, item, mine, composio, replies, said, row } = await both(t);
+  const extra = { [field]: ["lee@acme.example"] };
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD, extra), base: 0 });
+  const message = mine.drafts.get(first.draft)!;
+  assert.equal((await row()).draft, undefined);
+  const key = "compose-2";
+  const attempt = { type: "mail.draft.save", compose: compose(NEW, { key, draft: first.draft }), base: first.version };
+  if (delayed) {
+    for (const opened of [undefined, "old-message"]) assert.match((await say({ ...attempt, opened })).error, /Review it in Mail/);
+    assert.match((await say({ ...attempt, base: undefined })).error, /Review it in Mail/);
+    assert.match((await say({ ...attempt, compose: compose(NEW, { draft: first.draft }) })).error, /Review it in Mail/);
+  }
+  const answer = await say({ type: "feed.send", replies: [{ item, text: NEW, over: first.version, key, seen: ["a1"] }] });
+  assert.match(answer.failed[0].error, /Review it in Mail/);
+  assert.deepEqual([answer.sent, replies(), said("mail.replied"), composio.of("GMAIL_UPDATE_DRAFT"), composio.of("GMAIL_DELETE_DRAFT")], [[], [], [], [], []]);
+  assert.deepEqual([mine.drafts.size, mine.drafts.get(first.draft), mine.get(message)?.[field], draftsOf(mine)], [1, message, "lee@acme.example", [OLD]]);
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const opened = thread.messages.find((one: any) => one.draft === first.draft);
+  assert.equal(opened.id, message);
+  const edited = await say({ ...attempt, compose: compose(NEW, { key, draft: first.draft, ...extra }), opened: opened.id });
+  assert.deepEqual([edited.draft, draftsOf(mine), mine.get(mine.drafts.get(first.draft)!)?.[field]], [first.draft, [NEW], "lee@acme.example"]);
 });
 
 test("of the drafts he wrote in Gmail, only a single one to the same person goes when he keeps another", async (t) => {
@@ -1337,8 +1373,12 @@ test("an old copy that would go with the draft's files isn't sent over newer wor
   for (const where of ["window", "gmail"]) {
     const { say, compose, mine, sent, settle, out } = await both(t);
     const { draft, version } = await say({ type: "mail.draft.save", compose: compose(OLD, { files: [{ key: "k", name: "a.pdf", mime: "application/pdf", size: 5 }] }), base: 0 });
-    if (where === "window") await say({ type: "mail.draft.save", compose: compose(NEW, { key: "compose-2", draft, draft_files: true }), base: version });
-    else mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
+    if (where === "window") {
+      const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+      const opened = thread.messages.find((one: any) => one.draft === draft);
+      const edited = await say({ type: "mail.draft.save", compose: compose(NEW, { key: "compose-2", draft, draft_files: true }), base: version, opened: opened.id });
+      assert.equal(edited.draft, draft);
+    } else mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
     await say({ type: "mail.send", compose: compose("Older still", { key: "compose-3", draft, draft_files: true, base: version }), hold: 0 });
     const failed = () => sent.flatMap((one) => one.type === "mail.outbox" ? one.items ?? [] : []).find((one: any) => one.state === "failed");
     await until(() => Boolean(failed()));

@@ -448,7 +448,7 @@ export class MailDesk {
    * Saves a reply where Home finds it too, from before Gmail is asked: what he wrote before it is old from then on. There
    * is one for a conversation, so with `base` it takes the place of that version, and of no other.
    */
-  private async saveReply(route: Route, thread: string, given: MailCompose, base?: number): Promise<Omit<Extract<MailAnswer, { type: "mail.draft" }>, "type" | "id">> {
+  private async saveReply(route: Route, thread: string, given: MailCompose, base?: number, opened?: string): Promise<Omit<Extract<MailAnswer, { type: "mail.draft" }>, "type" | "id">> {
     const mailbox = await sha256(route.id);
     const over = this.replies.overAs(mailbox, given);
     if (over) throw new Refusal(OVER_ERROR[over]);
@@ -460,7 +460,12 @@ export class MailDesk {
     const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
     if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text ? { text: other.text } : {}) } };
     const unverified = "Couldn't verify the draft in Gmail. Finish or delete it there first.";
-    if (other?.state === "saved" && !other.text && !(given.draft === other.draft && given.draft_files)) throw new Refusal(unverified);
+    const hidden = his?.state === "saved" && !his.text;
+    if (hidden && (other || base === his.version || (given.draft && given.draft === his.draft))) {
+      if (!opened || opened !== this.replies.messageIn(his.draft) || given.draft !== his.draft || base !== his.version) {
+        throw new Refusal("Your unsent reply may include other recipients or files. Review it in Mail first.");
+      }
+    }
     const target = other ?? (his?.composer === given.key ? his : undefined);
     const reuse = target?.draft && (target.text || target.state === "failed") && !given.draft && !given.files?.length;
     const mail = reuse ? { ...given, draft: target.draft } : given;
@@ -484,7 +489,7 @@ export class MailDesk {
     const version = this.replies.saving(mailbox, thread, { ...mail, draft: this.free(mail) });
     let draft: string | undefined;
     try {
-      draft = await this.saveDraft(this.writer(route, mail.key.startsWith(AGENT_DRAFT)), mail, !!mail.draft || base !== undefined || his?.state === "native");
+      draft = await this.saveDraft(this.writer(route, mail.key.startsWith(AGENT_DRAFT)), mail, hidden || !!mail.draft || base !== undefined || his?.state === "native");
     } finally {
       // Until Gmail has this one, the other is still his, so trying again takes its place then.
       if (row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other?.draft ? mail.text : undefined);
@@ -496,7 +501,7 @@ export class MailDesk {
       if (native && mail.to.length === 1) this.later(this.retireNative(route.key, thread, other, mail.to[0].toLowerCase(), native, draft));
       else this.later(this.bury(route.key, thread));
     }
-    return { draft, version };
+    return { draft, version, revision: this.replies.messageIn(draft) };
   }
 
   /** Leaves an agent's reply in his Drafts as the conversation's one draft. One he began himself stays instead. */
@@ -673,7 +678,7 @@ export class MailDesk {
         if (this.outbox.items().some((item) => item.key === mail.key && item.state !== "failed" && item.state !== "unsure")) throw new Refusal("It's already on its way");
         const over = !mail.thread && this.replies.overAs(await sha256(route.id), mail);
         if (over) throw new Refusal(OVER_ERROR[over]);
-        return send({ type: "mail.draft", id, ...(mail.thread ? await this.saveReply(route, mail.thread, mail, typeof message.base === "number" ? message.base : undefined) : { draft: await this.saveDraft(this.writer(route), mail) }) });
+        return send({ type: "mail.draft", id, ...(mail.thread ? await this.saveReply(route, mail.thread, mail, typeof message.base === "number" ? message.base : undefined, message.opened) : { draft: await this.saveDraft(this.writer(route), mail) }) });
       }
       case "mail.draft.discard": {
         if (typeof message.draft !== "string" || !/^[\w-]{1,128}$/.test(message.draft)) throw new Refusal("That draft is gone");

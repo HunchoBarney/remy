@@ -31,6 +31,7 @@ export interface Composer {
   shown?: string[]
   forward?: string
   draft?: string
+  opened?: string
   files?: ComposerFile[]
   /** The files its Gmail draft already has, which go with it as they are. Nothing can be added to them. */
   kept?: MailFile[]
@@ -59,7 +60,7 @@ export interface Composer {
 }
 
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ drafting: _, trouble: __, shut: ___, ...composer }: Composer, pressed: boolean): Composer | undefined {
+function unsentOf({ drafting: _, trouble: __, shut: ___, opened: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {

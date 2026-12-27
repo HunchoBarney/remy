@@ -58,6 +58,7 @@ export function staleReply(reply: HomeReply, saved: SavedReply | undefined, show
   if (waiting === "unsure") return "Your reply from Mail may already have sent. Check it in Mail first.";
   if (waiting === "sent") return "You just answered this from Mail. Check the conversation first.";
   if (saved?.state === "saving") return "Mail is still saving your reply. Try again in a moment.";
+  if (saved?.state === "saved" && !saved.text) return "You have an unsent draft. Review it in Mail before sending.";
   const same = shown?.trim() === reply.text;
   const fits = reply.key !== undefined && saved?.composer === reply.key && saved.state !== "native" ? true
     : reply.over !== undefined ? reply.over === saved?.version

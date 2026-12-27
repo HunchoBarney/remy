@@ -17,7 +17,7 @@ interface Desk {
   checking(key: string): boolean
   /** He has pressed Send on this one here. */
   sent(key: string): boolean
-  save(compose: MailCompose, base?: number): Promise<Saved>
+  save(compose: MailCompose, base?: number, opened?: string): Promise<Saved>
   discard(account: string, draft: string): void
   held(account: string, thread: string): MailThread | undefined
   reread(account: string, thread: string): void
@@ -140,7 +140,8 @@ export class MailDrafts {
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
         const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.length ? draft : undefined
-        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft }, old ? undefined : this.desk.composers()[entry.key]?.base)
+        const editing = old ? undefined : this.desk.composers()[entry.key]
+        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft }, editing?.base, editing?.opened)
         const { key } = entry
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]
@@ -156,7 +157,7 @@ export class MailDrafts {
         } else {
           if (draft) this.files.set(draft, next.files ?? [])
           this.failed.delete(key)
-          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
+          this.desk.composer(key, { draft, opened: answer.revision, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
         }
       } catch (error) {
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft)
@@ -245,7 +246,7 @@ export class MailDrafts {
   fromHome(item: FeedItem, text: string, base = 0): string | undefined {
     const { connection_key: account, conversation: thread, from } = item
     const held = this.find(account, thread)
-    if (!account || !thread || !from?.handle || (held && !forItem(held, item))) return
+    if ((item.saved_reply && !item.draft) || !account || !thread || !from?.handle || (held && !forItem(held, item))) return
     const key = held?.key ?? newKey()
     const read = this.desk.held(account, thread)
     const draft = base > 0 && read?.saved === base ? savedDraft(read) : undefined
