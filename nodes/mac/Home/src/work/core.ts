@@ -5,6 +5,7 @@ import { isShown, onShown } from "@/hooks/use-awake"
 import { share } from "@/lib/share"
 import type { About, Contact, CoreCommand, CoreEvent, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
 import { Carrier } from "./carry"
+import { chatReceipts, expiredReply, LateReplies, uncertainRetry } from "./chat-replies"
 import { Copy } from "./copy"
 import { CONTACTS, CORE, neededBy, REMINDERS, RUNNERS } from "./features"
 import { WorkLocalCache } from "./local-cache"
@@ -27,7 +28,7 @@ type Invited = { type: "runners.invite"; id: string } & ({ code: string; command
 type Asked = CoreInbound | RunnersInbound
 type Sent<M = Asked> = M extends Asked ? Omit<M, "id"> : never
 type Answered<S> = S extends { type: "runners.invite" } ? Invited : Reply
-interface Waiting { message: Asked; durable: boolean; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+interface Waiting { message: Asked; chat?: Command; durable: boolean; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 
 const ANSWER_MS = 20_000
 const RETRY_MS = 2_000
@@ -62,6 +63,7 @@ export class CoreSource implements WorkSource {
   /** Descriptions that were read in full, with the version each one is. */
   private bodies = new Map<string, { at: number; text: string }>()
   private waiting = new Map<string, Waiting>()
+  private replies = new LateReplies()
   /** The latest edit to each project's repositories, until it ends. */
   private saving = new Map<string, Promise<unknown>>()
   /** Conversations he left last, the newest at the end. Their lines stay, so he finds his place in one and only what is new is read. */
@@ -122,7 +124,7 @@ export class CoreSource implements WorkSource {
   /** The last `aim` the brain took. It keeps that through a drop. */
   private told?: string
 
-  constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "undoDid" | "loadDid" | "completeTask" | "files">, private cache = new WorkLocalCache()) {
+  constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "undoDid" | "loadDid" | "completeTask" | "files"> & Partial<Pick<RemyClient, "words">>, private cache = new WorkLocalCache()) {
     this.home = client.state.homeGeneration
     this.cacheKey = cache.currentKey()
     this.seen = new Seen()
@@ -153,6 +155,7 @@ export class CoreSource implements WorkSource {
       this.outbox = undefined
       this.cache.cancel()
       this.carrier.forget()
+      this.replies = new LateReplies()
       this.drop(() => true, OFFLINE)
       this.ready = this.synced = false
       this.starting++
@@ -465,6 +468,7 @@ export class CoreSource implements WorkSource {
     if (state.homeGeneration !== this.home || this.cacheKey !== key) {
       this.starting++
       this.generation++
+      this.replies = new LateReplies()
       this.home = state.homeGeneration
       this.outbox?.close(true)
       this.outbox = undefined
@@ -560,11 +564,16 @@ export class CoreSource implements WorkSource {
       void this.listContacts(turn)
       // A brain without it would turn down what the last one may have done.
       const { features } = this.client.state
-      this.drop(({ message }) => {
+      this.drop(({ message, chat }) => {
+        if (expiredReply(chat)) return true
         const needed = message.type === "core.change" && neededBy(message.command)
         return Boolean(needed && !features.includes(needed))
       }, UNSURE)
-      for (const { message, durable } of this.waiting.values()) if (!durable && message.type === "core.change") this.post(message)
+      for (const { message, durable, chat } of this.waiting.values()) if (!durable && message.type === "core.change") {
+        const watch = chat && chatReceipts.get(chat)
+        if (watch) watch.retry = true
+        this.post(message)
+      }
       this.replay()
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
@@ -784,12 +793,26 @@ export class CoreSource implements WorkSource {
       case "ok":
       case "error": {
         const waiting = this.waiting.get(message.id)
-        if (!waiting) return
+        if (!waiting) {
+          if ((message.type === "core" || message.type === "error" && message.code) && this.home === this.client.state.homeGeneration && this.cacheKey === this.cache.currentKey()) {
+            const chat = this.replies.receive(this.client.words, message.id, message.type === "error" ? message.code : undefined)
+            if (chat && message.type === "core") {
+              for (const [id, pending] of this.waiting) if (pending.chat === chat) {
+                this.waiting.delete(id)
+                clearTimeout(pending.timer)
+                return pending.done(message as never)
+              }
+              this.take(message)
+            }
+          }
+          return
+        }
         this.waiting.delete(message.id)
         clearTimeout(waiting.timer)
         if (message.type !== "error") return waiting.done(message as never)
         if (message.current) this.take({ changes: [message.current] })
-        const error = new Refused(message.error || "That didn’t go through. Try again.", message.code)
+        const uncertain = waiting.chat && uncertainRetry(chatReceipts.get(waiting.chat), message.code)
+        const error = new Refused(message.error || "That didn’t go through. Try again.", uncertain ? undefined : message.code)
         if ("status" in message && typeof message.status === "number") Object.assign(error, { status: message.status })
         waiting.fail(error)
       }
@@ -804,7 +827,7 @@ export class CoreSource implements WorkSource {
     let failure: Error | undefined
     if (this.synced && (!outbox || outbox.canSendDirectly)) {
       try {
-        const reply = await this.ask(op, limit, Boolean(outbox))
+        const reply = await this.ask(op, limit, Boolean(outbox), intent && chatReceipts.has(intent) ? intent : undefined)
         if (copy !== this.copy || (outbox && !outbox.active)) throw new Refused("That was for another home.")
         this.take(reply)
         return reply
@@ -840,13 +863,20 @@ export class CoreSource implements WorkSource {
       await this.cache.flush()
     }, this.reload, this.retryOutbox)
   }
-  private ask<S extends Sent>(sent: S, limit = ANSWER_MS, durable = false) {
-    if (!this.ready) return Promise.reject(new Refused(OFFLINE, "unsent"))
+  private ask<S extends Sent>(sent: S, limit = ANSWER_MS, durable = false, chat?: Command) {
+    if (!this.ready || expiredReply(chat)) return Promise.reject(new Refused(OFFLINE, "unsent"))
     return new Promise<Answered<S>>((done, fail) => {
       const message = { ...sent, id: "core-" + uuid() } as unknown as Asked
-      const timer = setTimeout(() => { this.waiting.delete(message.id); fail(new Refused(UNSURE)) }, limit)
-      this.waiting.set(message.id, { message, done, fail, timer, durable })
+      const timer = setTimeout(() => {
+        this.waiting.delete(message.id)
+        if (chat) this.replies.remember(chat, message.id)
+        fail(new Refused(UNSURE))
+      }, limit)
+      this.waiting.set(message.id, { message, done, fail, timer, durable, chat })
+      const watch = chat && chatReceipts.get(chat)
+      if (chat && watch?.timedOut) chatReceipts.set(chat, { ...watch, timedOut: undefined, retry: true })
       try { this.post(message) } catch (error) {
+        if (chat && watch) chatReceipts.set(chat, watch)
         this.waiting.delete(message.id)
         clearTimeout(timer)
         fail(error)
