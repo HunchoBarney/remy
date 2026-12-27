@@ -13,6 +13,40 @@ registerHooks({
     : next(specifier, context),
 });
 const { default: worker, Home } = await import("../src/index.ts");
+test("Calendar cleans up on an existing Home alarm without scheduling its own", async (t) => {
+  const now = Date.parse("2026-11-25T10:00:00Z"), hour = 3_600_000;
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const sql = memorySql(), pending: Promise<unknown>[] = [];
+  const deadline = now + hour + 5 * 60_000;
+  let alarm: number | null = deadline;
+  const storage = {
+    sql, get: async () => undefined, put: async () => {}, delete: async () => {},
+    getAlarm: async () => alarm, setAlarm: async (at: number) => { alarm = at; },
+  };
+  const ctx = { storage, getWebSockets: () => [], waitUntil: (work: Promise<unknown>) => pending.push(work) };
+  const home = new Home(ctx as never, {} as never) as any;
+  const key = "cal:googlecalendar:events:calendar:today:1-2";
+  const stored = () => sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()
+    .map(row => [row.at, JSON.parse(String(row.value)).rows]);
+  const checked_at = now + 10 * 60_000;
+  t.mock.timers.setTime(checked_at);
+  await home.calendar.cache.read(key, async () => ({
+    rows: ["Fresh", "Carried"], checked_at, oldest_at: now, carried_at: [now], incomplete: true,
+  }));
+  await Promise.all(pending);
+  assert.equal(alarm, deadline);
+  const restarted = new Home(ctx as never, {} as never) as any;
+  await Promise.all(pending);
+  assert.equal(alarm, deadline);
+  t.mock.timers.setTime(now + hour);
+  assert.deepEqual(stored(), [[now, ["Fresh", "Carried"]]]);
+  t.mock.timers.setTime(deadline);
+  alarm = null;
+  await restarted.alarm();
+  assert.deepEqual(stored(), [[checked_at, ["Fresh"]]]);
+  assert.equal(alarm, null);
+});
+
 test("a device push drops stale sockets without skipping a healthy device", async (t) => {
   const sent: Record<string, unknown[]> = { closed: [], rejected: [], live: [] };
   const closes: number[] = [];

@@ -3271,6 +3271,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   async alarm(): Promise<void> {
+    this.calendar.cache.expireCalendars();
     this.recorded((record) => record.prune());
     this.sweepResumes();
     if (this.savedCleanup && !this.cleanupLive()) this.clearConfirm();

@@ -190,13 +190,13 @@ export class GridRead {
   }
 
   /** Home's days came, so they replace those borrowed from it, and nothing he can change here is older than what Home shows. Other days he had seen stay. */
-  lend(part: Part, { from, to, calendars, events }: Days & { from: number; to: number }) {
+  lend(part: Part, { from, to, calendars, events }: Days & { from: number; to: number }, kept = false) {
     const grid = this.home.state().calendarGrid
     if (!grid || !this.borrowed.has(part)) return
     const key = (e: CalEvent) => e.calendar + "\n" + e.id, now = new Set(events.map(key)), seen = new Set(this.seen.events.map(key))
     const rest = this.parts[part]?.events.filter(e => (e.end <= from || e.start >= to) && seen.has(key(e)) && !now.has(key(e))) ?? []
     this.parts[part] = { calendars, events: [...rest, ...events.filter(e => e.start < grid.to && e.end > grid.from)] }
-    this.show({ saved: grid.saved?.filter(half => half !== part) })
+    this.show(kept ? {} : { saved: grid.saved?.filter(half => half !== part) })
   }
 
   /** The read failed. What shows stays. */

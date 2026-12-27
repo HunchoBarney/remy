@@ -1876,11 +1876,15 @@ export class RemyClient {
       }
     }
     const before = this.calParts.brain
-    this.apply(message)
+    const local = message.type === "calendar" && this.savedCalendar.localOnly(message, before)
+    if (local) message = local
+    const kept = !!local && !!before
+    this.apply(message, kept)
     if (message.type === "error" && id) this.retireAttempt(id)
-    if (this.markFresh(message) && message.type === "calendar") this.savedCalendar.watch(message, before)
+    if (kept) this.savedCalendar.watch()
+    else if (this.markFresh(message) && message.type === "calendar") this.savedCalendar.watch(message, before)
     // The Mac answers for its own calendars each time, so its changes leave the days read of the others as they are
-    if (refresh) this.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")
+    if (refresh || (local && !id && this.state.connection === "online")) this.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")
     if (this.refreshOnSignIn && message.type === "settings" && (message.settings.account_key || message.settings.account?.home)) {
       this.refreshOnSignIn = false
       this.refreshFeed()
@@ -1904,7 +1908,7 @@ export class RemyClient {
     if ("id" in message && message.id) this.writes.get(message.id)?.(message)
   }
 
-  private apply(message: Inbound) {
+  private apply(message: Inbound, kept: boolean) {
     const s = this.state
     switch (message.type) {
       case "connection": {
@@ -2094,7 +2098,7 @@ export class RemyClient {
         const merged = calendarRows(this.calParts)
         const reload = checked && read?.outdates(s.calendarGrid, { from: message.from, to: message.to, ...merged }) ? s.calendarGrid : null
         this.set({ calendar: { from: message.from, to: message.to, ...merged, ...read?.says(s.calendar, merged, checked, !!reload), loading: !confirmed && (s.calendar?.loading ?? true) } })
-        if (valid) this.grid.lend(message.part ?? "brain", message)
+        if (valid) this.grid.lend(message.part ?? "brain", message, kept)
         if (reload) this.browseCalendar(reload.from, reload.to, true)
         else if (checked && read?.quiet) this.grid.again()
         return
