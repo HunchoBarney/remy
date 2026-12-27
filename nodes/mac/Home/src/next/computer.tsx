@@ -27,7 +27,7 @@ export function useComputers(work: (id: string) => ReactNode): Computers | undef
       const status = offline ? "Can't check" : !c.engines.length ? "Setting up" : !c.online ? "Offline" + (c.seen_at ? " · " + ago(c.seen_at, now) : "") : working ? working + " working" : busy ? stateWords[waits] : "Ready to code"
       const online = !offline && c.online
       return {
-        id: c.id, name: c.name, nickname: c.nickname, pc: c.kind === "pc", status, online, reportedOnline: c.online,
+        id: c.id, name: c.name, nickname: c.nickname, pc: c.kind === "pc", status, online,
         detail: (part) => <>{(part || c.engines.length > 0) && <Does computer={c} state={part && !online ? status : undefined} />}{work(c.id)}</>,
         ...(ready && { leave: (name, paired) => <Leave computer={c} name={name} paired={paired} busy={busy} />, remove: () => run({ type: "computer.remove", computer: c.id }).then(Boolean) }),
       }

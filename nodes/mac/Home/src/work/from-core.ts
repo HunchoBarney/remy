@@ -28,7 +28,7 @@ export const computers = (runners: Runner[]): Computer[] => runners.filter((r) =
   .map((r) => ({ id: r.id, name: r.name, ...(r.nickname && { nickname: r.nickname }), kind: r.kind === "cloud" ? "cloud" : "pc", online: r.online, engines: r.engines, parallel: r.parallel, seen_at: r.seen_at, added_at: r.created_at }))
 export const coders = (runners: Runner[], devices: NonNullable<RemyState["devices"]> = []): Coder[] => {
   const added = computers(runners).map((c) => ({ ...c, pc: c.kind === "pc" }))
-  const linked = pairs(devices.map((d) => ({ d, online: !!d.online })), added)
+  const linked = pairs(devices.map((d) => ({ d })), added)
   const labels = computerLabels(devices, added, linked)
   for (const d of devices) {
     if (!d.nickname) continue

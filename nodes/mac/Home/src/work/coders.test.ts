@@ -42,6 +42,14 @@ it("uses the linked PC's nickname while paired without giving it to a second mat
   expect(coders([coding, { ...coding, id: "rnr_b" }], [pc]).map((c) => c.name)).toEqual(["2 · STUDY-PC", "1 · STUDY-PC"])
 })
 
+it.each([1, 2])("never lends an install nickname to %i coding connection(s) with ambiguous ownership", (count) => {
+  const devices = ["Home", "Work"].map((nickname, i) => ({ id: String(i), kind: "windows" as const, computer: "study-pc", name: "PC", nickname, online: !i }))
+  const rows = [runner("rnr_one", 1, { name: "STUDY-PC" }), runner("rnr_two", 2, { name: "STUDY-PC", online: false })].slice(0, count)
+  const names = (list: Runner[]) => coders(list, devices).map((c) => c.name)
+  expect(names(rows)).toEqual(count === 1 ? ["STUDY-PC"] : ["2 · STUDY-PC", "1 · STUDY-PC"])
+  expect(names(rows.map((r) => ({ ...r, online: true })).reverse())).toEqual(names(rows))
+})
+
 it("starts on one that has the project, then one that's online, then the newest", () => {
   const list = [runner("old", 1), runner("away", 2, { online: false }), runner("new", 3)]
   expect(pick(list)).toBe("new")

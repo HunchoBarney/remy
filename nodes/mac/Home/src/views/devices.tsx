@@ -36,9 +36,9 @@ const linkErrors: Record<DeviceLinkError, string> = {
 }
 
 /** One entry in the list: the TV is the Mac's paired TV from settings, a computer that only does work brings its own detail, and the rest are installs. */
-type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: boolean; stuck: boolean; runs: Run[]; s?: Seen; codes?: Coder }
+type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: boolean; stuck: boolean; runs: Run[]; s?: Seen; codes?: Coder; separate?: boolean }
 /** A computer that does coding work. `part`: it is shown as part of a device that has Remy too. */
-export interface Coder { id: string; name: string; nickname?: string; /** Not a rented machine. */ pc: boolean; status: string; online: boolean; reportedOnline?: boolean; detail: (part: boolean) => ReactNode; leave?: (name: string, paired: boolean) => ReactNode; remove?: () => Promise<boolean> }
+export interface Coder { id: string; name: string; nickname?: string; /** Not a rented machine. */ pc: boolean; status: string; online: boolean; detail: (part: boolean) => ReactNode; leave?: (name: string, paired: boolean) => ReactNode; remove?: () => Promise<boolean> }
 /** The computers that code, and how one is added. `ready`: the list is current. `show` opens the one that was added. */
 export interface Computers { list: Coder[]; ready: boolean; add: (show: (id: string) => void) => ReactNode }
 
@@ -189,7 +189,7 @@ function Recent({ e }: { e: Entry }) {
 }
 
 /** Removing asks once, in place. A PC that codes as well stops that first, so nothing of it stays behind. */
-function Remove({ s, name, codes }: { s: Seen; name: string; codes?: Coder }) {
+function Remove({ s, name, codes, separate }: { s: Seen; name: string; codes?: Coder; separate?: boolean }) {
   const client = useClient()
   const [ask, setAsk] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -199,7 +199,7 @@ function Remove({ s, name, codes }: { s: Seen; name: string; codes?: Coder }) {
     setRemoving(false)
   }
   return (
-    <Row label={ask ? "Remove " + name + "?" : s.d.linked_at ? "Added " + new Date(s.d.linked_at).toLocaleDateString("en-US", { month: "long", day: "numeric" }) : "Added"} hint={ask && codes ? "It stops coding too." : undefined}>
+    <Row label={ask ? "Remove " + name + "?" : s.d.linked_at ? "Added " + new Date(s.d.linked_at).toLocaleDateString("en-US", { month: "long", day: "numeric" }) : "Added"} hint={ask && codes ? "It stops coding too." : ask && separate ? "Coding connections stay." : undefined}>
       {ask ? (
         <div className="flex gap-1.5">
           <Button size="xs" variant="ghost" disabled={removing} className="rounded-full px-2.5" onClick={() => setAsk(false)}>Cancel</Button>
@@ -262,7 +262,7 @@ function Detail({ e, more, settled }: { e: Entry; more?: ReactNode; /** Whether 
       </>}
       {e.codes?.detail(Boolean(e.s))}
       {(e.s || !e.codes) && <Recent e={e} />}
-      {(leave || removable) && <Group key={JSON.stringify([e.id, e.codes?.id, e.name])} title="This home">{leave}{removable && <Remove s={removable} name={e.name} codes={e.codes} />}</Group>}
+      {(leave || removable) && <Group key={JSON.stringify([e.id, e.codes?.id, e.name, e.s?.d.nickname, e.codes?.nickname, e.separate])} title="This home">{leave}{removable && <Remove s={removable} name={e.name} codes={e.codes} separate={e.separate} />}</Group>}
     </div>
   )
 }
@@ -354,7 +354,8 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   const all: Entry[] = [
     ...(seen ?? []).map((s): Entry => {
       const codes = both.get(s.d.id)
-      return { id: s.d.id, kind: kindOf(s.d), name: labels.get(s.d.id)!, status: codes?.online && !s.runs.length ? codes.status : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
+      const separate = !codes && s.d.kind === "windows" && coders.some((c) => c.pc && c.name.toLowerCase() === s.d.computer?.toLowerCase())
+      return { id: s.d.id, separate, kind: kindOf(s.d), name: labels.get(s.d.id)!, status: codes?.online && !s.runs.length ? codes.status : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
     }),
     ...coders.filter((c) => ![...both.values()].includes(c)).map((c): Entry => ({ id: c.id, kind: "windows", name: labels.get(c.id)!, status: c.status, dim: !c.online, stuck: false, runs: [], codes: c })),
   ]
