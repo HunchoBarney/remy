@@ -73,12 +73,16 @@ struct TaskFileRetirementTests {
         let marker = item.files.appending(path: ".cleanup-pending")
         try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: item.files.path)
         defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: item.files.path) }
+        var notices = 0
+        item.link.window.codeHost.taskCleanupIncomplete = { notices += 1 }
         item.link.held = { true }
         let result = await Account.signOut(home: item.link, install: { "fixture-sign-in" }, request: { _ in (200, ["signed_out": true]) })
         #expect(result == .signedOut)
+        #expect(notices == 1)
         item.link.forgetSavedHome()
         #expect(item.link.codeAccount() == nil)
         #expect(!fm.fileExists(atPath: marker.path))
+        #expect(throws: (any Error).self) { try item.link.window.codeHost.attach(to: WKWebView(), account: item.owner) }
         #expect(fm.fileExists(atPath: item.source.path))
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: item.files.path)
         let fresh = CodeHost()

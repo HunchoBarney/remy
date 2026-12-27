@@ -13,10 +13,13 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             if sessions == nil, let owner = account { _ = finishTaskCleanup(owner) }
         }
     }
+    var taskCleanupIncomplete: () -> Void = {}
+    private var warned = false
     private var unmarked = Set<UUID>()
     private var cleanupRetry: Task<Void, Never>?
 
     func forgetTaskFiles(of owner: UUID) {
+        warned = false
         unmarked.insert(owner)
         _ = finishTaskCleanup(owner)
     }
@@ -37,9 +40,16 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             }
             guard let copies, try copies.pending() != nil else { return true }
             guard account != owner || sessions == nil else { return false }
-            try copies.finish()
+            if try copies.finish(), !warned {
+                warned = true
+                taskCleanupIncomplete()
+            }
             return true
         } catch {
+            if unmarked.contains(owner), !warned {
+                warned = true
+                taskCleanupIncomplete()
+            }
             retryTaskCleanup()
             return false
         }

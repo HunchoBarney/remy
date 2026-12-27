@@ -38,31 +38,11 @@ struct TaskFileCopies {
         self.files = files
     }
 
-    func remove() throws {
-        let inputs = try recordedInputs()
-        let shown = try helper.child("userdata")?.child("attachments")
-        let links = Dictionary(grouping: try shown?.names() ?? []) { String(($0 as NSString).deletingPathExtension.suffix(37)) }
-        for run in try files.names() where run.hasPrefix("run_") && UUID(uuidString: String(run.dropFirst(4))) != nil {
-            guard let recorded = inputs[run], let work = try files.child(run, entry: true) else { continue }
-            let entries = try work.names()
-            var partials: [String: [String]] = [:]
-            for entry in entries {
-                let parts = entry.split(separator: ".", omittingEmptySubsequences: false)
-                guard parts.count == 3, UInt(parts[1]) != nil, UInt(parts[2]) != nil,
-                      recorded[String(parts[0])] != nil else { continue }
-                partials[String(parts[0]), default: []].append(entry)
-            }
-            for (id, input) in recorded where id.hasPrefix("fil_") && UUID(uuidString: String(id.dropFirst(4))) != nil {
-                let downloads = partials[id] ?? []
-                if entries.contains(id), let copy = try work.child(id, entry: true) {
-                    try removeLinkedInput(input, copy: copy, work: work, partials: downloads,
-                                          shown: shown, links: links["-" + id.dropFirst(4)] ?? [])
-                    try work.unlink(id, emptyFolder: true)
-                }
-                for name in downloads where try work.file(name)?.st_nlink == 1 { try work.unlink(name) }
-            }
-            try files.unlink(run, emptyFolder: true)
+    func hasUnverifiedCopies() throws -> Bool {
+        for name in try files.names() where name.hasPrefix("run_") && UUID(uuidString: String(name.dropFirst(4))) != nil {
+            if let work = try files.child(name, entry: true), !(try work.names()).isEmpty { return true }
         }
+        return false
     }
 
     final class Folder {

@@ -28,8 +28,8 @@ extension TaskFileCopies {
         return info
     }
 
-    func finish() throws {
-        guard try pending() != nil else { return }
+    func finish() throws -> Bool {
+        guard try pending() != nil else { return false }
         guard flock(files.fd, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileWriteUnknown) }
         defer { flock(files.fd, LOCK_UN) }
         var database: OpaquePointer?
@@ -45,11 +45,12 @@ extension TaskFileCopies {
                 throw CocoaError(.fileWriteUnknown)
             }
         }
-        guard let before = try pending() else { return }
-        try remove()
+        guard let before = try pending() else { return false }
+        let preserved = try hasUnverifiedCopies()
         guard let after = try pending(), before.st_dev == after.st_dev, before.st_ino == after.st_ino else {
             throw CocoaError(.fileWriteUnknown)
         }
         try files.unlink(Self.marker)
+        return preserved
     }
 }
