@@ -1059,7 +1059,7 @@ for (const moved of [true, false]) test("recover a queue already saved with a st
     assert.deepEqual(await later.waits(), moved ? words : undefined);
   }));
 
-for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "lost miss", "before launch", "missing model", "fresh refused", "fresh model lost", "fresh allowed", "fresh delayed model", "fresh delayed provider", "fresh delayed allowed", "Stop"]) {
+for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "lost miss", "before launch", "missing model", "fresh refused", "fresh model lost", "fresh allowed", "fresh delayed model", "fresh delayed provider", "fresh delayed allowed", "two at final model", "two at final provider", "Stop"]) {
   test(via + " steering over the Brain link during route loss: " + order, () =>
     trial({ task: undefined }, async (mac, again) => {
       const brain = await coreBrain(brainPath, "mac", true);
@@ -1165,6 +1165,50 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
             assert.deepEqual(await mac.waits(), [mac.saved(run).spec.prompt]);
             assert.deepEqual(actual, []);
           }
+          return;
+        }
+        if (order.startsWith("two at final")) {
+          await until(() => gate.active);
+          const { threadId } = gate.active;
+          gate.hold = false;
+          gate.active.finish("completed");
+          assert.equal((await brain.ended(run)).state, "done");
+          gate.checking = false;
+          let release;
+          gate.pending = new Promise((done) => { release = done; });
+          brain.change({ op: "thread.send", thread, text: "Go on." });
+          run = brain.runs(thread).find((one) => one.id !== run).id;
+          await until(() => gate.checking);
+          const send = (text) => brain.change(via === "Group" ? { op: "run.tell", project, runs: [run], text } : { op: "thread.send", thread, text }).made;
+          const groups = [send("Also.")];
+          await until(() => mac.state.task(threadId).sent?.length === 2);
+          groups.push(send("And this."));
+          await until(() => mac.saved(run).said.length === 2 && !brain.orders().length);
+          const words = [mac.saved(run).spec.prompt, ...mac.saved(run).said.map(({ text }) => text)];
+          const frames = down.filter((one) => one.command?.op === "message");
+          assert.equal(frames.length, 2);
+          const denied = order.endsWith("provider");
+          gate.pending = undefined;
+          release({ providers: denied ? [] : [{ ...PROVIDER, models: [{ slug: "other" }] }] });
+          const ended = await brain.ended(run);
+          assert.equal(actual.length, 1);
+          assert.equal(ended.state, "failed");
+          assert.equal(brain.runs(thread).length, 2);
+          assert.deepEqual(await mac.waits(), words);
+          if (denied) await reconnect();
+          mac.core.shut();
+          const later = await again();
+          const replay = checkedMac(later);
+          await connect(later);
+          for (const frame of frames) later.core.receive(JSON.stringify(frame), false);
+          await until(() => frames.every((frame) => brain.heard.filter((one) => one.command === frame.command.command).length >= 2));
+          if (via === "Group") for (const group of groups) assert.equal(brain.get("instruction", group).targets[0].state, "taken");
+          assert.deepEqual(await later.waits(), words);
+          assert.deepEqual(replay.actual, []);
+          const retry = { threadId, prompt: "Retry.", commandId: "once", mode: "readOnly", model: "m" };
+          assert.ok((await later.ask("turn.start", retry)).result);
+          await until(() => !later.adapter.activeByThread.size && !later.adapter.asks.size);
+          assert.deepEqual(replay.actual, ["Retry.", ...words].map((word) => [word, "m", base]));
           return;
         }
         if (order === "before launch" || order === "missing model") {
@@ -1336,6 +1380,99 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
         socket.close();
         await brain.down();
       }
+    }));
+}
+
+for (const why of ["model", "provider"]) for (const action of ["retry", "moved", "withdraw", "Stop", "replace", "Brain"]) {
+  test("two accepted instructions across final " + why + " refusal: " + action, () =>
+    trial({}, async (mac, again) => {
+      const { h, base, plan, projectId } = await makePinned(mac);
+      h.sending("task", word("Words.", "swift-1", "remy-one"), true);
+      mac.ready();
+      await until(() => mac.saved().state === "stopped");
+      const { actual, gate, reconnect } = checkedMac(mac);
+      mac.adapter.offered.add(projectId);
+      let release;
+      gate.pending = new Promise((done) => { release = done; });
+      mac.next("Go on.");
+      await until(() => gate.checking);
+      const say = (helper, key, text) => helper.core.perform({ method: "run.say", key, params: { runId: "run_y", text } });
+      const first = (helper) => say(helper, "one-more", "Also.");
+      const second = (helper) => say(helper, "two-more", "And this.");
+      assert.ok(first(mac).accepted);
+      mac.core.kickAll();
+      await until(() => h.task("task").sent?.length === 2);
+      assert.ok(second(mac).accepted);
+      mac.core.kickAll();
+      assert.deepEqual(h.task("task").sent.map((one) => one.text), ["Words.\n\nGo on.", "Also."]);
+      assert.deepEqual(mac.saved("run_y").said.map((one) => one.text), ["Also.", "And this."]);
+      if (action === "replace") {
+        const restore = h.unsent.bind(h);
+        h.unsent = (...args) => {
+          const held = restore(...args);
+          mac.core.shut();
+          return held;
+        };
+      }
+      const stopping = action === "Stop" && mac.core.perform({ method: "run.stop", key: "stop", params: { runId: "run_y" } });
+      gate.pending = undefined;
+      release({ providers: why === "model" ? [{ ...PROVIDER, models: [{ slug: "other" }] }] : [] });
+      if (stopping) assert.ok((await stopping).stopped);
+      if (action !== "replace") await until(() => ["done", "failed", "stopped"].includes(mac.saved("run_y").state));
+      await mac.rests();
+      assert.deepEqual(actual, []);
+      if (action === "Stop") {
+        assert.equal(mac.saved("run_y").state, "stopped");
+        assert.equal(await mac.waits(), undefined);
+        return;
+      }
+      if (action !== "replace") {
+        assert.equal(mac.saved("run_y").state, "failed");
+        assert.ok(first(mac).accepted && second(mac).accepted);
+        if (why === "provider") await reconnect();
+        mac.adapter.connected();
+        mac.core.kickAll();
+        await mac.rests();
+        assert.deepEqual(actual, []);
+      }
+      mac.core.shut();
+      if (action === "moved") git(plan.path, "commit", "-qm", "Moved during refusal", "--allow-empty");
+      const later = await again();
+      const replay = checkedMac(later);
+      later.adapter.offered.add(projectId);
+      later.ready();
+      await until(() => ["done", "failed"].includes(later.saved("run_y").state));
+      await later.rests();
+      assert.deepEqual(replay.actual, []);
+      assert.equal(later.saved("run_y").state, "failed");
+      if (action === "replace" && why === "provider") await replay.reconnect();
+      const words = ["Words.", "Go on.", "Also.", "And this."];
+      assert.deepEqual(await later.waits(), words);
+      const receipt = later.state.command("core:two-more");
+      assert.ok(receipt?.turnId);
+      if (action === "withdraw") {
+        assert.ok((await later.ask("turn.unqueue", { turnId: receipt.turnId })).result.removed);
+        words.pop();
+      }
+      assert.ok(first(later).accepted && second(later).accepted);
+      later.core.kickAll();
+      assert.deepEqual(await later.waits(), words);
+      assert.deepEqual(later.state.command("core:two-more"), receipt);
+      assert.equal(later.saved("run_y").said.length, 2);
+      assert.deepEqual(replay.actual, []);
+      if (action === "Brain") {
+        later.core.perform({ method: "run.start", key: "z", params: { runId: "run_z", prompt: "Retry.", workspace: "run_x", ...SPEC } });
+        later.core.kickAll();
+        await until(() => later.saved("run_z").state === "done");
+      } else {
+        const retry = await later.say("Retry.", "again");
+        await later.rests();
+        assert.equal((await later.say("Retry.", "again")).result.turnId, retry.result.turnId);
+      }
+      await later.rests();
+      words.push("Retry.");
+      assert.deepEqual(replay.actual, action === "moved" ? [] : [[words.join("\n\n"), "m", base]]);
+      assert.deepEqual(await later.waits(), action === "moved" ? words : undefined);
     }));
 }
 
