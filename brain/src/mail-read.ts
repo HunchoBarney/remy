@@ -7,6 +7,7 @@ import { TEXT_MAX, sameWords, unchanged } from "./saved-replies.ts";
 /** One mailbox's Gmail tools: the brain's scoped Composio call, or a stand-in in tests. */
 export type MailRun = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
 export type Raw = Record<string, any>;
+export type ReplyCheck = { page?: Raw; replay?: boolean };
 
 /** The Mac's socket refuses a message over 1 MiB, so an answer stays well under it. */
 export const FRAME_BYTES = 700_000;
@@ -249,7 +250,7 @@ export class DisputedSent extends Error {}
 
 export async function sentReply(
   run: MailRun, mail: { to: string[]; thread: string; message?: string; text: string }, since: number, after: number,
-  same: (copy: string, text: string) => boolean, stamp: (message: Raw) => number, receipt?: { page?: Raw },
+  same: (copy: string, text: string) => boolean, stamp: (message: Raw) => number, receipt?: ReplyCheck,
 ) {
   const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: mail.thread }) as Raw | undefined;
   if (!Array.isArray(data?.messages) || data.nextPageToken || data.next_page_token) throw new Error("Gmail didn't list the whole thread.");
@@ -257,7 +258,10 @@ export async function sentReply(
   const messages = list(data.messages);
   if (messages.length !== data.messages.length || messages.some((one) => !Array.isArray(one.labelIds))) throw new Error("Gmail didn't identify the thread's messages.");
   const copies = messages.filter((one) => one.labelIds.includes("SENT"));
-  const { before } = replyPeriod(messages, since, undefined, { at: since, message: after ? mail.message : undefined });
+  if (receipt?.replay && (!after || !mail.message || !messages.some((one) => messageId(one) === mail.message && messageAt(one) === after))) {
+    throw new Error("Gmail didn't confirm the original question");
+  }
+  const { before } = replyPeriod(messages, since, undefined, { at: receipt?.replay ? after : since, message: after ? mail.message : undefined });
   return !!(await sentMessage(run, (one) => unchanged(one.messageText, mail.text) || same(one.messageText, mail.text), copies, { ...mail, before }, since, after, stamp));
 }
 

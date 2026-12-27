@@ -3548,13 +3548,13 @@ for (const owner of [false, true]) for (const recovered of [false, true]) {
     }
     assert.deepEqual((await say(first)).sent, [item]);
     const copies = [NEW];
-    const replay = async (elapsed: number, confirmed = false) => {
+    const replay = async (elapsed: number) => {
       now = start + elapsed;
       const home = reopen();
       assert.ok(home.feed.wasAnswering(item));
       const answer = await say(first);
       assert.deepEqual([replies(), out()], [copies, copies], `writes and Sent after ${elapsed} ms`);
-      assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], confirmed ? [[item], undefined] : [[], true]);
+      assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], [[], true]);
       assert.equal(home.feed.hidden(item), true);
       assert.equal(home.feed.unsent(item), undefined);
     };
@@ -3598,6 +3598,12 @@ test("old Home rechecks a hidden reply only with a current receipt, never as ano
     return data;
   };
   await replay(2000, false);
+  mine.run = (tool, args) => {
+    const data = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") data.messages = data.messages.filter((one: any) => one.messageId !== "a1");
+    return data;
+  };
+  await replay(3000, false);
   mine.run = run;
   await replay(HOUR, true);
   await replay(HOUR + 1, false);
