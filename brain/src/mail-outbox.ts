@@ -186,13 +186,21 @@ export class MailOutbox {
       mail.account, mail.key, since, Math.floor(since / 1000) * 1000, thread ?? null, thread ?? null).toArray().length > 0;
   }
 
+  private dismissed(account: string, since: number, through: number) {
+    return this.sql.exec(`SELECT 1 FROM mail_outbox WHERE account = ? AND state = 'gone' AND error = ?
+      AND at >= ? AND tried <= ? LIMIT 1`, account, AMBIGUOUS, since, through).toArray().length > 0;
+  }
+
   homeAttempt(mail: MailCompose, markers: () => HomeApproval[], id?: string, at?: number) {
     const read = () => this.homeRows(mail, markers);
     const attempt = resolveApproval(mail.text, read, id, at);
     return attempt && {
       ...attempt,
       after: !attempt.confirmed && this.priorMail(mail, attempt.at) ? attempt.at + 1 : attempt.after,
-      disputed: () => attempt.disputed() || (!attempt.confirmed && this.pending(mail).some(({ mail: other, tried }) => tried !== undefined && other && this.possible(mail, other))),
+      disputed: (through?: number) => attempt.disputed() || (!attempt.confirmed && (
+        (through !== undefined && this.dismissed(mail.account, attempt.at, through))
+        || this.pending(mail).some(({ mail: other, tried }) => tried !== undefined && other && this.possible(mail, other))
+      )),
       confirm: () => {
         if (!attempt.confirmed) this.markCompeting(mail);
         attempt.confirm();
@@ -321,7 +329,7 @@ export class MailOutbox {
     const home = row?.tried === undefined && this.homeSent(mail, row?.at ?? this.now());
     if (home && thread) {
       const attempt = this.homeAttempt(mail, await this.markers(mail, thread), undefined, home.at);
-      if (attempt && (attempt.disputed() || (at ?? 0) < attempt.after)) return false;
+      if (attempt && (attempt.disputed(at && at % 1000 ? at : (at ?? 0) + 999) || (at ?? 0) < attempt.after)) return false;
     } else if (row?.tried && at && !await this.eligible(mail, row.tried, thread, at)) return false;
     const matches = id && this.pending(mail).length ? await this.courier.evidence?.(mail.account, id).catch(() => undefined) : undefined;
     if (this.row(mail.key)?.error === AMBIGUOUS) return false;
@@ -357,9 +365,14 @@ export class MailOutbox {
   /** He has dealt with one that failed or that nobody is sure about. */
   clear(key: string): void {
     const row = this.row(key);
-    if (row?.state === "unsure" && row.mail) this.markCompeting(row.mail);
-    const state = row?.state;
-    if (state === "failed" || state === "unsure" || state === "sent") this.forget(key);
+    if (row?.state === "unsure" && row.mail) {
+      const mail = row.mail;
+      this.markCompeting(mail);
+      const reply = row.tried !== undefined && !mail.forward && !mail.files?.length && !mail.draft_files
+        && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length;
+      return this.forget(key, reply ? AMBIGUOUS : undefined);
+    }
+    if (row?.state === "failed" || row?.state === "sent") this.forget(key);
   }
 
   private forget(key: string, why?: string): void {

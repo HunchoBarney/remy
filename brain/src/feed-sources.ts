@@ -180,7 +180,7 @@ export const SOURCES: Record<string, {
   /** Sends `text` as the person's reply in the item's own thread, to whoever wrote it, and says whether the app showed it landed. */
   reply?(run: Execute, item: Kept, text: string): Promise<Proof>;
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
-  sent?(run: Execute, item: Kept, text: string, since: number): Promise<Proof | undefined>;
+  sent?(run: Execute, item: Kept, text: string, since: number, disputed?: (through: number) => boolean): Promise<Proof | undefined>;
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
   detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** The unsent drafts in the conversation. */ drafts?: UnsentDraft[] }>;
 }> = {
@@ -223,12 +223,16 @@ export const SOURCES: Record<string, {
       return { verified: sentReceipt(sent, thread),
         ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
     },
-    async sent(run, item, text, since) {
+    async sent(run, item, text, since, disputed) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
       const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as MessagePage;
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
       const copies = list(data.messages).filter((message: Raw) => labelled(message, "SENT") && sameWords(message, text));
-      return await uniqueSent(copies, { key: item.id, account: item.gmailAccount ?? "", thread: item.ref.thread, subject: "", text, to: [item.from.handle] }, since, run, item.at, (message) => time(message.messageTimestamp, 0)) ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
+      const found = await uniqueSent(copies, { key: item.id, account: item.gmailAccount ?? "", thread: item.ref.thread, subject: "", text, to: [item.from.handle] }, since, run, item.at, (message) => time(message.messageTimestamp, 0));
+      if (!found) return;
+      const through = time(found.messageTimestamp, 0) + (/^\d{10}$/.test(String(found.messageTimestamp)) ? 999 : 0);
+      if (disputed?.(through)) throw new Error("Another send could match this copy");
+      return { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) };
     },
     async detail(run, item) {
       const threadId = item.ref?.thread;

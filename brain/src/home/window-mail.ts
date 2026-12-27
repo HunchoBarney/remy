@@ -283,7 +283,7 @@ async function precheckFeedReply(
   if (earlier) {
     const earlierScope = unsent && approval && unsent.text !== reply.text ? await homeApprovals(host.feed, desk, item, mailbox, unsent.text) : approvals;
     const attempt = replay ?? (unsent ? earlierScope?.find(undefined, unsent.at) ?? earlierScope?.find() : undefined);
-    const read = await within(source.sent!(run, sinceApproval(item, attempt), earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+    const read = await within(source.sent!(run, sinceApproval(item, attempt), earlier.text, earlier.at, attempt?.disputed), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
     const found = unsent?.confirmed && unsent.at === earlier.at && unsent.text === earlier.text ? { proof: { verified: true } } : read;
     const conflict = replay && !replay.confirmed && unsent && deliveryText(unsent.text) !== deliveryText(replay.text);
     if (!found || (replay && !found.proof) || conflict || (found.proof && attempt?.disputed())) {
@@ -335,7 +335,7 @@ async function precheckFeedReply(
   const unsure = approvals?.find();
   const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
   if (doubt) {
-    const found = await within(source.sent!(run, { ...item, at: unsure?.after ?? 0 }, doubt.text, doubt.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+    const found = await within(source.sent!(run, { ...item, at: unsure?.after ?? 0 }, doubt.text, doubt.at, unsure?.disputed), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
     if (!found || (found.proof && unsure?.disputed())) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
@@ -433,7 +433,7 @@ async function sendSingleFeedReply(
       host.feed.unsure(item.id, reply.text, started);
       if (used) host.feed.saved.tried(used.mailbox, used.thread, used.version, item.id);
       const attempt = approvals?.find(approval);
-      proof = await within(source.sent(run, sinceApproval(item, attempt), reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
+      proof = await within(source.sent(run, sinceApproval(item, attempt), reply.text, started, attempt?.disputed), SEND_TIMEOUT_MS).catch(() => undefined);
       if (!proof || attempt?.disputed()) {
         console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
         failed.push({ item: item.id, error: `${name} didn't say whether it sent. Check ${name} before sending again.`, maybe_sent: true });

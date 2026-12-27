@@ -25,6 +25,7 @@ export class MailDesk extends MailReader {
   private held = false
   private heard = false
   private sends = new Set<string>()
+  private preparing = new Set<MailOut>()
   private checkingSent = new Set<string>()
   private stopFallback?: () => void
   private unsent: UnsentMail
@@ -155,6 +156,7 @@ export class MailDesk extends MailReader {
     this.clearReader()
     for (const map of [this.takingBack, this.unheard, this.unsent.told, this.sentFrom]) map.clear()
     this.writing.clear()
+    this.preparing.clear()
     this.sends.clear()
     this.checkingSent.clear()
     this.started = this.heard = false
@@ -330,23 +332,43 @@ export class MailDesk extends MailReader {
    * brain's own list decides: there, it's going; not there, it never left. One the brain says is
    * spent already went; a brain that can't say has only dealt with it when he had pressed Send `before` the window closed.
    */
-  async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false): Promise<void> {
+  async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false, fromKey = compose.key): Promise<void> {
     if (!this.writable(compose.account) || this.sends.has(compose.key)) return
     this.sends.add(compose.key)
     const lost = this.state.outbox.find((one) => one.key === compose.key)?.state === "unsure" ? "unsure" : "failed"
     const at = Date.now()
     const out: MailOut = { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []], subject: compose.subject, thread: compose.thread, at, due: at + hold, compose }
+    const saving = this.writing.saving(fromKey)
+    const waiting = saving && this.sentFrom.get(compose.key)?.kind === "new"
+    const session = this.session, lifetime = this.interrupted.get(compose.account)
+    if (saving) saving.next = undefined
+    if (waiting) this.preparing.add(out)
     this.hold(out)
-    const saving = this.writing.saving(compose.key)
-    if (saving) {
-      saving.next = undefined
+    if (waiting) {
+      const draft = await saving.running
+      this.preparing.delete(out)
+      if (session !== this.session || this.local.get(compose.key) !== out) return
+      const old = saving.revision, opened = saving.opened
+      if (!draft || !opened || !old || old.saved !== draft || old.account !== compose.account || saving.key !== fromKey
+        || old.draft !== compose.draft || old.opened !== compose.opened || old.kept !== compose.draft_files
+        || lifetime !== this.interrupted.get(compose.account) || !this.writable(compose.account) || !this.state.online) {
+        this.cancelPreparation(out)
+        toast.error("Not sent", { description: "Check the draft before sending again." })
+        return
+      }
+      compose = { ...compose, draft, opened }
+      out.compose = compose
+      const from = this.sentFrom.get(compose.key)
+      if (from) this.sentFrom.set(compose.key, { ...from, draft, opened })
+      this.unsent.keep()
+      hold = Math.max(0, at + hold - Date.now())
+    } else if (saving) {
       void saving.running.then((draft) => {
         if (!draft || draft === compose.draft) return
         if (compose.thread) void this.discardDraft(compose.account, draft)
         else if (saving.opened) void this.discardDraft(compose.account, { id: draft, opened: saving.opened })
       })
     }
-    const session = this.session
     try {
       const { items, spent } = await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")
       this.heard = true
@@ -427,8 +449,17 @@ export class MailDesk extends MailReader {
     else showMail()
   }
 
+  private cancelPreparation(out: MailOut) {
+    this.sends.delete(out.key)
+    this.local.delete(out.key)
+    this.set({ outbox: this.state.outbox.filter((item) => item !== out) })
+    this.restore(out.compose!, out.key)
+  }
+
   /** Undo on a message still being held: it opens again as he wrote it. Sent once more, it's a new message to the brain. */
   async takeBack(key: string) {
+    const waiting = this.local.get(key)
+    if (waiting && this.preparing.has(waiting)) return this.cancelPreparation(waiting)
     this.takingBack.add(key)
     this.unsent.keep()
     const compose = await this.unsend(key)
@@ -792,7 +823,7 @@ export class MailDesk extends MailReader {
     this.composer(at, null)
     this.untoast()
     if (composer.draft && composer.thread) this.dropDraft(composer.account, composer.thread, composer.draft)
-    void this.sendMail(this.withShown(composeOf(composer), composer.shown), undefined, was.pressed === "same")
+    void this.sendMail(this.withShown(composeOf(composer), composer.shown), undefined, was.pressed === "same", at)
   }
 
   private async discardWritten(composer: Composer, draft: string, opened?: string) {

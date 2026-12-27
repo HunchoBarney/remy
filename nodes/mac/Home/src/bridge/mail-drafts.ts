@@ -5,7 +5,14 @@ import type { Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { key: string; account: string; opened?: string; next?: MailCompose; running: Promise<string | undefined> }
+interface Saving {
+  key: string
+  account: string
+  opened?: string
+  revision?: { account: string; draft?: string; opened?: string; saved: string; kept?: boolean }
+  next?: MailCompose
+  running: Promise<string | undefined>
+}
 
 /** What this needs of the rest of Mail. */
 interface Desk {
@@ -159,6 +166,7 @@ export class MailDrafts {
           this.desk.composer(key, { other: { version, ...(text !== undefined && now && plain(now) && { text }), ...(answer.draft && { draft: answer.draft }) }, saved: undefined, touched: true, shut: undefined })
           return
         }
+        entry.revision = answer.draft && answer.opened ? { account: next.account, draft, opened, saved: answer.draft, kept: next.draft_files } : undefined
         draft = answer.draft || (old ? undefined : draft)
         if (next.thread && old && old !== draft) this.desk.discard(next.account, old)
         if (next.account !== entry.account) {
