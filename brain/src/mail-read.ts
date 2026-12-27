@@ -592,7 +592,12 @@ export async function unseen(run: MailRun, thread: string, seen: string[] = [], 
     console.warn(JSON.stringify({ event: "gmail_thread_unproven", stage: "reply", messages: error.found.length }));
     return error.found;
   });
-  if (!all || ((!his || written) && !all.length)) return held("That conversation couldn't be read");
+  if (!all) return held("That conversation couldn't be read");
+  return unseenIn(all, seen, his, written);
+}
+
+export async function unseenIn(all: Raw[], seen: string[], his?: HisReply, written?: HisDrafts): Promise<Held | undefined> {
+  if ((!his || written) && !all.length) return held("That conversation couldn't be read");
   const there = delivered(all);
   const from = (raw: Raw) => sender(raw).email.toLowerCase();
   const me = new Set(there.filter((raw) => gmailLabels(raw).has("SENT")).map(from).filter(Boolean));

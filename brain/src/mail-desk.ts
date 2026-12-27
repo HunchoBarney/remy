@@ -7,7 +7,7 @@ import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type Ma
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, ccProof, draftMade, type Drafts, draftIds, editingDraft, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages, unseen, type UnsentDraft, unsentDraft } from "./mail-read.ts";
+import { carries, ccProof, draftMade, type Drafts, draftIds, editingDraft, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages, unseen, unseenIn, type UnsentDraft, unsentDraft } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -213,10 +213,11 @@ export class MailDesk {
   }
 
   /** One write to a mailbox, never tried again here: whoever asked decides what an unclear answer means. */
-  private writer(route: Route, agent = false, received?: (made: NonNullable<ReturnType<typeof draftMade>>) => void): MailRun {
+  private writer(route: Route, agent = false, received?: (made: NonNullable<ReturnType<typeof draftMade>>) => void, before?: () => void): MailRun {
     return async (tool, args) => {
       const apps = await this.host.apps();
       if (!apps) throw new Refusal("Cloud apps aren't available");
+      before?.();
       const data = await apps.execute(tool, args, undefined, { app: route.app, id: route.id });
       const made = tool === "GMAIL_CREATE_EMAIL_DRAFT" || tool === "GMAIL_UPDATE_DRAFT" ? draftMade(data) : undefined;
       if (made) {
@@ -243,6 +244,7 @@ export class MailDesk {
   }
 
   private async deliver(mail: MailCompose): Promise<string | undefined> {
+    const revision = this.revision;
     const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
     const { thread, seen, shown } = mail;
     if (thread && seen) {
@@ -253,8 +255,11 @@ export class MailDesk {
       const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });
       if (unsent) throw new Refusal(unsent.why);
     }
-    if (thread && !mail.forward && (mail.draft || mail.base) && await this.rewritten(route, mail).catch(() => true)) throw new Refusal(DRAFT_CHANGED);
-    return deliver(this.writer(route), mail, timeZone).finally(() => this.sent.delete(mail.account));
+    if (thread && !mail.forward && (mail.draft || mail.base) && await this.rewritten(route, mail)) throw new Refusal(DRAFT_CHANGED);
+    const approved = () => {
+      if (revision !== this.revision || this.outbox.item(mail.key).state !== "sending") throw new Refusal("Check your mailbox before sending");
+    };
+    return deliver(this.writer(route, false, undefined, approved), mail, timeZone).finally(() => this.sent.delete(mail.account));
   }
 
   private later(work: Promise<unknown>): void {
@@ -308,7 +313,11 @@ export class MailDesk {
     if (!draft || !opened) return true;
     const run = this.reader(route);
     const mailbox = await sha256(route.id);
-    const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]);
+    const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw new Refusal(DRAFT_CHANGED); });
+    const unsent = mail.seen
+      ? await unseenIn(messages, mail.seen, undefined, (drafts) => this.replies.his(mailbox, thread, drafts))
+      : mail.shown && await unseenIn(messages, mail.shown, { after: "you opened this" });
+    if (unsent) throw new Refusal(mail.seen ? unsent.text : unsent.why);
     const raw = messages.find((one) => messageId(one) === opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
     if (!raw || ids.get(opened) !== draft || (mail.draft_files && !carries(raw))) return true;
     const current = unsentDraft(raw);
@@ -428,11 +437,11 @@ export class MailDesk {
     };
   }
 
-  private async deleteDraft(route: Route, draft: string): Promise<void> {
+  private async deleteDraft(route: Route, draft: string, before?: () => void): Promise<void> {
     const key = `${route.key}:${draft}`;
     this.retired.add(key);
     try {
-      await this.writer(route)("GMAIL_DELETE_DRAFT", { draft_id: draft });
+      await this.writer(route, false, undefined, before)("GMAIL_DELETE_DRAFT", { draft_id: draft });
     } catch (error) {
       if (!(error instanceof ComposioError) || error.status !== 404) throw error;
     } finally {
@@ -445,6 +454,7 @@ export class MailDesk {
    * is one for a conversation, so with `base` it takes the place of that version, and of no other.
    */
   private async saveReply(route: Route, thread: string, given: MailCompose, base?: number): Promise<Omit<Extract<MailAnswer, { type: "mail.draft" }>, "type" | "id">> {
+    const revision = this.revision;
     const mailbox = await sha256(route.id);
     const over = this.replies.overAs(mailbox, given);
     if (over) throw new Refusal(OVER_ERROR[over]);
@@ -453,16 +463,20 @@ export class MailDesk {
     if (base === undefined && given.draft && given.draft !== his?.draft && !this.replies.ended(given.draft)) {
       const { draft, opened } = given;
       const check = new Refusal(given.draft_files ? "Open this draft again and check its files before saving." : "Check your draft in Gmail, then open the conversation again before saving.");
-      if (!opened || (his && (!his.draft || his.composer === given.key))) throw check;
+      const native = his?.state === "native" && his.revisions && his.revisions.length > 1
+        && his.revisions.some((one) => one.draft === draft && (one.id === opened || this.replies.messageIn(draft) === opened));
+      if (!opened || (his && ((!his.draft && !native) || his.composer === given.key))) throw check;
       const run = this.reader(route);
       let receipt: ReturnType<typeof draftMade>;
-      const write = this.writer(route, false, (made) => { receipt = made; });
+      const write = this.writer(route, false, (made) => { receipt = made; }, () => {
+        if (revision !== this.revision || this.outbox.approved(route.key, draft, given.key)
+          || this.free(given) !== draft || this.replies.find(mailbox, thread)?.version !== his?.version) throw check;
+      });
       const saved = await this.saveDraft(async (tool, args) => {
         if (tool !== "GMAIL_UPDATE_DRAFT" || args.draft_id !== draft) throw check;
         const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw check; });
         const raw = messages.find((one) => messageId(one) === opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
-        if (!raw || ids.get(opened) !== draft || !await editingDraft(raw, unsentDraft(raw).text, given, await this.uploaded(given, opened))
-          || this.free(given) !== draft || this.replies.find(mailbox, thread)?.version !== his?.version) throw check;
+        if (!raw || ids.get(opened) !== draft || !await editingDraft(raw, unsentDraft(raw).text, given, await this.uploaded(given, opened))) throw check;
         return write(tool, args);
       }, given, undefined, `draft:${given.account}:${draft}`);
       if (saved !== draft) throw check;
@@ -738,6 +752,7 @@ export class MailDesk {
         return send({ type: "mail.changed", id, done, failed });
       }
       case "mail.send": {
+        const connected = this.revision;
         const mail = composeOf(message.compose);
         const mailbox = await sha256((await this.route(mail.account)).id);
         const over = this.replies.overAs(mailbox, mail);
@@ -758,6 +773,7 @@ export class MailDesk {
           }
         }
         if (Array.isArray(mail.opened_cc)) mail.opened_cc = await ccProof(mail, mail.opened_cc);
+        if (connected !== this.revision) throw new Refusal("Check your mailbox before sending");
         this.outbox.hold(mail, message.hold);
         return outbox([mail.key]);
       }
@@ -781,11 +797,13 @@ export class MailDesk {
         return send({ type: "mail.draft", id, ...(mail.thread ? await this.saveReply(route, mail.thread, mail, typeof message.base === "number" ? message.base : undefined) : { draft: await this.saveDraft(this.writer(route), mail) }) });
       }
       case "mail.draft.discard": {
+        const mailboxRevision = this.revision;
         if (typeof message.draft !== "string" || !/^[\w-]{1,128}$/.test(message.draft)) throw new Refusal("That draft is gone");
         const route = await this.route(message.account);
         const { draft } = message, mailbox = await sha256(route.id);
         const check = new Refusal("Open the conversation again and check your draft before discarding it.");
         const thread = this.replies.threadOf(mailbox, draft);
+        const prior = this.replies.messageIn(draft);
         const run = this.reader(route);
         let text: string | undefined;
         if (thread) {
@@ -812,7 +830,10 @@ export class MailDesk {
         }
         const settle = this.replies.discarding(mailbox, draft, (key) => this.outbox.items().some((item) => item.key === key));
         try {
-          await this.deleteDraft(route, draft);
+          await this.deleteDraft(route, draft, () => {
+            if (mailboxRevision !== this.revision || this.outbox.approved(route.key, draft)
+              || prior !== this.replies.messageIn(draft) || (!thread && this.replies.threadOf(mailbox, draft))) throw check;
+          });
           const its = settle(true, text);
           if (its) this.host.over?.(route.key, its.thread, { draft, ...(its.key ? { key: its.key } : {}) });
         } catch (error) {

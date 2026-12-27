@@ -162,6 +162,11 @@ export class MailOutbox {
     return this.rows().some((row) => row.account === account && row.key !== key && row.mail?.draft === draft && row.state !== "sent");
   }
 
+  approved(account: string, draft: string, key?: string): boolean {
+    return this.rows().some((row) => row.account === account && (row.state === "held" || row.state === "sending")
+      && (row.key === key || row.mail?.draft === draft));
+  }
+
   private whole(): MailOut[] {
     this.prune();
     return this.rows().flatMap(({ key, account, state, at, due, mail, thread, error }): MailOut[] => state === "gone" || !mail ? [] : [{
