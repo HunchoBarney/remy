@@ -188,6 +188,8 @@ export class MailOutbox {
     const now = this.now();
     if (mail.thread && !mail.forward && this.fromHome.has(`${mail.account}:${mail.thread}`)) throw new Refusal("Your reply from Home is already on its way");
     const previous = before?.mail;
+    if (previous?.shown && !mail.shown && !mail.seen && previous.account === mail.account && previous.thread === mail.thread && !mail.forward)
+      mail = { ...mail, shown: previous.shown };
     if (previous && (mail.draft !== previous.draft || mail.base !== previous.base || mail.opened !== previous.opened))
       this.sql.exec("UPDATE mail_from_home SET asked = ? WHERE key = ?", now, mail.key);
     const due = now + Math.min(SEND_HOLD_MAX_MS, Math.max(0, typeof hold === "number" && Number.isFinite(hold) ? hold : SEND_HOLD_MS));

@@ -331,6 +331,8 @@ export class MailDesk extends MailReader {
   async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false): Promise<void> {
     if (!this.writable(compose.account) || this.sends.has(compose.key)) return
     this.sends.add(compose.key)
+    const original = this.sentFrom.get(compose.key)
+    if (original && original.account === compose.account && original.thread === compose.thread && compose.shown) this.sentFrom.set(compose.key, { ...original, shown: compose.shown.slice() })
     const lost = this.state.outbox.find((one) => one.key === compose.key)?.state === "unsure" ? "unsure" : "failed"
     const at = Date.now()
     const out: MailOut = { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []], subject: compose.subject, thread: compose.thread, at, due: at + hold, compose }
@@ -370,16 +372,20 @@ export class MailDesk extends MailReader {
     this.hold({ ...out, state: "failed", due: undefined, error: "It wasn't sent" })
   }
 
-  private wordsOf(out: MailOut) {
+  private wordsOf(out: MailOut, undo = false) {
+    if (out.more && !undo) return
     const from = this.sentFrom.get(out.key)
-    return out.compose ?? (from && composeOf(from))
+    return out.compose ?? (from && from.account === out.account && (!out.thread || from.thread === out.thread) ? { ...composeOf(from), shown: from.shown } : undefined)
   }
 
   /** His words, when the brain left them out of a long list. */
   private async askWords(out: MailOut, cache = true) {
     if (!out.more) return
+    const active = this.activeMailbox(out.account)
     const { item } = await this.ask({ type: "mail.outbox.item", key: out.key }, "mail.outbox.item")
-    if (!cache) return item.key === out.key && item.account === out.account && item.at === out.at && item.state === out.state && item.thread === out.thread ? item.compose : undefined
+    if (!active() || !this.state.outbox.includes(out) || item.key !== out.key || item.account !== out.account || item.at !== out.at || item.state !== out.state || item.thread !== out.thread) return
+    if (item.compose?.key !== out.key || item.compose.account !== out.account || (out.thread && item.compose.thread !== out.thread)) return
+    if (!cache) return item.compose
     this.set({ outbox: this.state.outbox.map((one) => one.key === out.key ? { ...one, more: undefined, compose: item.compose } : one) })
     return item.compose
   }
@@ -388,9 +394,10 @@ export class MailDesk extends MailReader {
   async unsend(key: string): Promise<MailCompose | undefined> {
     const out = this.state.outbox.find((one) => one.key === key)
     if (!out) return
-    let compose = this.wordsOf(out)
+    let compose = this.wordsOf(out, true)
     try {
-      compose ??= await this.askWords(out)
+      compose ??= await this.askWords(out, false)
+      if (out.more && !compose) return
       const { items = [] } = await this.ask({ type: "mail.unsend", key }, "mail.outbox")
       this.local.delete(key)
       this.takeOutbox(items)
@@ -412,7 +419,7 @@ export class MailDesk extends MailReader {
   private restore(compose: MailCompose, key: string, review = false) {
     const from = this.sentFrom.get(compose.key)
     this.sentFrom.delete(compose.key)
-    const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
+    const composer: Composer = from ? { ...from, key, shown: compose.shown ?? from.shown, draft: compose.draft ?? from.draft, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
     if (compose.thread && !compose.forward && (compose.draft || (review && compose.base))) {
       if (review || !from || from.draft !== compose.draft || (from.base ?? 0) <= (compose.base ?? 0)) {
         composer.reviewed = undefined
@@ -463,6 +470,7 @@ export class MailDesk extends MailReader {
     const { thread, account } = compose
     const here = thread && visible?.id === thread
     const shown = (here ? visible?.seen : undefined) ?? compose.shown?.slice()
+    if (thread && !compose.forward && out.more && !shown) return openMail({ account, thread })
     if (thread && shown && out.state === "failed" && !here) {
       const read = await this.thread(account, thread)
       if (!current()) return

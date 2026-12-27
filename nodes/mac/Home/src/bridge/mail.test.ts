@@ -1406,6 +1406,53 @@ describe("writing", () => {
     expect(t.desk.threadOf({ account: "work", id: "a" }).thread!.messages.map((one) => one.text)).toEqual(["Hello", "We are in"])
   })
 
+  for (const after of ["new question", "changed item", "removed", "unchanged"]) it(`keeps the actual press through an omitted same-window reply, retry and Undo: ${after}`, async () => {
+    vi.mocked(openMail).mockClear()
+    const t = await reply()
+    const read = (seen: string[]) => t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen } })
+    void t.desk.thread("work", "a", true)
+    read(["a-1"])
+    await flush()
+    t.desk.composer(t.key, { text: "Mine", shown: undefined })
+    t.desk.submit(t.key)
+    const first = t.last("mail.send").compose
+    expect(first.shown).toEqual(["a-1"])
+    const failed = out(t.key, "failed", { thread: "a", more: true })
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [failed] })
+    await flush()
+    t.desk.go(undefined)
+    const seen = after === "unchanged" ? ["a-1"] : ["a-1", "a-2"]
+    read(seen)
+    await flush()
+    const retry = async () => {
+      const again = t.desk.sendAgain(t.key)
+      const id = t.last("mail.outbox.item").id
+      if (after === "removed") t.desk.removed("gmail", "work")
+      t.say({ type: "mail.outbox.item", id, item: { ...failed, at: after === "changed item" ? NOW + 1 : NOW, more: undefined, compose: first } })
+      await again
+    }
+    await retry()
+    if (after !== "unchanged") {
+      expect(t.count("mail.send")).toBe(1)
+      if (after !== "new question") return
+      expect(openMail).toHaveBeenCalledWith({ account: "work", thread: "a" })
+      t.desk.go({ account: "work", id: "a" })
+      await retry()
+    }
+    expect(t.count("mail.send")).toBe(2)
+    expect(t.last("mail.send").compose.shown).toEqual(seen)
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { thread: "a", more: true })] })
+    await flush()
+    t.desk.go(undefined)
+    const back = t.desk.takeBack(t.key)
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await back
+    expect(t.writer()).toMatchObject({ text: "Mine", shown: seen })
+    t.desk.submit(t.writer()!.key)
+    expect(t.last("mail.send").compose).toMatchObject({ text: "Mine", shown: seen })
+    expect(t.count("mail.send")).toBe(3)
+  })
+
   it("says which messages he had on screen, and after a held reply reads the conversation again so the next press sends", async () => {
     const t = await reply()
     const read = (seen: string[]) => t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen } })

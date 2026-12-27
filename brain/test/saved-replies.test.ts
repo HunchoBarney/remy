@@ -1904,6 +1904,44 @@ for (const change of ["question", "saved and question", "draft", "removed", "mai
   });
 }
 
+test("an older failed Mail reply keeps the same review outside the outbox frame, on retry and after Undo", async (t) => {
+  const { compose, say, inside, composio, mine, settle, out, mailed } = await both(t);
+  const saved = await say({ type: "mail.draft.save", compose: compose(NEW) });
+  const mail = compose(NEW, { draft: saved.draft, base: saved.version, shown: ["a1"] });
+  const send = (compose: unknown) => say({ type: "mail.send", compose, hold: 30_000 });
+  const box = inside.mailDesk.desk.outbox;
+  const run = async (key: string, due = Date.now() - 5) => {
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ? WHERE key = ?", due, key);
+    await box.run();
+    await settle();
+  };
+  await send(mail);
+  await run(mail.key, 1);
+  inside.feed.sql.exec("UPDATE mail_outbox SET at = at - 10 WHERE key = ?", mail.key);
+  for (let i = 0; i < 18; i++) box.hold(compose("x".repeat(40_000), { key: "filler-" + i, thread: undefined }), 30_000);
+  const older = box.items().find((item: any) => item.key === mail.key);
+  assert.deepEqual([older.state, older.more, older.compose], ["failed", true, undefined]);
+  mine.add({ id: "a2", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "Still sure?", at: Date.now(), labels: ["INBOX"] });
+  const before = mutations(composio);
+  const { item } = await say({ type: "mail.outbox.item", key: mail.key });
+  assert.deepEqual(item.compose.shown, ["a1"]);
+  for (const retry of [item.compose, { ...item.compose, shown: undefined }]) {
+    await send(retry);
+    await run(mail.key);
+    assert.equal(box.item(mail.key).state, "failed");
+    assert.deepEqual([out(), mutations(composio), mine.drafts.get(saved.draft)], [[], before, saved.opened]);
+  }
+  const reviewed = { ...item.compose, shown: ["a1", "a2"] };
+  await send(reviewed);
+  const back = box.item(mail.key).compose;
+  await say({ type: "mail.unsend", key: mail.key });
+  assert.deepEqual([back.shown, mutations(composio)], [reviewed.shown, before]);
+  await send({ ...back, key: "compose-2" });
+  await run("compose-2");
+  await mailed("compose-2");
+  assert.deepEqual(out(), [NEW]);
+});
+
 test("a reply that may have gone but isn't in Sent goes from her next email", async (t) => {
   for (const drafted of [false, true]) {
     const { save, say, composio, asksAgain, item, row, out } = await both(t);
