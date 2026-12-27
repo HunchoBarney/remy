@@ -658,7 +658,7 @@ export class MailDesk {
   }
 
   private async checkDraft(route: Route, mailbox: string, thread: string, other: SavedReply, given: MailCompose, base?: number): Promise<{ changedDrafts?: UnsentDraft[]; beside?: UnsentDraft }> {
-    const check = new Refusal("Check your draft in Gmail, then open the conversation again before saving.");
+    const check = new Refusal(given.draft_files ? "Open this draft again and check its files before saving." : "Check your draft in Gmail, then open the conversation again before saving.");
     const run = this.reader(route);
     const messages = await threadMessages(run, thread, undefined, true).catch(() => { throw check; });
     if (given.shown && await unseenIn(messages, given.shown, { after: "you opened this" })) throw check;
@@ -668,10 +668,10 @@ export class MailDesk {
     const raw = drafts.find((one) => messageId(one) === first?.id);
     if (!first?.id || !raw) return { changedDrafts: current };
     const observed = unsentDraft(raw);
-    if (observed.bodyIssue) throw check;
+    if (observed.bodyIssue || (given.draft_files && !carries(raw))) throw check;
     if (other.state === "native" ? !sameNative(other, current) : !this.replies.tracked(other, observed)) return { changedDrafts: current };
     const opened = given.draft && given.opened === first.id;
-    const inMail = new Refusal("Review your unsent reply in Mail before replacing it.");
+    const inMail = given.draft_files ? check : new Refusal("Review your unsent reply in Mail before replacing it.");
     const uploaded = await this.drafts.uploaded(given, first.id);
     if (given.draft && carries(raw) && !given.draft_files && !uploaded) throw inMail;
     if (((given.shown && given.opened) || given.opened_cc !== undefined || given.opened_people !== undefined || given.opened_files !== undefined) && !opened) throw inMail;

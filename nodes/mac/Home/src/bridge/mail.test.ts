@@ -2754,6 +2754,31 @@ describe("files", () => {
     expect(t.last(pause ? "mail.draft.save" : "mail.send").compose).toMatchObject({ opened: "a-2", draft: "d9", draft_files: true, opened_kept: files })
   })
 
+  it("binds queued Gmail-file edits and Send to the latest primary receipt", async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const files = ["a", "b"].map((id) => ({ id, name: id + ".pdf", mime: "application/pdf", size: 10 }))
+    const draft = { ...thread("a").messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Original", files }
+    t.desk.resume({ ...thread("a"), saved: 1, saved_draft: "d1", seen: ["a-1"], messages: [...thread("a").messages, draft] }, draft)
+    const key = t.desk.replyIn({ account: "work", id: "a" })!.key
+    for (const text of ["Edited", "Queued"]) {
+      t.desk.composer(key, { text, touched: true })
+      await vi.advanceTimersByTimeAsync(1_500)
+    }
+    const first = t.last("mail.draft.save")
+    expect(first).toMatchObject({ base: 1, compose: { opened: "m1", opened_kept: files } })
+    t.say({ type: "mail.draft", id: first.id, draft: "d1", opened: "m2", version: 2 })
+    await flush()
+    const second = t.last("mail.draft.save")
+    expect(second).toMatchObject({ base: 2, compose: { text: "Queued", opened: "m2", opened_kept: files } })
+    t.desk.submit(key)
+    expect(t.count("mail.send")).toBe(0)
+    t.say({ type: "mail.draft", id: second.id, draft: "d1", opened: "m3", version: 3 })
+    await flush()
+    expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", opened: "m3", base: 3, text: "Queued", opened_kept: files })
+  })
+
   it("sends a Gmail draft with the files it already has, adding none, and lets him take a discard back", async () => {
     const t = await reply()
     t.desk.close(t.key)

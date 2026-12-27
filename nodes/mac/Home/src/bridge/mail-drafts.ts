@@ -160,7 +160,7 @@ export class MailDrafts {
         const removed = old && current?.draft === old && current.account === next.account && current.thread === next.thread
           ? queued ? entry.opened : current.discardRevision
           : undefined
-        const source = queued ? { opened: current?.base === undefined ? entry.opened : undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined, opened_uploads: undefined, ...recipientEdit(entry.sourceRecipients, next), ...fileEdit(entry.sourceFiles, next.files) } : {}
+        const source = queued ? { opened: current?.base === undefined || next.draft_files ? entry.opened : undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined, opened_uploads: undefined, ...recipientEdit(entry.sourceRecipients, next), ...fileEdit(entry.sourceFiles, next.files) } : {}
         const receipt = queued ? entry.opened : current?.draft === draft ? current?.sourceRecipients?.id : undefined
         const request = { ...next, ...source, ...(shown && draft && { shown }),
           ...(shown && receipt && !next.files?.length && !next.draft_files && (queued || !next.opened) && { opened: receipt }), ...(old && { opened: undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined, opened_uploads: undefined }), draft: old ? undefined : draft }
@@ -195,7 +195,7 @@ export class MailDrafts {
         } else {
           if (draft) this.files.set(draft, { account: next.account, thread: next.thread, opened: answer.opened, files: next.files ?? [] })
           this.failed.delete(key)
-          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, opened: answer.version === undefined ? answer.opened : undefined, sourceRecipients: entry.sourceRecipients, sourceFiles: entry.sourceFiles }) })
+          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, ...((entry.pending || !request.draft || !entry.next) && { opened: answer.version === undefined ? answer.opened : undefined, sourceRecipients: entry.sourceRecipients, sourceFiles: entry.sourceFiles }) }) })
         }
       } catch (error) {
         if (this.saves.get(entry.key) !== entry) return
