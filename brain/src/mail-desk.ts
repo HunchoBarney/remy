@@ -468,9 +468,8 @@ export class MailDesk {
     if (his?.state === "native" && (given.draft || (other && his.copies.length === 1))) {
       const current = await this.nativeDraft(route, thread, his, undefined, given.draft ? opened : undefined).catch(() => undefined);
       if (!current || this.replies.find(mailbox, thread)?.version !== his.version ||
-          (given.draft && (given.draft !== current.draft || base !== his.version))) throw new Refusal(unverified);
-      const direct = given.draft && opened && opened === his.revision;
-      if (!direct && !onlyTo(current.raw, given.draft ? given.to[0]?.toLowerCase() ?? "" : null)) {
+          (given.draft && (given.draft !== current.draft || base !== his.version || opened !== his.revision))) throw new Refusal(unverified);
+      if (!given.draft && !onlyTo(current.raw, null)) {
         throw new Refusal("Your unsent reply has other recipients. Review it in Mail first.");
       }
       native = current.draft;

@@ -86,6 +86,8 @@ export class SavedReplies {
   private readonly attempts = new Map<string, { version: number; draft: string; revision: string }>();
 
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
+    sql.exec("CREATE TABLE IF NOT EXISTS feed_unsure (item TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL)");
+    if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_unsure') WHERE name = 'disputed'").toArray().length) sql.exec("ALTER TABLE feed_unsure ADD COLUMN disputed INTEGER");
     sql.exec(`CREATE TABLE IF NOT EXISTS feed_saved (mailbox TEXT NOT NULL, thread TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL,
       person TEXT, draft TEXT, composer TEXT, state TEXT NOT NULL, since INTEGER NOT NULL, tried TEXT, PRIMARY KEY (mailbox, thread))`);
     if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_saved') WHERE name = 'copies'").toArray().length) sql.exec("ALTER TABLE feed_saved ADD COLUMN copies TEXT");

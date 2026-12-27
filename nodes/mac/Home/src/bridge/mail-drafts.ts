@@ -233,7 +233,9 @@ export class MailDrafts {
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]
           this.saves.delete(key)
-          this.desk.composer(key, { other: { version, ...(text !== undefined && now && plain(now) && { text }), ...(answer.draft && { draft: answer.draft }) }, saved: undefined, touched: true, shut: undefined })
+          const shown = text !== undefined && now && plain(now)
+          const other = { version, ...(shown && { text }), ...(answer.draft && { draft: answer.draft }), ...(!shown && now?.draft && { review: null }) }
+          this.desk.composer(key, { other, saved: undefined, touched: true, shut: undefined })
           return
         }
         draft = answer.draft || (old ? undefined : draft)
@@ -336,7 +338,7 @@ export class MailDrafts {
     // What he typed on the card waits for his pick. Saving the one he keeps asks about this one then.
     const card = composer.other && composer.other.version === undefined ? composer.other.text : undefined
     if (card !== undefined && composer.touched) return
-    if (composer.touched) return this.desk.composer(composer.key, { other: { version, ...(fits && { text: draft }) } })
+    if (composer.touched) return this.desk.composer(composer.key, { other: { version, ...(fits && { text: draft }), ...(!fits && composer.draft && { review: null }) } })
     if (fits) return this.desk.composer(composer.key, { text: draft, base: version })
     if (card !== undefined) return this.desk.composer(composer.key, { text: card, touched: true, other: { version } })
     this.desk.composer(composer.key, null)
@@ -383,7 +385,7 @@ export class MailDrafts {
 
   canKeep(composer: Composer) {
     const fresh = composer.other?.review
-    if (fresh === undefined) return true
+    if (fresh === undefined) return composer.other?.text !== undefined
     if (!fresh?.opened || (fresh.subject !== undefined && fresh.subject !== composer.subject)) return false
     return (["to", "cc", "bcc", "kept"] as const).every((key) => JSON.stringify(composer[key]) === JSON.stringify(fresh[key]))
   }
@@ -391,10 +393,10 @@ export class MailDrafts {
   /** He picked between this and the one saved somewhere else. That holds everywhere. */
   settle(key: string, keep: boolean) {
     const composer = this.desk.composers()[key]
-    if (!composer?.other) return
+    if (!composer?.other || (keep && !this.canKeep(composer))) return
     const review = composer.other.review
     if (review !== undefined) {
-      if (!review?.opened || (keep && !this.canKeep(composer))) return
+      if (!review?.opened) return
       return this.desk.composer(key, {
         ...(keep ? { opened: review.opened } : { ...review, typing: undefined }),
         base: review.base, other: undefined, touched: keep, saved: keep ? undefined : "saved",
@@ -402,7 +404,7 @@ export class MailDrafts {
     }
     const { version, text, draft } = composer.other
     const base = version ?? composer.base
-    if (keep) return this.desk.composer(key, { cleared: !written(composer), other: undefined, base, picked: text !== undefined ? version : undefined, touched: true })
+    if (keep) return this.desk.composer(key, { cleared: !written(composer), other: undefined, base, picked: version, touched: true })
     if (text !== undefined) return this.desk.composer(key, { other: undefined, base, text, touched: version === undefined, saved: version === undefined ? undefined : "saved", ...(draft && { draft }) })
     this.desk.composer(key, null)
     if (composer.thread) this.desk.reread(composer.account, composer.thread)
@@ -450,13 +452,13 @@ export class MailDrafts {
     if (!newer && card?.text === undefined) return
     const left: Composer = {
       ...composer, key: newKey(), draft: undefined, saved: undefined, touched: true, pressed: undefined, ...(base !== undefined && { base: 0 }),
-      ...(newer ? { other: card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
+      ...(newer ? { other: composer.kept ? { review: null, missing: true } : card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
     }
     // A save under way is of the new one, so its draft is too.
     const saving = this.saves.get(key)
     if (saving) {
       this.saves.delete(key)
-      this.saves.set(left.key, Object.assign(saving, { key: left.key, next: saving.next && composeOf(left) }))
+      this.saves.set(left.key, Object.assign(saving, { key: left.key, next: left.kept ? undefined : saving.next && composeOf(left) }))
     }
     this.desk.composer(left.key, left)
   }

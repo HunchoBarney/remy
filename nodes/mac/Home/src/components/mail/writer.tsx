@@ -146,7 +146,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       {composer.other && (
         <div role="status" className="mt-3 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
           <div className="min-w-0 flex-1 basis-48">
-            <p className="text-muted-foreground">{composer.other.review === null ? "Open the saved draft in Drafts to compare your changes" : composer.other.review ? "Saved in Gmail" : "You have another reply here"}</p>
+            <p className="text-muted-foreground">{composer.other.missing ? "Gmail no longer has this draft. Copy your changes into a new reply and attach the files again." : composer.other.review === null ? "Open the saved draft in Drafts to compare your changes" : composer.other.review ? "Saved in Gmail" : "You have another reply here"}</p>
             {composer.other.review && !desk.writing.canKeep(composer) && <p>The recipients, subject or files differ. Copy your changes before switching.</p>}
             {composer.other.text !== undefined && <p dir="auto" className="mt-0.5 max-h-32 overflow-y-auto whitespace-pre-line break-words">{composer.other.text}</p>}
           </div>

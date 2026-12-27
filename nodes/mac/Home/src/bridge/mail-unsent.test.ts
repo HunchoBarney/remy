@@ -304,6 +304,20 @@ it("does not detach and silently lose a missing secondary's Gmail files", async 
   expect(next.sent.filter((m) => ["mail.draft.save", "mail.draft.discard", "mail.send"].includes(m.type))).toEqual([])
 })
 
+it("requires new files after Mail retires a secondary while he is editing, even after reopening", async () => {
+  const kept = [{ id: "f", name: "lease.pdf", mime: "application/pdf", size: 5 }]
+  const first = open()
+  first.desk.composer("k1", { ...saved, kept, touched: true, opened: "m2", text: "Changed locally" })
+  first.desk.receive({ type: "mail.replied", account: "work", thread: "t1", draft: "d1" } as Inbound)
+  for (const page of [first, open()]) {
+    const [current] = Object.values(page.composers())
+    expect(current).toMatchObject({ text: "Changed locally", kept, other: { review: null, missing: true } })
+    page.desk.submit(current.key)
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(page.sent.filter((m) => ["mail.draft.save", "mail.draft.discard", "mail.send"].includes(m.type))).toEqual([])
+  }
+})
+
 it("drops a reply whose draft he sent from his phone", async () => {
   open().desk.composer("k1", saved)
   const next = open()
