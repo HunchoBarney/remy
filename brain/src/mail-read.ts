@@ -149,7 +149,7 @@ export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial
       if ((!mail.thread && mail.subject !== undefined && typeof raw.subject !== "string") || !messageId(raw) || !to.length || gmailLabels(raw).has("TRASH") || gmailLabels(raw).has("DRAFT")) return false;
       if (!unchanged(raw.messageText, mail.text) && !(mail.forwarded !== undefined && unchanged(raw.messageText, mail.text + "\n" + mail.forwarded))) return false;
       if (mail.revision && messageId(raw) !== mail.revision) return false;
-      if (!mail.forward && !mail.files && !mail.draft_files && carries(raw)) return false;
+      if (!mail.forward && !mail.files?.length && !mail.draft_files && carries(raw)) return false;
       for (const field of ["cc", "bcc"] as const) {
         const found = lower(shown(raw, field));
         if (lower(mail[field]).some((email) => !found.includes(email))) return false;

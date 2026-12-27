@@ -140,10 +140,11 @@ export class MailDesk {
       },
       gone: async (mail, approved) => {
         if (mail.thread && !mail.forward) this.host.replied?.();
+        const files = approved && this.acknowledged(mail, approved)?.files;
         this.drafts.delete(mail.key);
         if (!approved) return;
         try {
-          await this.retire(mail, approved);
+          await this.retire(mail, approved, files);
         } catch (error) {
           await this.failed("mail.draft.discard", error);
         }
@@ -277,7 +278,10 @@ export class MailDesk {
     const draft = mail.draft ?? approved?.draft;
     if (draft && !mail.draft_files && (mail.opened || mail.base !== undefined || !this.replies.ended(draft))) {
       const body = await checkDraft(this.reader(route), draft, mail.opened ?? approved?.revision);
-      if (thread && body) await this.checkUploads(mail, draft, body.id, !!(body.inline || body.files.length));
+      if (thread && body) {
+        if (body.inline) throw new Refusal("Open this draft again to check its files");
+        await this.checkUploads(mail, draft, body.id, !!body.files.length, body.files.length);
+      }
     }
     const revision = mail.opened ?? approved?.revision;
     if (thread && draft && revision && (shown || seen)) {
@@ -318,12 +322,18 @@ export class MailDesk {
     return { draft, revision };
   }
 
-  private async retire(mail: MailCompose, { draft, revision, version }: ApprovedDraft): Promise<void> {
+  private acknowledged(mail: MailCompose, { draft, revision }: ApprovedDraft) {
+    const own = this.drafts.get(mail.key);
+    if (own?.account === mail.account && own.thread === mail.thread && own.saved?.draft === draft && own.saved.revision === revision) return own;
+  }
+
+  private async retire(mail: MailCompose, { draft, revision, version }: ApprovedDraft, files?: boolean | Promise<string[]>): Promise<void> {
     const { account, thread = "" } = mail;
     const route = await this.route(account), mailbox = await sha256(route.id);
     if (!mail.draft_files) {
       const body = await checkDraft(this.reader(route), draft, revision);
-      if (!body || body.inline || body.files.length !== (mail.files?.length ?? 0)) return;
+      const count = files === false ? 0 : files && typeof files !== "boolean" ? (await files).length : mail.files?.length ?? 0;
+      if (!body || body.inline || body.files.length !== count) return;
       for (const field of ["to", "cc", "bcc"] as const) {
         const people = mail[field] ?? [], previous = body[field] ?? [];
         if (previous.length !== people.length || previous.some(({ email }, i) => email.toLowerCase() !== people[i].toLowerCase())) return;
@@ -348,13 +358,14 @@ export class MailDesk {
     return Promise.all((mail.files ?? []).map((file) => sha256(JSON.stringify(file))));
   }
 
-  private async checkUploads(mail: MailCompose, draft: string, revision: string, carriesFiles: boolean) {
+  private async checkUploads(mail: MailCompose, draft: string, revision: string, carriesFiles: boolean, count?: number) {
     if (mail.draft_files) return;
     const original = [...this.drafts.values()].find((entry) => entry.account === mail.account && entry.thread === mail.thread &&
       entry.saved?.draft === draft && entry.saved.revision === revision)?.files;
     if (!original && !carriesFiles) return;
-    if (carriesFiles && original && typeof original !== "boolean" && mail.files?.length) {
+    if (carriesFiles && original && typeof original !== "boolean" && mail.files) {
       const before = await original, now = await this.uploads(mail);
+      if (count !== undefined && count !== before.length) throw new Refusal("Open this draft again to check its files");
       const [fewer, more] = before.length <= now.length ? [before, now] : [now, before];
       if (new Set(more).size === more.length && new Set(fewer).size === fewer.length && fewer.every((one) => more.includes(one))) return;
     }
@@ -732,7 +743,11 @@ export class MailDesk {
         if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);
         if (approved && mail.thread) {
           const row = this.replies.find(mailbox, mail.thread);
-          if (row?.state !== "saved" || row.draft !== approved.draft || (mail.base === undefined ? row.composer !== mail.key : mail.base !== row.version) ||
+          if (row?.state !== "saved" || !row.draft) approved = undefined;
+          else if (row.draft !== approved.draft) {
+            if (mail.base !== undefined || mail.draft !== approved.draft || mail.opened !== approved.revision ||
+                !this.acknowledged(mail, approved) || this.replies.messageIn(approved.draft) !== approved.revision) approved = undefined;
+          } else if ((mail.base === undefined ? row.composer !== mail.key : mail.base !== row.version) ||
               (row.tracked && row.tracked !== approved.revision)) approved = undefined;
           else approved.version = row.version;
         }

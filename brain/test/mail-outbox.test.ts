@@ -426,6 +426,30 @@ test("a send found in Sent, now or after a restart, leaves no draft behind", asy
   }
 });
 
+for (const view of ["paged", "missing id", "two", "one"]) test(`a standalone retry needs one complete Sent result: ${view}`, async () => {
+  const { mine, ask, send, composio, restart, rest } = setup();
+  const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, revision } = await ask({ type: "mail.draft.save", compose });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : tool === "GMAIL_FETCH_EMAILS" ? { status: 503 } : undefined;
+  await send({ draft, opened: revision });
+  assert.equal((await rest())[0].state, "unsure");
+  const first = mine.messages.find((one) => one.labels.includes("SENT"))!;
+  const add = (text: string, offset: number) => mine.add({ from: mine.address, to: compose.to[0], subject: compose.subject, text, labels: ["SENT"], at: first.at + offset });
+  if (view === "paged") for (let i = 1; i <= 19; i++) add("Another message", i);
+  if (view !== "one") add(compose.text, 20);
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const result = run(tool, args) as any;
+    if (view === "missing id" && tool === "GMAIL_FETCH_EMAILS") delete result.messages[1].messageId;
+    return result;
+  };
+  composio.fault = undefined;
+  restart();
+  await send({ draft, opened: revision });
+  assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_DELETE_DRAFT").length, mine.drafts.get(draft)],
+    view === "one" ? ["sent", 1, 1, undefined] : ["unsure", 1, 0, revision]);
+});
+
 test("Finding an earlier send after restart never consumes a draft saved for the retry", async () => {
   const { composio, mine, ask, send, restart, rest } = setup();
   composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : tool === "GMAIL_FETCH_EMAILS" ? { status: 500 } : undefined;

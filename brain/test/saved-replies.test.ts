@@ -437,7 +437,7 @@ for (const primary of [true, false]) for (const change of ["add", "remove", "rep
   if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
 });
 
-for (const primary of [true, false]) for (const edit of ["empty", "omitted", "during", "unrelated"]) test(`last upload at Send: ${edit}, primary ${primary}`, async (t) => {
+for (const primary of [true, false]) for (const edit of ["empty", "omitted", "during", "unrelated", "wrong receipt"]) test(`last upload at Send: ${edit}, primary ${primary}`, async (t) => {
   const { mine, compose, say, composio, inside, out } = await both(t);
   if (!primary) mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
   const tracked = await say({ type: "mail.draft.save", compose: compose(primary ? OLD : "Other reply"), base: 0 });
@@ -457,12 +457,22 @@ for (const primary of [true, false]) for (const edit of ["empty", "omitted", "du
   };
   const send = compose(NEW, { key: edit === "unrelated" ? "compose-other" : key, draft, opened: saved.revision,
     base: edit === "unrelated" ? undefined : saved.version, files: edit === "omitted" ? undefined : edit === "unrelated" ? [a] : [] });
+  if (edit === "wrong receipt") {
+    inside.mailDesk.desk.outbox.recheckMs = 1;
+    composio.fault = (tool) => {
+      if (tool !== "GMAIL_REPLY_TO_THREAD") return;
+      mine.add({ from: mine.address, to: "dana@acme.example", thread: "a", text: NEW, labels: ["SENT"], at: Date.now(),
+        files: [{ id: "other", name: "other.pdf", mime: "application/pdf" }] });
+      return { status: 503 };
+    };
+  }
   await say({ type: "mail.send", compose: send, hold: 10_000 });
   inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
   await inside.mailDesk.desk.outbox.run();
   assert.deepEqual(out(), edit === "omitted" ? [] : [NEW]);
   assert.deepEqual(mine.messages.filter((one) => one.labels.includes("SENT")).map((one) => one.files?.map((file) => file.id) ?? []),
-    edit === "omitted" ? [] : edit === "unrelated" ? [[a.key]] : [[]]);
+    edit === "omitted" ? [] : edit === "unrelated" ? [[a.key]] : edit === "wrong receipt" ? [["other"]] : [[]]);
+  if (edit === "wrong receipt") assert.equal(inside.mailDesk.desk.outbox.item(key).state, "unsure");
   if (edit === "during") assert.notEqual(revision, saved.revision);
   assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").map(({ args }) => args.draft_id)],
     edit === "empty" ? [undefined, [draft]] : [revision, []]);
@@ -1852,6 +1862,35 @@ for (const whole of [true, false]) test(`Home needs every recipient before count
   assert.deepEqual([result.sent, result.failed?.[0].maybe_sent, composio.of("GMAIL_REPLY_TO_THREAD").length, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, said("mail.replied")], [[], true, 1, revision, 0, []]);
 });
 
+for (const missing of ["summary", "full", "third"]) test(`a Sent preview with no messageText: ${missing}`, async (t) => {
+  const { mine, item, say, composio, restart, replies } = await both(t);
+  const press = (key: string, text = NEW) => say(fromHome(item, text, { key }));
+  const run = mine.run.bind(mine);
+  let hidden = true;
+  mine.run = (tool, args) => {
+    const data = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") {
+      if (hidden) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+      else for (const one of data.messages) if (one.labelIds.includes("SENT") && (missing !== "third" || one.messageId === "third")) delete one.messageText;
+    }
+    return data;
+  };
+  composio.fault = unclear("lost");
+  assert.equal((await press("compose-1")).failed?.[0].maybe_sent, true);
+  hidden = false;
+  restart();
+  if (missing === "third") for (const id of ["second", "third"]) {
+    mine.add({ id, thread: "a", from: mine.address, to: "dana@acme.example", text: NEW, labels: ["SENT"], at: Date.now() });
+  }
+  composio.fault = (tool, _, args) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && (missing === "full" || args.message_id === "third") ? { status: 503 } : undefined;
+  const replay = await press("compose-2");
+  assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, replies()], [missing === "summary" ? [item] : [], missing === "summary" ? undefined : true, [NEW]]);
+  if (missing !== "summary") {
+    const later = await press("compose-later", "Later");
+    assert.deepEqual([later.sent, later.failed?.[0].maybe_sent, replies()], [[], true, [NEW]]);
+  }
+});
+
 for (const second of ["lost", "refused"]) test(`replaying the first Home approval cannot claim a different one: ${second}`, async (t) => {
   const { mine, item, say, composio, restart, inside, replies, out } = await both(t);
   const press = (key: string) => say(fromHome(item, NEW, { key }));
@@ -2025,6 +2064,13 @@ for (const homeFirst of [true, false]) for (const rival of ["confirmed", "later"
     assert.deepEqual([result.sent, result.failed?.[0].maybe_sent], rival === "later" ? [[item], undefined] : [[], true]);
   }
   assert.deepEqual([composio.of(tool).length, composio.of(other).length], [1, 1]);
+  if (!homeFirst && rival === "confirmed") {
+    const later = await say(fromHome(item, "Later", { key: "compose-later" }));
+    assert.deepEqual([later.sent, composio.of(other).length], [[item], 2]);
+    restart(true);
+    const replay = await home();
+    assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, composio.of(other).length], [[], true, 2]);
+  }
 });
 
 for (const prune of [true, false]) test(`Home's reply cannot settle an independent new message after restart, pruned: ${prune}`, async (t) => {

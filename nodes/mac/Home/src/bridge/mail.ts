@@ -1679,6 +1679,7 @@ export class MailDesk {
     this.untoast()
     if (composer.draft && composer.thread) this.dropDraft(composer.account, composer.thread, composer.draft)
     const compose = composeOf(composer)
+    if (compose.thread && !composer.kept && composer.files?.length === 0) compose.files = []
     void this.sendMail(compose.thread && shown ? { ...compose, shown } : compose, undefined, was.pressed === "same")
   }
 
