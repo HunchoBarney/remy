@@ -109,7 +109,7 @@ final class BrainLink {
     private var calls: [String: (run: String?, task: Task<Void, Never>)] = [:]
     private var running = false
     private var generation = 0
-    private var backoff = 1.0
+    private(set) var backoff = 1.0
     /// The wait between connection attempts, which a held request cuts short.
     let retry = RetryWait()
     /// When the connection attempt now under way began; nil between attempts.
@@ -280,13 +280,17 @@ final class BrainLink {
         restart()
     }
 
-    private func restart() {
+    private func restart(afterFailure: Bool = false) {
         generation += 1
         connecting?.cancel()
         disconnect(message: Self.disconnectedMessage, wasActive: connected, reconnecting: true)
-        onRetry?(Date())
+        if !afterFailure { onRetry?(Date()) }
         let generation = generation
-        connecting = Task { await connect(generation) }
+        connecting = Task {
+            guard isCurrent(generation) else { return }
+            if afterFailure, !(await waitAfterFailure()) { return }
+            await connect(generation)
+        }
     }
 
     private func checkAnswers() {
@@ -584,6 +588,10 @@ final class BrainLink {
         return receipt.dropped ? Self.disconnectedMessage : "Remy couldn’t confirm whether that request ran. Check what happened before trying again."
     }
 
+    private func holdLimit(_ message: [String: Any]) -> Duration {
+        message["receipt"] as? Bool == true ? min(holdFor, .seconds(10)) : holdFor
+    }
+
     private func hold(_ id: String, _ message: [String: Any]) {
         held[id] = message
         if !connected {
@@ -591,7 +599,7 @@ final class BrainLink {
             retry.now()
         }
         let startedAt = sentAt[id]
-        scheduleReceiptTimer(holdFor) { [weak self] in
+        scheduleReceiptTimer(holdLimit(message)) { [weak self] in
             guard let self, held[id] != nil, sentAt[id] == startedAt else { return }
             settle(id, Self.notSentMessage)
         }
@@ -685,6 +693,10 @@ final class BrainLink {
         }
         for (id, message) in held.sorted(by: { (sentAt[$0.key] ?? now) < (sentAt[$1.key] ?? now) }) {
             held[id] = nil
+            guard let started = sentAt[id], ContinuousClock.now - started < holdLimit(message) else {
+                settle(id, Self.notSentMessage)
+                continue
+            }
             submit(id, message)
         }
     }
@@ -981,10 +993,14 @@ final class BrainLink {
             }
             guard isCurrent(generation) else { return }
             disconnect(message: Self.disconnectedMessage, reconnecting: true)
-            let wait = backoff
-            backoff = min(backoff * 2, 30)
-            guard await waitToRetry(seconds: wait) else { return }
+            guard await waitAfterFailure() else { return }
         }
+    }
+
+    private func waitAfterFailure() async -> Bool {
+        let wait = backoff
+        backoff = min(backoff * 2, 30)
+        return await waitToRetry(seconds: wait)
     }
 
     /// Waits out the reconnect backoff, telling Home when the next try is, and again when a held request cuts the wait short.
@@ -1029,8 +1045,12 @@ final class BrainLink {
         connections.heard(message)
         switch message["type"]?.string {
         case "ready":
-            backoff = 1
+            guard !connected else { return }
             connected = true
+            scheduleReceiptTimer(.seconds(min(8 * backoff, 60))) { [weak self, drops] in
+                guard let self, running, self.drops == drops, connected, !negotiated else { return }
+                restart(afterFailure: true)
+            }
             sendOwedStops()
             connections.connected()
             readsUnsure = message["reads_unsure"]?.bool == true
@@ -1131,7 +1151,8 @@ final class BrainLink {
                 }
             }
         case "features":
-            let types = (message["types"]?.array ?? []).compactMap(\.string)
+            guard connected, let types = message["types"]?.foundation as? [String] else { return }
+            backoff = 1
             negotiated = true
             acknowledgedAppOnly = connected && types.contains("app-only.v1")
             appVoice = offerVoice && acknowledgedAppOnly && types.contains(AppVoice.capability)
