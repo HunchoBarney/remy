@@ -1313,6 +1313,93 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
 })
 
 describe("label deletion", () => {
+  const overlap = async (search: boolean) => {
+    const t = setup()
+    const label = "Label_1"
+    const account = "work"
+    const address = "work@example.com"
+    const labels = [{ id: label, name: "Trips", kind: "user" as const }]
+    const read = (labelsFor: string | null, absent = false) => {
+      t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [
+        { key: account, labelsFor, labels: absent ? [] : labels, ...(absent && { absentLabel: label }) },
+      ] })
+    }
+    const answer = () => t.say({ type: "mail.labelled", id: t.last("mail.label").id, label, done: [] })
+    const initial = t.desk.accounts(true)
+    read(address)
+    await initial
+    t.desk.open({ label }, account)
+    const rename = t.desk.editLabel(account, address, { kind: "rename", label, before: "Trips", name: "Travel" })
+    answer()
+    await rename
+    expect(t.desk.labelName(account, label)).toBe("Travel")
+    if (search) t.desk.search("travel", true)
+    const deleted = t.desk.editLabel(account, address, { kind: "delete", label, before: "Travel" })
+    expect(t.last("mail.accounts").check).toBeUndefined()
+    read(null)
+    await flush()
+    expect(t.desk.snapshot().accounts?.[0].labelsFor).toBeNull()
+    return { ...t, label, account, address, answer, deleted, read }
+  }
+
+  it.each([
+    { search: false, receipt: true }, { search: true, receipt: true },
+    { search: false, receipt: false }, { search: true, receipt: false },
+  ])("recovers after a rename refresh loses the profile during Delete (%o)", async ({ search, receipt }) => {
+    const t = await overlap(search)
+    if (receipt) {
+      t.answer()
+      await expect(t.deleted).resolves.toBe(0)
+    } else {
+      const failed = expect(t.deleted).rejects.toThrow("Gmail didn't answer")
+      await vi.advanceTimersByTimeAsync(50_000)
+      await failed
+    }
+    expect(t.last("mail.accounts").check).toEqual({ account: t.account, label: t.label })
+    t.read(null, true)
+    await flush()
+    expect(t.desk.snapshot().list.view).toEqual(search ? { query: "travel" } : { label: t.label })
+    const healthy = t.desk.accounts(true)
+    expect(t.last("mail.accounts").check).toEqual({ account: t.account, label: t.label })
+    t.read(t.address, true)
+    await healthy
+    if (search) {
+      expect(t.desk.snapshot().list.view).toEqual({ query: "travel" })
+      t.desk.search("")
+    }
+    expect(t.desk.snapshot().list.view).toEqual({ label: "INBOX" })
+    expect(t.desk.snapshot().list.account).toBeUndefined()
+    expect(t.count("mail.label")).toBe(2)
+  })
+
+  it.each(["profile", "owner", "account"])("drops in-flight recovery across a change of %s", async (change) => {
+    const t = await overlap(false)
+    const failed = expect(t.deleted).rejects.toThrow()
+    if (change === "profile") {
+      const replacement = t.desk.accounts(true)
+      t.read("replacement@example.com", true)
+      await replacement
+      const original = t.desk.accounts(true)
+      t.read(t.address)
+      await original
+      t.answer()
+    } else if (change === "owner") {
+      t.desk.clear()
+      t.sync({ settings: { account_key: "replacement" } as never })
+    } else {
+      t.sync({ apps: [gmail("home")] })
+      t.sync({ apps: [gmail("work", "home")] })
+    }
+    await failed
+    t.desk.open({ label: t.label }, t.account)
+    const healthy = t.desk.accounts(true)
+    expect(t.last("mail.accounts").check).toBeUndefined()
+    t.read(t.address, true)
+    await healthy
+    expect(t.desk.snapshot().list.view).toEqual({ label: t.label })
+    expect(t.count("mail.label")).toBe(2)
+  })
+
   it.each([
     { search: false, folder: "work", evidence: "absent", back: "INBOX" },
     { search: true, folder: "work", evidence: "absent", back: "INBOX" },

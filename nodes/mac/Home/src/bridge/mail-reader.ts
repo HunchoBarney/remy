@@ -145,7 +145,7 @@ export abstract class MailReader {
   private retired = new Map<string, { left: boolean }>()
   private accountsAsked = 0
   private labelsChanged = 0
-  private checkDeletion?: { account: string; address: string; label: string }
+  private checkDeletion?: { account: string; address: string; label: string; ready: boolean }
   protected local = new Map<string, MailOut>()
   /** The last count, the same list until a count in it changes. */
   private sorted?: { revision: number; parts: Part[] }
@@ -299,19 +299,21 @@ export abstract class MailReader {
     if (this.state.accounts && !fresh) return Promise.resolve(this.state.accounts)
     const at = ++this.seq
     this.accountsAsked = Date.now()
-    const pending = this.checkDeletion
+    const pending = this.checkDeletion?.ready ? this.checkDeletion : undefined
     const check = pending && { account: pending.account, label: pending.label }
     return this.ask({ type: "mail.accounts", check }, "mail.accounts").then(({ accounts }) => {
       if (at < this.labelsChanged) return this.state.accounts ?? []
       const allowed = accounts.filter((account) => this.allows(account.key))
       this.shifts = this.shifts.filter((shift) => shift.seq > at)
-      if (pending && pending === this.checkDeletion) {
-        const box = allowed.find((item) => item.key === pending.account)
-        if (box?.labelsFor && !box.error) {
-          if (box.labelsFor !== pending.address || box.labels.some((item) => item.id === pending.label)) this.checkDeletion = undefined
-          else if (box.absentLabel === pending.label) {
+      const deletion = this.checkDeletion
+      if (deletion) {
+        const box = allowed.find((item) => item.key === deletion.account)
+        if (box?.labelsFor && box.labelsFor !== deletion.address) this.checkDeletion = undefined
+        else if (deletion === pending && box?.labelsFor === deletion.address && !box.error) {
+          if (box.labels.some((item) => item.id === deletion.label)) this.checkDeletion = undefined
+          else if (box.absentLabel === deletion.label) {
             this.labelsChanged = at
-            this.deletedLabel(pending.account, pending.label)
+            this.deletedLabel(deletion.account, deletion.label)
           }
         }
       }
@@ -335,11 +337,18 @@ export abstract class MailReader {
 
   async editLabel(account: string, address: string, edit: LabelEdit) {
     const session = this.session
-    const current = () => session === this.session && this.allows(account) && this.state.accounts?.some((box) => box.key === account && box.labelsFor === address)
+    const live = () => session === this.session && this.allows(account)
+    const current = () => live() && this.state.accounts?.some((box) => box.key === account && box.labelsFor === address)
     if (!current()) throw new MailError("Reopen Labels to check the mailbox.", "gone")
+    const deletion = edit.kind === "delete" ? { account, address, label: edit.label, ready: false } : undefined
+    if (deletion) this.checkDeletion = deletion
     try {
       const { label, done } = await this.ask({ type: "mail.label", account, address, edit }, "mail.labelled")
-      if (!current()) throw new MailError("Mailbox changed", "gone")
+      if (deletion && deletion !== this.checkDeletion) throw new MailError("Mailbox changed", "gone")
+      if (!current()) {
+        if (deletion && live()) return done.length
+        throw new MailError("Mailbox changed", "gone")
+      }
       const accounts = this.state.accounts?.map((box) => {
         if (box.key !== account) return box
         if (edit.kind === "delete") return { ...box, labels: box.labels.filter((item) => item.id !== label) }
@@ -361,11 +370,9 @@ export abstract class MailReader {
       this.settle(keys, [change])
       this.show({ accounts, ...after })
       return done.length
-    } catch (error) {
-      if (edit.kind === "delete" && current()) this.checkDeletion = { account, address, label: edit.label }
-      throw error
     } finally {
-      if (current()) {
+      if (deletion && deletion === this.checkDeletion && live()) deletion.ready = true
+      if (deletion?.ready || current()) {
         this.labelsChanged = ++this.seq
         void this.accounts(true).catch(() => {})
         this.refresh()
