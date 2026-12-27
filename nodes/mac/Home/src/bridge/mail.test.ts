@@ -547,6 +547,23 @@ describe("sending", () => {
   })
 })
 
+for (const refused of [true, false]) it(`pins the old mailbox discard while saving a standalone draft, refused: ${refused}`, async () => {
+  const t = setup()
+  const draft = { ...thread("a").messages[0], id: "v1", draft: "d1", labels: ["DRAFT"], text: "First" }
+  t.desk.resume({ ...thread("a"), messages: [draft] }, draft)
+  const [writer] = Object.values(t.desk.snapshot().composers)
+  t.desk.composer(writer.key, { text: "Local edit" })
+  void t.desk.saveDraft(composeOf(t.desk.snapshot().composers[writer.key]))
+  const save = t.last("mail.draft.save")
+  expect(save.compose).toMatchObject({ account: "work", draft: "d1", opened: "v1" })
+  expect(save.compose.thread).toBeUndefined()
+  t.desk.from(writer.key, "home")
+  t.say(refused ? { type: "error", id: save.id, error: "Changed" } : { type: "mail.draft", id: save.id, draft: "d1", revision: "written" })
+  await flush()
+  expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: "d1", opened: refused ? "v1" : "written" })
+  expect(t.desk.snapshot().composers[writer.key].opened).toBeUndefined()
+})
+
 it("moves a draft still being saved to the mailbox he picks, and leaves none behind", async () => {
   const t = setup()
   t.desk.composer("k1", { key: "k1", kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "", text: "One", touched: true })
@@ -1034,6 +1051,28 @@ describe("sending again", () => {
     await flush()
     return { ...t, item }
   }
+
+  for (const compact of [false, true]) for (const opened of ["v1", undefined]) it(`removes the last upload before the first save after reopen, compact: ${compact}, opened: ${opened}`, async () => {
+    const mail = compose({ draft: "d1", opened, files: [{ key: "A", name: "lease.pdf", mime: "application/pdf", size: 5 }] })
+    const t = await stuck("failed", compact ? { more: true, compose: undefined } : { compose: mail })
+    t.desk.reopen("k1")
+    if (compact) t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...t.item, more: undefined, compose: mail } })
+    await flush()
+    const [writer] = Object.values(t.desk.snapshot().composers)
+    expect(writer).toMatchObject({ draft: "d1", files: [{ key: "A" }] })
+    t.desk.unattach(writer.key, writer.files![0].id)
+    await vi.advanceTimersByTimeAsync(1_500)
+    const save = t.last("mail.draft.save")
+    expect(save.compose.text).toBe(mail.text)
+    expect(save.compose.draft).toBeUndefined()
+    expect(save.compose.files).toBeUndefined()
+    expect(t.count("mail.draft.discard")).toBe(0)
+    t.say({ type: "mail.draft", id: save.id, draft: "d2", revision: "v2" })
+    await flush()
+    expect(t.count("mail.draft.discard")).toBe(opened ? 1 : 0)
+    if (opened) expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened })
+    expect(t.desk.snapshot().composers[writer.key]).toMatchObject({ draft: "d2", opened: "v2", saved: "saved" })
+  })
 
   for (const opened of ["v1", undefined]) it(`restores the original proof after a cold file send, opened: ${opened}`, async () => {
     const t = await stuck("failed", { compose: compose({ draft: "d1", draft_files: true, ...(opened && { opened }), base: 47 }) })
