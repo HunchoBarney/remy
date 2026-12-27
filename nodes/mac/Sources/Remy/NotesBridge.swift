@@ -36,6 +36,7 @@ final class NotesBridge: NSObject, WKScriptMessageHandlerWithReply {
                     result = ["error": "unavailable"]
                 }
             } else {
+                guard identity() == owner, webView === self.webView else { return replyHandler(["error": "unavailable"], nil) }
                 let reply = await store.handle(data: data, account: owner.account)
                 result = (try? JSONSerialization.jsonObject(with: reply)) ?? ["error": "unavailable"]
             }

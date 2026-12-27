@@ -16,11 +16,11 @@ export interface Note {
   links: NoteLink[]
 }
 
-export type NotesRequest = { op: "list" } | { op: "save"; note: Note } | { op: "history"; id: string } | { op: "export"; markdown: string }
-export type NotesReply = { notes: Note[] } | { note: Note } | { exported: boolean } | { error: "conflict" | "unavailable" | "invalid" }
+export type NotesRequest = { op: "list" } | { op: "save"; note: Note } | { op: "delete"; note: Note } | { op: "history"; id: string } | { op: "export"; markdown: string }
+export type NotesReply = { notes: Note[]; canDelete?: boolean; missing?: boolean } | { note: Note } | { deleted: string; version: number } | { exported: boolean } | { error: "conflict" | "unavailable" | "invalid" }
 export type NotesBridge = (request: NotesRequest) => Promise<NotesReply>
 type SaveState = "saving" | "conflict" | "unavailable" | "invalid"
-type Snapshot = { notes: Note[]; status: "initial" | "loading" | "ready" | "error"; saves: Record<string, SaveState> }
+type Snapshot = { notes: Note[]; status: "initial" | "loading" | "ready" | "error"; saves: Record<string, SaveState>; canDelete?: boolean; deleting?: string }
 
 declare global {
   interface Window { remyFlushNotes?: () => Promise<boolean> }
@@ -84,7 +84,7 @@ export class Notebook {
     const result = await this.request({ op: "list" }).catch(() => null)
     if (!this.current()) return
     if (!result || !("notes" in result)) return this.update({ status: "error" })
-    this.update({ status: "ready", notes: result.notes })
+    this.update({ status: "ready", notes: result.notes, canDelete: result.canDelete === true })
   }
   create(text = "") {
     const now = Date.now()
@@ -94,7 +94,7 @@ export class Notebook {
   }
   edit(id: string, patch: Partial<Pick<Note, "title" | "body" | "pinned" | "trashed" | "links">>) {
     const note = this.snapshot.notes.find(n => n.id === id)
-    if (!note) return
+    if (!note || this.snapshot.deleting === id) return
     if (note.version > 0 && !this.originals.has(id)) this.originals.set(id, note)
     this.change({ ...note, ...patch, editedAt: Date.now() })
   }
@@ -139,12 +139,43 @@ export class Notebook {
       if (next === saved) return
     }
   }
+  async deletePermanently(note: Note) {
+    const { id, version } = note
+    const { canDelete, deleting, saves, notes } = this.snapshot
+    if (!this.current() || !this.session || !canDelete || deleting || saves[id] || !note.trashed || version < 1 || !notes.includes(note)) return
+    this.update({ deleting: id })
+    const reply = await this.request({ op: "delete", note }).catch(() => null)
+    if (!this.current()) return
+    if (reply && "deleted" in reply && reply.deleted === id && reply.version === version) {
+      this.update({ deleting: undefined, notes: this.snapshot.notes.filter(n => n.id !== id) })
+      return
+    }
+    const history = await this.request({ op: "history", id }).catch(() => null)
+    if (!this.current()) return
+    if (history && "notes" in history) {
+      const latest = history.notes[0]
+      if (!latest && history.missing === true) {
+        this.update({ deleting: undefined, notes: this.snapshot.notes.filter(n => n.id !== id) })
+        if (reply && "error" in reply) return "Couldn’t confirm deletion. This note is no longer on this Mac."
+        return
+      }
+      if (latest?.id === id) {
+        this.update({ deleting: undefined, notes: this.snapshot.notes.map(n => n.id === id ? latest : n) })
+        if (!latest.trashed) return "This note was restored."
+        if (latest.version !== version) return "This note changed. Review it again."
+        return "Couldn’t delete this note."
+      }
+    }
+    this.update({ deleting: undefined })
+    return "Couldn’t verify deletion. Reopen Remy to check Trash."
+  }
   async recover(id: string) {
     const draft = this.snapshot.notes.find(n => n.id === id)
     if (!this.current() || !draft || this.snapshot.saves[id] !== "conflict") return
     const latest = await this.request({ op: "history", id }).catch(() => null)
-    if (!this.current() || !latest || !("notes" in latest) || !latest.notes[0] || !this.snapshot.notes.includes(draft)) return
-    this.originals.set(id, latest.notes[0])
+    if (!this.current() || !latest || !("notes" in latest) || !this.snapshot.notes.includes(draft)) return
+    if (latest.notes[0]) this.originals.set(id, latest.notes[0])
+    else this.originals.delete(id)
     this.discard(id)
     const copy = { ...draft, id: crypto.randomUUID(), trashed: false, version: 0 }
     this.change(copy)

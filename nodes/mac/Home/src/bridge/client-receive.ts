@@ -1,5 +1,6 @@
 import { added, readChecks, withoutRemoved } from "./connections"
 import { freshParts } from "./snapshot"
+import { watchCalendar } from "./client-lifecycle"
 import { applyInboundFrame } from "./client-apply"
 import { applyInventory, handleRemoveFailed, retireDisconnectedMail, verifyAccountRemoval } from "./client-connections"
 import { LOST_MAIL, homeChanged, listed, wholeMacPart, type ClientHost, type AppList } from "./client-state"
@@ -92,6 +93,13 @@ function finishInboundFrame(host: ClientHost, message: Inbound, id: string | und
   const { client, session } = host
   if (message.type === "error" && id) host.retireAttempt(id)
   markFresh(host, message)
+  if (message.type === "calendar" && (wholeMacPart(message, client.state.calendar) || freshParts(message, client.state.calendar).length)) {
+    const now = Date.now()
+    const checks = (message.checks ?? []).map(check => check.checked_at)
+    const asOf = checks.length ? Math.min(now, Math.max(...checks)) : now
+    session.calendarAt[message.part ?? "brain"] = Math.min(asOf - Math.max(0, message.age ?? 0), ...checks)
+    watchCalendar(host)
+  }
   if (refresh) client.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")
   if (session.refreshOnSignIn && message.type === "settings" && (message.settings.account_key || message.settings.account?.home)) {
     session.refreshOnSignIn = false

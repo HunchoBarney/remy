@@ -386,7 +386,7 @@ final class HomeEventKit {
 
     func updateTask(_ fields: [String: Any]) throws -> String {
         let reminder = try existing(fields["id"] as? String)
-        try fill(reminder, fields)
+        try fill(reminder, fields, updating: true)
         try commit(reminder)
         return "Changed “\(reminder.title ?? "the task")”"
     }
@@ -411,11 +411,13 @@ final class HomeEventKit {
         do { try allowedStore()?.save(reminder, commit: true) } catch { throw HomeError("Reminders didn't save it.") }
     }
 
-    private func fill(_ reminder: EKReminder, _ fields: [String: Any]) throws {
-        guard let title = (fields["title"] as? String)?.trimmingCharacters(in: .whitespaces), !title.isEmpty else {
-            throw HomeError("A task needs a title.")
+    private func fill(_ reminder: EKReminder, _ fields: [String: Any], updating: Bool = false) throws {
+        if !updating || fields["title"] != nil || fields["due"] == nil {
+            guard let title = (fields["title"] as? String)?.trimmingCharacters(in: .whitespaces), !title.isEmpty else {
+                throw HomeError("A task needs a title.")
+            }
+            reminder.title = title
         }
-        reminder.title = title
         if fields.keys.contains("notes") { reminder.notes = (fields["notes"] as? String)?.nilIfEmpty }
         if let due = fields["due"] {
             if due is NSNull {

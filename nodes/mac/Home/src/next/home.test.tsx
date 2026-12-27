@@ -186,8 +186,10 @@ it("says nothing needs him only once everything was read and no card waits", asy
 it("keeps the space its requests, work and to-dos took last time until the core is read, then fills it", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-ask]") ? 84 : 0 })
   try {
-    const shown = source.read(), feed = { type: "feed", items: [] }
-    const before = await open(undefined, source, gmail, feed)
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 23, 9) })
+    const initial = new MockWork("live")
+    const shown = initial.read(), feed = { type: "feed", items: [] }
+    const before = await open(undefined, initial, gmail, feed)
     const listed = before.querySelectorAll('[aria-label$="to-dos with a due date"] li').length
     expect(listed).toBeGreaterThan(0)
     await vi.waitFor(() => expect(localStorage.getItem(ROOM_KEY)).not.toBeNull())
@@ -210,7 +212,10 @@ it("keeps the space its requests, work and to-dos took last time until the core 
     await act(async () => { await work.run({ type: "issue.create", title: "Someday" }) })
     expect(["Needs you", "Working on", "To do"].map((name) => spaces(`section[aria-label="${name}"]`))).toEqual([0, 0, 0])
     expect(el.querySelectorAll("main [data-ask]")).toHaveLength(shown.requests.length)
-  } finally { height.mockRestore() }
+  } finally {
+    vi.useRealTimers()
+    height.mockRestore()
+  }
 })
 
 it("puts nothing below what needs him until that is known, and after a moment says his bots' work is late instead of waiting", async () => {
@@ -470,6 +475,25 @@ it("offers this evening only while it is still ahead", () => {
   expect(labels(12)).toEqual(["In 10 minutes", "In 1 hour", "This evening", "Tomorrow morning"])
   expect(labels(17)).toEqual(["In 10 minutes", "In 1 hour", "Tomorrow morning"])
   expect(snoozes(new Date(2027, 2, 13, 20, 0).getTime()).at(-1)!.at).toBe(new Date(2027, 2, 14, 9, 0).getTime())
+})
+
+it("moves an outside to-do through Tasks, not the issue editor or its end-of-day projection", async () => {
+  const work = new MockWork("empty")
+  const lists = [{ id: "todoist:work", name: "Work", source: "todoist", writable: true }]
+  const item = { id: "todoist:42", list: lists[0].id, title: "Order filters", due: new Date(2100, 2, 9).getTime(), due_all_day: true }
+  const joined = { ...work.read(), issues: [task(item, lists)] }
+  work.read = () => joined
+  const el = await open("todos", work, { type: "tasks", lists, tasks: [item] })
+  await act(async () => { [...el.querySelectorAll<HTMLElement>("main *")].find((n) => !n.children.length && n.textContent === item.title)!.click() })
+  const due = () => document.querySelector<HTMLButtonElement>('section[aria-label="Due"] button')!
+  await act(async () => { due().click() })
+  await act(async () => { await vi.dynamicImportSettled() })
+  const next = new Date(2100, 2, 12)
+  await act(async () => { document.querySelector<HTMLButtonElement>(`[data-day="${next.toLocaleDateString("en-US")}"]`)!.click() })
+  const changes = send.mock.calls.map(([m]) => m).filter((m) => m.type === "tasks.update")
+  expect(changes.map((m) => m.task)).toEqual([{ id: item.id, list: item.list, due: next.getTime(), due_all_day: true }])
+  await push({ type: "tasks", id: changes[0].id, lists, tasks: [{ ...item, due: next.getTime() }] })
+  expect(due().textContent).toBe("Mar 12")
 })
 
 it("lets him set, move and take away a reminder on a to-do, only for a time to come", async () => {

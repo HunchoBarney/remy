@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest"
-import { Words } from "@/bridge/words"
+import { Words, WORDS_KEY } from "@/bridge/words"
 import { sendDraft } from "@/lib/draft"
 import { lineAt } from "@/lib/line"
 import { emptyWork, type Agent, type Answer, type Command, type Issue, type Request, type Work } from "./model"
@@ -261,6 +261,52 @@ it("waits for a save already on its way, and starts once however often he presse
   waiting[0].done({ id: "t1" })
   expect(await Promise.all(sent)).toEqual([{ id: "t1" }, { id: "t1" }])
   expect(waiting).toHaveLength(1)
+})
+
+it("does not send a waiting comment or start in the next home when the earlier save finishes", async () => {
+  const { store, words, waiting } = setup()
+  let generation = 1
+  Object.defineProperty(store.source, "generation", { get: () => generation })
+  let saved!: (taken: boolean) => void
+  sendDraft(words, "issue:i1:body", draft("First home", ""), new Promise(done => { saved = done }))
+  lineAt(words, "comment:i1").write("First home only")
+  const sent = store.run(start)
+  generation++
+  saved(true)
+  await vi.waitFor(() => expect(store.failure(start) || waiting.length).toBeTruthy())
+  expect(waiting).toEqual([])
+  expect(await sent).toBeUndefined()
+  expect(store.read().issues[0].state).toBe("todo")
+})
+
+it("keeps a discarded comment out of the next profile's draft buffer", async () => {
+  const saved = new Map<string, string>()
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => saved.set(key, value),
+    removeItem: (key: string) => saved.delete(key),
+  })
+  try {
+    const { store, words, waiting } = setup()
+    words.keep("a")
+    let generation = 1
+    Object.defineProperty(store.source, "generation", { get: () => generation })
+    let finish!: (taken: boolean) => void
+    sendDraft(words, "issue:i1:body", draft("First", ""), new Promise(done => { finish = done }))
+    const comment = lineAt(words, "comment:i1")
+    comment.write("First comment")
+    const sent = store.run(start)
+    words.keep("b")
+    generation++
+    comment.write("Second comment")
+    finish(true)
+    expect(await sent).toBeUndefined()
+    expect(waiting).toEqual([])
+    expect(comment.read()).toBe("Second comment")
+    expect(JSON.stringify(words.get("line:comment:i1"))).not.toContain("First comment")
+    expect(saved.get(WORDS_KEY)).toContain("Second comment")
+    expect(saved.get(WORDS_KEY)).not.toContain("First comment")
+  } finally { vi.unstubAllGlobals() }
 })
 
 it("keeps what he writes after he pressed, and saves only what was there when he did", async () => {

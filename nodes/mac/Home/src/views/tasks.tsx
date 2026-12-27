@@ -5,8 +5,7 @@ import { MovingRow } from "@/components/moving-row"
 import * as chrono from "chrono-node"
 import { ArrowUpRight, CalendarDays, Check, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Calendar } from "@/components/ui/calendar"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { TaskDate } from "@/components/task-date"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Empty } from "@/components/cards"
@@ -53,8 +52,7 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
   const client = useClient()
   const { errors } = useRemyState()
   const now = clock()
-  const overdue = !task.done && task.due !== undefined && (task.due_all_day ? startOf(task.due) < startOf(now) : task.due < now)
-  const setDue = (date?: Date) => client.send({ type: "tasks.update", task: { id: task.id, list: task.list, title: task.title, due: date?.getTime() ?? null, due_all_day: Boolean(date) } }, `task-${task.id}`)
+  const target = `task-date-${task.id}`
   return (
     <PressRow label={task.title} detail={{ kind: "task", id: task.id }} className="items-center">
       <RowActions>
@@ -68,23 +66,13 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
           <SourceIcon source={list?.source ?? "remy"} mac="Reminders" className="size-3.5" />
           <span className="truncate">{list ? (list.source === "mac" || list.source === "remy" ? list.name : `${appTitle(list.source)} · ${list.name}`) : "Tasks"}</span>
         </p>
-        {errors[`task-${task.id}`] && <InlineError message={errors[`task-${task.id}`]} onDismiss={() => client.clearError(`task-${task.id}`)} />}
+        {errors[target] && <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />}
       </div>
       <RowActions>
       {task.url && (
         <Button size="icon-xs" variant="ghost" aria-label={`Open in ${list ? appTitle(list.source) : "app"}`} className="rounded-full text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" onClick={() => client.send({ type: "open", target: task.url! })}><ArrowUpRight /></Button>
       )}
-      <Popover>
-        <PopoverTrigger asChild>
-          <button className={cn("shrink-0 rounded-full px-2 py-0.5 text-small tabular transition-colors hover:bg-muted", overdue ? "text-coral" : "text-muted-foreground", !task.due && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")} aria-label={task.due ? `Due ${dueLabel(task, now)}. Change` : "Add a due date"}>
-            {task.due ? dueLabel(task, now) : <CalendarDays className="size-3.5" />}
-          </button>
-        </PopoverTrigger>
-        <PopoverContent align="end" className="w-auto p-0">
-          <Calendar mode="single" selected={task.due ? new Date(task.due) : undefined} onSelect={setDue} />
-          {task.due && <div className="border-t p-1.5"><Button size="xs" variant="ghost" className="w-full text-muted-foreground" onClick={() => setDue(undefined)}>Remove due date</Button></div>}
-        </PopoverContent>
-      </Popover>
+      <TaskDate task={task} list={list} now={now} rowLabel={dueLabel(task, now)} />
       </RowActions>
     </PressRow>
   )

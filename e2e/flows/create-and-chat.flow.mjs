@@ -121,9 +121,8 @@ export async function run({ createSession, checkState }) {
   await checkState(session, "create-issue-commented", { expectArea: "code" })
   await page.keyboard.press("Escape")
 
-  const pullsBtn = page.getByRole("navigation", { name: "Create" }).getByRole("button", { name: /^Pull requests/ }).first()
-  if (await pullsBtn.isVisible().catch(() => false)) {
-    await pullsBtn.click()
-    await checkState(session, "create-pulls", { expectArea: "code" })
-  }
+  await commentBox.waitFor({ state: "hidden" })
+  await page.getByRole("navigation", { name: "Create" }).getByRole("button", { name: /^Pull requests/ }).click()
+  await main.getByText("No pull requests", { exact: true }).waitFor({ state: "visible" })
+  await checkState(session, "create-pulls", { expectArea: "code" })
 }

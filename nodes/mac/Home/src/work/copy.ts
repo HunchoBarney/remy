@@ -68,7 +68,18 @@ export class Copy {
       const log = this.logs.get(event.log)
       if (!log) this.early.get(event.log)?.push(event)
       const last = log?.events.at(-1)?.seq ?? 0
-      if (!log || event.seq <= last) continue
+      if (!log) continue
+      if (event.seq <= last) {
+        if (!event.body.edited) continue
+        const index = log.events.length - 1 - (last - event.seq)
+        const previous = log.events[index]
+        if (previous?.seq === event.seq && event.body.edited > (previous.body.edited ?? 0)) {
+          const events = [...log.events]
+          events[index] = event
+          this.logs.set(event.log, { ...log, events })
+        }
+        continue
+      }
       if (event.seq > last + 1) gaps.add(event.log)
       else this.logs.set(event.log, { ...log, events: [...log.events, event] })
     }

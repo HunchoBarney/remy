@@ -49,7 +49,12 @@ export interface Pull {
   comments?: { by: string; text: string; file?: string }[]
 }
 /** The input and output `tokens` its runs reported, of the `runs` that started and the ones of those that `reported`. */
-export interface Spent { tokens: number; runs: number; reported: number }
+export interface Spent {
+  tokens: number
+  runs: number
+  reported: number
+  breakdown?: { input: number; output: number; cached?: number }
+}
 export type Effort = "low" | "medium" | "high"
 export interface Thread {
   id: string
@@ -202,7 +207,7 @@ export interface Issue {
   /** Where it is in that app. */
   url?: string
   /** `name` is what another app called whoever wrote it. */
-  comments?: { id: string; by?: string; name?: string; at: number; text: string }[]
+  comments?: { id: string; seq?: number; by?: string; name?: string; at: number; text: string }[]
 }
 export interface Repo { repo: string; /** Its main branch, when it isn't "main". */ branch?: string }
 export interface Project { id: string; name: string; key: string; /** The first of `repos`, where a task starts. */ repo?: string; repos: Repo[]; path?: string; /** Where a task's branch starts, in that first one. */ branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
@@ -382,6 +387,7 @@ export type Command =
   /** `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
   | { type: "issue.delete"; issue: string; undone?: Promise<boolean> }
   | { type: "issue.comment"; issue: string; text: string; key?: string }
+  | { type: "issue.comment.update"; issue: string; seq: number; comment: string; was: string; text: string | null }
   /** Reminds him at `at`, or no more without it. `was` is the reminder he answered, so one with a new time from elsewhere stays. */
   | { type: "issue.remind"; issue: string; at?: number; was?: number }
   | { type: "agent.create"; agent: NewAgent; key?: string }

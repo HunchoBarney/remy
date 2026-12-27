@@ -82,6 +82,9 @@ export function transient(error: unknown): error is Error {
 
 export class Outbox {
   private entries: OutboxEntry[] = []
+  private state: "unread" | "loaded" | "denied" = "unread"
+  private loading?: Promise<void>
+  private appending = 0
   private flight?: Promise<void>
   private closed = false
 
@@ -89,6 +92,18 @@ export class Outbox {
 
   get active() { return !this.closed && this.key === this.keyOf() }
   get count() { return this.active ? this.entries.length : 0 }
+  get canSendDirectly() { return this.state !== "unread" && !this.appending && !this.count }
+
+  saving(id: string) {
+    return this.active && (this.state === "unread" || this.appending > 0 || this.entries.some(({ intent }) => {
+      switch (intent.type) {
+        case "issue.update": return intent.issue === id
+        case "project.repo": return intent.project === id
+        case "agent.update": case "connection.allow": return intent.agent === id
+        default: return false
+      }
+    }))
+  }
 
   project(base: Work): Work {
     if (!this.count) return { ...base, pendingCount: 0 }
@@ -105,14 +120,21 @@ export class Outbox {
 
   private async update(edit?: Edit) {
     if (!this.active) return
+    const initial = !edit && this.state !== "loaded"
     const entries = await this.storage.update(this.key, edit)
-    if (!this.active) return
+    if (!this.active || (initial && this.state === "loaded")) return
     this.entries = entries
+    this.state = "loaded"
     this.changed()
   }
 
-  async load() {
-    await this.update().catch(() => undefined)
+  load() {
+    if (this.state === "loaded" || !this.active) return
+    if (this.loading) return this.loading
+    this.state = "unread"
+    return this.loading = this.update().catch(error => {
+      if (error?.name === "SecurityError" && this.state !== "loaded") this.state = "denied"
+    }).finally(() => { this.loading = undefined })
   }
 
   async enqueue(op: Mutation, intent: Command, failure?: Error) {
@@ -121,15 +143,19 @@ export class Outbox {
       id: op.key, homeKey: this.key, op, createdAt: Date.now(), intent: structuredClone(intent),
       attempts: failure ? 1 : 0, lastError: failure?.message,
     }
+    this.appending++
     try {
       await this.update((entries) => entries.some(({ id }) => id === op.key) ? entries : [...entries, entry])
     } catch {
       throw new Refused("Couldn’t save that offline. Try again when connected.", "unsent")
+    } finally {
+      this.appending--
     }
     if (!this.active) throw new Refused("That was for another home.", "unsent")
   }
 
-  flush(ready: (op: Mutation) => boolean, send: (op: Mutation) => Promise<void>, reconcile: () => void, retry: () => void) {
+  async flush(ready: (op: Mutation) => boolean, send: (op: Mutation) => Promise<void>, reconcile: () => void, retry: () => void) {
+    await this.load()
     if (!this.count || !ready(this.entries[0].op)) return
     if (this.flight) return this.flight
     let rejected = false

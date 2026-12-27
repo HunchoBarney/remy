@@ -9,7 +9,7 @@ import type { CalEvent, Errand, FeedItem, Pin, Suggestion, Task, TaskRef } from 
 import { isNative } from "@/bridge/native"
 import { feedDetailTarget } from "@/bridge/client"
 import { among, calendarKeys } from "@/bridge/connections"
-import { clock as timeOf, dayLabel, taskDeadline, until } from "@/lib/format"
+import { clock as timeOf, dayLabel, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { daysLabel } from "@/lib/whole-days"
 import { declined, href } from "@/lib/calendar-adapt"
@@ -36,6 +36,7 @@ import { later } from "./later"
 import { SavedReply } from "./saved-reply"
 import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
+import { TaskDate } from "./task-date"
 import { teachable, teachMail } from "./teach-mail"
 import { TVSetup } from "./tv-setup"
 import { WhoopCard } from "./whoop"
@@ -402,9 +403,8 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
   const { tasks, features, errands, errors, stale, macFresh } = useRemyState()
   const list = tasks?.lists.find((l) => l.id === task.list)
   const saved = stale.tasks !== undefined && !(macFresh.tasks && list?.source === "mac")
-  const app = taskApps[list?.source ?? "remy"] ?? list?.source ?? "Tasks"
+  const app = list ? taskApps[list.source] ?? list.source : "the original app"
   const now = clock()
-  const due = taskDeadline(task.due, task.due_all_day, now)
   const subtasks = task.subtasks ?? []
   const ref: TaskRef = { id: task.id, title: task.title, notes: task.notes, due: task.due, due_all_day: task.due_all_day }
   const target = `errand-${task.id}`
@@ -432,7 +432,7 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
       onOpenChange={onOpenChange}
       container={container}
       layoutId={morphId({ kind: "task", id: task.id })}
-      eyebrow={<><SourceIcon source={list?.source ?? "remy"} mac="Reminders" className="size-3.5" /><span className="truncate">{list?.source === "mac" || list?.source === "remy" ? list.name : `${app} · ${list?.name ?? ""}`}</span></>}
+      eyebrow={<><SourceIcon source={list?.source ?? "remy"} mac="Reminders" className="size-3.5" /><span className="truncate">{!list ? "Tasks" : list.source === "mac" || list.source === "remy" ? list.name : `${app} · ${list.name}`}</span></>}
       title={<span className={cn(task.done && "text-muted-foreground line-through decoration-faint")}>{task.title}</span>}
       footer={saved ? <StaleLine parts={["tasks"]} /> :
         <>
@@ -443,17 +443,11 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
         </>
       }
       aside={
-        (due || task.priority || task.links?.length) && (
-          <>
-            {(due || task.priority) && (
-              <div className="divide-y">
-                {due && <Fact label="Due"><span className={cn("tabular", !task.done && due.overdue && "text-coral")}>{due.label}</span></Fact>}
-                {task.priority && <Fact label="Priority"><span className="capitalize">{task.priority}</span></Fact>}
-              </div>
-            )}
-            {task.links?.length ? <Group title="Links"><RelatedList items={task.links.map((l) => ({ kind: "thread", app: l.app, title: l.title, url: l.url, meta: new URL(l.url).hostname.replace(/^www\./, "") }))} /></Group> : null}
-          </>
-        )
+        <>
+          <Group title="Due"><TaskDate task={task} list={list} now={now} /></Group>
+          {task.priority && <Fact label="Priority"><span className="capitalize">{task.priority}</span></Fact>}
+          {task.links?.length ? <Group title="Links"><RelatedList items={task.links.map((l) => ({ kind: "thread", app: l.app, title: l.title, url: l.url, meta: new URL(l.url).hostname.replace(/^www\./, "") }))} /></Group> : null}
+        </>
       }
     >
       {errors[helping] && <div className="mb-4"><InlineError message={errors[helping]} onDismiss={() => client.clearError(helping)} /></div>}
@@ -478,7 +472,7 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
         </div>
       )}
       {task.source && <div className={cn((task.notes || subtasks.length > 0) && "mt-5")}><Conversation messages={[task.source]} /></div>}
-      {!more && !due && !(looks && !found) && !answered && <p className="text-small text-muted-foreground">No details</p>}
+      {!more && task.due === undefined && !(looks && !found) && !answered && <p className="text-small text-muted-foreground">No details</p>}
     </DetailCard>
   )
 }

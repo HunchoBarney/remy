@@ -34,13 +34,17 @@ extension BrainLink {
         restart()
     }
 
-    private func restart() {
+    func restart(afterFailure: Bool = false) {
         generation += 1
         connecting?.cancel()
         disconnect(message: Self.disconnectedMessage, wasActive: connected, reconnecting: true)
-        onRetry?(Date())
+        if !afterFailure { onRetry?(Date()) }
         let generation = generation
-        connecting = Task { await connect(generation) }
+        connecting = Task {
+            guard isCurrent(generation) else { return }
+            if afterFailure, !(await waitAfterFailure()) { return }
+            await connect(generation)
+        }
     }
 
     private func checkAnswers() {
@@ -181,10 +185,14 @@ extension BrainLink {
             }
             guard isCurrent(generation) else { return }
             disconnect(message: Self.disconnectedMessage, reconnecting: true)
-            let wait = backoff
-            backoff = min(backoff * 2, 30)
-            guard await waitToRetry(seconds: wait) else { return }
+            guard await waitAfterFailure() else { return }
         }
+    }
+
+    private func waitAfterFailure() async -> Bool {
+        let wait = backoff
+        backoff = min(backoff * 2, 30)
+        return await waitToRetry(seconds: wait)
     }
 
     /// Waits out the reconnect backoff, telling Home when the next try is, and again when a held request cuts the wait short.

@@ -97,20 +97,30 @@ export function changesOf(t: CoreThread, results: Result[], from: Lookup): Resul
 
 /** What one task's runs used. Those that went on in one conversation each report all of it so far, so its highest total counts once. */
 export function spent(runs: Run[]): Spent {
-  const totals = new Map<string, number>()
+  const totals = new Map<string, NonNullable<Run["usage"]>>()
   let started = 0, reported = 0
   for (const { id, usage, runner, started_at } of runs) {
-    // The brain writes zeros when a model didn't say, and no run that worked used none.
-    const all = usage ? usage.input + usage.output : 0
-    if (all || started_at) started++
+    const session = usage?.session
+    if (started_at == null && !session && !usage?.input && !usage?.output) continue
+    started++
     // A computer that doesn't name the conversation may have counted earlier runs too.
-    const tokens = usage?.session || runner === "brain" ? all : 0
-    if (!tokens) continue
+    if (!usage || (!session && runner !== "brain")) continue
+    const tokens = usage.input + usage.output
+    // The brain writes zeros when a model didn't say, and no run that worked used none.
+    if (runner === "brain" && !tokens) continue
     reported++
-    const of = usage!.session ?? id
-    totals.set(of, Math.max(totals.get(of) ?? 0, tokens))
+    const key = session ? "session:" + session : "run:" + id
+    const best = totals.get(key)
+    if (!best || tokens > best.input + best.output ||
+      (usage.input === best.input && usage.output === best.output && best.cached == null && usage.cached != null)) totals.set(key, usage)
   }
-  return { tokens: [...totals.values()].reduce((sum, n) => sum + n, 0), runs: started, reported }
+  let input = 0, output = 0, cached: number | undefined = 0
+  for (const usage of totals.values()) {
+    input += usage.input
+    output += usage.output
+    cached = cached != null && usage.cached != null && usage.cached <= usage.input ? cached + usage.cached : undefined
+  }
+  return { tokens: input + output, runs: started, reported, ...(reported && { breakdown: { input, output, cached } }) }
 }
 
 /** Whether he can ask to merge this thread's pull request, which its computer does when it `merges`. */
@@ -168,11 +178,11 @@ export const request = (r: CoreRequest, from: Lookup): Request => ({
   ...(r.mail && { mail: r.mail }), ...(r.state !== "open" && { closed: r.unsent ?? ends[r.state] }), ...(r.unsent && { unsent: true }), ...((r.state === "canceled" || r.state === "expired") && { lapsed: true }),
 })
 
-export const issue = (i: CoreIssue, body?: string, events?: CoreEvent[]): Issue => ({
+export const issue = (i: CoreIssue, body?: string, events?: CoreEvent[], editable = false): Issue => ({
   id: i.id, key: i.project || i.source ? i.id : "", title: i.title, body: body ?? (i.excerpt || undefined), ...(body === undefined && i.excerpt && { partial: true as const }), state: states[i.state], priority: corePriority.indexOf(i.priority), labels: i.labels,
   assignee: i.assignee === "me" ? "me" : i.assignee?.agent ?? (i.project ? undefined : "me"), project: i.project, parent: i.parent, blocked_by: i.blocked_by.length ? i.blocked_by : undefined,
   threads: i.links.flatMap((l) => (l.kind === "thread" ? [l.id] : [])), due: i.due_day ? dueAt(i.due_day, "") : i.due, remind_at: i.remind_at, at: i.updated_at, source: i.source?.app ?? (i.project ? undefined : "remy"), url: i.source?.url,
-  comments: events?.flatMap(({ seq, at, body }) => (body.type === "message" ? [{ id: i.id + ":" + seq, by: body.from === "me" ? "me" : body.agent, name: body.name, at, text: body.text }] : [])),
+  comments: events?.flatMap(({ seq, at, body }) => (body.type === "message" ? [{ id: body.comment ?? i.id + ":" + seq, ...(editable && body.from === "me" && { seq }), by: body.from === "me" ? "me" : body.agent, name: body.name, at, text: body.text }] : [])),
 })
 
 export const connections = (apps: ConnectedApp[], agents: CoreAgent[]): Connection[] => apps.flatMap((app) => {
@@ -380,7 +390,7 @@ export function projectWork({ copy, state, syncing, ended, lives, shown, unread,
     requests: copy.all("request").filter((r) => r.state === "open" && !(r.run && ended.has(r.run))).sort((a, b) => b.created_at - a.created_at).map((r) => request(r, copy)),
     closed: copy.all("request").filter((r) => r.state !== "open" && (r.mail?.edit || r.unsent)).map((r) => request(r, copy)),
     issues: [
-      ...copy.all("issue").sort((a, b) => b.updated_at - a.updated_at).map((i) => issue(i, body(i), copy.logs.get(i.id)?.events)),
+      ...copy.all("issue").sort((a, b) => b.updated_at - a.updated_at).map((i) => issue(i, body(i), copy.logs.get(i.id)?.events, state.features.includes("issue.comment.update"))),
       ...(state.tasks?.tasks.map((t) => task(t, state.tasks!.lists)) ?? []),
     ],
     connections: connections(state.apps, agents.filter((a) => !a.deleted)),

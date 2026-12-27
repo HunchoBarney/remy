@@ -474,7 +474,8 @@ export async function validateState(session, stateName, {
   if (needsPng && !session.page.isClosed()) {
     if (visualCheck || updateBaselines) {
       if (expectArea === "calendar") {
-        await session.page.locator("section[aria-label=\x27Next\x27] .animate-pulse, section[aria-label=\x27Free time\x27] .animate-pulse").first().waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {})
+        const rail = session.page.locator('section[aria-label="Next"], section[aria-label="Free time"]')
+        await rail.locator('[data-slot="skeleton"]:visible').first().waitFor({ state: "hidden", timeout: 5_000 })
       }
       await session.page.evaluate(() => document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))).catch(() => {})
     }

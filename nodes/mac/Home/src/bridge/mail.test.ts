@@ -469,6 +469,81 @@ describe("changes", () => {
 })
 
 describe("conversations", () => {
+  it.each([true, false])("rechecks a search reply advertised during a stale read only once (included: %s)", async (included) => {
+    const t = setup(["work"])
+    t.desk.search("from:ana@example.com", true)
+    const first = row("a", 1, { unread: false, labels: ["INBOX"] })
+    t.page(t.last("mail.list").id, "work", [first], 0)
+    await flush()
+    const old = thread("a")
+    old.messages[0].labels = ["INBOX"]
+    t.desk.go(first)
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: old })
+    await flush()
+
+    t.desk.refresh()
+    const outstanding = t.last("mail.thread")
+    t.page(t.last("mail.list").id, "work", [row("a", 0, { messages: ["a-1", "a-2"] })], 0)
+    await flush()
+    void t.desk.thread("work", "a")
+    expect(t.count("mail.thread")).toBe(2)
+    expect(t.desk.peek("work:a")).toMatchObject({ messages: ["a-1", "a-2"], unread: true })
+    expect(t.desk.readyToRead("work:a")).toBeUndefined()
+    t.say({ type: "mail.thread", id: outstanding.id, thread: old })
+    await flush()
+    expect(t.count("mail.thread")).toBe(3)
+    const reply = { ...old.messages[0], id: "a-2", labels: ["INBOX", "UNREAD"] }
+    const latest = included ? { ...old, messages: [...old.messages, reply] } : old
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: latest })
+    await flush()
+    expect(t.count("mail.thread")).toBe(3)
+    expect(t.desk.threadOf(first)).toMatchObject({ loading: false, thread: latest })
+    expect(t.desk.peek("work:a")?.unread).toBe(true)
+    expect(t.desk.readyToRead("work:a")).toEqual(included ? latest : undefined)
+  })
+
+  it("counting the cached inbox doesn't replace a newer search result", async () => {
+    const t = setup(["work"])
+    t.desk.open({ label: "INBOX" })
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { unread: false, labels: ["INBOX"] })], 0)
+    await flush()
+    t.desk.search("from:ana@example.com", true)
+    t.page(t.last("mail.list").id, "work", [row("a", 0, { messages: ["a-1", "a-2"] })], 0)
+    await flush()
+    t.desk.sorting()
+    expect(t.desk.peek("work:a")).toMatchObject({ messages: ["a-1", "a-2"], unread: true })
+  })
+
+  it("reconnect refreshes only the open search conversation and a late reply stays in its mailbox", async () => {
+    const t = setup()
+    t.desk.search("from:ana@example.com", true)
+    const list = t.last("mail.list")
+    t.page(list.id, "work", [row("a", 1)], 1)
+    t.page(list.id, "home", [row("a", 1)], 0)
+    await flush()
+    t.desk.go({ account: "work", id: "a" })
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+    await flush()
+    t.desk.select(["home:a"])
+    t.sync({ connection: "offline" })
+    t.desk.refresh()
+    expect(t.count("mail.thread")).toBe(1)
+    t.sync({ connection: "online" })
+    t.desk.refresh()
+    expect(t.count("mail.thread")).toBe(2)
+    const refresh = t.last("mail.thread")
+    expect(refresh).toMatchObject({ account: "work", thread: "a" })
+    expect(t.desk.snapshot().selected).toEqual(new Set(["home:a"]))
+    t.desk.pick("home")
+    t.desk.go({ account: "home", id: "a" })
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a", "home") })
+    t.say({ type: "mail.thread", id: refresh.id, thread: { ...thread("a"), subject: "Work update" } })
+    await flush()
+    expect(t.desk.snapshot().open).toMatchObject({ account: "home", id: "a" })
+    expect(t.desk.threadOf(t.desk.snapshot().open).thread?.subject).toBe("Subject a")
+    expect(t.desk.threadOf({ account: "work", id: "a" }).thread?.subject).toBe("Work update")
+  })
+
   it("answers from memory until the list knows of a message it hasn't got", async () => {
     const t = setup(["work"])
     await t.open([row("a", 1)])
@@ -490,6 +565,140 @@ describe("conversations", () => {
 const compose = (change: Partial<MailCompose> = {}): MailCompose => ({ key: "k1", account: "work", to: ["ana@example.com"], subject: "Hi", text: "Words he wrote", ...change })
 
 describe("sending", () => {
+  it("keeps the confirmed result separate from the expiring Undo notice", async () => {
+    const t = setup(["work"])
+    const sending = t.desk.sendMail(compose())
+    const held = t.desk.snapshot().outbox[0]
+    const undo = vi.mocked(toast).mock.lastCall![1]!
+    expect(undo.action).toMatchObject({ label: "Undo" })
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [held] })
+    await sending
+    vi.advanceTimersByTime(held.due! - NOW)
+    t.say({ type: "mail.outbox", items: [{ ...held, state: "sending" }] })
+    expect(toast.dismiss).toHaveBeenCalledWith(undo.id)
+    const { onClick } = undo.action as unknown as { onClick: () => void }
+    onClick()
+    expect(t.count("mail.unsend")).toBe(0)
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending"])
+    vi.advanceTimersByTime(100)
+    for (let i = 0; i < 2; i++) t.say({ type: "mail.outbox", items: [{ ...held, state: "sent" }] })
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending", "Sent"])
+    const result = vi.mocked(toast).mock.lastCall![1]!
+    expect(result.id).not.toBe(undo.id)
+    expect(result.action).toBeUndefined()
+    expect(t.count("mail.send")).toBe(1)
+    t.desk.clear()
+    expect(toast.dismiss).toHaveBeenCalledWith(result.id)
+  })
+
+  it.each(["failed", "unsure"] as const)("replaces Undo with an error, never success, when delivery is %s", async (state) => {
+    const t = setup(["work"])
+    const sending = t.desk.sendMail(compose())
+    const undo = vi.mocked(toast).mock.lastCall![1]!
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...t.desk.snapshot().outbox[0], state }] })
+    await sending
+    expect(toast.dismiss).toHaveBeenCalledWith(undo.id)
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(toast.error).mock.lastCall![1]!.id).not.toBe(undo.id)
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending"])
+  })
+
+  it("shows the new refusal even while the last failure and its Undo are leaving", async () => {
+    const t = setup(["work"])
+    const sending = t.desk.sendMail(compose())
+    t.say({ type: "error", id: t.last("mail.send").id, error: "First refusal" })
+    await sending
+    const prior = vi.mocked(toast.error).mock.lastCall![1]!
+    t.desk.sendAgain("k1")
+    const undo = vi.mocked(toast).mock.lastCall![1]!
+    expect(toast.dismiss).toHaveBeenCalledWith(prior.id)
+    vi.advanceTimersByTime(100)
+    t.say({ type: "error", id: t.last("mail.send").id, error: "New refusal" })
+    await flush()
+    expect(toast.dismiss).toHaveBeenCalledWith(undo.id)
+    expect(toast.error).toHaveBeenCalledTimes(2)
+    expect(toast.error).toHaveBeenLastCalledWith("Not sent", expect.objectContaining({ description: "New refusal", action: expect.objectContaining({ label: "Open" }) }))
+    expect([prior.id, undo.id]).not.toContain(vi.mocked(toast.error).mock.lastCall![1]!.id)
+    expect(t.last("mail.send").compose.key).toBe("k1")
+    expect(t.count("mail.send")).toBe(2)
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending", "Sending"])
+  })
+
+  it("only lets the current Undo act once when retrying with the same key", async () => {
+    const t = setup(["work"])
+    const sending = t.desk.sendMail(compose())
+    const first = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    t.say({ type: "error", id: t.last("mail.send").id, error: "Not accepted" })
+    await sending
+    t.desk.sendAgain("k1")
+    const current = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    const held = t.desk.snapshot().outbox[0]
+    const accepted = { ...held, at: NOW - 2_000, due: held.due! - 2_000 }
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [accepted] })
+    await flush()
+    expect(t.desk.snapshot().outbox[0].due).toBe(accepted.due)
+    vi.advanceTimersByTime(6_500)
+    first.onClick()
+    expect(t.count("mail.unsend")).toBe(0)
+    current.onClick()
+    current.onClick()
+    expect(t.count("mail.unsend")).toBe(1)
+    expect(t.last("mail.unsend").key).toBe("k1")
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await flush()
+    expect(t.desk.snapshot().outbox).toEqual([])
+  })
+
+  it("does not extend Undo when the brain's clock is ahead", async () => {
+    const t = setup(["work"])
+    const sending = t.desk.sendMail(compose())
+    const undo = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    const held = t.desk.snapshot().outbox[0]
+    const accepted = { ...held, at: NOW + 2_000, due: held.due! + 2_000 }
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [accepted] })
+    await sending
+    vi.advanceTimersByTime(held.due! - NOW)
+    undo.onClick()
+    expect(t.count("mail.unsend")).toBe(0)
+    expect(t.count("mail.send")).toBe(1)
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending"])
+  })
+
+  it("shows a fresh result when the prior notice expires during a retry without Undo", async () => {
+    const t = setup(["work"])
+    const loading = t.desk.loadOutbox()
+    const item = { key: "k1", account: "work", to: ["ana@example.com"], subject: "Hi", at: NOW }
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [{ ...item, state: "sending" }] })
+    await loading
+    t.say({ type: "mail.outbox", items: [{ ...item, state: "unsure" }] })
+    const prior = vi.mocked(toast.error).mock.lastCall![1]!
+    vi.advanceTimersByTime(11_950)
+    const retry = t.desk.sendMail(compose(), 0)
+    vi.advanceTimersByTime(100)
+    expect(toast).not.toHaveBeenCalled()
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...item, state: "sent" }] })
+    await retry
+    expect(toast.dismiss).toHaveBeenCalledWith(prior.id)
+    expect(toast).toHaveBeenCalledTimes(1)
+    expect(toast).toHaveBeenCalledWith("Sent", expect.objectContaining({ id: expect.any(String), action: undefined }))
+    expect(vi.mocked(toast).mock.lastCall![1]!.id).not.toBe(prior.id)
+    expect(t.count("mail.send")).toBe(1)
+  })
+
+  it.each(["undo", "clear"])("retires Undo without a success notice on %s", async (end) => {
+    const t = setup(["work"])
+    void t.desk.sendMail(compose())
+    const undo = vi.mocked(toast).mock.lastCall![1]!
+    if (end === "clear") t.desk.clear()
+    else {
+      const back = t.desk.unsend("k1")
+      t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+      await back
+    }
+    expect(toast.dismiss).toHaveBeenCalledWith(undo.id)
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending"])
+  })
+
   it("sends one message however often he presses, and shows what the brain says of it", async () => {
     const t = setup(["work"])
     void t.desk.sendMail(compose())

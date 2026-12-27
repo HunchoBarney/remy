@@ -104,7 +104,8 @@ export class SqlMemory implements Memory {
     const at = this.now();
     if (same) {
       if (options?.fromNote) kind = same.kind;
-      const [updated] = this.sql.exec("UPDATE facts SET kind = ?, at = ?, from_note = ? WHERE id = ? RETURNING id, kind, text, at, from_note", kind, at, Number(fromNote), same.id)
+      const spelling = replaces.includes(same.id) ? clean : same.text;
+      const [updated] = this.sql.exec("UPDATE facts SET kind = ?, text = ?, at = ?, from_note = ? WHERE id = ? RETURNING id, kind, text, at, from_note", kind, spelling, at, Number(fromNote), same.id)
         .toArray().map(row);
       return updated;
     }
