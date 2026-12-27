@@ -8,7 +8,7 @@ import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { type ApprovedDraft, MailOutbox, topic } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
 import { carries, draftBody, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, plainDraft, readableDraft, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
-import { changeOf, changeThread, checkDraft, composeOf, deliver, fileEvidence, fileOf, FILES_MAX, saveDraft, saveDraftCopy, sentCopy, type WrittenDraft } from "./mail-send.ts";
+import { changeOf, changeThread, checkDraft, checkedFiles, composeOf, deliver, draftEvidence, fileEvidence, fileOf, FILES_MAX, saveDraft, saveDraftCopy, sentCopy, type WrittenDraft } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
@@ -300,7 +300,7 @@ export class MailDesk {
       }
     }
     const revision = mail.opened ?? approved?.revision;
-    if (thread && draft && revision && (shown || seen)) {
+    if (!mail.draft_files && thread && draft && revision && (shown || seen)) {
       const his = seen ? undefined : { after: "you opened this", replacing: true };
       const held = await unseen(this.reader(route), thread, seen ?? shown, undefined, his, undefined, revision);
       if (held) throw new Refusal(held.why);
@@ -380,7 +380,7 @@ export class MailDesk {
   }
 
   private async checkUploads(mail: MailCompose, draft: string, body: MailMessage, carriesFiles = !!body.files.length) {
-    if (mail.draft_files) return;
+    if (mail.draft_files) return void await checkedFiles(mail, body);
     if (body.inline) throw new Refusal("Open this draft again to check its files");
     const entry = this.uploadSource(mail.account, mail.thread, draft, body.id), original = entry?.files;
     if (!original && !carriesFiles) return;
@@ -403,7 +403,9 @@ export class MailDesk {
       let draft = this.free(mail, previous?.draft ?? mail.draft);
       if (read && draft) {
         const opened = previous ? previous.revision : mail.opened;
-        if (!await checkDraft(read, draft, opened, !mail.draft_files)) draft = undefined;
+        const body = await checkDraft(read, draft, opened, !mail.draft_files);
+        if (!body) draft = undefined;
+        else if (mail.draft_files) await checkedFiles(mail, body);
       }
       if (mail.draft_files && !draft) throw new Refusal(FILES_GONE);
       return saveDraftCopy(run, { ...mail, draft }).catch((error) => {
@@ -802,6 +804,7 @@ export class MailDesk {
       }
       case "mail.send": {
         const mail = composeOf(message.compose);
+        if (mail.draft_files && message.compose.draft_evidence !== undefined) mail.draft_evidence = await draftEvidence(mail, message.compose.draft_evidence);
         let approved = this.approval(mail);
         const mailbox = await sha256((await this.route(mail.account)).id);
         const over = this.replies.overAs(mailbox, mail);
@@ -844,9 +847,11 @@ export class MailDesk {
           const previous = earlier && (!earlier.files || files) ? await earlier.saving.catch(() => undefined) : undefined;
           const route = await this.route(mail.account);
           if (this.outbox.items().some((item) => item.key === mail.key && item.state !== "failed" && item.state !== "unsure")) throw new Refusal("It's already on its way");
+          if (mail.draft_files && message.compose.draft_evidence !== undefined) mail.draft_evidence = await draftEvidence(mail, message.compose.draft_evidence);
           if (mail.thread) {
             const opened = message.opened ?? mail.opened;
             const kept = mail.draft_files && mail.draft ? await checkDraft(this.reader(route), mail.draft, opened) : undefined;
+            if (kept) await checkedFiles(mail, kept);
             return this.saveReply(route, mail.thread, mail, typeof message.base === "number" ? message.base : undefined, opened, kept);
           }
           const target = previous ? { ...mail, draft: previous.draft, opened: previous.revision } : { ...mail, opened: mail.opened ?? (gmailId(message.opened) ? message.opened : undefined) };

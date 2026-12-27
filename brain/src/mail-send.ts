@@ -1,5 +1,6 @@
 import { Refusal } from "./calendar.ts";
 import { same } from "./feed.ts";
+import { sha256 } from "./homes.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import type { MailChange, MailCompose, MailFile, MailMessage, MailUpload } from "./mail-contract.ts";
 import { addresses, draftIndex, draftMade, gmailId, jsonBytes, mailBody, forwardSource, type MailRun, messageAt, messageId, replyPeriod, sentMessage, threadId, threadMessages, unseen } from "./mail-read.ts";
@@ -85,7 +86,7 @@ export async function checkDraft(run: MailRun, draft: string, opened?: string, a
   return body;
 }
 
-export interface WrittenDraft { revision: string; files?: MailFile[] }
+export interface WrittenDraft { revision: string; files?: MailFile[]; evidence?: string }
 
 export function fileEvidence(body: MailMessage, label: "DRAFT" | "SENT"): MailFile[] | undefined {
   if (!body.labels.includes(label) || body.labels.includes("TRASH") || body.more || body.hidden || body.clipped || body.inline) return;
@@ -94,19 +95,41 @@ export function fileEvidence(body: MailMessage, label: "DRAFT" | "SENT"): MailFi
     files.every((file) => file.id && !file.id.startsWith("part:") && file.name && file.mime && file.size)) return files;
 }
 
+export async function draftEvidence(mail: MailCompose, files: MailFile[] | string) {
+  if (typeof files === "string" && /^[a-f0-9]{64}$/.test(files)) return files;
+  if (!Array.isArray(files) || !files.length || files.length > FILES_MAX || files.some((file) => !file || typeof file.id !== "string" ||
+      typeof file.name !== "string" || typeof file.mime !== "string" || !Number.isSafeInteger(file.size))) throw new Refusal("Open this draft again to check its files");
+  return sha256(JSON.stringify([mail.account, mail.thread, mail.draft, files.map(({ id, name, mime, size }) => [id, name, mime, size])]));
+}
+
+export async function checkedFiles(mail: MailCompose, body: MailMessage | undefined) {
+  const files = body && fileEvidence(body, "DRAFT");
+  if (!files) throw new Refusal("Open this draft again to check its files");
+  const evidence = await draftEvidence(mail, files);
+  if (mail.draft_evidence !== undefined && mail.draft_evidence !== evidence) throw new Refusal("Open this draft again to check its files");
+  return { files, evidence };
+}
+
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
 export async function deliver(run: MailRun, mail: MailCompose, timezone?: string, read = run, written?: (draft: WrittenDraft) => void): Promise<string | undefined> {
   if (mail.draft_files && mail.draft) {
     // Gmail keeps a draft's files when an update doesn't name any. Until the draft is sent, nothing has gone.
-    await checkDraft(read, mail.draft, mail.opened);
+    const draft = mail.draft;
+    const check = async (revision?: string) => {
+      const body = await checkDraft(read, draft, revision);
+      const proof = await checkedFiles(mail, body);
+      if (mail.thread && (mail.seen || mail.shown)) {
+        const held = await unseen(read, mail.thread, mail.seen ?? mail.shown, undefined, mail.seen ? undefined : { after: "you opened this", replacing: true }, undefined, revision, proof.files);
+        if (held) throw new Refusal(held.why);
+      }
+      return proof;
+    };
+    const original = await check(mail.opened);
     const updated = await saveDraftCopy(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
-    const revision = updated.draft === mail.draft ? updated.revision : undefined;
-    const body = await checkDraft(read, mail.draft, revision);
-    if (mail.thread && (mail.seen || mail.shown)) {
-      const held = await unseen(read, mail.thread, mail.seen ?? mail.shown, undefined, mail.seen ? undefined : { after: "you opened this", replacing: true }, undefined, revision);
-      if (held) throw new Refusal(held.why);
-    }
-    if (body) written?.({ revision: body.id, files: fileEvidence(body, "DRAFT") });
+    if (updated.draft !== draft || !updated.revision) throw new Refusal("Gmail couldn't verify the updated draft");
+    const current = await check(updated.revision);
+    if (current.evidence !== original.evidence) throw new Refusal("Open this draft again to check its files");
+    written?.({ revision: updated.revision, ...current });
     const thread = threadId(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }) as Raw ?? {}) ?? mail.thread;
     return gmailId(thread) ? thread : undefined;
   }
@@ -141,9 +164,9 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
     const all = await threadMessages(run, mail.thread, undefined, true);
     if (all.some((raw) => !Array.isArray(raw.labelIds))) throw new Error("Gmail didn't identify every message");
     const { after: asked, before } = pressed === undefined ? { after: 0, before: undefined } : replyPeriod(all, pressed);
-    const later = (at: number) => !at || at >= (at % 1000 ? asked : Math.floor(asked / 1000) * 1000);
+    const later = (at: number) => !at || at >= Math.floor(asked / 1000) * 1000;
     const copies = all.filter((raw) => later(messageAt(raw)) && gmailLabels(raw).has("SENT"));
-    const found = await sentMessage(run, possible, copies, { ...mail, before, revision: written?.revision }, since);
+    const found = await sentMessage(run, possible, copies, { ...mail, before, question: asked, revision: written?.revision }, since);
     if (pressed !== undefined && !found && asked <= since) throw new Error("The earlier reply remains unconfirmed");
     await verifyFiles(run, mail, found, written);
     return found ? { thread: mail.thread } : undefined;

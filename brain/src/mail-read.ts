@@ -155,7 +155,7 @@ export function replyPeriod(messages: Raw[], pressed: number) {
  * The one of `copies`, his mail in Sent with the same words, that proves an email handed to Gmail at `since` went: no older than that
  * or than the email it answers (`after`), and to nobody else as far as Gmail shows. Throws when a copy may be it and nothing proves that.
  */
-export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial<MailCompose> & { revision?: string; forwarded?: string; before?: number }, since: number, after = 0, stamp = messageAt): Raw | undefined {
+export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial<MailCompose> & { revision?: string; forwarded?: string; before?: number; question?: number }, since: number, after = 0, stamp = messageAt): Raw | undefined {
   /** When Gmail says it went, or 0: a time that hasn't come yet is one that was misread. */
   const time = (raw: Raw) => stamp(raw) < Date.now() + 86_400_000 ? stamp(raw) : 0;
   const near = nearSent(copies, since, stamp);
@@ -197,7 +197,7 @@ async function sentDetail(run: MailRun, row: Raw, id: string, mail: Parameters<t
 }
 
 export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean, ...args: Parameters<typeof sentProof>): Promise<Raw | undefined> {
-  const [copies, mail, since, after, stamp = messageAt] = args;
+  const [copies, mail, since, after = mail.question, stamp = messageAt] = args;
   const near = nearSent(copies, since, stamp);
   if (near.length > 20) throw new Error("Too many sent messages to check");
   let match: Raw | undefined, conflict = false, unmatched = false;
@@ -208,6 +208,7 @@ export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean,
     const { raw, full, inconsistent } = await sentDetail(run, row, id, mail);
     const time = stamp(full);
     if (!time || time >= Date.now() + 86_400_000 || (time < since) !== (at < since)) throw new Error("Gmail didn't confirm when it went");
+    if (mail.question && at < mail.question && time < mail.question && at % 1000 && time % 1000) continue;
     const to = shown([row, full], "to").map((email) => email.toLowerCase());
     const elsewhere = mail.thread && !mail.forward && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length &&
         shown(row, "to").length && new Set(to).size === 1 && EMAIL.test(to[0]) && to[0] !== mail.to[0].toLowerCase() &&
@@ -221,6 +222,7 @@ export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean,
       unmatched = true;
       continue;
     }
+    if (mail.question && mail.question % 1000 === 0 && (at === mail.question || time === mail.question)) throw new Error("Gmail didn't confirm which question that answered");
     const lower = Math.min(at, since);
     const summary = mail.thread || typeof row.messageText === "string" ? { ...row, messageText: full.messageText } : row;
     if ((row.subject !== undefined && full.subject !== row.subject) || !sentProof([summary], mail, lower, after, stamp) ||
@@ -613,7 +615,7 @@ const held = (why: string, seen: string[] = [], newer: Raw[] = []): Held => ({ w
  * His own reply isn't held for mail he sent himself, nor because Gmail's answer can't be proven to be all of it, or he could never answer a very long one.
  * With `written`, it also waits for a draft he began there himself, and goes only when Gmail listed something to look for one in.
  */
-export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply, written?: HisDrafts, revision?: string): Promise<Held | undefined> {
+export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply, written?: HisDrafts, revision?: string, files?: MailFile[]): Promise<Held | undefined> {
   const timeout = AbortSignal.timeout(UNSEEN_MS);
   const limit = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const all = (his || seen.length) && await threadMessages(run, thread, limit, true).catch((error) => {
@@ -622,7 +624,10 @@ export async function unseen(run: MailRun, thread: string, seen: string[] = [], 
     return error.found;
   });
   if (!all || ((!his || written) && !all.length) || (his?.replacing && all.some((raw) => !Array.isArray(raw.labelIds)))) return held("That conversation couldn't be read");
-  if (revision && !all.some((one) => messageId(one) === revision && readableDraft(one))) return held("You changed this draft somewhere else");
+  if (revision) {
+    const raw = all.find((one) => messageId(one) === revision), body = raw && draftBody(raw);
+    if (!body || (files && (body.inline || JSON.stringify(files) !== JSON.stringify(body.files)))) return held("You changed this draft somewhere else");
+  }
   const there = delivered(all);
   const from = (raw: Raw) => sender(raw).email.toLowerCase();
   const me = new Set(there.filter((raw) => gmailLabels(raw).has("SENT")).map(from).filter(Boolean));

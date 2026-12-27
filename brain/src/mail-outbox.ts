@@ -343,8 +343,8 @@ export class MailOutbox {
       thread = await this.courier.deliver(mail, (draft) => { written = draft; }, mail.approved);
     } catch (error) {
       if (this.courier.unclear(error)) return this.settle(mail, started, written);
-      if (written && !mail.thread && mail.draft_files && mail.opened) {
-        this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ? AND state = 'sending'", JSON.stringify({ ...mail, opened: written.revision }), mail.key);
+      if (written?.files && mail.draft_files && mail.opened) {
+        this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ? AND state = 'sending'", JSON.stringify({ ...mail, opened: written.revision, draft_evidence: written.evidence }), mail.key);
       }
       return this.set(mail.key, "failed", this.courier.reason(error));
     }

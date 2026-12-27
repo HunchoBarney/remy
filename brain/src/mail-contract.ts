@@ -131,6 +131,7 @@ export interface MailCompose {
   base?: number;
   /** Sends the files that draft already has in Gmail, as they are there. Not together with `files`, which would replace them. */
   draft_files?: true;
+  draft_evidence?: MailFile[] | string;
 }
 /** held: Undo works until `due`. unsure: Gmail never answered, so it may have sent; sending again is his call. */
 export type MailOutState = "held" | "sending" | "sent" | "failed" | "unsure";

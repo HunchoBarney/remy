@@ -1170,6 +1170,24 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(1)
   })
 
+  for (const stop of ["remove", "switch"]) it(`abandons an upload while awaiting the first save: ${stop}`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.composer(t.key, { text: "Attached", touched: true })
+    t.desk.attach(t.key, [file("A.pdf")])
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "A" })
+    await vi.advanceTimersByTimeAsync(1_500)
+    t.desk.attach(t.key, [file("B.pdf")])
+    await flush()
+    if (stop === "remove") t.desk.unattach(t.key, t.writer().files![1].id)
+    else t.desk.from(t.key, "home")
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "v1", version: 1 })
+    await flush()
+    expect(t.attaches()).toHaveLength(1)
+    if (stop === "switch") expect(t.writer().files![1].error).toBeTruthy()
+  })
+
   for (const early of [true, false]) for (const pause of [false, true]) it(`replaces an upload before the next autosave: pause ${pause}, early ${early}`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

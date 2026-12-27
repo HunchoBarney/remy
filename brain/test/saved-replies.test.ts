@@ -908,6 +908,8 @@ for (const reason of ["refused", "changed", "removed", "swapped", "unknown", "lo
   const current = restart(true);
   const { item } = await say({ type: "mail.outbox.item", key: mail.key });
   assert.deepEqual([result.state, item.compose.opened, item.compose.base], [reason === "unknown" ? "unsure" : "failed", reason === "unknown" ? ack.revision : written, ack.version]);
+  assert.match(item.compose.draft_evidence, /^[0-9a-f]{64}$/);
+  assert.equal(JSON.stringify(item.compose).includes("terms.pdf"), false);
   if (reason === "changed") mine.run("GMAIL_UPDATE_DRAFT", { ...original, body: "Other", draft_id: draft });
   if (reason === "removed") mine.get(written)!.files = [];
   if (reason === "swapped") mine.get(written)!.files![0].id = "other";
@@ -2452,7 +2454,7 @@ for (const second of ["lost", "refused"]) test(`replaying the first Home approva
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, replies().length], second === "lost" ? [[], true, 2] : [[item], undefined, 2], JSON.stringify({ counts, replay: [replay.type, replay.sent, replay.failed] }));
 });
 
-for (const enabled of [false, true]) for (const mode of ["seconds", "summary", "detail", "precise", "later second"]) test(`a Home receipt across a new Mail question: ${mode}, Mail ${enabled}`, async (t) => {
+for (const enabled of [false, true]) for (const mode of ["seconds", "summary", "detail", "tie", "earlier summary", "earlier detail", "precise", "later second"]) test(`a Home receipt across a new Mail question: ${mode}, Mail ${enabled}`, async (t) => {
   let now = Math.floor(Date.now() / 1000) * 1000;
   t.mock.method(Date, "now", () => now);
   const { mine, inside, item, say, compose, composio, restart, replies, out } = await both(t, enabled);
@@ -2463,8 +2465,9 @@ for (const enabled of [false, true]) for (const mode of ["seconds", "summary", "
     if (hidden && data.messages) data.messages = data.messages.filter((one) => !one.labelIds.includes("SENT"));
     if (!hidden) for (const one of data.messages ?? [data]) {
       if (!one.labelIds?.includes("SENT")) continue;
-      const precise = mode === "precise" || (mode === "summary" && !data.messages) || (mode === "detail" && data.messages);
-      Object.assign(one, { messageTimestamp: precise ? new Date(start + (mode === "precise" ? 5 : 32)).toISOString() : start / 1000 });
+      const earlier = mode === "precise" || mode === (data.messages ? "earlier summary" : "earlier detail");
+      const later = mode === (data.messages ? "detail" : "summary");
+      Object.assign(one, { messageTimestamp: earlier || later ? new Date(start + (earlier ? 5 : 32)).toISOString() : start / 1000 });
     }
     return data;
   };
@@ -2472,7 +2475,7 @@ for (const enabled of [false, true]) for (const mode of ["seconds", "summary", "
   composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
   assert.equal((await say(fromHome(item, "Yes", { key: "compose-home" }))).failed[0].maybe_sent, true);
   composio.fault = undefined;
-  mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "And tomorrow?", at: start + (mode === "later second" ? 1019 : 19) });
+  mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "And tomorrow?", at: start + (mode === "later second" ? 1019 : mode === "tie" ? 0 : 19) });
   now += 5 * 60_000;
   hidden = false;
   const key = "compose-fresh", mail = compose("Yes", { key, shown: ["a1", "a2"] });

@@ -81,13 +81,13 @@ export const composeOf = (composer: Composer): MailCompose => ({
   ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
   ...(composer.kind !== "new" && composer.thread && { thread: composer.thread, ...(composer.base !== undefined && { base: composer.base }) }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }),
   ...(composer.draft && composer.opened && { opened: composer.opened }),
-  ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
+  ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const, draft_evidence: composer.kept.length ? composer.kept : composer.evidence }),
 })
 
 /** His words back on screen from what the brain still holds of them. */
 export const composerOf = (compose: MailCompose, key: string): Composer => ({
   key, account: compose.account, kind: compose.forward ? "forward" : compose.thread ? "reply" : "new", to: compose.to, cc: compose.cc ?? [], bcc: compose.bcc ?? [],
-  subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, opened: compose.opened, base: compose.base, card: !compose.thread, touched: true, ...(compose.files && { files: filesOf(compose.files) }), ...(compose.draft_files && { kept: [] }),
+  subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, opened: compose.opened, base: compose.base, card: !compose.thread, touched: true, ...(compose.files && { files: filesOf(compose.files) }), ...(compose.draft_files && { kept: Array.isArray(compose.draft_evidence) ? compose.draft_evidence : [], evidence: typeof compose.draft_evidence === "string" ? compose.draft_evidence : undefined }),
 })
 
 export const reviewed = (message: MailMessage) => !!message.id && !message.more && !message.hidden && !message.clipped && !message.labels.includes("TRASH") && (message.text !== undefined || message.html !== undefined)

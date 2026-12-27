@@ -1535,15 +1535,17 @@ export class MailDesk {
   }
 
   async upload(id: string) {
-    const request = "mail-file-" + newKey()
+    const request = "mail-file-" + newKey(), mine = (one: ComposerFile) => one.request === request
     const composer = this.state.composers[this.mark((file) => file.id === id, { request, sent: 0, error: undefined }) ?? ""]
     const file = composer?.files?.find((one) => one.id === id)
     if (!composer || !file?.file) return
-    const mine = (one: ComposerFile) => one.request === request
     try {
       const data = await base64(file.file)
-      if (!Object.values(this.state.composers).some((one) => one.files?.some(mine))) return
-      const { account, thread, draft, opened } = composer
+      await this.writing.saving(composer.key)?.running
+      const now = this.state.composers[composer.key]
+      if (!now?.files?.some(mine)) return
+      if (composer.account !== now.account) throw new MailError("Attach it again", "answer")
+      const { account, thread, draft, opened } = now
       const source = thread && draft && opened ? { thread, draft, opened } : undefined
       const { key } = await this.ask({ type: "mail.attach", account, source, name: file.name, mime: file.mime, data }, "mail.attached", undefined, request)
       this.finish(this.mark(mine, { key, request: undefined, file: undefined }))
