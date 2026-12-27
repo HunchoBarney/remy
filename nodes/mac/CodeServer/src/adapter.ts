@@ -347,6 +347,7 @@ export class Adapter extends TurnEngine {
           ...(task.pinned && { firstPinnedTurn: task.firstTurnId }),
           active: this.activeByThread.has(threadId),
           queued: !this.plan.needsSignOut && !this.plan.needsSignIn && nextQueued(task) !== undefined,
+          paused: task.turnId === undefined && !!task.queue?.length,
           held: task.turnId === undefined || (!!task.queue?.length && (this.plan.needsSignOut || this.plan.needsSignIn)),
           sent: sent !== undefined,
           agents: (this.children?.active(threadId).length ?? 0) > 0,

@@ -94,7 +94,7 @@ type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "comman
 /** What may happen to the home's threads, runs, issues, requests, agents and projects. Each method belongs inside `store.change`. */
 export class Work {
   readonly reviewers = new Set<string>();
-  readonly reviews = new Map<string, { runner: string; review: string }>();
+  readonly reviews = new Map<string, { runner: string; review: string; project: string; workspace: string; folder: string }>();
   readonly plans: Plans;
   readonly files: Files;
 
@@ -314,6 +314,17 @@ export class Work {
     return !thread.read_only && !read_only && (tools === "all" || tools.includes("code"));
   }
 
+  retryFolder(thread: Thread, runner: string): string | undefined {
+    const { workspace, project, pin } = thread;
+    const first = workspace && this.store.get("run", workspace.id);
+    if (!workspace || workspace.runner !== runner || !first || first.thread !== thread.id || first.runner !== runner ||
+        (thread.runner && thread.runner !== runner) || !project) return;
+    const current = this.store.get("project", project);
+    if (!current || current.archived || (pin && (pin.refused || unavailable(this.store, pin, runner, project)))) return;
+    const folder = pin?.folder ?? folderOn(this.store, runner, current, workspace.repo);
+    if (this.store.get("runner", runner)?.folders?.some((one) => one.folder === folder)) return folder;
+  }
+
   /** Hands a queued run to its device. */
   dispatch(run: Run): void {
     const { store } = this;
@@ -324,12 +335,18 @@ export class Work {
     const project = thread.project ? store.get("project", thread.project) : undefined;
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
     const settled = thread.workspace?.runner === run.runner;
-    if (run.retry && (!settled || !this.reviews.has(run.id))) return void this.moveRun(run.id, "failed", { reason: "The Mac reconnected. Review the waiting messages again." });
+    const reviewed = this.reviews.get(run.id);
+    if (run.retry) {
+      if (!reviewed) return void this.moveRun(run.id, "failed", { reason: "The Mac reconnected. Review the waiting messages again." });
+      if (!settled || reviewed.runner !== run.runner || reviewed.project !== thread.project || reviewed.workspace !== thread.workspace?.id ||
+          reviewed.folder !== this.retryFolder(thread, reviewed.runner))
+        return void this.moveRun(run.id, "failed", { reason: "Review the waiting messages in their original project folder on the Mac." });
+    }
     const repo = settled ? thread.workspace!.repo : run.repo;
     const pin = settled ? undefined : thread.pin;
     const blocked = thread.pin && unavailable(store, thread.pin, run.runner, thread.project);
     if (blocked) return void this.moveRun(run.id, "failed", { reason: blocked });
-    const folder = pin?.folder ?? folderOn(store, run.runner!, project, repo);
+    const folder = reviewed?.folder ?? pin?.folder ?? folderOn(store, run.runner!, project, repo);
     const place = planPlace(store, thread, run, folder);
     const asked = project?.repos.find(({ repo }) => repo.toLowerCase() === run.repo?.toLowerCase());
     if (run.repo && !asked && !folder && !settled) return void this.moveRun(run.id, "failed", { reason: `${run.repo} is no longer in ${project?.name ?? "its project"}, so this didn't start.` });

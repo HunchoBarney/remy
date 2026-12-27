@@ -48,7 +48,7 @@ const inbound = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("runner.hello"), name: line, engines: z.array(line).max(20), parallel: z.number().int().min(1).max(64),
     folders: z.array(z.object({ folder: line, name: line, repo: line.optional(), branch: line.optional() })).max(200),
-    merges: on.optional(), pins: on.optional(), receipts: on.optional(), queue_review: on.optional(),
+    merges: on.optional(), pins: on.optional(), receipts: on.optional(), queue_review: on.optional(), queue_continues: on.optional(),
     codex: z.enum(["managed", "refused", "limited"]).optional(),
     files: on.optional(),
     runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
@@ -170,9 +170,9 @@ export class Runners {
     for (const [run, pending] of reviews) if (pending.runner === runner) reviews.delete(run);
   }
 
-  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs, codex, receipts, queue_review }: Extract<Sent, { type: "runner.hello" }>): void {
+  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs, codex, receipts, queue_review, queue_continues }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
-    this.expireReviews(runner);
+    if (!queue_continues || !queue_review || kind !== "mac" || codex !== "managed" || !engines.includes("codex") || !this.sent.has(runner)) this.expireReviews(runner);
     const rechecking = this.checking.delete(runner);
     if (kind === "mac" && queue_review) this.hub.work.reviewers.add(runner);
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
@@ -394,7 +394,7 @@ export class Runners {
     if (!isActive(run) && !["result", "workspace", "usage"].includes(report.type)) return;
     switch (report.type) {
       case "state":
-        if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
+        if (run.state === "queued" && report.state !== "stopped" && !(report.state === "failed" && report.held)) work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
         if (report.state === "failed" && report.pin_refused && !run.merge && store.need("thread", run.thread).pin?.runner === run.runner) {
           store.set("run", store.need("run", run.id), { pin_refused: true });
         }

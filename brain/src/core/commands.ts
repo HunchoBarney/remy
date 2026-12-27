@@ -236,13 +236,16 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "thread.delete": work.deleteThread(command.thread, command.helpers); return {};
     case "thread.retry": {
       const { thread, review } = command;
-      const { workspace, runner } = work.store.need("thread", thread);
+      const place = work.store.need("thread", thread);
+      const { workspace, runner, project } = place;
       const mac = workspace && work.store.get("runner", workspace.runner);
       if (run || from !== "me" || !mac?.online || mac.kind !== "mac" || mac.codex !== "managed" || (runner && mac.id !== runner) || work.activeRuns(thread).length)
         throw new CoreError("refused", "Open the idle task on its connected Mac and review the waiting messages again.");
       if (!work.reviewers.has(mac.id)) throw new CoreError("refused", "Update Remy on this Mac and review the waiting messages again.");
+      const folder = work.retryFolder(place, mac.id);
+      if (!folder || !project || !workspace) throw new CoreError("refused", "Review the waiting messages in their original project folder on the Mac.");
       const made = work.startRun(thread, { runner: mac.id, retry: true, title: "Retry the waiting messages reviewed on this Mac" });
-      work.reviews.set(made.id, { runner: mac.id, review });
+      work.reviews.set(made.id, { runner: mac.id, review, project, workspace: workspace.id, folder });
       return { made: made.id };
     }
     case "thread.send": {

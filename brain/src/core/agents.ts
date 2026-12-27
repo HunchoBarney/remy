@@ -84,7 +84,9 @@ function fire(work: Work, agent: Agent, text: string, yes: boolean): void {
   const { store } = work;
   const id = scheduleThread(store, agent.id);
   if (!store.get("thread", id)) work.createThread({ id, title: agent.name, agent: agent.id, project: agent.project });
-  const queued = work.activeRuns(id).filter((run) => run.state === "queued");
+  const active = work.activeRuns(id);
+  if (active.some((run) => run.retry)) return;
+  const queued = active.filter((run) => run.state === "queued");
   const unanswered = queued.filter((run) => store.body(run.id) === SCHEDULED && work.startRequest(run)?.state === "open");
   work.stopRuns(unanswered.map((run) => run.id));
   const run = queued.find((run) => !unanswered.includes(run))

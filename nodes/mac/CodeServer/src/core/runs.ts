@@ -227,7 +227,10 @@ export class CoreRuns {
     this.runs.set(runId, run);
     this.link.sent.set(runId, saved.seen);
     if (!journal.ended) this.look(run);
-    else if (saved.state === "done" && journal.live) run.held = this.look(run)?.held === true;
+    else if (journal.live) {
+      if (saved.state === "done") run.held = this.look(run)?.held === true;
+      if (saved.state === "failed") run.held = this.look(run)?.paused === true;
+    }
     return run;
   }
 
@@ -953,9 +956,15 @@ export class CoreRuns {
     if (publish?.state === "came") this.came(run, publish, reason);
     else if (publish?.state === "yes" && publish.sent) this.came(run, { state: "came", seq: publish.seq, why: UNSURE });
     if (counted) run.journal.save({ counted: true });
-    if (state === "done") run.held = this.look(run)?.held === true;
+    const at = this.look(run);
+    const { spec, started, state: prior } = run.journal.saved;
+    if (state === "done") run.held = at?.held === true;
+    if (state === "failed" && prior === "queued" && at?.paused) {
+      run.held = true;
+      if (spec && !spec.workspace && started) this.place(run, at);
+    }
     run.journal.add("state", { state, ...(reason !== undefined && { reason }), ...(cut && { cut }), ...(state === "failed" && run.journal.saved.pinRefused && { pinRefused: true }), ...(checkout && { checkout: { ...checkout, workspace: run.work } }) });
-    if (run.threadId && this.look(run)?.held) this.host.showWaiting?.(run.threadId);
+    if (at?.held) this.host.showWaiting?.(at.threadId);
     this.link.report(run);
     this.settle(run);
     // One that waited for its place.
@@ -1051,6 +1060,11 @@ export class CoreRuns {
     }
   }
 
+  private place(run: Run, at: Standing) {
+    run.journal.save({ spec: { ...run.journal.saved.spec!, branch: at.branch, base: at.base } });
+    run.journal.add("state", { state: "queued" });
+  }
+
   /** The engine has its message, so the place it works in is settled. `same` when that is the message of a turn that lost the engine. */
   launched(threadId: string, same = false) {
     const run = this.at(threadId);
@@ -1060,8 +1074,7 @@ export class CoreRuns {
       if (this.app !== undefined && !run.ending && run.journal.saved.app !== this.app) run.journal.save({ app: this.app });
       if (!same) run.writing.keep();
       if (run.journal.saved.state !== "queued") return this.link.report(run);
-      run.journal.save({ spec: { ...run.journal.saved.spec!, branch: at.branch, base: at.base } });
-      run.journal.add("state", { state: "queued" });
+      this.place(run, at);
       run.journal.add("state", { state: "running" });
       this.link.report(run);
     });

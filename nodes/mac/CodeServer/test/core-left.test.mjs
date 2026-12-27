@@ -1143,6 +1143,8 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
           t.diagnostic("First hold " + JSON.stringify({ action, base, workspace: !!brain.get("thread", thread).workspace, sent: probe.actual.length }));
           assert.equal(ended.state, "failed");
           assert.ok(!ended.started_at);
+          assert.equal(brain.get("thread", thread).workspace.id, first.id);
+          assert.equal(brain.get("thread", thread).workspace.runner, runner);
           assert.deepEqual(await mac.waits(), [prompt]);
           assert.deepEqual(probe.actual, []);
           probe.gate.fresh = "m";
@@ -1162,6 +1164,17 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
             brain.change({ op: "project.update", project, set: { folders: [] } });
             assert.throws(retry, /folder|project/i);
             assert.deepEqual(probe.actual, []);
+            const { result: { projectId: other } } = await helper.ask("project.open", { path: plainRepo(mac.root, "different") });
+            await helper.ask("runner.connect", { name: "Mac", folders: [helper.state.task(threadId).projectId, other], app: "app" });
+            await until(() => helper.core.link.welcomed && brain.get("runner", runner).folders.length === 2);
+            const alternate = brain.get("runner", runner).folders.find((one) => one.folder !== folders[0].folder);
+            brain.change({ op: "project.update", project, set: { folders: [{ runner, folder: alternate.folder, name: "Other" }] } });
+            now++;
+            const mismatch = await brain.ended(retry());
+            assert.equal(mismatch.state, "failed");
+            assert.match(mismatch.reason, /folder|project/i);
+            assert.deepEqual(probe.actual, []);
+            assert.deepEqual(await helper.waits(), [prompt]);
             brain.change({ op: "project.update", project, set: { folders } });
           }
           if (action === "first restart") {
@@ -1376,6 +1389,7 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
             assert.deepEqual(await helper.waits(), [user]);
             assert.equal(brain.get("request", own.id).state, "open");
             assert.ok(!brain.get("run", id).sent);
+            t.diagnostic(action + " after schedule " + JSON.stringify({ sent: probe.actual, retry: brain.get("request", own.id).state }));
             const agreed = action.endsWith("retry yes");
             yes(own.id, agreed);
             assert.equal(await result(id), agreed ? "done" : "stopped");
@@ -1429,6 +1443,26 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
             assert.equal(await result(id), "failed");
             assert.deepEqual(await helper.waits(), words);
             assert.deepEqual(probe.actual, []);
+            if (action === "replaced helper") {
+              const read = socket.onmessage;
+              let intercepted = false;
+              socket.onmessage = (event) => {
+                const frame = JSON.parse(event.data);
+                if (frame.command?.op === "start" && !intercepted) {
+                  intercepted = true;
+                  helper.core.connect("Mac", helper.core.link.info.folders, false, false, "reopened");
+                }
+                read(event);
+              };
+              const crossing = retry(reviewOn(helper, threadId));
+              yes(brain.requests().find((one) => one.run === crossing).id, true);
+              assert.equal(await result(crossing), "failed");
+              await until(() => helper.core.link.welcomed);
+              assert.ok(intercepted);
+              assert.deepEqual(probe.actual, []);
+              assert.deepEqual(await helper.waits(), words);
+              socket.onmessage = read;
+            }
             const current = retry(reviewOn(helper, threadId));
             yes(brain.requests().find((one) => one.run === current).id, true);
             assert.equal(await result(current), "done");
@@ -1535,6 +1569,21 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
           gate.hold = false;
           gate.config = undefined;
           const lostModel = order === "fresh model lost" || order === "fresh delayed model";
+          const confirmFirst = async () => {
+            assert.ok(!brain.get("run", run).started_at);
+            assert.deepEqual(actual, []);
+            gate.fresh = "m";
+            const review = reviewOn(mac, mac.state.tasks[0].threadId);
+            const id = brain.change({ op: "thread.retry", thread, review }).made;
+            assert.equal((await brain.ended(id)).state, "done");
+            assert.equal(mac.state.tasks.length, 1);
+            assert.equal(actual.length, 1);
+            assert.ok(actual[0][0].endsWith("Begin."));
+            assert.ok(!actual[0][0].includes(text));
+            assert.deepEqual(actual[0].slice(1), ["m", base]);
+            assert.equal(await mac.waits(), undefined);
+            if (group) assert.equal(brain.get("instruction", group).targets[0].state, "missed");
+          };
           if (lostModel) gate.fresh = "different";
           create({ providers: allowed || lostModel ? [PROVIDER] : [] });
           if (delayed) {
@@ -1560,6 +1609,7 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
               assert.equal(brain.get("runner", runner).codex, "managed");
               assert.deepEqual(await mac.waits(), [mac.saved(run).spec.prompt]);
               assert.ok(brain.log(thread).some((one) => one.type === "step" && one.step === key && one.state === "failed") || group);
+              await confirmFirst();
             }
             return;
           }
@@ -1577,6 +1627,7 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
           if (lostModel) {
             assert.deepEqual(await mac.waits(), [mac.saved(run).spec.prompt]);
             assert.deepEqual(actual, []);
+            await confirmFirst();
           }
           return;
         }

@@ -37,6 +37,7 @@ export class RunLink {
   linked = false;
   /** The Brain has answered hello, so reports may go. */
   private welcomed = false;
+  private continuing = false;
   private codex: CodexRoute;
   /** The Brain puts live words where they belong. An older one would add all of a message each time it is sent again. */
   private places = false;
@@ -67,6 +68,7 @@ export class RunLink {
     this.info = { name, folders };
     this.merges = merges;
     this.linked = true;
+    this.continuing = false;
     this.parts = "";
     this.patience = ANSWER_MS;
     this.hello();
@@ -159,6 +161,7 @@ export class RunLink {
         for (const command of [...stops, ...commands.filter((one) => !stops.includes(one))]) this.take(command);
         for (const { run, command } of receipts) this.receipt(run, command);
         this.welcomed = true;
+        this.continuing = true;
         this.places = message.live === true;
         this.context.ready();
         this.patience = ANSWER_MS;
@@ -179,7 +182,7 @@ export class RunLink {
     const { name, folders } = this.info;
     const runs = [...this.context.runs.values()].flatMap(({ journal }) => (journal.live ? [{ runId: journal.runId, state: journal.saved.state, seq: journal.seq, seen: journal.saved.seen }] : []));
     const runner = { id: "", kind: "mac" as const, name, os: "", arch: "", cpus: 0, memoryMb: 0, parallel: this.context.host.parallel, engines: [ENGINE] };
-    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), files: true, runs })) this.send({ ...said, codex: this.codex, receipts: true, queue_review: true });
+    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), files: true, runs })) this.send({ ...said, codex: this.codex, receipts: true, queue_review: true, ...(this.continuing && { queue_continues: true }) });
     this.arm();
   }
 
@@ -230,7 +233,7 @@ export class RunLink {
     const flush = () => batch && this.send({ type: "runner.report", run: runId, seq: batch.seq, reports: batch.reports });
     for (const event of events) {
       for (const { reports } of this.wire.up({ type: "event", event })) {
-        if (run.held && event.kind === "state" && event.data.state === "done") {
+        if (run.held && event.kind === "state" && (event.data.state === "done" || event.data.state === "failed")) {
           for (const report of reports as Record<string, unknown>[]) report.held = true;
         }
         const size = JSON.stringify(reports).length;
@@ -269,6 +272,8 @@ export class RunLink {
       reply({ error: { code: known ? error.code : "failed", message: messageOf(error) || "Remy couldn't do that on this computer." } });
     };
     try {
+      if (!this.continuing && command.method === "run.start" && "review" in command.params && !this.context.runs.has(command.params.runId))
+        throw new RunnerError("refused", "The Mac reconnected. Review the waiting messages again.");
       const result = this.context.perform(command);
       if (result instanceof Promise) result.then((value) => reply({ result: value }), refuse);
       else reply({ result });

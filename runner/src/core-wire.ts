@@ -145,6 +145,13 @@ export class CoreWire {
   private spec(start: Start): RunSpec | FolderSpec | string {
     const { workspace } = start;
     if (start.review !== undefined && (!workspace || !this.folders || start.parent || start.files?.length || start.text)) return "Review the waiting messages on their original Mac.";
+    if (start.review !== undefined && workspace) {
+      const first = this.options.spec(workspace.id);
+      if (!first || !("thread" in first) || first.thread !== start.thread || first.workspace || !first.folder || first.folder !== start.folder)
+        return "Review the waiting messages in their original project folder on this Mac.";
+      const why = this.misplaced(start, this.folders?.find((one) => one.folder === first.folder));
+      if (why) return why;
+    }
     if (start.pinned && (!this.folders || workspace || start.include_uncommitted || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(start.base ?? ""))) return "This task needs the exact commit in its original folder.";
     const repos = start.project?.repos ?? [];
     const folder = workspace ? undefined : this.folders?.find((one) => one.folder === start.folder);
