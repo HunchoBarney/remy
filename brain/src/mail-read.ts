@@ -647,9 +647,12 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
   if (sent && messageAt(raw) !== messageAt(sent)) return;
   if (sent && threadId(sent) && threadId(raw) && threadId(sent) !== threadId(raw)) return;
   if (sent && mail.thread && threadId(raw) && threadId(raw) !== mail.thread) return false;
+  const body = current.text === undefined ? undefined : deliveryText(current.text);
+  const expected = deliveryText(mail.text);
+  const possibleQuote = sent && mail.thread && body?.startsWith(expected) && /^[ \t]*\n/.test(body.slice(expected.length));
+  if (body !== undefined && body !== expected && !possibleQuote) return false;
   if (current.html !== undefined || current.inline) {
     if (!sent) return;
-    if (current.text !== undefined && deliveryText(current.text) !== deliveryText(mail.text)) return false;
     if (matchingRecipients(raw, mail) === false) return current.text === undefined ? false : "other recipients";
     return;
   }
@@ -661,8 +664,7 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
     if (current.files.length !== files.length || files.some((file, i) => current.files[i].name !== file.name || current.files[i].mime !== file.mime.toLowerCase()
       || current.files[i].size !== file.size || (sent && current.files[i].id !== file.key))) return false;
   }
-  if (current.text === undefined) return;
-  if (deliveryText(current.text) !== deliveryText(mail.text)) return false;
+  if (body === undefined) return;
   if (!sent || !mail.thread) {
     const value = header(raw, "subject") ?? raw.subject;
     if (sent && typeof value !== "string") return;
@@ -672,7 +674,8 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
     } else if (title !== mail.subject) return false;
   }
   const recipients = matchingRecipients(raw, mail);
-  return recipients === false ? "other recipients" : recipients;
+  if (recipients === false) return "other recipients";
+  return body === expected ? recipients : undefined;
 }
 
 export const deliveryText = (text: string) => text.replace(/\r\n/g, "\n");

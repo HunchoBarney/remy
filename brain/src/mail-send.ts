@@ -100,9 +100,12 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
   if (mail.thread && !mail.forward) {
     const all = await sentRows(run, { thread: mail.thread });
     const asked = pressed === undefined ? 0 : Math.max(0, ...all.filter((raw) => !gmailLabels(raw).has("SENT") && !gmailLabels(raw).has("DRAFT")).map(messageAt).filter((at) => at <= pressed));
-    const later = (at: number) => !at || at >= (at % 1000 ? asked : Math.floor(asked / 1000) * 1000);
+    const later = (raw: Raw) => {
+      const at = messageAt(raw);
+      return !at || at >= (/^\d{10}$/.test(String(raw.messageTimestamp)) ? Math.floor(asked / 1000) * 1000 : asked);
+    };
     const copies = all.filter((raw) => gmailLabels(raw).has("SENT"));
-    const found = await uniqueSent(copies.filter((raw) => later(messageAt(raw))), mail, since, run, 0, messageAt, eligible);
+    const found = await uniqueSent(copies.filter(later), mail, since, run, 0, messageAt, eligible);
     if (found) return { thread: mail.thread, id: messageId(found), at: messageAt(found) };
     return asked > since && await uniqueSent(copies, mail, since, run) ? "earlier" : undefined;
   }

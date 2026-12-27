@@ -10,7 +10,7 @@ import { sha256 } from "../homes.ts";
 import { RANK, type Rank } from "../line.ts";
 import { OVER_ERROR } from "../mail-contract.ts";
 import type { MailDesk } from "../mail-desk.ts";
-import { approvalHashes, resolveApproval } from "../mail-outbox.ts";
+import { approvalHashes, homeReplyText, resolveApproval } from "../mail-outbox.ts";
 import { DisputedCopy, gmailId, messageAt, deliveryText, unseen } from "../mail-read.ts";
 import type { MailSource } from "../mail-source.ts";
 import type { MailTaught } from "../mail-taught.ts";
@@ -477,7 +477,7 @@ async function handleFeedSend(host: WindowMailHost, ctx: WindowContext, message:
   if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
   const replies: FeedReplyInput[] = batch.map((reply) => ({
     item: String(reply?.item ?? ""),
-    text: String(reply?.text ?? "").trim(),
+    text: homeReplyText(String(reply?.text ?? "")),
     saved: reply?.saved,
     edited: reply?.edited,
     over: reply?.over,
