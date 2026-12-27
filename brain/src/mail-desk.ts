@@ -449,7 +449,9 @@ export class MailDesk {
     }
     const before = base === undefined ? undefined : his;
     // One he pressed Send on is a message in the outbox by now, and these words come after it.
-    const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
+    const other = before && (before.composer === given.key
+      ? before.state === "saved" && before.version !== base
+      : !this.outbox.items().some((item) => item.key === before.composer)) ? before : undefined;
     if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text && given.to.length === 1 && other.to === given.to[0].toLowerCase() ? { text: other.text } : {}) } };
     if (his?.state === "native" && given.draft && !other) throw new Refusal("Open the conversation again and check your draft before saving.");
     let retained: UnsentDraft | undefined;
@@ -562,13 +564,14 @@ export class MailDesk {
 
   /** Leaves an agent's reply in his Drafts as the conversation's one draft. One he began himself stays instead. */
   async saveForAgent(account: string, mail: MailCompose, drafts: string[]): Promise<void> {
-    const route = await this.route(account);
+    const route = await this.route(account).catch((error) => { throw new Refusal(mailFailure(error)); });
     if (!mail.thread) return void await saveDraft(this.writer(route), mail);
     const mailbox = await sha256(route.id);
     this.replies.seen(mailbox, mail.thread, drafts.map((text) => ({ id: "", text })), Date.now());
     const his = this.replies.find(mailbox, mail.thread);
     if (his && !his.composer?.startsWith(AGENT_DRAFT)) throw new Refusal("He has already begun his own reply there, and it stays. Give him your words instead.");
-    await this.saveReply(route, mail.thread, { ...mail, key: AGENT_DRAFT + mail.key }, his?.version ?? 0);
+    const { changed } = await this.saveReply(route, mail.thread, { ...mail, key: AGENT_DRAFT + mail.key }, his?.version ?? 0);
+    if (changed) throw new Refusal("Another reply changed that draft. These words weren't saved. Check Drafts before making another change.");
   }
 
   /** Something put together from a mailbox's reads, given up if the mailbox was removed while it was made. */

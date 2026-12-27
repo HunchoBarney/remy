@@ -1,6 +1,7 @@
 import { Refusal } from "./calendar-store.ts";
 import { same } from "./feed-core.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
+import { AGENT_DRAFT } from "./saved-replies.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
 import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
 
@@ -119,10 +120,14 @@ export async function saveDraft(run: MailRun, mail: MailCompose, signature = fal
     ? run("GMAIL_UPDATE_DRAFT", { draft_id: mail.draft, ...said, cc: mail.cc ?? [], bcc: mail.bcc ?? [], ...(mail.thread ? { thread_id: mail.thread } : { subject: mail.subject }) })
     : run("GMAIL_CREATE_EMAIL_DRAFT", { ...said, ...(mail.thread ? { thread_id: mail.thread } : { subject: mail.subject }) })) as
       { id?: unknown; draft_id?: unknown; draftId?: unknown; draft?: { id?: unknown }; response_data?: { id?: unknown } } | undefined;
-  const id = [saved?.id, saved?.draft_id, saved?.draftId, saved?.draft?.id, saved?.response_data?.id, mail.draft].find((value): value is string => typeof value === "string" && !!value);
-  if (!id) throw new Error("Gmail did not name the draft");
+  const ids = [saved?.id, saved?.draft_id, saved?.draftId, saved?.draft?.id, saved?.response_data?.id];
+  const id = mail.key.startsWith(AGENT_DRAFT) ? ids.find(gmailId)
+    : [...ids, mail.draft].find((value): value is string => typeof value === "string" && !!value);
+  if (!id) throw new MissingDraftReceipt("Gmail did not name the draft");
   return id;
 }
+
+export class MissingDraftReceipt extends Error {}
 
 const LABELS: Record<string, { add?: string[]; remove?: string[] }> = {
   archive: { remove: ["INBOX"] }, inbox: { add: ["INBOX"] }, read: { remove: ["UNREAD"] }, unread: { add: ["UNREAD"] }, star: { add: ["STARRED"] }, unstar: { remove: ["STARRED"] },

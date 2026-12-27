@@ -74,6 +74,7 @@ interface Cached { view: MailView; account?: string; boxes: Map<string, Box>; as
 interface Op { rows: Map<string, MailRow>; changes: MailChange[]; done: Promise<unknown> }
 interface Pending { account?: string; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
 interface Step { rows: MailRow[]; changes: MailChange[] }
+interface ChangeOptions { undo?: boolean; text?: string; quiet?: boolean }
 
 export const INBOX: MailView = { label: "INBOX" }
 export const DRAFTS: MailView = { label: "DRAFT" }
@@ -100,6 +101,27 @@ export const initial: MailState = { on: false, online: false, accounts: null, li
 
 const quietly = new Set<MailChange>(["read", "unread", "star", "unstar"])
 
+class KnownMail extends Map<string, MailRow> {
+  private rows?: MailRow[]
+
+  snapshot() { return this.rows ??= [...this.values()] }
+
+  override set(key: string, row: MailRow) {
+    if (this.get(key) !== row) this.rows = undefined
+    return super.set(key, row)
+  }
+
+  override delete(key: string) {
+    this.rows = undefined
+    return super.delete(key)
+  }
+
+  override clear() {
+    this.rows = undefined
+    super.clear()
+  }
+}
+
 export abstract class MailReader {
   protected state = initial
   protected session = crypto.getRandomValues(new Uint32Array(2)).join("-")
@@ -107,7 +129,7 @@ export abstract class MailReader {
   protected pending = new Map<string, Pending>()
   private lists = new Map<string, Cached>()
   private current = listKey(INBOX)
-  private known = new Map<string, MailRow>()
+  private known = new KnownMail()
   private ops: Op[] = []
   /** Changes Gmail has made, with when, for answers that were already on their way and still show the mail as it was. */
   private settled: { seq: number; keys: Set<string>; changes: MailChange[] }[] = []
@@ -428,6 +450,8 @@ export abstract class MailReader {
   refresh() {
     const list = this.lists.get(this.current)
     if (!this.state.on || !this.state.online) return
+    const { open } = this.state
+    if (open && this.state.list.view.query) void this.thread(open.account, open.id, true)
     if (!list) this.ensure(this.state.list.view, this.state.list.account)
     else if (!list.loading) this.read(this.current, list)
     if (Date.now() - this.accountsAsked > 45_000) void this.accounts(true).catch(() => {})
@@ -502,10 +526,12 @@ export abstract class MailReader {
 
   private rowsOf(list: Cached, sorted?: Sorted): MailRow[] {
     const cut = this.cut(list)
+    const current = list === this.lists.get(this.current)
     const rows = new Map<string, MailRow>()
     for (const box of list.boxes.values()) for (const row of box.rows) {
-      if (row.at >= cut) rows.set(mailKey(row), row)
-      this.known.set(mailKey(row), row)
+      const key = mailKey(row)
+      if (row.at >= cut) rows.set(key, row)
+      if (current || !this.known.has(key)) this.known.set(key, row)
     }
     for (const row of this.here(list)) if (row.at >= cut && !rows.has(mailKey(row))) rows.set(mailKey(row), row)
     for (const op of this.ops) for (const [key, before] of op.rows) for (const change of op.changes) {
@@ -571,6 +597,7 @@ export abstract class MailReader {
 
   /** Every conversation Home has read, for finding people and for search. */
   all() { return [...this.known.values()] }
+  get recipientRows(): readonly MailRow[] { return this.known.snapshot() }
 
   /** The inbox as far as it's been read, whichever list is on screen. */
   inbox() {
@@ -695,10 +722,12 @@ export abstract class MailReader {
       if (this.merge(rows).length >= limit || !Object.keys(next).length) break
       cursors = next
     }
+    const size = this.known.size
     const found = this.merge(rows).filter((row) => this.allows(row.account)).map((row) => {
       if (!this.known.has(mailKey(row))) this.known.set(mailKey(row), row)
       return this.project(row)
     })
+    if (this.known.size !== size) this.set({})
     return { rows: found.slice(0, limit), errors: [...new Set(errors)] }
   }
 
@@ -743,6 +772,11 @@ export abstract class MailReader {
       thread = { ...thread, messages: thread.messages.map((message) => message.more && message.draft === undefined && bodies.get(message.id) && !bodies.get(message.id)!.more ? bodies.get(message.id)! : message) }
       if (session === this.session && this.allows(account) && !this.known.has(key)) this.known.set(key, rowOf(thread))
       put({ thread, loading: false })
+      const { open, list, online } = this.state
+      if (session === this.session && online && this.allows(account) && list.view.query && open && mailKey(open) === key) {
+        const advertised = this.known.get(key)?.messages
+        if (advertised?.some((next) => !row?.messages.includes(next) && !thread.messages.some((message) => message.id === next))) void this.thread(account, id)
+      }
       return thread
     }, (error: MailError) => {
       if (error.kind !== "gone") put({ thread: held?.thread, loading: false, error: error.message })
@@ -836,13 +870,42 @@ export abstract class MailReader {
 
   // Changes
 
+  readyToRead(key: string) {
+    const { open, list } = this.state
+    const held = this.threads.get(key)
+    const row = this.known.get(key)
+    if (!open || open.auto || mailKey(open) !== key || !row || !held?.thread || held.loading || held.error) return
+    const { thread } = held
+    if (list.view.query) {
+      const search = this.lists.get(this.current)
+      if (!search || search.error || search.boxes.get(open.account)?.error) return
+      const { loading } = search
+      if (loading && (!loading.accounts || loading.accounts.includes(open.account)) && !loading.seen.has(open.account)) return
+      if (!row.messages.every((id) => thread.messages.some((message) => message.id === id))) return
+    }
+    return thread
+  }
+
+  markViewed(thread: MailThread) {
+    const key = mailKey(thread)
+    if (this.readyToRead(key) !== thread) return false
+    const row = this.known.get(key)!
+    const unread = this.state.list.view.query ? thread.messages.some((message) => message.draft === undefined && message.labels.includes("UNREAD")) : row.unread
+    if (unread) void this.changeRows([this.project(row.unread ? row : changeRow(row, "unread"))], "read", { undo: false, quiet: true })
+    return true
+  }
+
   /**
    * Changes conversations at once on screen, then in Gmail. What Gmail refuses comes back with a short message. Several
    * changes together, such as a label and an archive, are one step for him and one for undo.
    */
-  async change(rows: MailRow[], change: MailChange | MailChange[], { undo = true, text, quiet = false }: { undo?: boolean; text?: string; quiet?: boolean } = {}): Promise<{ done: string[]; failed: string[] }> {
+  change(rows: MailRow[], change: MailChange | MailChange[], options?: ChangeOptions) {
+    return this.changeRows(rows.map((row) => this.row(mailKey(row)) ?? row), change, options)
+  }
+
+  private async changeRows(rows: MailRow[], change: MailChange | MailChange[], { undo = true, text, quiet = false }: ChangeOptions = {}): Promise<{ done: string[]; failed: string[] }> {
     const changes = Array.isArray(change) ? change : [change]
-    const now = rows.map((row) => this.row(mailKey(row)) ?? row).filter((row) => changes.some((one) => matters(row, one)))
+    const now = rows.filter((row) => changes.some((one) => matters(row, one)))
     if (!now.length) return { done: [], failed: [] }
     for (const row of now) if (!this.known.has(mailKey(row))) this.known.set(mailKey(row), row)
     const label = typeof changes[0] === "object" ? this.labelName(now[0].account, changes[0].label) : undefined

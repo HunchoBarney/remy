@@ -51,6 +51,7 @@ export function links(notes: string | undefined): NonNullable<Task["links"]> {
  * and an absent one keeps it; absent `notes` keep the app's own, which may be longer than the copy Remy read.
  */
 type Change = Pick<Task, "title" | "due_all_day" | "notes"> & { due?: number | null };
+type Update = Pick<Task, "id" | "list"> & Partial<Change>;
 
 const DAY = 24 * 60 * 60 * 1000;
 /** The action that takes back a task Remy added to its own list; the home runs it itself. */
@@ -68,8 +69,10 @@ const todoistPriority = (value: unknown): Task["priority"] => (value === 4 ? "hi
 const linearPriority = (value: unknown): Task["priority"] => (value === 1 || value === 2 ? "high" : value === 3 ? "medium" : value === 4 ? "low" : undefined);
 
 /** A due date as one of two fields: the day for an all-day date, the instant otherwise. */
-const dueFields = (task: Change, timeZone: string, day: string, time: string): Record<string, string> =>
+const dueFields = (task: Partial<Change>, timeZone: string, day: string, time: string): Record<string, string> =>
   task.due === undefined || task.due === null ? {} : task.due_all_day ? { [day]: localDay(task.due, timeZone) } : { [time]: new Date(task.due).toISOString() };
+
+const dueDay = (task: Partial<Change>, timeZone: string) => task.due_all_day && task.due != null ? localDay(task.due, timeZone) : null;
 
 const due = (value: unknown, timeZone: string, allDay: boolean): Pick<Task, "due" | "due_all_day"> => {
   const at = instant(value, timeZone);
@@ -82,7 +85,7 @@ export const TASK_APPS: Record<string, {
   lists(run: Execute, cache: PlanCache): Promise<TaskList[]>;
   tasks(run: Execute, lists: TaskList[], since: number, timeZone: string, cache: PlanCache): Promise<Task[]>;
   create?(run: Execute, list: string, task: Change, timeZone: string, cache: PlanCache): Promise<{ url?: string }>;
-  update?(run: Execute, list: string, id: string, task: Change, timeZone: string): Promise<unknown>;
+  update?(run: Execute, list: string, id: string, task: Partial<Change>, timeZone: string): Promise<unknown>;
   complete(run: Execute, list: string, id: string, done: boolean): Promise<unknown>;
 }> = {
   todoist: {
@@ -117,7 +120,7 @@ export const TASK_APPS: Record<string, {
       return {};
     },
     update: (run, _project, id, task, timeZone) =>
-      run("TODOIST_UPDATE_TASK", { task_id: id, content: task.title, ...(task.notes === undefined ? {} : { description: task.notes }),
+      run("TODOIST_UPDATE_TASK", { task_id: id, ...optional({ content: task.title }), ...(task.notes === undefined ? {} : { description: task.notes }),
         ...(task.due === null ? { due_string: "no date" } : dueFields(task, timeZone, "due_date", "due_datetime")) }),
     complete: (run, _project, id, done) => run(done ? "TODOIST_CLOSE_TASK_V1" : "TODOIST_REOPEN_TASK2", { task_id: id }),
   },
@@ -151,7 +154,7 @@ export const TASK_APPS: Record<string, {
     async update(run, taskList, id, task, timeZone) {
       if (task.due === null) throw new Refusal("Google Tasks can't have its due date cleared from Remy; clear it in Google Tasks.");
       return run("GOOGLETASKS_PATCH_TASK", {
-        tasklist_id: taskList, task_id: id, title: task.title, ...(task.notes === undefined ? {} : { notes: task.notes }),
+        tasklist_id: taskList, task_id: id, ...optional({ title: task.title }), ...(task.notes === undefined ? {} : { notes: task.notes }),
         ...(task.due === undefined ? {} : { due: localDay(task.due, timeZone) }),
       });
     },
@@ -214,7 +217,7 @@ export const TASK_APPS: Record<string, {
       return { url: data.permalink_url as string | undefined };
     },
     update: (run, _list, id, task, timeZone) =>
-      run("ASANA_UPDATE_A_TASK", { task_gid: id, data: { name: task.title, ...(task.notes === undefined ? {} : { notes: task.notes }),
+      run("ASANA_UPDATE_A_TASK", { task_gid: id, data: { ...optional({ name: task.title }), ...(task.notes === undefined ? {} : { notes: task.notes }),
         ...(task.due === null ? { due_on: null, due_at: null } : dueFields(task, timeZone, "due_on", "due_at")) } }),
     complete: (run, _list, id, done) => run("ASANA_UPDATE_A_TASK", { task_gid: id, data: { completed: done } }),
   },
@@ -227,10 +230,12 @@ export function madeTask(task: unknown): { title: string; due: number | null; no
   return { title: made.title, due: made.due ?? null, notes: made.notes || null };
 }
 
-function checked(task: unknown): Omit<Task, "due"> & Change {
+function checked(task: unknown): Update & Change;
+function checked(task: unknown, update: true): Update;
+function checked(task: unknown, update = false): Update {
   const given = (task && typeof task === "object" ? task : {}) as Record<string, unknown>;
   const title = text(given.title, 300);
-  if (!title) throw new Refusal("A task needs a title.");
+  if (!title && !(update && given.title === undefined && given.due !== undefined)) throw new Refusal("A task needs a title.");
   const at = given.due === undefined || given.due === null ? undefined : Number(given.due);
   if (at !== undefined && !Number.isFinite(at)) throw new Refusal("That due date isn't a date.");
   return {
@@ -254,7 +259,8 @@ export class Tasks {
     this.cache = new PlanCache(sql, now, scope);
     this.undos = new Undos(sql, now);
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, due INTEGER, due_all_day INTEGER NOT NULL, notes TEXT,
-      priority TEXT, done_at INTEGER, at INTEGER NOT NULL)`);
+      priority TEXT, done_at INTEGER, at INTEGER NOT NULL, due_day TEXT)`);
+    if (!sql.exec("SELECT 1 FROM pragma_table_info('remy_tasks') WHERE name = 'due_day'").toArray().length) sql.exec("ALTER TABLE remy_tasks ADD COLUMN due_day TEXT");
   }
 
   /** Remy's own list and every list of `apps` (the connected ones). Exactly one is the default: the first app's own default, else Remy's. */
@@ -286,7 +292,8 @@ export class Tasks {
     current();
     const own = this.sql.exec("SELECT * FROM remy_tasks WHERE done_at IS NULL OR done_at >= ? ORDER BY at", since).toArray().map((row): Task => ({
       id: String(row.id), list: REMY, title: String(row.title),
-      ...(row.due === null ? {} : { due: Number(row.due), ...(Number(row.due_all_day) ? { due_all_day: true } : {}) }), ...(row.done_at === null ? {} : { done: true }),
+      ...(row.due === null ? {} : { due: typeof row.due_day === "string" ? startOfDay(row.due_day, timeZone) : Number(row.due), ...(Number(row.due_all_day) ? { due_all_day: true } : {}) }),
+      ...(row.done_at === null ? {} : { done: true }),
       ...optional({ notes: row.notes as string | undefined, priority: row.priority as Task["priority"] }),
     }));
     const sorted = [...own, ...found.flat()].sort((a, b) => Number(!!a.done) - Number(!!b.done) || (a.due ?? Infinity) - (b.due ?? Infinity));
@@ -316,12 +323,13 @@ export class Tasks {
     const said = `Added "${made.title}" to your tasks${made.due === undefined || made.due === null ? "" : ` for ${when(made.due, timeZone, made.due_all_day, this.now())}`}`;
     if (made.list === REMY) {
       const ref = cardRef(made.notes);
-      const there = dedupe && this.sql.exec("SELECT id, due, notes FROM remy_tasks WHERE done_at IS NULL AND lower(trim(title)) = lower(trim(?))", made.title).toArray()
-        .some((row) => (row.due === null ? null : Number(row.due)) === (made.due ?? null) && (!ref || String(row.notes ?? "").includes(ref)));
+      const day = dueDay(made, timeZone);
+      const there = dedupe && this.sql.exec("SELECT due, due_day, notes FROM remy_tasks WHERE done_at IS NULL AND lower(trim(title)) = lower(trim(?))", made.title).toArray()
+        .some((row) => (row.due_day === null ? row.due === (made.due ?? null) : row.due_day === day) && (!ref || String(row.notes ?? "").includes(ref)));
       if (there) return activity({ app: REMY, text: `"${made.title}" is already in your tasks`, undoable: false, verified: true, existing: true });
       const id = "remy:" + crypto.randomUUID();
-      this.sql.exec("INSERT INTO remy_tasks (id, title, due, due_all_day, notes, priority, done_at, at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
-        id, made.title, made.due ?? null, made.due_all_day ? 1 : 0, made.notes || null, this.now());
+      this.sql.exec("INSERT INTO remy_tasks (id, title, due, due_all_day, notes, priority, done_at, at, due_day) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+        id, made.title, made.due ?? null, made.due_all_day ? 1 : 0, made.notes || null, this.now(), day);
       console.log(JSON.stringify({ event: "task_write", app: REMY, op: "create" }));
       const item = activity({ app: REMY, text: said, undoable: false, verified: true });
       this.undos.keep(item.id, { tool: REMY_DELETE_TASK, arguments: { id } });
@@ -344,6 +352,7 @@ export class Tasks {
   /** One of Remy's own tasks exactly as stored, every column, for a card's Undo to compare against. */
   ownRow(id: string): string | undefined {
     const row = this.sql.exec("SELECT * FROM remy_tasks WHERE id = ?", id).toArray()[0];
+    if (row?.due_day === null) delete row.due_day;
     return row ? JSON.stringify(row) : undefined;
   }
 
@@ -356,12 +365,12 @@ export class Tasks {
   }
 
   async update(apps: string[], run: Execute | undefined, task: unknown, timeZone: string): Promise<ActivityItem> {
-    const changed = checked(task);
-    const said = `Updated "${changed.title}"`;
+    const changed = checked(task, true);
+    const said = changed.title ? `Updated "${changed.title}"` : changed.due === null ? "Removed the due date" : "Updated the due date";
     if (changed.list === REMY) {
       if (!this.sql.exec("SELECT id FROM remy_tasks WHERE id = ?", changed.id).toArray().length) throw new Refusal("That task has gone; refresh your tasks.");
-      this.sql.exec("UPDATE remy_tasks SET title = ? WHERE id = ?", changed.title, changed.id);
-      if (changed.due !== undefined) this.sql.exec("UPDATE remy_tasks SET due = ?, due_all_day = ? WHERE id = ?", changed.due, changed.due_all_day ? 1 : 0, changed.id);
+      if (changed.title !== undefined) this.sql.exec("UPDATE remy_tasks SET title = ? WHERE id = ?", changed.title, changed.id);
+      if (changed.due !== undefined) this.sql.exec("UPDATE remy_tasks SET due = ?, due_all_day = ?, due_day = ? WHERE id = ?", changed.due, changed.due_all_day ? 1 : 0, dueDay(changed, timeZone), changed.id);
       if (changed.notes !== undefined) this.sql.exec("UPDATE remy_tasks SET notes = ? WHERE id = ?", changed.notes || null, changed.id);
       console.log(JSON.stringify({ event: "task_write", app: REMY, op: "update" }));
       return activity({ app: REMY, text: said, undoable: false, verified: true });

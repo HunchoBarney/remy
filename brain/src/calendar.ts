@@ -157,7 +157,7 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
-type CalendarRead = { checked_at?: number; incomplete?: boolean; error?: unknown };
+type CalendarRead = { checked_at?: number; oldest_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
 type CachedPage<T> = CalendarPage<T> & { outdated?: true } | T[];
 
@@ -473,7 +473,7 @@ export class Calendar {
   /** The calendars, and the events between `from` and `to` on the shown ones. With `later` they don't wait for the Gmail searches for meetings that have none kept: those come to it. */
   async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false, google?: GoogleCalendarRoute,
     primaryRead?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void,
-    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number }> {
+    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number; oldest_at?: number }> {
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
     const end = Math.min(to, from + MAX_RANGE);
     const current = this.cache.guard();
@@ -540,7 +540,9 @@ export class Calendar {
     for (const app of apps) if (CALENDAR_APPS[app] && !calendars.some(c => c.source === app)) incomplete.add(CALENDAR_APPS[app].name);
     if (end < to && calendars.some(c => c.shown && c.source === REMY)) incomplete.add("Remy");
     const age = Math.max(0, ...results.map(({ check }) => this.now() - (check.checked_at ?? this.now())));
-    return { age, ...(checkToday ? { incomplete: [...incomplete].sort() } : {}), ...([...lists.values(), ...results.map(({ check }) => check)].some((check) => "behind" in check) ? { behind: true as const } : {}), ...(checks.length ? { checks } : {}), calendars: calendars.map(({ default: _, ...calendar }) =>
+    const reads = [...lists.values(), ...results.map(({ check }) => check)];
+    const oldest_at = Math.min(...reads.map((read) => read.oldest_at ?? read.checked_at ?? NaN));
+    return { age, ...(Number.isFinite(oldest_at) ? { oldest_at } : {}), ...(checkToday ? { incomplete: [...incomplete].sort() } : {}), ...(reads.some((check) => "behind" in check) ? { behind: true as const } : {}), ...(checks.length ? { checks } : {}), calendars: calendars.map(({ default: _, ...calendar }) =>
       calendar.source === "googlecalendar" && key ? { ...calendar, connection_key: key } : calendar),
       events: all.map(({ guests: _, ...event }) => (prep.get(event.id)?.length ? { ...event, prep: prep.get(event.id) } : event)) };
   }

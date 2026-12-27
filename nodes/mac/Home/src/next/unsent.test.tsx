@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
+import { toast } from "sonner"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { EditorView } from "@codemirror/view"
 import { Notebook, type Note } from "@/bridge/notes"
@@ -24,17 +25,22 @@ import { task, store } from "@/views/code/harness-fixture"
 import { Memory } from "@/views/memory"
 import { NoteDocument } from "@/views/note-document"
 import { PhoneSettings } from "@/views/phone-settings"
+import { CORE, CoreSource } from "@/work/core"
+import { createIndexedDbStorage, WorkLocalCache } from "@/work/local-cache"
 import { MockWork } from "@/work/mock"
 import { emptyWork, type Request, type Work } from "@/work/model"
 import { useWork, WorkProvider, WorkStore, type WorkSource } from "@/work/store"
 vi.mock("@/lib/picture", () => ({ squarePicture: async () => "data:image/jpeg;base64,AAAA" }))
+import { UNSURE } from "@/work/refused"
+import { sayRefused } from "./alerts"
+import { Ask } from "./ask"
 import { Bots } from "./bots"
 import { Create } from "./code/goal/page"
 import { Issues } from "./code/issues"
 import { newContact } from "./contact-edit"
 import { projectChoice } from "./nav"
 import { People } from "./person"
-import { Route } from "./route"
+import { Route, usePlace } from "./route"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
@@ -46,6 +52,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   shut()
+  toast.dismiss()
+  vi.useRealTimers()
   act(() => openDetail(null))
   document.body.innerHTML = ""
   projectChoice.set("")
@@ -64,7 +72,7 @@ async function open(page: (route: Route) => ReactNode, start: (route: Route) => 
   client.start()
   const el = document.body.appendChild(document.createElement("div")), root = createRoot(el)
   shut = () => { shut = () => {}; act(() => root.unmount()); el.remove(); client.dispose() }
-  await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}>{page(route)}</WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source, sayRefused(() => route, client))}>{page(route)}</WorkProvider></RemyProvider></TooltipProvider>))
   const field = (name: string) => document.querySelector<HTMLTextAreaElement>(`[aria-label="${name}"]`)
   const settle = () => act(async () => { await new Promise((done) => setTimeout(done, source.delay + 50)) })
   const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name || b.getAttribute("aria-label") === name)
@@ -80,6 +88,344 @@ async function open(page: (route: Route) => ReactNode, start: (route: Route) => 
     go: (place: Parameters<Route["go"]>[0]) => act(async () => { route.go(place) }),
   }
 }
+
+function ChatReply({ route }: { route: Route }) {
+  const { id } = usePlace(route)
+  return <Ask key={id} place={"thread:" + id} thread={id} />
+}
+
+async function reply(syncing = false) {
+  const source = new MockWork("empty")
+  source.delay = 0
+  const threads = ["one", "two"].map((id) => ({ id, agent: "remy", title: "Day trip", at: 1 }))
+  const read = vi.spyOn(source, "read").mockReturnValue({ ...source.read(), syncing, threads })
+  let tell = () => {}
+  source.subscribe = (listener) => { tell = listener; return () => {} }
+  const run = vi.spyOn(source, "run").mockResolvedValue({})
+  const page = await open((route) => <ChatReply route={route} />, (route) => route.open(threads[0]), source)
+  const connected = () => act(async () => { read.mockReturnValue({ ...source.read(), syncing: false }); tell() })
+  const visit = (id: string) => page.go({ area: "home", page: "chat", id })
+  return { ...page, run, visit, connected, text: () => page.field("Reply")!.value }
+}
+
+it("keeps an unconfirmed reply apart from newer words across windows, threads and reconnect", async () => {
+  const first = await reply()
+  first.run.mockImplementationOnce(() => new Promise(() => {}))
+  await first.type("Reply", "Which train?")
+  await first.press("Send")
+  const original = first.run.mock.calls[0][0]
+  expect(original).toMatchObject({ type: "thread.say", thread: "one", text: "Which train?", key: expect.any(String) })
+  await first.type("Reply", "And the fare?")
+
+  await first.visit("two")
+  expect(first.text()).toBe("")
+  await first.type("Reply", "Different trip")
+  await first.visit("one")
+  expect(first.text()).toBe("And the fare?")
+  expect(first.button("Send")!.disabled).toBe(true)
+
+  const again = await reply(true)
+  expect(again.text()).toBe("And the fare?")
+  expect(again.button("Try again")!.disabled).toBe(true)
+  await again.connected()
+  expect(again.run).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain("Which train?")
+  expect(again.text()).toBe("And the fare?")
+  expect(again.button("Send")!.disabled).toBe(true)
+  await act(async () => { again.field("Reply")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  expect(again.run).not.toHaveBeenCalled()
+  await again.press("Try again")
+  expect(again.run.mock.calls).toEqual([[original]])
+  expect(again.text()).toBe("And the fare?")
+  expect(again.button("Try again")).toBeUndefined()
+  await again.press("Send")
+  expect(again.run.mock.calls[1][0]).toMatchObject({ text: "And the fare?", key: expect.any(String) })
+  expect(again.run.mock.calls[1][0]).not.toMatchObject({ key: (original as { key: string }).key })
+  const later = await reply()
+  expect(later.text()).toBe("")
+  await later.visit("two")
+  expect(later.text()).toBe("Different trip")
+  expect(later.button("Discard copy")).toBeUndefined()
+})
+
+it("leaves only the next draft when confirmation arrives in another chat", async () => {
+  const page = await reply()
+  let confirm!: () => void
+  page.run.mockImplementationOnce(() => new Promise((resolve) => { confirm = () => resolve({}) }))
+  await page.type("Reply", "Which train?")
+  await page.press("Send")
+  await page.type("Reply", "And the fare?")
+  await page.visit("two")
+  await act(async () => confirm())
+  expect(page.text()).toBe("")
+  await page.visit("one")
+  expect(page.text()).toBe("And the fare?")
+  expect(page.button("Discard copy")).toBeUndefined()
+  expect(page.button("Send")!.disabled).toBe(false)
+})
+
+it("can discard just the unconfirmed copy after a timeout, leaving his newer draft", async () => {
+  const page = await reply()
+  let fail!: (error: Error) => void
+  page.run.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+  await page.type("Reply", "Which train?")
+  await page.press("Send")
+  await page.type("Reply", "And the fare?")
+  await act(async () => fail(new Error("No answer")))
+  expect(page.text()).toBe("And the fare?")
+  await page.press("Discard copy")
+  expect(page.run).toHaveBeenCalledTimes(1)
+  const next = await reply()
+  expect(next.text()).toBe("And the fare?")
+  expect(next.button("Discard copy")).toBeUndefined()
+})
+
+it("keeps an unanswered reply's key through a local hold but releases it after a refusal", async () => {
+  const page = await reply()
+  page.run.mockRejectedValueOnce(new Error("No answer"))
+  await page.type("Reply", "Which train?")
+  await page.press("Send")
+  expect(page.text()).toBe("Which train?")
+  const next = await reply()
+  expect(next.button("Discard copy")).toBeTruthy()
+  next.run.mockRejectedValueOnce(Object.assign(new Error("Offline"), { code: "unsent" }))
+  await next.press("Send")
+  next.run.mockRejectedValueOnce(Object.assign(new Error("No"), { code: "refused" }))
+  await next.press("Send")
+  expect(next.run.mock.calls).toEqual([page.run.mock.calls[0], page.run.mock.calls[0]])
+  expect(next.text()).toBe("Which train?")
+  expect(next.button("Discard copy")).toBeUndefined()
+  await next.press("Send")
+  expect(next.run.mock.calls[2][0]).not.toEqual(page.run.mock.calls[0][0])
+  expect(next.text()).toBe("")
+})
+
+async function connectedReply(newer = true) {
+  const page = await reply()
+  let receive!: (message: Inbound) => void
+  const frames: { id: string; key: string; command: { text: string } }[] = []
+  const deliver = (id: string, code?: string) => receive((code
+    ? { type: "error", id, error: "Try later", code }
+    : { type: "core", id, revision: 1, changes: [], events: [] }) as unknown as Inbound)
+  page.push({ type: "features", types: [CORE] })
+  const source = new CoreSource({
+    subscribe: (listener) => { receive = listener; return () => {} },
+    send: (message) => {
+      const frame = message as unknown as { type: string } & typeof frames[number]
+      if (frame.type === "core.change") frames.push(frame)
+      else if (frame.type === "core.get") queueMicrotask(() => deliver(frame.id))
+    },
+  }, page.client, new WorkLocalCache({ storage: createIndexedDbStorage(null) }))
+  const stop = source.start()
+  page.push({ type: "connection", state: "online" })
+  const close = shut
+  shut = () => { stop(); close() }
+  page.run.mockImplementation(source.run)
+  await page.type("Reply", "Which train?")
+  vi.useFakeTimers()
+  const press = (button: string) => act(async () => { page.button(button)!.click() })
+  await press("Send")
+  expect(frames).toHaveLength(1)
+  if (newer) await page.type("Reply", "And the fare?")
+  const timeout = () => act(async () => { await vi.advanceTimersByTimeAsync(20_001) })
+  const answer = (index: number, code?: string) => act(async () => { deliver(frames[index].id, code) })
+  const disconnect = () => page.push({ type: "connection", state: "offline" })
+  return { ...page, frames, deliver, answer, press, timeout, disconnect }
+}
+
+it("retires only the held retry when a timed-out reply is confirmed late", async () => {
+  const page = await connectedReply(false)
+  await page.timeout()
+  expect(page.text()).toBe("Which train?")
+  const notices = () => toast.getToasts().map(t => "title" in t && t.title)
+  expect(notices()).toEqual([UNSURE])
+  await page.disconnect()
+  await act(async () => {
+    page.field("Reply")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+  })
+  expect(page.run.mock.calls).toEqual([page.run.mock.calls[0], page.run.mock.calls[0]])
+  expect(page.frames).toHaveLength(1)
+  expect(notices()).toEqual([UNSURE, "Remy wasn’t ready. This attempt wasn’t sent."])
+  await page.answer(0)
+  expect(page.text()).toBe("")
+  expect(notices()).toEqual([UNSURE])
+})
+
+it.each(["limit", "refused", "invalid"])("a retry rejected before lookup (%s) is not a refusal of the first press", async (code) => {
+  const page = await connectedReply()
+  await page.timeout()
+  await page.press("Try again")
+  await page.answer(1, code)
+  expect(page.text()).toBe("And the fare?")
+  expect(document.body.textContent).toContain("didn’t confirm")
+  expect(page.button("Send")!.disabled).toBe(true)
+  await page.press("Try again")
+  expect(page.frames.map((frame) => [frame.key, frame.command.text])).toEqual(Array(3).fill([page.frames[0].key, "Which train?"]))
+  await page.answer(2)
+  expect(page.text()).toBe("And the fare?")
+  expect(page.button("Send")!.disabled).toBe(false)
+})
+
+it("settles only the matching timed-out press while another chat is open", async () => {
+  const page = await connectedReply()
+  await page.timeout()
+  await act(async () => page.deliver("unrelated"))
+  expect(page.button("Try again")).toBeTruthy()
+  await page.visit("two")
+  await page.type("Reply", "Different trip")
+  await page.answer(0)
+  expect(page.text()).toBe("Different trip")
+  await page.visit("one")
+  expect(page.text()).toBe("And the fare?")
+  expect(page.button("Try again")).toBeUndefined()
+  expect(page.button("Send")!.disabled).toBe(false)
+  expect(page.frames).toHaveLength(1)
+})
+
+it.each([false, true])("keeps a refused first reply separate from the next draft (late: %s)", async (late) => {
+  const page = await connectedReply()
+  if (late) await page.timeout()
+  await page.answer(0, "refused")
+  expect(page.text()).toBe("And the fare?")
+  expect(document.body.textContent).toContain("wasn’t sent")
+  expect(page.frames).toHaveLength(1)
+  await page.press("Try again")
+  expect(page.frames[1].key).not.toBe(page.frames[0].key)
+  expect(page.frames[1].command.text).toBe("Which train?")
+  await page.answer(1)
+  expect(page.text()).toBe("And the fare?")
+})
+
+it("does not let a stale profile resolve the current draft", async () => {
+  const page = await connectedReply()
+  await page.timeout()
+  page.client.state = { ...page.client.state, homeGeneration: page.client.state.homeGeneration + 1 }
+  await page.answer(0)
+  expect(page.button("Try again")).toBeTruthy()
+  expect(page.text()).toBe("And the fare?")
+})
+
+it("accepts the original success even while a retry is waiting, without reinstating it on timeout", async () => {
+  const page = await connectedReply()
+  await page.timeout()
+  await page.press("Try again")
+  await page.answer(0)
+  expect(page.button("Send")!.disabled).toBe(false)
+  await page.timeout()
+  expect(page.text()).toBe("And the fare?")
+  expect(page.button("Discard copy")).toBeUndefined()
+  expect(page.button("Send")!.disabled).toBe(false)
+})
+
+it("does not apply a late success to a replacement with identical words", async () => {
+  const page = await connectedReply()
+  await page.timeout()
+  await page.press("Discard copy")
+  await page.type("Reply", "Which train?")
+  await page.press("Send")
+  await page.timeout()
+  await page.answer(0)
+  expect(page.text()).toBe("Which train?")
+  expect(page.button("Discard copy")).toBeTruthy()
+  await page.answer(1)
+  expect(page.text()).toBe("")
+})
+
+it("editing the next draft does not extend a prior reply beyond its own lifetime", async () => {
+  const now = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(now)
+  try {
+    const page = await reply()
+    page.run.mockImplementationOnce(() => new Promise(() => {}))
+    await page.type("Reply", "Which train?")
+    await page.press("Send")
+    await page.type("Reply", "And the fare?")
+    const next = await reply()
+    clock.mockReturnValue(now + 60 * 86_400_000)
+    await next.type("Reply", "And the weekend fare?")
+    expect(next.button("Try again")).toBeTruthy()
+    clock.mockReturnValue(now + 101 * 86_400_000)
+    const later = await reply()
+    expect(later.text()).toBe("And the weekend fare?")
+    expect(later.button("Try again")).toBeUndefined()
+    expect(later.button("Send")!.disabled).toBe(false)
+    await later.press("Send")
+    expect(later.run.mock.calls).toEqual([[expect.objectContaining({ text: "And the weekend fare?" })]])
+  } finally { clock.mockRestore() }
+})
+
+it("anchors an undated saved reply to its original entry before retrying it", async () => {
+  const start = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(start)
+  try {
+    const sent = { type: "thread.say", thread: "one", text: "Which train?", key: "old-press" }
+    new Words("home-a").set("ask:thread:one", { text: sent.text, sent })
+    clock.mockReturnValue(start + 60 * 86_400_000)
+    const page = await reply()
+    let fail!: (error: Error) => void
+    page.run.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    await page.press("Send")
+    expect(page.run.mock.calls[0][0]).toEqual({ ...sent, at: start })
+    await page.type("Reply", "And the fare?")
+    await act(async () => fail(new Error("No answer")))
+    expect(page.button("Try again")).toBeTruthy()
+    clock.mockReturnValue(start + 101 * 86_400_000)
+    const later = await reply()
+    expect(later.button("Try again")).toBeUndefined()
+    expect(later.text()).toBe("And the fare?")
+    await later.press("Send")
+    expect(later.run.mock.calls).toEqual([[expect.objectContaining({ text: "And the fare?" })]])
+  } finally { clock.mockRestore() }
+})
+
+it("expires just the earlier reply in an open window, including after visiting another chat", async () => {
+  const start = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(start)
+  try {
+    const first = await reply()
+    first.run.mockImplementationOnce(() => new Promise(() => {}))
+    await first.type("Reply", "Which train?")
+    await first.press("Send")
+    await first.type("Reply", "And the fare?")
+    clock.mockReturnValue(start + 89 * 86_400_000)
+    const page = await reply()
+    expect(page.button("Try again")).toBeTruthy()
+    await page.visit("two")
+    clock.mockReturnValue(start + 91 * 86_400_000)
+    await page.visit("one")
+    expect(page.text()).toBe("And the fare?")
+    expect(page.button("Try again")).toBeUndefined()
+    await page.type("Reply", "And the weekend fare?")
+    expect(page.button("Send")!.disabled).toBe(false)
+    await page.press("Send")
+    expect(page.run.mock.calls).toEqual([[expect.objectContaining({ text: "And the weekend fare?" })]])
+  } finally { clock.mockRestore() }
+})
+
+it("unlocks the next draft when the earlier reply expires on screen", async () => {
+  vi.useFakeTimers()
+  const earlier = { type: "thread.say", thread: "one", text: "Which train?", key: "old-press", at: Date.now() - 90 * 86_400_000 + 1_000 }
+  new Words("home-a").set("ask:thread:one", { text: "And the fare?", earlier })
+  const page = await reply()
+  expect(page.button("Try again")).toBeTruthy()
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_001) })
+  expect(page.button("Try again")).toBeUndefined()
+  expect(page.button("Send")!.disabled).toBe(false)
+  expect(page.text()).toBe("And the fare?")
+  expect(page.run).not.toHaveBeenCalled()
+})
+
+it("settles the first refusal even after a retry was held on this device", async () => {
+  const page = await connectedReply()
+  await page.timeout()
+  await page.disconnect()
+  await page.press("Try again")
+  expect(page.run).toHaveBeenCalledTimes(2)
+  expect(page.frames).toHaveLength(1)
+  expect(document.body.textContent).toContain("didn’t confirm")
+  await page.answer(0, "refused")
+  expect(document.body.textContent).toContain("wasn’t sent")
+  expect(page.text()).toBe("And the fare?")
+  expect(page.client.words.get<{ earlier?: { key?: string } }>("ask:thread:one")?.earlier?.key).toBeUndefined()
+  expect(page.frames).toHaveLength(1)
+})
 
 const mail: FeedItem = { id: "gmail:a", connection_key: "work", app: "gmail", kind: "reply", from: { name: "Dana Wu" }, title: "Contract", at: Date.now(), reply_expected: true }
 

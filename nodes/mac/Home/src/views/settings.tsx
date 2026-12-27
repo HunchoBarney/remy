@@ -114,10 +114,36 @@ function Account() {
   )
 }
 
+function HostedAI() {
+  const client = useClient()
+  const { features, hosted, connection, writing, errors } = useRemyState()
+  const available = features.includes("hosted.settings")
+  const online = connection === "online"
+  useEffect(() => {
+    if (available && online) client.hostedAI()
+  }, [available, online, client])
+  if (!available) return null
+  const busy = writing.hosted
+  const error = errors.hosted
+  const state = !online ? "Offline" : busy ? "Checking…" : error ? "Not confirmed" : !hosted ? "Checking…" : hosted.paused ? "Paused" : "On"
+  const action = error ? "Check again" : hosted?.paused ? "Resume" : "Pause"
+  return (
+    <Group title="Hosted AI">
+      <Row label={"Remy’s Brain · " + state} hint="New AI requests across your devices, including short replies and background tasks.">
+        {online && (hosted || error) && <Button size="sm" className="shrink-0" disabled={busy}
+          onClick={() => client.hostedAI(error ? undefined : !hosted?.paused)}>{action}</Button>}
+      </Row>
+      <p className="px-3.5 py-2.5 text-small text-muted-foreground">Requests already sent can finish. Device subscriptions, phone charges and other services are separate.</p>
+      {online && error && <p role="alert" className="px-3.5 py-2.5 text-small break-words text-coral">{error}</p>}
+    </Group>
+  )
+}
+
 function Plan() {
   const { usage, billing, features, connection, appOnly } = useRemyState()
   const testBilling = features.includes("billing.test")
   const open = () => openDetail({ kind: "plan", id: "change" })
+  if (!usage && !testBilling && features.includes("hosted.settings")) return null
   if (!usage) return testBilling ? (
     <Group title="Plan">
       <Row label={billing?.grant_source === "beta" ? "Beta access" : billing?.state === "free" ? "Free" : "Test billing"}
@@ -595,7 +621,7 @@ export function SettingsView({ go, section, uses, glance }: { go?: (view: View) 
           ) : (
             <div className={cn(glance && (halves.has(current) ? "@[940px]:columns-2 @[940px]:gap-6 [&>*]:break-inside-avoid" : "max-w-[720px]"))}>
               {current === "account" && <><Account />{glance?.(pick)}</>}
-              {current === "plan" && <Plan />}
+              {current === "plan" && <><HostedAI /><Plan /></>}
               {current === "voice" && <Voice />}
               {current === "phone" && <PhoneSettings />}
               {current === "permissions" && <Permissions />}

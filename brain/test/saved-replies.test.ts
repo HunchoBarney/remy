@@ -267,6 +267,17 @@ test("an agent's draft is the conversation's one draft, and never takes the plac
   assert.deepEqual([mine.drafts.size, (await row()).draft], [1, "Mine."]);
 });
 
+test("an agent hears that a reply with a newer Gmail revision was not replaced", async (t) => {
+  const { inside, mine, compose, composio } = await both(t);
+  const desk = inside.mailDeskFor("owner");
+  await desk.saveForAgent(work, compose(OLD, { key: "one" }), []);
+  const [draft] = mine.drafts.keys();
+  const { message } = mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+  composio.calls.length = 0;
+  await assert.rejects(desk.saveForAgent(work, compose(NEW, { key: "two" }), [OLD]), /weren't saved/);
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, ...mutations(composio)], [message.id, 0, 0, 0, 0, 0]);
+});
+
 test("while Mail is saving, the older reply can't go from Home", async (t) => {
   const { composio, inside, say, compose, reply, replies, row } = await both(t);
   let release = () => {};
@@ -1064,6 +1075,26 @@ test("proof of an earlier send never retires a new save with the same words", as
     else assert.deepEqual(proof.sent, [item]);
     assert.deepEqual([replies(), mine.drafts.get(next.draft), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], revision, 0]);
   }
+});
+
+test("a missed reply autosave acknowledgment cannot lend its cached draft to a separate answer", async (t) => {
+  const { say, compose, mine, composio, settle } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const changed = await say({ type: "mail.draft.save", compose: compose(NEW, { draft: first.draft }), base: first.version });
+  const revision = mine.drafts.get(first.draft);
+  assert.ok(revision && revision !== first.opened);
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  assert.equal(thread.saved, changed.version);
+  const before = mutations(composio);
+  for (const base of [0, first.version]) {
+    const stale = await say({ type: "mail.draft.save", compose: compose("My local edit", base ? { draft: first.draft } : {}), base });
+    assert.equal(stale.changed?.version, changed.version);
+    assert.deepEqual([mine.drafts.get(first.draft), mutations(composio)], [revision, before]);
+  }
+  const separate = await say({ type: "mail.draft.save", compose: compose("My local edit", { key: "compose-2" }) });
+  await settle();
+  assert.ok(separate.draft && separate.draft !== first.draft);
+  assert.deepEqual([mine.drafts.get(first.draft), draftsOf(mine).sort(), mutations(composio)], [revision, [NEW, "My local edit"].sort(), before]);
 });
 
 function mutations(composio: Awaited<ReturnType<typeof both>>["composio"]) {

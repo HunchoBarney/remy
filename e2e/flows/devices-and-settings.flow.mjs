@@ -48,6 +48,8 @@ export async function run({ createSession, checkState }) {
   assert.match(await session.allowWhoop(), /WHOOP is connected\./)
   await button("Disconnect").waitFor()
   await session.area("Home")
+  await session.sees("Thanks Priya. I'll get back")
+  await session.sees("Thanks Jordan. Let me check")
   await session.sees(/7h 21m asleep · 67% recovery/)
   await checkState(session, "home-whoop", { expectArea: "home" })
 }

@@ -49,12 +49,15 @@ export interface KeysEnv {
   SERVICE_TIER?: string;
 }
 
+export const HOME_PAUSED = "x-remy-home-paused";
+
 /** Sends a request to jarvis-keys, through the service binding when there is one. */
 export const keysFetch = (env: KeysEnv) => (request: Request) => (env.KEYS ? env.KEYS.fetch(request) : fetch(request));
 
 /** What Remy says when jarvis-keys refused a call for a limit, a burst of requests or a revoked install; undefined for any other failure. */
 export function limitReply(error: unknown): string | undefined {
   switch ((error as { code?: unknown } | null)?.code) {
+    case "hosted_paused": return "Hosted AI is paused. You can resume it in Settings under Plan and usage.";
     case "daily_limit": return "You've reached today's limit. It resets at midnight UTC.";
     case "monthly_limit": return "I've paused tasks until your plan renews. You can upgrade in Settings to keep going.";
     case "owner_monthly_limit": return "Remy has reached the spending limit you set for this month. It resets on the 1st.";
@@ -180,9 +183,9 @@ function retryAfter(code: string, now: number): number {
   return Math.ceil((reset - now) / 1000);
 }
 
-const refusal = (code: string) => Response.json({ error: { code, message: limitReply({ code }) } },
+export const refusal = (code: string) => Response.json({ error: { code, message: limitReply({ code }) } },
   code === "billing_status_unavailable" ? { status: 503 } :
-    ["trial_ended", "billing_plan_required", "billing_plan_ended"].includes(code) ? { status: 403 } :
+    ["hosted_paused", "trial_ended", "billing_plan_required", "billing_plan_ended"].includes(code) ? { status: 403 } :
     { status: 429, headers: { "retry-after": String(retryAfter(code, Date.now())) } });
 
 /** One model call's tokens, from the reply's `usage`: cached and cache_write are parts of input. */
@@ -207,7 +210,14 @@ const tiers = new Set(["default", "auto", "standard", "fast", "priority", "ultra
 const tierLabel = (value: unknown) => typeof value === "string" && tiers.has(value) ? value : undefined;
 
 /** A call from when it is asked for until it is answered, however often it goes back in line. `outstanding`: sent for a run that counts its usage (`settled`), and not known to be over. */
-interface Queued { turn: Turn; dispatched: boolean; outstanding: boolean; ordinal: number }
+interface Queued {
+  turn: Turn;
+  dispatched: boolean;
+  outstanding: boolean;
+  ordinal: number;
+  waiting?: boolean;
+  resume?: ReturnType<typeof setTimeout>;
+}
 
 /** False once this jarvis-keys refused to stream, until the Brain restarts: an older one takes whole answers only. */
 let streams = true;
@@ -261,6 +271,8 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
 }
 
 interface ClientOptions {
+  paused?: () => boolean | Promise<boolean>;
+  send?: ReturnType<typeof keysFetch>;
   line?: ModelLine;
   rank?: Rank | (() => Rank);
   ms?: number;
@@ -303,14 +315,20 @@ interface Client {
  */
 export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: ClientOptions): OpenAI {
   const client: Client = {
-    send: keysFetch(env), line: options?.line ?? new ModelLine(), work: options?.work ?? crypto.randomUUID(),
+    send: options?.send ?? keysFetch(env), line: options?.line ?? new ModelLine(), work: options?.work ?? crypto.randomUUID(),
     cacheCalls: 0, stats, tier, budget, cache, options,
   };
   const shaped: typeof fetch = async (input, init) => {
+    const paused = options?.paused?.();
+    if (paused === true || (paused && await paused)) return refusal("hosted_paused");
     const queued: Queued = { turn: client.line.turn(options?.rank ?? RANK.asked), dispatched: false, outstanding: false, ordinal: 0 };
-    for (;;) {
-      const reply = await sendOnce(client, queued, input, init);
-      if (reply) return reply;
+    try {
+      for (;;) {
+        const reply = await sendOnce(client, queued, input, init);
+        if (reply) return reply;
+      }
+    } finally {
+      thinking(queued, options);
     }
   };
   return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0, timeout: NO_LIMIT_MS });
@@ -329,15 +347,27 @@ function shapeRequest(body: RequestInit["body"]) {
   return { body, model, parsed, asked, hold: holdCents(parsed) };
 }
 
-async function enter({ line, options }: Client, turn: Turn, init: Parameters<typeof fetch>[1]): Promise<Leave> {
-  let said = false;
+function thinking(queued: Queued, options?: ClientOptions): void {
+  clearTimeout(queued.resume);
+  if (!queued.waiting) return;
+  queued.waiting = false;
+  options?.waiting?.(false);
+}
+
+async function enter({ line, options }: Client, queued: Queued, init: Parameters<typeof fetch>[1]): Promise<Leave> {
+  const { turn } = queued;
+  clearTimeout(queued.resume);
   options?.queued?.(true);
-  const timer = setTimeout(() => { said = true; options?.waiting?.(true); }, WAIT_SAID_MS);
+  const timer = queued.waiting || !options?.waiting ? undefined : setTimeout(() => {
+    queued.waiting = true;
+    options.waiting?.(true);
+  }, Math.max(0, turn.since + WAIT_SAID_MS - Date.now()));
   try {
     return await line.enter(turn, init?.signal);
   } finally {
     clearTimeout(timer);
-    if (said) options?.waiting?.(false);
+    if (queued.waiting && queued.dispatched) queued.resume = setTimeout(() => thinking(queued, options), WAIT_SAID_MS);
+    else thinking(queued, options);
     options?.queued?.(false);
   }
 }
@@ -381,7 +411,7 @@ async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof
   const { parsed } = shaped;
   /** The call is over without running: what a run waits to hear, once it was told the call was sent. */
   const over = () => { if (queued.dispatched && !queued.outstanding) options?.settled?.(); };
-  const leave = await enter(client, queued.turn, init).catch((error) => { over(); throw error; });
+  const leave = await enter(client, queued, init).catch((error) => { over(); throw error; });
   const checkedAt = Date.now();
   const admitted = await Promise.resolve(budget?.check(shaped.hold)).catch((error) => { leave(0); over(); throw error; });
   if (admitted && "refused" in admitted) {
@@ -398,12 +428,18 @@ async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof
   let cost = 0;
   let premium = 0;
   let again = false;
+  let sent = false;
   const call = new AbortController();
   const stop = () => call.abort(init!.signal!.reason);
   init?.signal?.addEventListener("abort", stop, { once: true });
   let late: ReturnType<typeof setTimeout> | undefined;
   try {
     for (let attempt = 0; ;) {
+      const paused = options?.paused?.();
+      if (paused === true || (paused && await paused)) {
+        if (!sent) leave(0);
+        return refusal("hosted_paused");
+      }
       init?.signal?.throwIfAborted();
       clearTimeout(late);
       late = setTimeout(() => call.abort(new DOMException("The model call timed out.", "TimeoutError")), options?.ms ?? CALL_MS);
@@ -413,7 +449,15 @@ async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof
       queued.dispatched = true;
       queued.outstanding = !!options?.settled;
       let reply = await send(request);
-      if (reply.ok) line.learn(reply.headers);
+      if (options?.send && reply.status === 403 && reply.headers.get(HOME_PAUSED) === "1") {
+        if (!sent) leave(0);
+        return reply;
+      }
+      sent = true;
+      if (reply.ok) {
+        thinking(queued, options);
+        line.learn(reply.headers);
+      }
       const month = Number(reply.headers.get("x-remy-month-percent"));
       if (month) options?.month?.(month, Number(reply.headers.get("x-remy-month-limit")));
       if (parsed?.stream && reply.status === 400) {

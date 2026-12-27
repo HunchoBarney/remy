@@ -19,7 +19,7 @@ final class HomeLink {
         "did.get",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "feed.find", "calendar.find", "event.rsvp", "event.open", "event.save", "event.delete", "run.review", "usage.get",
-        "devices.link", "devices.list", "device.remove", "runners.invite", "runners.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
+        "devices.link", "devices.list", "device.remove", "device.nickname", "runners.invite", "runners.remove", "billing.open", "hosted.settings", "weather.get", "activity.undo", "scan.status", "scan.retry",
         "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.change", "mail.send", "mail.unsend",
         "mail.outbox", "mail.outbox.item", "mail.outbox.clear", "mail.draft.save", "mail.draft.discard", "mail.upload", "mail.help",
         "phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
@@ -112,6 +112,7 @@ final class HomeLink {
     private var aim: [String: Any]?
     private var aimSent: (name: String?, id: String?, answered: Bool)?
     private(set) var features: [String]?
+    lazy var showHandshake: ([String: Any]) -> Void = { [window] in window.send($0) }
     /// The brain sends its place once, as it connects; Home may open later.
     private var place: [String: Any]?
     /// What the Mac has made from the brain's replies, replayed when Home
@@ -127,6 +128,7 @@ final class HomeLink {
     /// An opaque key for the signed-in account, so Home keeps a card
     /// preference per account and never carries it into another one.
     private(set) var accountKey: String?
+    var onReminderAccount: ((String) -> Void)?
     /// Card write keys this Mac has started, so a repeat never starts a second add.
     private var claimed: Set<String> = []
     /// Who this Mac is signed in as, read from the brain when Home starts.
@@ -270,10 +272,11 @@ final class HomeLink {
             typed = typed.filter { $0.value != .mailOffer }
         }
         if up { retryAt = nil }
-        window.send(connection(up))
+        showHandshake(connection(up))
     }
 
     private func connection(_ up: Bool) -> [String: Any] {
+        let up = up && features != nil
         guard !up, let retryAt else { return ["type": "connection", "state": up ? "online" : "connecting"] }
         return ["type": "connection", "state": "connecting", "retry_at": Int((retryAt.timeIntervalSince1970 * 1000).rounded())]
     }
@@ -281,7 +284,7 @@ final class HomeLink {
     /// While Remy's servers are out of reach: when the Mac tries again, for Home's "Retrying in 10 s".
     func retrying(at date: Date) {
         retryAt = date
-        window.send(connection(false))
+        showHandshake(connection(false))
     }
 
     func show(_ state: RemyState) {
@@ -456,7 +459,13 @@ final class HomeLink {
         made = []
         if let aimSent, let id = object["id"] as? String, id == aimSent.id { self.aimSent?.answered = true }
         switch object["type"] as? String {
-        case "features": features = object["types"] as? [String]
+        case "features":
+            guard let types = object["types"] as? [String] else { return }
+            let first = features == nil
+            features = types
+            showHandshake(object)
+            if first, brain.connected { showHandshake(connection(true)) }
+            return
         case "place": place = object
         case "calendar", "tasks": object["part"] = "brain"
         case "activity":
@@ -581,6 +590,12 @@ final class HomeLink {
         if mailOffer { typed[id] = .mailOffer }
         else if type == "feed.act" || type == "confirm.answer" || type == "task.help" { typed[id] = .home }
         var message = message
+        if type == "core.get" || type == "core.change" {
+            guard let key = message.removeValue(forKey: "workHome") as? String,
+                  acceptsWork(key) else {
+                return window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
+            }
+        }
         if type == "confirm.answer" {
             message["action"] = nil
             message["signature"] = nil
@@ -631,7 +646,7 @@ final class HomeLink {
             hello()
         case "reconnect":
             brain.reconnect(.asked)
-            if brain.connected { window.send(connection(true)) }
+            if brain.connected { showHandshake(connection(true)) }
         case "pause":
             pause?(message["on"] as? Bool ?? !paused)
             ok(id)
@@ -822,10 +837,14 @@ final class HomeLink {
         }
     }
 
+    func sendHandshake() {
+        if let features { showHandshake(["type": "features", "types": features]) }
+        showHandshake(connection(brain.connected))
+    }
+
     /// Everything the Mac knows, sent whenever the page starts.
     private func hello() {
-        window.send(connection(brain.connected))
-        if let features { window.send(["type": "features", "types": features]) }
+        sendHandshake()
         if talk == nil { window.send(["type": "voice", "state": voiceState]) }
         window.send(["type": "paused", "paused": paused])
         eventKitRevision += 1
@@ -861,6 +880,7 @@ final class HomeLink {
             let id = account["id"] as? String
             if let id { savedHome(account: id) }
             let key = id.map(Self.accountKey)
+            if let key { onReminderAccount?(key) }
             guard let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn || key != accountKey else { return }
             signedIn = named
             accountKey = key

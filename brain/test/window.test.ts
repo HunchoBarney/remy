@@ -1333,6 +1333,20 @@ test("memory.remember is advertised to the Mac and saves a single excerpt even w
   assert.deepEqual(sent.pop(), { type: "memory", id: "forget", learning: false, facts: [], forgotten: 1 });
 });
 
+test("memory.update refuses to merge a saved excerpt into another fact", async () => {
+  const { sent, say, sql } = home();
+  await say({ type: "memory.remember", id: "save", text: "My dog is Rex" });
+  const fact = sent.pop().remembered;
+  const memory = new SqlMemory(sql);
+  await memory.remember("My dog is Max", "person");
+  const before = await memory.list("", 10);
+  assert.equal(before.length, 2);
+
+  await say({ type: "memory.update", id: "edit", fact, text: " My  dog is MAX " });
+  assert.deepEqual(sent.pop(), { type: "error", id: "edit", error: "That fact is already saved. Choose different wording." });
+  assert.deepEqual(await new SqlMemory(sql).list("", 10), before);
+});
+
 test("memory.remember refuses malformed, overlong or private selections without a write or receipt", async () => {
   const { say, sent, sql } = home();
   const exact = "🍋".repeat(250);
@@ -6838,6 +6852,30 @@ test("an invite is answered in the Google account it came to, also when another 
   provider.removeGmail("ca-b");
   assert.match((await press("maybe")).error, /isn't connected/);
   assert.equal(writes.length, 2);
+});
+
+test("a second series answer cannot overtake the first while its account is being looked up", async (t) => {
+  const { instance, ws, work, events: [event], shown, press, sent, sentTo } = await answering(t, { rows: weekly });
+  const release = Promise.withResolvers<void>();
+  t.after(release.resolve);
+  const apps = instance.apps.bind(instance);
+  t.mock.method(instance, "apps", async (...args: Parameters<typeof apps>) => {
+    await release.promise;
+    return apps(...args);
+  }, { times: 1 });
+
+  const request = { type: "event.rsvp", id: "first", event: event.id, answer: "yes", scope: "all", shown: shown(event) };
+  await instance.webSocketMessage(ws as never, JSON.stringify(request));
+  const first = work.shift();
+  const again = await press("yes", { scope: "all" });
+  release.resolve();
+  await first;
+
+  assert.deepEqual(sentTo(), [["weekly", "accepted"]]);
+  assert.match(again.error, /already being answered/);
+  assert.equal(sent.find((frame) => frame.id === "first").type, "event.answered");
+  const receipts = sent.filter((frame) => frame.type === "activity" && frame.item.app === "googlecalendar");
+  assert.deepEqual(receipts.map(({ item }) => [item.text, item.verified]), [['Accepted every "Standup"', true]]);
 });
 
 test("two quick presses send one answer, also on two events of one series", async (t) => {

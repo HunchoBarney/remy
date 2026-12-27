@@ -12,6 +12,44 @@ it("lists every computer that can code, his own included, the newest first", () 
   expect(list).toEqual([{ id: "rnr_b", name: "rnr_b", kind: "pc", online: false }, { id: "rnr_a", name: "rnr_a", kind: "pc", online: true }, { id: "dev_mac", name: "dev_mac", kind: "mac", online: true }])
 })
 
+it("keeps the runner’s reported name separate from the nickname, including after another PC reconnects", () => {
+  const first = runner("rnr_a", 1, { name: "OFFICE-PC", nickname: "Work" })
+  const second = runner("rnr_b", 2, { name: "OFFICE-PC", nickname: "Home" })
+  const names = (rows: Runner[]) => coders(rows).map(({ id, name }) => [id, name])
+  expect(names([first, second])).toEqual([["rnr_b", "Home"], ["rnr_a", "Work"]])
+  expect(names([{ ...second, online: false }, first])).toEqual(names([first, second]))
+  expect(names([first, { ...second, nickname: "Work" }])).toEqual([["rnr_b", "2 · Work"], ["rnr_a", "1 · Work"]])
+  expect(names([first, { ...second, nickname: undefined }])).toEqual([["rnr_b", "OFFICE-PC"], ["rnr_a", "Work"]])
+})
+
+it("reserves literal names before numbering duplicates, regardless of incoming order", () => {
+  const list = ["Work", "Work", "1 · Work"].map((nickname, i) => runner("rnr_" + i, i, { nickname }))
+  expect(coders(list).map((c) => c.name)).toEqual(["1 · Work", "3 · Work", "2 · Work"])
+  expect(coders([...list].reverse())).toEqual(coders(list))
+})
+
+it("reserves names as rendered, including runs of whitespace", () => {
+  const list = ["Work", "Work", "1  · Work", "Home  office", "Home office"].map((nickname, i) => runner("rnr_" + i, i, { nickname }))
+  const shown = coders(list).map((c) => c.name.replace(/\s+/g, " "))
+  expect(shown).toEqual(["2 · Home office", "1 · Home office", "1 · Work", "3 · Work", "2 · Work"])
+})
+
+it("uses the linked PC's nickname while paired without giving it to a second matching runner", () => {
+  const pc = { id: "linked", name: "Windows", kind: "windows" as const, computer: "study-pc", nickname: "Work" }
+  const coding = runner("rnr_a", 1, { name: "STUDY-PC" })
+  expect(coders([coding], [pc])[0]).toMatchObject({ id: "rnr_a", name: "Work" })
+  expect(coders([{ ...coding, online: false }], [pc])[0].name).toBe("Work")
+  expect(coders([coding, { ...coding, id: "rnr_b" }], [pc]).map((c) => c.name)).toEqual(["2 · STUDY-PC", "1 · STUDY-PC"])
+})
+
+it.each([1, 2])("never lends an install nickname to %i coding connection(s) with ambiguous ownership", (count) => {
+  const devices = ["Home", "Work"].map((nickname, i) => ({ id: String(i), kind: "windows" as const, computer: "study-pc", name: "PC", nickname, online: !i }))
+  const rows = [runner("rnr_one", 1, { name: "STUDY-PC" }), runner("rnr_two", 2, { name: "STUDY-PC", online: false })].slice(0, count)
+  const names = (list: Runner[]) => coders(list, devices).map((c) => c.name)
+  expect(names(rows)).toEqual(count === 1 ? ["STUDY-PC"] : ["2 · STUDY-PC", "1 · STUDY-PC"])
+  expect(names(rows.map((r) => ({ ...r, online: true })).reverse())).toEqual(names(rows))
+})
+
 it("starts on one that has the project, then one that's online, then the newest", () => {
   const list = [runner("old", 1), runner("away", 2, { online: false }), runner("new", 3)]
   expect(pick(list)).toBe("new")

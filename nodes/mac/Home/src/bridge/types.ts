@@ -27,7 +27,7 @@ export interface ConnectedApp { accounts?: ConnectionAccount[]; slug: string; na
 /** Someone a detail shows: their name, and a photo when the app gives one. */
 export type DeviceKind = "mac" | "windows" | "ios" | "tv"
 /** A device in this home. One with no hello yet has no kind and the name "New device". */
-export interface Device { id: string; kind?: DeviceKind; name: string; /** What its system calls it, as a computer that codes does too. */ computer?: string; linked_at?: number; online?: boolean; this?: boolean; seen_at?: number }
+export interface Device { id: string; nickname?: string; kind?: DeviceKind; name: string; /** What its system calls it, as a computer that codes does too. */ computer?: string; linked_at?: number; online?: boolean; this?: boolean; seen_at?: number }
 /**
  * Proposed with JARA-165, not a shipped brain endpoint: what a device is playing and its volume, keyed by Device.id, or "tv" for the paired TV.
  * can says which controls it has: Fire TV reads and sets a volume level, Roku only steps it and toggles mute. Home shows controls only when the brain advertises device.control.
@@ -215,6 +215,7 @@ export type BrainIn =
   | ({ type: "catchup"; id?: string; suggestion: string } & Catchup)
   | ({ type: "errand"; id?: string; task: string } & Errand)
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
+  | { type: "hosted.settings"; id?: string; paused: boolean; revision: number; conflict?: true }
   | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"]; billing?: BillingStatus | null }
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
   /** The owner's own monthly spending limit, nearly used. */
@@ -243,7 +244,7 @@ export type NodeIn =
   | { type: "activity"; item: ActivityItem }
   | { type: "feed.mutes"; id: string; senders: { app: string; id: string; name: string }[]; taught?: TaughtSender[] }
   | { type: "tasks"; id?: string; part?: Part; lists: TaskList[]; tasks: Task[]; made?: CardMade }
-  | { type: "calendar"; checks?: SourceCheck[]; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[]; behind?: true; /** How long ago the oldest of these days was read from its app, in ms. */ age?: number; /** For a year: when its events are, by calendar. One that couldn't be read is left out. */ marks?: Record<string, Mark[]>; /** For a year: the calendars with only some of their marks, and the apps with only some of their calendars. */ cut?: { calendars: string[]; lists: string[] }; /** The other days asked for were read again too. */ also_read?: true; deleted?: true }
+  | { type: "calendar"; checks?: SourceCheck[]; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[]; behind?: true; oldest_at?: number; /** How long ago the oldest of these days was read from its app, in ms. */ age?: number; /** For a year: when its events are, by calendar. One that couldn't be read is left out. */ marks?: Record<string, Mark[]>; /** For a year: the calendars with only some of their marks, and the apps with only some of their calendars. */ cut?: { calendars: string[]; lists: string[] }; /** The other days asked for were read again too. */ also_read?: true; deleted?: true }
   /** The past email found for today's meetings, by event, when finding it would have held up the events themselves. */
   | { type: "calendar.prep"; prep: Record<string, Related[]> }
   | { type: "quick"; items: QuickAction[] }
@@ -270,6 +271,7 @@ export type BrainOut =
   | { type: "devices.list"; id: string }
   | { type: "devices.link"; id: string }
   | { type: "device.remove"; id: string; device: string }
+  | { type: "device.nickname"; id: string; target: "device" | "runner"; device: string; nickname: string | null; was: string | null }
   | { type: "device.control"; id: string; device_id: string; action: DeviceAction; level?: number }
   | { type: "apps.connect"; id: string; slug: string; add?: true }
   | { type: "apps.remove"; id: string; slug: string; key: string }
@@ -283,7 +285,7 @@ export type BrainOut =
   | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; /** Other days to read again with these. */ also?: { from: number; to: number }; /** These are the days open in Calendar. */ open?: true; /** Past email with today's guests may follow in `calendar.prep`. */ prep?: "later"; /** Only when each event is, for a year or a part of one. */ year?: true; retry?: true }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create"; id: string; task: NewTask; dedupe?: true; epoch?: string; key?: string }
-  | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }
+  | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list"> & { due: number | null; due_all_day: boolean } }
   | { type: "tasks.complete"; id: string; task: string; done: boolean }
   | { type: "calendar.create"; id: string; event: NewEvent; dedupe?: true; epoch?: string; key?: string; recheck?: true; manual_key?: string }
   | { type: "activity.undo"; id: string; activities: string[] }
@@ -314,6 +316,7 @@ export type BrainOut =
   | { type: "memory.learning"; id: string; on: boolean }
   | { type: "confirm.answer"; id: string; yes: boolean }
   | { type: "stop"; id: string; run?: string }
+  | { type: "hosted.settings"; id: string; paused?: boolean; expect?: number }
   | { type: "usage.get"; id: string }
   | { type: "billing.open"; id: string; action: BillingAction; plan?: BillingPlan; interval?: "month" | "year" }
   | { type: "phone.get"; id: string }
@@ -372,7 +375,7 @@ export type NodeOut =
 export type Outbound = BrainOut | NodeOut | MailRequest | MailFileOut
 
 export interface Bridge<Sent = void> {
-  send(message: Outbound): Sent
+  send(message: Outbound, workHome?: string | null): Sent
   subscribe(listener: (message: Inbound) => void): () => void
 }
 

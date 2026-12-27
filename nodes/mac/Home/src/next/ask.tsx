@@ -5,6 +5,8 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { useGrow } from "@/hooks/use-grow"
 import { cn } from "@/lib/utils"
 import type { RemyClient } from "@/bridge/client"
+import { WORDS_MAX_AGE_MS } from "@/bridge/words"
+import { chatReceipts } from "@/work/chat-replies"
 import { useClient, useRemyState } from "@/state"
 import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
 import { closed, type About, type Agent, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
@@ -15,20 +17,27 @@ import { Going, useFiles } from "./files"
 import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
 import { TalkButton } from "./talk"
 
-type Sent = Extract<Command, { type: "thread.start" | "thread.say" | "plan.create" }>
+type Sent = Extract<Command, { type: "thread.start" | "thread.say" | "plan.create" }> & { at?: number }
 /** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. `pressed` is one made while the app was still opening. */
-type Kept = { text: string; files?: FileInfo[]; agent?: string; project?: string | null; issue?: string; effort?: Effort; looks?: true; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; pressed?: true; /** Words he had wait and took back to change, so they wait again unless he says now. */ waits?: true; /** The words of a press on its way. */ going?: Kept }
+type Kept = { text: string; files?: FileInfo[]; agent?: string; project?: string | null; issue?: string; effort?: Effort; looks?: true; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; earlier?: Extract<Sent, { type: "thread.say" }>; pressed?: true; /** Words he had wait and took back to change, so they wait again unless he says now. */ waits?: true; /** The words of a press on its way. */ going?: Kept & { personal?: boolean } }
 /** Not a project: the choice that makes one. */
 const NEW = "new"
 const EMPTY: Kept = { text: "" }
 const written = ({ text, files }: Kept) => Boolean(text || files?.length)
 /** Both of them in one box, `a` first. */
 const both = (a: Kept, b: Kept) => ({ text: [a.text, b.text].filter(Boolean).join("\n"), ...((a.files || b.files) && { files: [...a.files ?? [], ...b.files ?? []] }), ...((a.waits || b.waits) && { waits: true as const }) })
-const said = (kept: Kept) => Boolean(written(kept) || kept.agent || kept.project !== undefined || kept.issue || kept.runner || kept.effort || kept.looks)
+const said = (kept: Kept) => Boolean(written(kept) || kept.earlier || kept.agent || kept.project !== undefined || kept.issue || kept.runner || kept.effort || kept.looks)
+function restore(back: Kept, now: Kept, personal?: boolean, refused?: Sent): Kept {
+  if (personal && written(now) && refused?.type === "thread.say") return { ...now, earlier: { ...refused, key: undefined } }
+  if (!written(now)) return back
+  if (personal && back.sent?.type === "thread.say") return { ...now, earlier: back.sent }
+  return { ...back, sent: undefined, ...both(back, now) }
+}
 /** What the box opens with next time: words still on their way are back in it, ahead of any he has typed since, and none are sent until he presses. */
 function reopened({ pressed: _, going, ...now }: Kept): Kept | undefined {
-  const kept = !going ? now : written(now) ? { ...going, sent: undefined, ...both(going, now) } : going
-  return said(kept) ? kept : undefined
+  if (!going) return said(now) ? now : undefined
+  const { personal, ...back } = going
+  return restore(back, now, personal)
 }
 /** Unsent words by where they were typed, so moving around never loses them and two boxes for one chat hold the same ones. Another home starts with none. */
 const drafts = ({ words }: RemyClient) => ({
@@ -41,10 +50,11 @@ const drafts = ({ words }: RemyClient) => ({
 })
 /** Whether words wait in the box at `place`. */
 export const typed = (client: RemyClient, place: string) => written(drafts(client).get(place))
+export const hasDraft = (client: RemyClient, place: string) => drafts(client).get(place) !== EMPTY
 /** Takes the words and files at one place to another's box, after any already there. Neither side of a press the brain didn't answer is touched, so sending it again is still that press. */
 export function carry(client: RemyClient, from: string, to: string) {
   const all = drafts(client), here = all.get(from), there = all.get(to)
-  if (!written(here) || here.sent || there.sent) return
+  if (!written(here) || here.sent || there.sent || here.earlier || there.earlier || here.going?.personal || there.going?.personal) return
   all.set(to, { ...there, ...both(there, here), sent: undefined, pressed: undefined })
   all.set(from, { ...here, text: "", files: undefined, waits: undefined, pressed: undefined })
 }
@@ -149,6 +159,18 @@ function useAskDraft(client: RemyClient, place: string) {
   const kept = useMemo(() => drafts(client), [client])
   const draft = useSyncExternalStore(kept.subscribe, () => kept.get(place), () => kept.get(place))
   const setDraft = (next: Kept | ((now: Kept) => Kept)) => kept.set(place, typeof next === "function" ? next(kept.get(place)) : next)
+  const at = (draft.earlier ?? draft.sent)?.at
+  useEffect(() => {
+    if (at === undefined) return
+    let timer: ReturnType<typeof setTimeout>
+    const check = () => {
+      const left = at + WORDS_MAX_AGE_MS - Date.now()
+      if (left <= 0) client.words.expireReply("ask:" + place)
+      else timer = setTimeout(check, Math.min(left, 2_000_000_000))
+    }
+    check()
+    return () => clearTimeout(timer)
+  }, [client, place, at])
   // An early press lasts only while its box stays on screen. After that it is words for him to send.
   useEffect(() => () => {
     const now = kept.get(place)
@@ -181,7 +203,8 @@ function useAskComposer({
   const client = useClient()
   const { features } = useRemyState()
   const { kept, draft, setDraft } = useAskDraft(client, place)
-  const [sending, setSending] = useState(false)
+  const [busy, setSending] = useState(false)
+  const sending = busy || Boolean(draft.going?.personal)
   const [mention, setMention] = useState<{ query: string; from: number } | null>(null)
   const [at, setAt] = useState(0)
   const area = useRef<HTMLTextAreaElement>(null)
@@ -230,25 +253,47 @@ function useAskComposer({
 
   /** Whether Send has his words wait for what is going. A press that got no answer goes the way it went. */
   const waits = Boolean(bar && running && (draft.sent?.type === "thread.say" ? draft.sent.held : draft.waits))
-  const send = async (held = waits) => {
-    const words = text.trim()
-    if (!ready || sending || attach.adding || no) return
+  const personal = here?.agent === "remy" && !here.project && !here.runner_id && !here.about && !bar && !files.length
+  const retryable = personal && !opening && !work.offline && !cannot && draft.earlier?.thread === thread
+  const expired = (reply?: Sent) => reply?.at !== undefined && reply.at <= Date.now() - WORDS_MAX_AGE_MS
+  const discard = () => edit(draft.earlier ? { earlier: undefined } : { text: "" })
+  const send = async (held = waits, retry = false) => {
+    if (expired(draft.sent) || (retry && expired(draft.earlier))) return client.words.expireReply("ask:" + place)
+    const earlier = expired(draft.earlier) ? undefined : draft.earlier
+    const words = earlier?.text ?? text.trim()
+    if (sending || attach.adding || no || (retry ? !earlier || !retryable : !ready || earlier)) return
     // The app is still opening: this goes once it is ready, unless he changes it first.
     if (opening) return setDraft((d) => ({ ...d, pressed: true }))
     if (!agent && !thread || codes && !coder || cannot) return
     const key = crypto.randomUUID(), sends = files.length ? { files } : {}
-    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, ...sends, ...(held && { held: true as const }), key } : splits ? { type: "plan.create", project: project!.id, goal: words, ...sends, key } : { type: "thread.start", text: words, ...sends, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, ...(codes && shown.effort && { effort: shown.effort }), ...(codes && shown.looks && { looks: true as const }), key })
+    const current: Kept = earlier ? { text: earlier.text, sent: earlier.key ? earlier : undefined } : { ...draft, earlier: undefined }
+    const command: Sent = current.sent ?? (thread ? { type: "thread.say", thread, text: words, ...(personal && { at: Date.now() }), ...sends, ...(held && { held: true as const }), key } : splits ? { type: "plan.create", project: project!.id, goal: words, ...sends, key } : { type: "thread.start", text: words, ...sends, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, ...(codes && shown.effort && { effort: shown.effort }), ...(codes && shown.looks && { looks: true as const }), key })
+    if (personal && !chatReceipts.get(command)?.timedOut) chatReceipts.set(command, {
+      retry: Boolean(current.sent), expires: command.at === undefined ? undefined : command.at + WORDS_MAX_AGE_MS,
+      settle: (accepted) => {
+        store.settled(command)
+        const now = kept.get(place)
+        if (now.going?.sent === command) {
+          const settled = accepted ? now : restore({ text: now.going.text }, now, true, command)
+          setDraft({ ...settled, going: undefined })
+        }
+        else if (now.earlier === command) setDraft({ ...now, earlier: accepted ? undefined : { ...now.earlier, key: undefined } })
+        else if (now.sent === command) setDraft({ ...now, text: accepted ? "" : now.text, sent: undefined, pressed: undefined })
+      },
+    })
     setSending(true)
-    setDraft({ text: "", going: { ...draft, pressed: undefined, going: undefined, sent: command } })
+    const going = { ...current, pressed: undefined, going: undefined, sent: command, personal }
+    setDraft(earlier ? { ...draft, earlier: undefined, going } : { text: "", going })
     const answer = await run(command)
     setSending(false)
-    setDraft((now) => ({ ...now, going: undefined }))
+    if (personal && kept.get(place).going?.sent !== command) return
     if (!answer) {
       // One held back here says nothing about an earlier press of it that got no answer.
       const failure = store.failure(command)
-      const back: Kept = { ...draft, pressed: undefined, sent: failure === "refused" ? undefined : failure === "unsent" ? draft.sent : command }
-      return setDraft((now) => (written(now) ? { ...back, sent: undefined, ...both(back, now) } : back))
+      const back: Kept = { ...current, pressed: undefined, sent: failure === "refused" ? undefined : failure === "unsent" ? current.sent : command }
+      return setDraft((now) => ({ ...restore(back, now, personal, back.sent ? undefined : command), going: now.going?.sent === command ? undefined : now.going }))
     }
+    if (kept.get(place).going?.sent === command) setDraft((now) => ({ ...now, going: undefined }))
     client.files.drop((command.files ?? []).map(({ id }) => id))
     if (command.type === "plan.create") return answer.id && onPlanned?.(answer.id)
     if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })
@@ -264,7 +309,8 @@ function useAskComposer({
 
   const gone = thread ? agentOf(work, here?.agent) : undefined
   return {
-    work, run, features, draft, sending, area, text, ready, attach, no, waits, send, gone, here,
+    work, run, features, draft, sending: sending || Boolean(draft.earlier), area, text, ready, attach, no, waits, send, gone, here,
+    unconfirmed: draft.earlier || (personal && draft.sent?.type === "thread.say"), retryable, discard,
     edit, pick, into, on, shown, guess, project, agent, issue, splits, codes, coder, cannot,
     matches, choose, at, setAt, setMention,
   }
@@ -292,7 +338,7 @@ function AskOptions({ props, composer, buttons }: {
       {extra?.(project)}
       {codes && work.coders.length > 0 && (
         <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={work.coders.map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
-          <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" aria-label={coder && "Runs on " + coder.name + (coder.online ? "" : ", offline")}>
+          <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" title={coder?.name} aria-label={coder && "Runs on " + coder.name + (coder.online ? "" : ", offline")}>
             {coder?.kind === "cloud" ? <Cloud /> : <Monitor />} <span className="truncate">{coder?.name ?? "Choose a computer"}</span>{coder && !coder.online && <span className="text-muted-foreground">Offline</span>}
           </Button>
         </Pick>
@@ -339,13 +385,21 @@ export function Ask(props: AskProps) {
   </>
 
   return (
-    <div className="relative">
+    <div className={cn("relative", Boolean(bar) && "flex min-h-0 flex-col")}>
       {matches.length > 0 && <Matches all={matches} at={at} below={quiet} setAt={setAt} choose={choose} />}
+      {composer.unconfirmed && <div className="mb-1 px-2 text-small text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-1">
+          <span role="status" className="mr-auto">{draft.earlier && !draft.earlier.key ? "This message wasn’t sent." : "Remy didn’t confirm this message. Check the chat before trying again."}</span>
+          {draft.earlier && <Button variant="ghost" size="xs" disabled={!composer.retryable} onClick={() => void send(false, true)}>Try again</Button>}
+          <Button variant="ghost" size="xs" onClick={composer.discard}>Discard copy</Button>
+        </div>
+        {draft.earlier && <p className="max-h-20 overflow-y-auto whitespace-pre-wrap wrap-anywhere">{draft.earlier.text}</p>}
+      </div>}
       {sending && draft.going?.files && <Going files={draft.going.files} />}
-      <div data-box {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
+      <div data-box {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", Boolean(bar) && "flex min-h-0 flex-col overflow-y-auto [&>ul]:min-h-16", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
         {attach.list}
         {no && <p role="status" className="px-4 pt-2 text-small text-coral">{no}</p>}
-        <div className="flex items-end gap-1.5 py-1.5 pr-1.5 pl-4">
+        <div className={cn("flex gap-1.5 py-1.5 pr-1.5 pl-4", bar ? "min-h-11 flex-col" : "items-end")}>
           <textarea
             ref={area} onPaste={attach.paste} rows={1} autoFocus={autoFocus} value={text}
             maxLength={splits ? 4000 : undefined}
@@ -371,15 +425,15 @@ export function Ask(props: AskProps) {
               e.preventDefault()
               if (!e.repeat) void send(e.altKey && bar && running ? !waits : waits)
             }}
-            className={cn("field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint", team && "min-h-[72px]")}
+            className={cn("field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint", Boolean(bar) && "flex-auto", team && "min-h-[72px]")}
           />
           {!team && !bar && buttons}
         </div>
-        {bar && <div className="flex min-w-0 items-center gap-1 pr-1.5 pb-1.5 pl-2">
+        {bar && <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 pr-1.5 pb-1.5 pl-2">
           {attach.button}
           {here?.runner_id && <How effort={here.effort} looks={here.looks} now={running ? Boolean(here.looking) : undefined} onEffort={(effort) => void run({ type: "thread.set", thread: here.id, effort: effort ?? null })} onLooks={(looks) => void run({ type: "thread.set", thread: here.id, looks })} />}
           <div className="@container/facts flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1 text-small text-muted-foreground">{bar}</div>
-          <span className="flex shrink-0 items-center gap-1.5">{buttons}</span>
+          <span className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">{buttons}</span>
         </div>}
         {!thread && !about && <AskOptions props={props} composer={composer} buttons={buttons} />}
       </div>

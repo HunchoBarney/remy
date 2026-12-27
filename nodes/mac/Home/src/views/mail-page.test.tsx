@@ -8,6 +8,8 @@ import { withMailDesk } from "@/bridge/mock-mail-desk"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { toInbox } from "@/components/mail/actions"
+import type { MailRow } from "@/lib/mail"
+import { composeOf, withTyped } from "@/lib/mail-compose"
 import { setMailRoom } from "@/lib/mail-folders"
 import { RemyProvider } from "@/state"
 import { MailPage } from "@/views/mail"
@@ -67,6 +69,214 @@ test("⌘Enter sends to the address still being typed, and never without one tha
   await type("sam@example.com")
   await send()
   await see(() => expect(of("mail.send").map(({ compose }) => compose.to)).toEqual([["ana@example.com", "sam@example.com"]]))
+}, 20_000)
+
+async function openRecipients(text = "How is noon?", setup = () => open(undefined, "empty")) {
+  const { client, of } = await setup()
+  await see(() => {
+    expect(client.mail.desk?.snapshot().accounts).toBeTruthy()
+    expect(client.state.apps.some(app => app.slug === "gmail" && app.status === "connected")).toBe(true)
+  })
+  const desk = client.mail.desk!
+  const east = "alex.east@example.com", west = "alex.west@example.com"
+  const display = { app: "gmail", id: "display", handle: "participant@example.com" }
+  const refresh = (...emails: string[]) => act(() => client.contacts.set({
+    mac: emails.map(email => ({ id: email, name: "Alex", organization: "", emails: [email], phones: [] })),
+    work: [{ ...display, name: display.handle, title: "Lunch", at: 1 }],
+    names: [{ ...display, name: "Alex" }],
+  }))
+  act(() => { desk.write({ subject: "Lunch", text }) })
+  await see(() => expect(document.querySelector("[data-mail-writer]")).toBeTruthy())
+  const writer = document.querySelector<HTMLElement>("[data-mail-writer]")!
+  const field = writer.querySelector<HTMLInputElement>("input[role=combobox]")!
+  const composer = () => desk.snapshot().composers[writer.dataset.mailWriter!]
+  const preview = () => composeOf(composer())
+  const type = (text: string) => act(() => {
+    field.blur()
+    field.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text)
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const key = (key: string) => act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })) })
+  const selected = () => writer.querySelector('[role=option][aria-selected=true]')?.textContent
+
+  const paste = (text: string) => act(() => {
+    field.focus()
+    const event = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(event, "clipboardData", { value: { getData: () => text } })
+    field.dispatchEvent(event)
+  })
+  return { client, of, east, west, display, refresh, writer, field, composer, preview, type, key, selected, paste }
+}
+
+test("a refresh cannot substitute a different single match or decide between two Alexes", async () => {
+  const { refresh, east, west, type, field, selected, key, preview } = await openRecipients()
+  refresh(east)
+  type("Alex")
+  expect(selected()).toContain(east)
+  refresh(west)
+  expect(selected()).toBeUndefined()
+  key("Enter")
+  expect(preview().to).toEqual([])
+
+  refresh(east, west)
+  type("Ale")
+  act(() => field.blur())
+  refresh(west)
+  act(() => field.focus())
+  expect(selected()).toBeUndefined()
+  key("Tab")
+  expect(preview().to).toEqual([])
+
+  type("Alex")
+  refresh(west)
+  expect(selected()).toContain(west)
+  key("Tab")
+  expect(preview().to).toEqual([west])
+}, 20_000)
+
+test("a disappeared keyboard choice never falls back to a shorter typed address", async () => {
+  const { refresh, type, field, selected, key, preview, writer, composer, of } = await openRecipients("")
+  const address = "alex@example.com"
+  const longer = address + ".au"
+  refresh(longer)
+  type(address)
+  key("ArrowDown")
+  expect(selected()).toContain(longer)
+  refresh()
+  expect(writer.textContent).toContain("Edit or clear this address")
+  key("Enter")
+  key("Tab")
+  act(() => field.blur())
+  expect(field.value).toBe(address)
+  expect(preview().to).toEqual([])
+  expect(withTyped(composer()).to).toEqual([])
+  act(() => { writer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })) })
+  expect(document.activeElement).toBe(field)
+  expect(preview().to).toEqual([])
+  expect(of("mail.send")).toEqual([])
+
+  refresh(longer)
+  expect(selected()).toBeUndefined()
+  key("ArrowDown")
+  key("Enter")
+  expect(preview().to).toEqual([longer])
+}, 20_000)
+
+test.each(["Enter", "Tab"])("%s accepts a pasted name after an address only while its single match holds", async (accept) => {
+  const { refresh, east, west, field, selected, key, preview, of, paste } = await openRecipients()
+
+  refresh(east)
+  paste("sam@example.com, Alex")
+  expect(field.value).toBe("Alex")
+  expect(selected()).toContain(east)
+  refresh(west)
+  expect(selected()).toBeUndefined()
+  key(accept)
+  expect(preview().to).toEqual(["sam@example.com"])
+
+  refresh(east)
+  paste("lee@example.com, Alex")
+  refresh(east)
+  expect(selected()).toContain(east)
+  key(accept)
+  expect(preview().to).toEqual(["sam@example.com", "lee@example.com", east])
+  expect(of("mail.send")).toEqual([])
+}, 20_000)
+
+test.each(["Enter", "Tab"])("%s rechecks a pending name when only a delayed Mail page changes", async (accept) => {
+  let target: string | undefined
+  const pending: (() => void)[] = []
+  let rows: MailRow[] = []
+  const setup = () => open(message => message.type === "mail.page" && message.page && message.id === target
+    ? { ...message, page: { ...message.page, rows } } : message, "empty", (message, say) => {
+    if (message.type === "mail.page" && message.id === target) pending.push(say)
+    else say()
+  })
+  const { client, paste, preview, field, writer, selected, east, west, key, of } = await openRecipients("Lunch?", setup)
+  const desk = client.mail.desk!
+  const accounts = desk.snapshot().accounts!
+  const account = accounts[0].key
+  const contacts = client.contacts.people(client.state.apps).all
+  const page = async (...emails: string[]) => {
+    rows = emails.map((email, index) => ({
+      account, id: "lunch-" + index, people: [{ name: "Alex", email }], subject: "Lunch", snippet: "Noon?",
+      at: Date.now(), labels: ["INBOX"], messages: ["time-" + index], unread: false, starred: false,
+    }))
+    const before = of("mail.list").length
+    act(() => desk.retry(account))
+    const request = of("mail.list").slice(before).find(message => message.view.label === "INBOX" && message.accounts?.[0] === account)
+    expect(request).toBeDefined()
+    target = request!.id
+    await see(() => expect(pending).toHaveLength(1))
+  }
+  const deliver = () => act(async () => { pending.shift()!() })
+
+  await page(east)
+  await deliver()
+  await page(east)
+  paste("sam@example.com, Alex")
+  expect(selected()).toContain(east)
+  await deliver()
+  expect(selected()).toContain(east)
+  await page(east, west)
+  await deliver()
+  expect(document.activeElement).toBe(field)
+  expect(desk.snapshot().accounts).toBe(accounts)
+  expect(client.contacts.people(client.state.apps).all).toBe(contacts)
+  expect(writer.querySelectorAll("[role=option]")).toHaveLength(2)
+  expect(selected()).toBeUndefined()
+  key(accept)
+  expect(preview().to).toEqual(["sam@example.com"])
+
+  key("ArrowDown")
+  expect(selected()).toContain(east)
+  await page(west)
+  await deliver()
+  expect(writer.textContent).not.toContain(east)
+  expect(selected()).toBeUndefined()
+  key(accept)
+  expect(preview().to).toEqual(["sam@example.com"])
+  key("ArrowDown")
+  key(accept)
+  expect(preview().to).toEqual(["sam@example.com", west])
+  expect(of("mail.send")).toEqual([])
+}, 20_000)
+
+test("choosing between two Alexes keeps the address, not its position in the suggestions", async () => {
+  const { client, of, east, west, display, refresh, writer, field, preview, type, key, selected } = await openRecipients()
+  refresh(east, west)
+  expect(client.contacts.people(client.state.apps).named.some(person => person.name === "Alex" && person.emails.includes(display.handle))).toBe(true)
+  type("Alex")
+  expect(writer.querySelectorAll("[role=option]")).toHaveLength(2)
+  expect(writer.textContent).toContain("Choose an address")
+  expect(selected()).toBeUndefined()
+  key("Enter")
+  key("Tab")
+  expect(field.value).toBe("Alex")
+  expect(preview().to).toEqual([])
+
+  key("ArrowUp")
+  expect(selected()).toContain(west)
+  refresh(east)
+  key("Enter")
+  expect(preview().to).toEqual([])
+  refresh(east, west)
+  key("ArrowDown")
+  key("ArrowUp")
+  expect(selected()).toContain(west)
+  refresh("alex.central@example.com", east, west)
+  expect(selected()).toContain(west)
+  key("Enter")
+  refresh(east)
+  expect(writer.textContent).toContain(west)
+  expect(preview().to).toEqual([west])
+
+  refresh("alex@example.com.au")
+  type("alex@example.com")
+  key("Enter")
+  expect(preview().to).toEqual([west, "alex@example.com"])
+  expect(of("mail.send")).toEqual([])
 }, 20_000)
 
 test("the inbox Home last had shows while Mail reads it, can't be changed, and a press opens the real conversation once it's here", async () => {
@@ -143,6 +353,207 @@ test("a conversation dropped on Inbox comes out of Trash or Spam", async () => {
   const row = client.mail.desk!.snapshot().list.rows[0]
   act(() => toInbox(client.mail.desk!, [{ ...row, id: "bin", labels: ["TRASH"] }, { ...row, id: "spam", labels: ["SPAM"] }, { ...row, id: "kept", labels: [] }]))
   await see(() => expect(of("mail.change").map(({ change }) => change)).toEqual(["untrash", "not_spam", "inbox"]))
+}, 20_000)
+
+test("an open search result shows and reads a reply from someone outside the search without replacing the draft", async () => {
+  let arrived = false
+  const { client, of } = await open((message) => {
+    if (!arrived || message.type !== "mail.thread" || message.thread.id !== "t-lease") return message
+    const last = message.thread.messages.at(-1)!
+    const reply = { ...last, id: "new", at: last.at + 1_000, from: { name: "Jo", email: "jo@example.com" }, labels: ["INBOX", "UNREAD"], text: "The new lease is ready." }
+    return { ...message, thread: { ...message.thread, messages: [...message.thread.messages, reply] } }
+  })
+  await see(() => expect(client.mail.desk?.snapshot().list.rows.length).toBeTruthy())
+  const desk = client.mail.desk!
+  act(() => desk.search("from:dana@parkside.example", true))
+  await see(() => expect(desk.snapshot().list.rows[0]?.id).toBe("t-lease"))
+  const row = desk.snapshot().list.rows[0]
+  act(() => desk.go(row))
+  await see(() => expect(desk.threadOf(row).thread).toBeTruthy())
+  await pass(500)
+  act(() => {
+    const key = desk.answer(desk.threadOf(row).thread!, "reply")!
+    desk.composer(key, { text: "Half a reply", touched: true })
+  })
+  const writer = () => page.querySelector<HTMLTextAreaElement>("[data-mail-writer] textarea")
+  await see(() => expect(writer()?.value).toBe("Half a reply"))
+  const before = of("mail.change").length
+  arrived = true
+  act(() => desk.refresh())
+  await see(() => expect(page.querySelector("[data-mail-scroll]")?.textContent).toContain("The new lease is ready."))
+  await pass(500)
+  expect(of("mail.change").slice(before)).toMatchObject([{ account: row.account, threads: [row.id], change: "read" }])
+  expect(desk.snapshot().open).toMatchObject({ account: row.account, id: row.id })
+  expect(writer()?.value).toBe("Half a reply")
+}, 20_000)
+
+test("a search reply delivered while hidden waits for a full visible reading interval", async () => {
+  let arrived = false
+  let deliver: (() => void) | undefined
+  const { client, of } = await open((message) => {
+    if (!arrived || message.type !== "mail.thread" || message.thread.id !== "t-lease") return message
+    const last = message.thread.messages.at(-1)!
+    const reply = { ...last, id: "later", at: last.at + 1_000, from: { name: "Jo", email: "jo@example.com" }, labels: ["INBOX", "UNREAD"], text: "Updated dates." }
+    return { ...message, thread: { ...message.thread, messages: [...message.thread.messages, reply] } }
+  }, "busy", (message, say) => {
+    if (arrived && message.type === "mail.thread" && message.thread.id === "t-lease") deliver = say
+    else say()
+  })
+  await see(() => expect(client.mail.desk?.snapshot().list.rows.length).toBeTruthy())
+  const desk = client.mail.desk!
+  act(() => desk.search("from:dana@parkside.example", true))
+  await see(() => expect(desk.snapshot().list.rows[0]?.id).toBe("t-lease"))
+  const row = desk.snapshot().list.rows[0]
+  act(() => desk.go(row))
+  await see(() => expect(desk.threadOf(row).thread).toBeTruthy())
+  await pass(500)
+  const before = of("mail.change").length
+  arrived = true
+  act(() => desk.refresh())
+  await see(() => expect(deliver).toBeTruthy())
+  const visibility = vi.spyOn(document, "visibilityState", "get")
+  const show = (visible: boolean) => act(() => {
+    visibility.mockReturnValue(visible ? "visible" : "hidden")
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  try {
+    show(false)
+    await act(async () => deliver!())
+    await see(() => expect(page.querySelector("[data-mail-scroll]")?.textContent).toContain("Updated dates."))
+    await pass(400)
+    expect(of("mail.change")).toHaveLength(before)
+    show(true)
+    await pass(100)
+    show(false)
+    await pass(400)
+    expect(of("mail.change")).toHaveLength(before)
+    show(true)
+    await pass(400)
+    expect(of("mail.change").slice(before)).toMatchObject([{ threads: [row.id], change: "read" }])
+  } finally {
+    visibility.mockRestore()
+  }
+}, 20_000)
+
+test.each([
+  ["partial", "page"], ["failed", "page"],
+  ["partial", "thread"], ["failed", "thread"],
+])("returning to unread search mail waits for the advertised reply after a %s catch-up (%s first)", async (outcome, first) => {
+  let phase: "initial" | "stale" | "catch-up" | "complete" = "initial"
+  const replies: (() => void)[] = []
+  const pages: (() => void)[] = []
+  const { client, of } = await open((message) => {
+    if (phase === "initial") return message
+    if (message.type === "mail.page" && message.page) {
+      const rows = message.page.rows.map((row) => row.id === "t-lease" ? { ...row, messages: [...row.messages, "later"] } : row)
+      return { ...message, page: { ...message.page, rows } }
+    }
+    if (message.type !== "mail.thread" || message.thread.id !== "t-lease") return message
+    if (phase === "catch-up" && outcome === "failed") return { type: "error", id: message.id, error: "Busy" }
+    if (phase !== "complete") return message
+    const last = message.thread.messages.at(-1)!
+    const reply = { ...last, id: "later", at: last.at + 1_000, text: "New terms attached." }
+    return { ...message, thread: { ...message.thread, messages: [...message.thread.messages, reply] } }
+  }, "busy", (message, say) => {
+    if (phase !== "initial" && message.type === "mail.thread" && message.thread.id === "t-lease") replies.push(say)
+    else if (phase !== "initial" && message.type === "mail.page" && message.page?.rows.some((row) => row.id === "t-lease")) pages.push(say)
+    else say()
+  })
+  await see(() => expect(client.mail.desk?.snapshot().list.rows.length).toBeTruthy())
+  const desk = client.mail.desk!
+  act(() => desk.search("from:dana@parkside.example", true))
+  await see(() => expect(desk.snapshot().list.rows[0]?.id).toBe("t-lease"))
+  const row = desk.snapshot().list.rows[0]
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+  try {
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+      desk.go(row)
+    })
+    await see(() => expect(desk.threadOf(row).thread?.messages.at(-1)?.labels).toContain("UNREAD"))
+    phase = "stale"
+    visibility.mockReturnValue("visible")
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6_000)
+    try {
+      act(() => { document.dispatchEvent(new Event("visibilitychange")) })
+    } finally {
+      clock.mockRestore()
+    }
+    const deliverRefresh = async () => {
+      await see(() => {
+        expect(pages).toHaveLength(1)
+        expect(replies).toHaveLength(1)
+      })
+      const [early, late] = first === "thread" ? [replies, pages] : [pages, replies]
+      await act(async () => early.shift()!())
+      await pass(400)
+      expect(of("mail.change")).toHaveLength(0)
+      await act(async () => late.shift()!())
+      expect(desk.snapshot().list.rows[0].messages).toContain("later")
+    }
+    await deliverRefresh()
+    await see(() => expect(replies).toHaveLength(1))
+    await pass(400)
+    expect(of("mail.change")).toHaveLength(0)
+    phase = "catch-up"
+    await act(async () => replies.shift()!())
+    await pass(400)
+    expect(desk.threadOf(row).loading).toBe(false)
+    expect(of("mail.change")).toHaveLength(0)
+    phase = "complete"
+    act(() => desk.refresh())
+    await deliverRefresh()
+    await see(() => expect(page.querySelector("[data-mail-scroll]")?.textContent).toContain("New terms attached."))
+    await pass(100)
+    expect(of("mail.change")).toHaveLength(0)
+    await pass(300)
+    expect(of("mail.change")).toMatchObject([{ threads: [row.id], change: "read" }])
+  } finally {
+    visibility.mockRestore()
+  }
+}, 20_000)
+
+test.each([false, true])("hidden deleted mail doesn't count as read, and the toolbar acts on the search match (Trash: %s)", async (trash) => {
+  let match: MailRow | undefined
+  const { client, of } = await open((message) => {
+    if (!match) return message
+    if (message.type === "mail.page" && message.page?.account === match.account) return { ...message, page: { ...message.page, rows: [match] } }
+    if (message.type !== "mail.thread" || message.thread.id !== match.id) return message
+    const first = { ...message.thread.messages[0], labels: ["INBOX"] }
+    const reply = { ...first, id: "later", at: first.at + 1_000, text: "Newer read reply." }
+    return { ...message, thread: { ...message.thread, labels: ["INBOX", "TRASH", "UNREAD"], messages: [first, reply] } }
+  })
+  const lease = () => client.mail.desk?.snapshot().list.rows.find((row) => row.id === "t-lease")
+  await see(() => expect(lease()).toBeTruthy())
+  const desk = client.mail.desk!
+  const source = lease()!
+  match = trash ? { ...source, messages: ["deleted"], labels: ["TRASH", "UNREAD"], unread: true } : { ...source, labels: ["INBOX"], unread: false }
+  act(() => {
+    if (trash) desk.open({ label: "TRASH" })
+    desk.search("renewal", true)
+  })
+  await see(() => expect(lease()?.labels).toEqual(match!.labels))
+  act(() => desk.go(source))
+  act(() => desk.refresh())
+  await see(() => expect(page.querySelector("[data-mail-scroll]")?.textContent).toContain("Newer read reply."))
+  await pass(400)
+  expect(of("mail.change")).toHaveLength(0)
+  if (trash) {
+    const read = page.querySelector<HTMLElement>(`[data-key="${source.account}:${source.id}"] button[aria-label="Mark read"]`)
+    expect(read).toBeTruthy()
+    act(() => read!.click())
+    await see(() => {
+      expect(of("mail.change")).toMatchObject([{ threads: [source.id], change: "read" }])
+      expect(lease()?.unread).toBe(false)
+    })
+  }
+  const label = trash ? "Move to Inbox" : "Archive"
+  const button = page.querySelector<HTMLElement>(`[role=toolbar][aria-label="Conversation"] button[aria-label="${label}"]`)
+  expect(button).toBeTruthy()
+  act(() => button!.click())
+  await see(() => expect(of("mail.change").map(({ threads, change }) => [threads, change])).toEqual(
+    trash ? [[[source.id], "read"], [[source.id], "untrash"]] : [[[source.id], "archive"]],
+  ))
 }, 20_000)
 
 test("a summary goes when a new message arrives, so he can ask again", async () => {

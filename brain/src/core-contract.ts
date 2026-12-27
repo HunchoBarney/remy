@@ -162,6 +162,7 @@ export interface Issue extends Row {
   /** The start of its body, which only `read` returns in full; `body_at` moves when the body changes. */
   excerpt: string;
   body_at: number;
+  body_revision?: number;
   state: IssueState;
   priority: IssuePriority;
   labels: string[];
@@ -272,6 +273,7 @@ export interface ShortlistOption {
 export interface Runner extends Row {
   kind: "brain" | "mac" | "pc" | "cloud";
   name: string;
+  nickname?: string;
   /** Coding engines it can start, such as codex. */
   engines: string[];
   /** Runs it takes at once. */
@@ -377,10 +379,10 @@ export interface CoreObjects {
 export type CoreKind = keyof CoreObjects;
 
 /** What happened in a thread or an issue. A log's `seq` goes up by one, so a gap means events were missed. */
-export interface CoreEvent { log: string; seq: number; at: number; run?: string; body: EventBody }
+export interface CoreEvent { log: string; seq: number; at: number; run?: string; body: EventBody & { edited?: number } }
 export type EventBody =
   /** `other` is someone outside, such as a store Remy phoned, and `name` is who. What they say is never a request. `typed`: he wrote it in Remy's window, so it isn't something the microphone heard. `instruction`: he told several runs at once, and this one got it. `files`: the ids of those he sent with it; one with no `file` was removed. */
-  | { type: "message"; from: "me" | "agent" | "other"; agent?: string; name?: string; typed?: true; instruction?: string; files?: string[]; text: string }
+  | { type: "message"; from: "me" | "agent" | "other"; comment?: string; agent?: string; name?: string; typed?: true; instruction?: string; files?: string[]; text: string }
   /** One step comes again under its name when it ends. `exit` is a command's exit code. `full`: `core.fetch` reads what it printed, also while it runs, or what it changed. */
   | { type: "step"; step: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number; exit?: number; full?: true }
   | { type: "run"; state: RunState; reason?: string }
@@ -441,7 +443,7 @@ type Patch<T> = { [K in keyof T]?: T[K] | null };
 
 export type CoreCommand =
   /** With `text`, its first message, which starts a run. Refused when `repo` is given and isn't the first of its project's, so work can't start in one he wasn't shown. `files` here and below are ones `file.put` has all of; with some, `text` may be empty. */
-  | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; files?: string[]; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
+  | { op: "thread.create"; expect_issue?: { title: string; body_revision: number | null; assignee: Assignee | null; instructions: string }; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; files?: string[]; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
   | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   /** `helpers`: the threads its agents started go with it. Refused while anything in what it deletes is still going. */
   | { op: "thread.delete"; thread: string; helpers?: true }
@@ -480,8 +482,9 @@ export type CoreCommand =
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
   | { op: "issue.create"; issue: IssueDraft }
-  | { op: "issue.update"; issue: string; expect?: number; set: Patch<IssueDraft> }
+  | { op: "issue.update"; issue: string; expect?: number; was?: number; set: Patch<IssueDraft> }
   | { op: "issue.comment"; issue: string; text: string }
+  | { op: "issue.comment.update"; issue: string; seq: number; comment: string; was: string; text: string | null }
   /** Reminds him at `at`, or not at all with null. `was` is the reminder he answered: if it has another time by now, nothing changes. Bots can't. */
   | { op: "issue.remind"; issue: string; at: number | null; was?: number }
   /** All or none. One that is already here from the same `source` is left as it is, so an import can always be sent again. */

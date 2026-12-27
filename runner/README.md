@@ -55,7 +55,7 @@ What the Brain has to do, as `test/brain.ts` does in memory:
 - **Workspace.** One bare copy of each repository, and a clone and branch for each run, which borrows the copy's objects instead of downloading them again.
 - **Finish.** The checks run at the same time. The work is committed and pushed to the task branch, never forced and never to the base branch. Failing checks fail the run, but the branch is still pushed.
 - **Lost connection.** The run carries on. Its events are on disk before they are sent.
-- **Runner killed.** On its next start it ends what the old process left behind, then carries on in the same clone with the engine's saved session and what he added meanwhile. If the engine was done, only what is left of the checks and the push happens. After three attempts the run fails and says why.
+- **Runner killed.** On its next start it ends what the old process left behind. It waits for the Brain's `welcome` and handles its commands, including pending stops, before starting queued work or resuming a saved session in the same clone. If the engine was done, only what is left of the checks and the push happens. After three attempts the run fails and says why.
 - **Stop.** Stops the run and its children on this runner. `stopped` is true only when their processes are gone.
 
 ## What commands print

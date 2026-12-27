@@ -15,7 +15,7 @@ import { useClient } from "@/state"
 import { wordsOf, type Request, type RequestKind } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
 import { agentOf, BotFace, useMinute } from "./bits"
-import { RequestCard, type Filled } from "./request"
+import { RequestCard, useDecision, type Filled } from "./request"
 import type { Route } from "./route"
 
 const icons: Record<RequestKind, LucideIcon> = { send: Mail, merge: GitMerge, spend: CreditCard, delete: Trash2, access: KeyRound, command: SquareTerminal, call: Phone, question: MessageCircleQuestion }
@@ -68,19 +68,19 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
   const whole = wholeOf(request), mail = request.mail && shortMail(request)
   const show = () => setOpen(true)
   const once = (go: () => void) => (e: React.MouseEvent) => { if (e.detail < 2) go() }
-  const say = (yes: boolean) => void run({ type: "request.answer", request: request.id, yes, ...(yes && request.edited !== undefined && { text: request.edited }) })
+  const { version, say } = useDecision(request)
   const one = request.questions?.length === 1 && !request.questions[0].several ? request.questions[0] : undefined
   const options = one?.options?.length && one.options.length <= 3 && one.options.join("").length <= 36 && short(request.detail ?? "") ? one.options : undefined
   const answer = (id: string, text: string) => void run({ type: "request.answer", request: request.id, answers: { [id]: [text] } }).then((taken) => { if (taken) words.set(place, undefined) })
   const typed = one ? filled?.typed[one.id] ?? "" : ""
   const inline = one && (options ? one.open : !one.options) && (writing || Boolean(typed.trim()))
 
-  const act = (label: string, onClick: (e: React.MouseEvent) => void, variant: "pill" | "destructive" = "pill") => <RowButton key={label} variant={variant} onClick={onClick}>{label}</RowButton>
+  const act = (label: string, onClick: (e: React.MouseEvent) => void, variant: "pill" | "destructive" = "pill", key = label) => <RowButton key={key} variant={variant} onClick={onClick}>{label}</RowButton>
   const actions: ReactNode = request.closed ? act("Dismiss", () => edit(request)) : options ? options.map((o) => act(o, once(() => answer(one!.id, o))))
     : request.questions ? !inline && act("Answer", one && !one.options ? () => setWriting(true) : show)
-    : whole ? act(request.yes, once(() => say(true)), request.kind === "delete" ? "destructive" : "pill") : act("Review", show)
+    : whole ? act(request.yes, once(() => say(true)), request.kind === "delete" ? "destructive" : "pill", version) : act("Review", show)
   const more: ReactNode = !request.closed && options && one?.open && !inline ? <Button size="icon-xs" variant="ghost" aria-label="Something else" title="Something else" className="rounded-full text-muted-foreground" onClick={() => setWriting(true)}><Pencil /></Button>
-    : !request.closed && !request.questions && <Button size="xs" variant="ghost" className="rounded-full px-2.5" onClick={once(() => say(false))}>Not now</Button>
+    : !request.closed && !request.questions && <Button key={"no:" + version} size="xs" variant="ghost" className="rounded-full px-2.5" onClick={once(() => say(false))}>Not now</Button>
 
   const when = ago(request.at, now)
   const to = mail?.to ?? (request.mail && factOf(request, "To")?.match(/[^\s,;"'<>]+@[^\s,;"'<>]+/)?.[0])
@@ -104,7 +104,7 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
       </Row>
       <DetailCard open={open && present} onOpenChange={setOpen} container={root ?? null} layoutId={"request-" + request.id} title={request.title}
         eyebrow={<>{asker}{agent && <span className="font-medium text-foreground">{agent.name}</span>}<span className="tabular">{when}</span></>}>
-        <div inert={at.late} className={cn("transition-opacity", at.late && "opacity-60")}><RequestCard key={request.id} request={request} route={route} inCard leave={() => setOpen(false)} /></div>
+        <div data-request={request.id} inert={at.late} className={cn("transition-opacity", at.late && "opacity-60")}><RequestCard key={request.id} request={request} route={route} inCard leave={() => setOpen(false)} /></div>
       </DetailCard>
     </article>
   )

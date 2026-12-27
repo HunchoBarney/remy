@@ -62,7 +62,7 @@ The brain also sends, with no `id`:
 
 - The brain has no alarm. The device rings each at `at`, a fixed moment in any time zone, and keeps those to come itself, so they reach him with the app closed or offline.
 - An `id` changes with its time, so tell him once for each, and take away those that leave the list. One that is past and wasn't told is told at once.
-- Done is `issue.update` with `state: "done"`. Snooze is `issue.remind` with a new `at`, and `was` the time he answered.
+- Done is `issue.update` with `state: "done"`. Snooze is `issue.remind` with a new `at`. On a notification both send `was`, the time he answered. An `issue.update` with `was` requires an open issue still reminding him at that time, or it returns `conflict`.
 - `text` is the issue's title, which he will see on a locked screen.
 
 ## Keeping a copy
@@ -71,7 +71,7 @@ The brain also sends, with no `id`:
 2. For each change, keep the copy with the higher `revision`. `{kind, gone, revision}` means it was deleted.
 3. After a reconnect, first send `core.get {op: "sync", revision}`. `reset: true` means open again. The revision to send is the last one that came with `open`, `sync` or `core.changed`. Don't count the one in the answer to `core.change`: it may be ahead of changes from elsewhere that you haven't received.
 4. To show a thread, send `core.watch` with its id, then `core.get {op: "read", kind: "thread", id}`, which returns its runs, open requests, results and last page of events in one answer.
-5. A log's `seq` goes up by one. Drop an event you already have. If you see a gap, ask for `{op: "events", log, after}`.
+5. A log's `seq` goes up by one. Drop an event you already have unless its `body.edited` revision is newer (absent means zero). Re-read an open issue after reconnecting: changing a comment does not advance the log. If you see a gap, ask for `{op: "events", log, after}`.
 
 ## Talking
 
@@ -90,6 +90,7 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
 
 - `key` names one press, at least 8 characters, such as a UUID. Send the same key again after a lost connection: you get `made` and `unconfirmed` as they were, with no `changes`, and nothing happens twice. `sync` brings the objects. Keys last 7 days, or 100 for what Home may send again from words it kept (`MADE` in `store.ts`).
 - In an update's `set`, null clears a field and a field left out is kept. `expect` is the revision he was looking at; a newer copy refuses the change.
+- For Start and Give it to, Home sends `thread.create` with `issue`, `agent`, `text` and `expect_issue: {title, body_revision, assignee, instructions}`. The description revision is the core revision that last wrote it (null for a legacy issue until the next description change); an unassigned issue has null assignee. Before first acceptance the brain checks the issue and selected bot against those values. It remembers only the usual answer, not the expectations. A lost answer replays by key; a brain that doesn't understand this shape refuses it, and Home never retries without it.
 - `thread.create` with `text` starts the first run. For an issue someone is already working on it is refused with `conflict`, and `current` is that thread. `repo` is the repository he was shown, and it is refused with `conflict` when that isn't the first in the project any more. `thread.send` goes to the run in progress, or starts one.
   With `queue: true` it always starts a new one that waits for what is going.
 - A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.
@@ -102,6 +103,7 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
   A piece is over when nothing is going in its thread any more, and is `done`, `failed` or `stopped` like its last run. `done` doesn't mean merged: a later piece hears what earlier ones said, their pull requests and branches, and starts from the project's usual branch. Once all of its `after` are done it starts by itself. If one failed, was stopped (also when it finished after he pressed Stop) or is itself blocked, or if its agent or runner can't take it any more or the project is archived, it is `blocked` with a `reason`. Only `plan.go {plan, piece}` starts it then; going on in the failed piece's thread doesn't. A piece that was cut off because its device closed is the exception: once he goes on in its thread it is `going` again, and what it blocked waits for it again.
 - `pull.merge {thread, url}` asks him whether to merge a pull request of the thread's, and merges nothing. A client offers it on a pull request in `result` when the thread's `workspace` is on a runner with `merges`. `made` is a run with `merge: <url>`, which is no part of the thread's own work: no message reaches it, and the thread's state is that of its own work again afterwards, unless the merge failed. Its computer looks the pull request up and opens a request with the repository, branches, commit, changes, checks and review. Only `request.answer` with a yes to that one merges it, at that commit.
   The same `url` while one is going is that one. It is refused while other work is going there, while the computer is offline and where it may not merge. New work in the thread takes back a merge he hasn't said yes to. If anything he was shown changed or got worse, the run fails with the reason and he isn't asked again until he presses again. Agents don't have this command, and publishing never leads to it.
+- `issue.comment.update {issue, seq, comment, was, text}` (feature `issue.comment.update`, person only) replaces his own comment at that log sequence if its identity matches and it still says `was`. Use `body.comment` for `comment`, or `issue + ":" + seq` for older messages without one. New posts and imported comments of his get fresh IDs, even when an issue key is reused. Send `text: null` to remove the comment. The same sequence returns with a newer `body.edited` revision and either the new message or a `changed` marker without the old words. The issue and its other comments stay.
 - `issue.remind {issue, at, was?}` reminds him of an open issue at `at`, or not at all with null. With `was`, it is refused with `conflict` when the reminder has another time by now. An issue has one reminder, in `remind_at`. Agents don't have this command; Remy has the tool `remind`. An agent that opens a closed issue again takes its reminder away.
 - An issue due on a day with no time has `due_day` (`YYYY-MM-DD`), which stays that day wherever he is, with `due` as its end where it was set. A client sends both. A bot may give `due_day` alone, and a client that doesn't know it then shows no date. An update with only one of them clears the other.
 - `issue.import` brings in up to 100 issues from another app in one change, all or none, and answers `imported: [{issue, new}]` in the order sent. An issue already here from the same `source` is left as it is, with whatever he changed since, so sending a batch again, today or next month, never makes a copy. One he deleted here comes in again.
@@ -261,7 +263,7 @@ The tools are in `brain/src/tools/work.ts`. An agent gets them by its `tools`, c
 | `look` | any of the below | Lists or reads threads, issues, bots, projects, devices and requests |
 | `start_work` | `agents` or `code` | Starts up to 20 pieces at once, each in its own thread, with a bot, for an issue, or as coding on his computer (`code`) |
 | `tell_work`, `stop_work` | `agents` or `code` | Steers or stops a thread and everything it started. What one agent tells another answers nothing that agent asked him, so its request stays open. Only a request to publish from a computer is taken back, as its work is about to change |
-| `issues` | `issues` | The `issue.*` commands, except `issue.remind` |
+| `issues` | `issues` | The `issue.*` commands, except `issue.remind` and `issue.comment.update` |
 | `remind` | being Remy | Reminds him of a to-do at a time, or no more |
 | `manage` | `app` | The `agent.*`, `project.*`, `thread.update` and `thread.delete` commands |
 

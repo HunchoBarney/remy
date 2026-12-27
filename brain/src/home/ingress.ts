@@ -82,6 +82,7 @@ interface IngressHost {
   placeForWindow(ws?: WebSocket): Promise<Place | undefined>;
   forecast(ws: WebSocket, always: boolean): Promise<unknown>;
   gitHub(home: string | undefined): GitHubApp | undefined;
+  hostedMac(ws: WebSocket): boolean;
   gitHubMac(ws: WebSocket): boolean;
   whoop(home: string | undefined): Whoop | undefined;
   whoopMac(ws: WebSocket): boolean;
@@ -190,7 +191,7 @@ function buildFeatureList(home: IngressHost, ws: WebSocket, device: NonNullable<
     ...FEATURES,
     ...(current.bots ? ["bots.v1", ...(env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []),
     ...(appOnly ? ["request.resume.v1"] : []),
-    ...(current.core ? [CORE, CORE_CONTACTS, CORE_DELETE, CORE_FILES, "run.tell", "plan.start", "calendar.find", CORE_REMINDERS, "event.answer", "event.edit"] : []),
+    ...(current.core ? [CORE, CORE_CONTACTS, CORE_DELETE, CORE_FILES, "issue.comment.update", "run.tell", "plan.start", "calendar.find", CORE_REMINDERS, "event.answer", "event.edit"] : []),
     ...(current.coreAlerts ? [CORE_ALERTS] : []),
     ...(current.runner ? [RUNNER] : []),
     ...(owner && home.phoneLine() ? ["phone.v1"] : []),
@@ -202,9 +203,11 @@ function buildFeatureList(home: IngressHost, ws: WebSocket, device: NonNullable<
     ...(home.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []),
     ...(current.voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []),
     ...(home.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []),
+    ...(current.core && current.keyed ? ["device.nickname"] : []),
     ...(current.keyed ? [...(env.BRAIN_URL ? ["devices.link"] : []), ...(home.runnerGate ? ["runners"] : [])] : []),
     ...controls,
     ...(env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []),
+    ...(home.hostedMac(ws) ? ["hosted.settings"] : []),
     ...(billing ? ["billing.test", ...(billingSite(env) ? ["billing.site"] : [])] : []),
   ];
 }
@@ -759,7 +762,7 @@ export async function handleInboundMessage(home: IngressHost, ws: WebSocket, mes
     case "quick.pin": case "quick.remove": case "memory.list": case "memory.remember":
     case "memory.update": case "memory.forget": case "memory.learning": case "did.get":
     case "devices.list": case "devices.link": case "devices.join.answer":
-    case "runners.invite": case "runners.remove": case "device.remove":
+    case "runners.invite": case "runners.remove": case "device.remove": case "device.nickname":
     case "calendar.get": case "calendar.find": case "calendar.create": case "calendar.update":
     case "calendar.delete": case "event.rsvp": case "event.open": case "event.save":
     case "event.delete": case "calendar.show": case "tasks.get": case "tasks.create":
@@ -768,7 +771,7 @@ export async function handleInboundMessage(home: IngressHost, ws: WebSocket, mes
     case "apps.disconnect": case "scan.status": case "scan.retry":
     case "github.status": case "github.connect": case "github.disconnect": case "github.token":
     case "whoop.status": case "whoop.connect": case "whoop.disconnect": case "whoop.day":
-    case "usage.get": case "billing.open":
+    case "hosted.settings": case "usage.get": case "billing.open":
     case "feed.get": case "feed.act": case "feed.draft": case "feed.find":
     case "feed.detail": case "feed.send": case "feed.mutes": case "feed.unmute":
     case "bots.get": case "bots.change": case "confirm.answer": case "activity.undo":

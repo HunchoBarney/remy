@@ -5,7 +5,7 @@ import { MAX_FILE, MAX_FILES } from "./files.ts";
 import { CoreError } from "./store.ts";
 import { MAX_GOAL, MAX_PIECES, MAX_PIECE_WORDS } from "./plans.ts";
 import { deleteProject } from "./projects.ts";
-import { MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
+import { isOpen, MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
 
 /** The most a contact's picture may take, as a data URL. */
 const MAX_PHOTO = 120_000;
@@ -132,7 +132,7 @@ const changes = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("thread.delete"), thread: id, helpers: on.optional() }),
   send,
   z.strictObject({ op: z.literal("issue.create"), issue }),
-  z.strictObject({ op: z.literal("issue.update"), issue: id, expect, set: patch(issue) }),
+  z.strictObject({ op: z.literal("issue.update"), issue: id, expect, was: when, set: patch(issue) }),
   z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words }),
   z.strictObject({ op: z.literal("issue.delete"), issue: id, expect }),
   z.strictObject({ op: z.literal("agent.create"), agent }),
@@ -149,9 +149,13 @@ export const changeSchema = (op: string) => changes.options.find((option) => opt
 const command = z.union([
   changes,
   create.extend(beside),
+  create.extend({ issue: id, agent: id, text: words, expect_issue: z.strictObject({
+    title: z.string().max(300), body_revision: z.number().int().positive().nullable(), assignee: issue.shape.assignee.unwrap().nullable(), instructions: z.string().max(8000),
+  }) }),
   send.extend(beside),
   z.strictObject({ op: z.literal("file.put"), file: fileId, name: line(200).regex(/^[^/\\]+$/), type: z.string().max(100).regex(/^[\w.+-]+\/[\w.+-]+$/), size: z.number().int().min(1).max(MAX_FILE * 100), at: z.number().int().nonnegative(), data: z.base64().min(1).max(700_000) }),
   z.strictObject({ op: z.literal("file.delete"), file: fileId }),
+  z.strictObject({ op: z.literal("issue.comment.update"), issue: id, comment: id, seq: z.number().int().positive(), was: z.string().min(1).max(MAX_WORDS), text: words.nullable() }),
   z.strictObject({ op: z.literal("issue.remind"), issue: id, at: z.number().int().nonnegative().max(8.64e15).nullable(), was: when }),
   z.strictObject({ op: z.literal("issue.import"), issues: z.array(imported).min(1).max(100) }),
   z.strictObject({ op: z.literal("thread.import"), threads: z.array(importedThread).min(1).max(100).refine((threads) => threads.reduce((sum, { messages }) => sum + messages.length, 0) <= 1000) }),
@@ -209,6 +213,14 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "thread.create": {
       const busy = command.issue && command.text !== undefined ? work.worker(command.issue) : undefined;
       if (busy) throw new CoreError("conflict", `Someone is already working on ${command.issue}.`, { kind: "thread", object: work.store.need("thread", busy.thread) });
+      const seen = command.expect_issue;
+      if (seen) {
+        const current = work.store.need("issue", command.issue!);
+        if (current.title !== seen.title || (current.body_revision ?? null) !== seen.body_revision || JSON.stringify(current.assignee ?? null) !== JSON.stringify(seen.assignee))
+          throw new CoreError("refused", "The issue changed. Check it and try again.");
+        if (work.agent(command.agent!).instructions !== seen.instructions)
+          throw new CoreError("refused", "The bot’s instructions changed. Check them and try again.");
+      }
       if (command.repo) work.expectRepo(command.repo, command.project ?? (command.issue && work.store.need("issue", command.issue).project));
       const { id: made, title } = work.createThread({ ...command, text: command.text || work.files.name(command.files) });
       if (command.text !== undefined) {
@@ -246,8 +258,18 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       return { unconfirmed: work.stopRuns(runs, "run" in command || undefined).map((run) => run.id) };
     }
     case "issue.create": return { made: work.createIssue(command.issue, undefined, from).id };
-    case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect, from).id };
+    case "issue.update": {
+      if (command.was !== undefined) {
+        const issue = work.store.need("issue", command.issue);
+        if (!isOpen(issue) || issue.remind_at !== command.was) throw new CoreError("conflict", "That reminder has already changed.", { kind: "issue", object: issue });
+      }
+      return { made: work.updateIssue(command.issue, command.set, command.expect, from).id };
+    }
     case "issue.comment": work.comment(command.issue, command.text, from, run); return { made: command.issue };
+    case "issue.comment.update":
+      if (run || from !== "me") throw new CoreError("refused", "Only you can change your comments.");
+      work.updateComment(command.issue, command.seq, command.comment, command.was, command.text);
+      return {};
     case "issue.remind": return { made: work.remind(command.issue, command.at, command.was).id };
     case "issue.import": return { imported: command.issues.map((issue) => work.importIssue(issue)) };
     case "issue.delete": work.deleteIssue(command.issue, command.expect); return {};

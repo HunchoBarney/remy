@@ -1,6 +1,7 @@
 import type { OpenMail } from "../recent-mail.ts";
 import { KEYED_ALWAYS, OPEN_WINDOW } from "./constants.ts";
 import { attached } from "./helpers.ts";
+import { hostedSettings } from "./usage.ts";
 import { handleAppsWindow } from "./window-apps.ts";
 import { handleCalendarWindow } from "./window-calendar.ts";
 import { handleCoreWindow } from "./window-core.ts";
@@ -14,6 +15,7 @@ import type { MailServices } from "./mail-services.ts";
 type WindowHost = Parameters<typeof handleMemoryWindow>[0] & Parameters<typeof handleDevicesWindow>[0]
   & Parameters<typeof handleCalendarWindow>[0] & Parameters<typeof handleAppsWindow>[0]
   & Parameters<typeof handleMailWindow>[0] & Parameters<typeof handleCoreWindow>[0]
+  & { hostedMac(ws: WebSocket): boolean }
   & Pick<MailServices, "updateGeneration" | "feedNow" | "gmailUnlinks" | "gmailInventory" | "updateReads" | "withSaved" | "mayApprove">;
 
 /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
@@ -49,12 +51,14 @@ export async function handleWindow(host: WindowHost, ws: WebSocket, message: Win
     withdrawal, admission, botLive, inventoryRequest, getOpenMail: () => openMail, feedForWindow,
   };
   switch (message.type) {
+    case "hosted.settings":
+      return hostedSettings(host, ws, message);
     case "history.get": case "history.delete": case "weather.get": case "place.set":
     case "quick.pin": case "quick.remove": case "memory.list": case "memory.remember":
     case "memory.update": case "memory.forget": case "memory.learning": case "did.get":
       return handleMemoryWindow(host, ctx, message);
     case "devices.list": case "devices.link": case "devices.join.answer":
-    case "runners.invite": case "runners.remove": case "device.remove":
+    case "runners.invite": case "runners.remove": case "device.remove": case "device.nickname":
       return handleDevicesWindow(host, ctx, message);
     case "calendar.get": case "calendar.find": case "calendar.create": case "calendar.update":
     case "calendar.delete": case "event.rsvp": case "event.open": case "event.save":

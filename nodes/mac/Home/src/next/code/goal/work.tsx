@@ -10,8 +10,9 @@ import { CheckMark, hasPane, PaneBody, panes, PullIcon, pullState } from "../../
 import { issuePlace, type Route } from "../../route"
 import { useHere } from "../here"
 import { PlanDraft } from "../plan"
+import { Usage } from "./usage"
 import { Heading, Mark, Now, plain, Row, Tabs, TaskMark } from "./bits"
-import { agentPlace, agentRows, goalsOf, NOTE, short, spentOn, started, workers, type AgentRow, type Goal, type Tab } from "./goals"
+import { agentPlace, agentRows, goalsOf, started, workers, type AgentRow, type Goal, type Tab } from "./goals"
 
 const Empty = ({ children }: { children: string }) => <p className="px-4 py-3 text-body text-muted-foreground">{children}</p>
 
@@ -48,7 +49,7 @@ const AgentLine = memo(function AgentLine({ order, id, thread, name, task, bot, 
             {since !== undefined && <span className="goal-time shrink-0"><Since from={since} /></span>}
           </span>
           {second && <span className="flex h-[18px] items-center gap-1.5 text-small text-foreground/60">
-            {bot && <span className="flex shrink-0 items-center gap-1"><BotFace agent={bot} size={13} />{bot.name}</span>}
+            {bot && <span title={bot.name} className="flex min-w-0 max-w-1/2 items-center gap-1"><BotFace agent={bot} size={13} /><span className="truncate">{bot.name}</span></span>}
             {bot && says && <span>·</span>}
             <Now className={look === "asks" ? "text-foreground" : undefined}>{says}</Now>
             {added !== undefined && <span className="shrink-0 tabular"><span className="text-event-green">+{added}</span> <span className="text-event-red">−{removed ?? 0}</span></span>}
@@ -166,7 +167,6 @@ export function Work({ goal, agent, tab: pane = "live", route }: { goal: Goal; a
   const draft = goal.plan && goal.plan.state !== "started" && goal.plan.state !== "done"
   const [asked, setTab] = useState<Team>()
   const tab = asked ?? "agents"
-  const { tokens, more } = spentOn(goal.team)
   const { id } = goal
   const open = useCallback((agent?: string) => {
     if (!agent) return setTab("tasks")
@@ -180,7 +180,10 @@ export function Work({ goal, agent, tab: pane = "live", route }: { goal: Goal; a
     <aside aria-label="Team" className={side}>
       <header className="flex h-9 shrink-0 items-center gap-2 pr-5 pl-2">
         <Tabs label="Team" on={tab} pick={setTab} tabs={[{ tab: "agents", label: "Agents", count: rows.length }, { tab: "tasks", label: "Tasks", held: goal.plan?.pieces.some((p) => p.state === "blocked" && !live(goal.team.find((t) => t.id === p.thread)?.state)), count: goal.plan?.pieces.length ?? workers(goal).length }, { tab: "changes", label: "Changes", count: changed(goal).length }]} />
-        <p className="ml-auto flex shrink-0 items-center gap-1.5 text-small whitespace-nowrap text-foreground/65 tabular [&_*]:text-inherit">{tokens > 0 && <span title={NOTE}>{short(tokens)}{more && "+"} tokens</span>}{goal.since && <>{tokens > 0 && <span>·</span>}<Since from={goal.since} /></>}</p>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 text-small whitespace-nowrap text-foreground/65 tabular">
+          <Usage threads={goal.team} plan={goal.plan} />
+          {goal.since && <span className="goal-time"><Since from={goal.since} /></span>}
+        </div>
       </header>
       <div role="tabpanel" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {tab === "agents" ? (rows.length ? <Agents rows={rows} open={open} /> : <Empty>No agents yet</Empty>) : tab === "tasks" ? <Tasks goal={goal} route={route} /> : <Changes goal={goal} route={route} />}

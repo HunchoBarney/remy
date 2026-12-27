@@ -41,7 +41,7 @@ export function AgentTalk({ goal, thread, tab, beside, route }: { goal: Goal; th
         <button aria-label="All agents" title={goal.title} onClick={() => route.go(goalPlace(goal))} className={cn(quiet, "w-7 shrink-0 justify-center px-0")}><ArrowLeft className="size-4" /></button>
         <Mark state={asks ? "asks" : on || helpers ? "works" : thread.state === "failed" ? "failed" : "rests"} />
         <h1 className="min-w-0 truncate text-lead font-semibold" title={thread.title}>{thread.title}</h1>
-        <span className="flex shrink-0 items-center gap-1.5 text-small text-foreground/65"><BotFace agent={bot} size={15} />{name}</span>
+        <span title={name} className="flex min-w-0 max-w-1/3 items-center gap-1.5 text-small text-foreground/65"><BotFace agent={bot} size={15} /><span className="truncate">{name}</span></span>
         <span className="goal-time mr-auto"><Since from={(on && thread.started_at) || thread.at} /></span>
         {working > 0 && <Stop count={working + Number(on)} all={false} ask={working ? `Stop ${on ? "it and " : ""}its ${working === 1 ? "helper" : working + " helpers"}?` : undefined} stopping={!work.offline && thread.stopping} stop={() => stop(thread.id)} />}
         <ThreadMenu thread={thread} up={goalPlace(goal)} route={route} />
@@ -59,7 +59,7 @@ export function AgentTalk({ goal, thread, tab, beside, route }: { goal: Goal; th
         <Asks goal={mine.length === goal.asks.length ? goal : { ...goal, asks: mine }} agent={thread} route={route} />
         {here && <NextStep key={here.task} client={here.client} threadId={here.task} pane={tab === "live" ? undefined : names[tab]} show={(next) => route.go(agentPlace(goal, thread, tab === paneOf[next] ? "live" : paneOf[next]))} />}
         <Held thread={thread} entries={entries} place={box} />
-        <div className="shrink-0"><Ask key={thread.id} place={box} thread={thread.id} bar={<Where thread={thread} />} running={on} stopping={!work.offline && thread.stopping} onStop={working ? undefined : () => void stop(thread.id)} placeholder={(on ? "Message " : "Reply to ") + name} /></div>
+        <div className="flex min-h-0 flex-col"><Ask key={thread.id} place={box} thread={thread.id} bar={<Where thread={thread} />} running={on} stopping={!work.offline && thread.stopping} onStop={working ? undefined : () => void stop(thread.id)} placeholder={(on ? "Message " : "Reply to ") + name} /></div>
       </div>
     </section>
   )

@@ -346,6 +346,13 @@ export class CoreStore {
     return event;
   }
 
+  replaceComment(event: CoreEvent, next: EventBody): void {
+    const { log, seq } = event;
+    const body = { ...next, edited: this.open.revision };
+    this.sql.exec("UPDATE core_events SET body = ? WHERE log = ? AND seq = ?", JSON.stringify(body), log, seq);
+    this.open.events.push({ ...event, body });
+  }
+
   events(log: string, { run, before, after, limit = PAGE }: { run?: string; before?: number; after?: number; limit?: number } = {}): { events: CoreEvent[]; more: boolean } {
     const size = Math.min(Math.max(1, limit), MAX_PAGE);
     const forward = after !== undefined;

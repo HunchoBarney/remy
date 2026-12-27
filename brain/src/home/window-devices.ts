@@ -14,7 +14,7 @@ import type { WindowContext, WindowInputMessage } from "./window-shared.ts";
 
 type DevicesWindowMessage = Extract<
   WindowInputMessage,
-  { type: "devices.list" | "devices.link" | "devices.join.answer" | "runners.invite" | "runners.remove" | "device.remove" }
+  { type: "devices.list" | "devices.link" | "devices.join.answer" | "runners.invite" | "runners.remove" | "device.remove" | "device.nickname" }
 >;
 
 interface WindowDevicesHost {
@@ -32,12 +32,41 @@ interface WindowDevicesHost {
   pushDeviceActivity(item: ActivityItem, except?: WebSocket): void;
   pushDevices(gone?: WebSocket, except?: WebSocket): Promise<void>;
   runnerLeft(runner: string): void;
+  usesCore(ws: WebSocket): boolean;
   core(): Core;
   gitHubMacGone(node: string | undefined, home: string | undefined): void;
   endWork(node?: string): void;
   dropped(ws: WebSocket): void;
   invalidateGoogleScans(node?: string, conn?: string): Promise<void>;
   retired(node: string): void;
+}
+
+async function nicknameComputer(host: WindowDevicesHost, { ws, send, home, node }: WindowContext, message: Extract<DevicesWindowMessage, { type: "device.nickname" }>) {
+  const { id, target, device, nickname, was } = message;
+  const refuse = (error: string) => send({ type: "error", id, error });
+  if (!home || !node || !host.usesCore(ws) || typeof device !== "string") return refuse("That computer isn't available.");
+  if (nickname !== null && (typeof nickname !== "string" || !nickname.trim() || nickname.length > 48 || /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(nickname))) {
+    return refuse("Use one line, up to 48 characters.");
+  }
+  const value = nickname?.trim();
+  const changed = "The nickname changed on another device. Close this and try again.";
+  if (target === "runner" && host.runnerGate && device.startsWith(GATED)) {
+    const core = host.core();
+    const runner = core.store.get("runner", device);
+    if (!runner || runner.kind === "brain") return refuse("That computer isn't available.");
+    if ((runner.nickname ?? null) !== was) return refuse(changed);
+    core.change(() => core.store.set("runner", runner, { nickname: value }));
+  } else if (target === "device" && (await host.deviceList(home)).some((d) => d.id === device && (d.kind === "mac" || d.kind === "windows"))) {
+    const seen = await host.homeCtx.storage.get<Record<string, Seen>>(NODES_SEEN);
+    const known = seen?.[device];
+    if (!seen || !known) return refuse("That computer isn't available.");
+    if ((known.nickname ?? null) !== was) return refuse(changed);
+    if (value) known.nickname = value;
+    else delete known.nickname;
+    await host.homeCtx.storage.put(NODES_SEEN, seen);
+    await host.pushDevices();
+  } else return refuse("That computer isn't available.");
+  return send({ type: "ok", id });
 }
 
 export async function handleDevicesWindow(host: WindowDevicesHost, ctx: WindowContext, message: DevicesWindowMessage): Promise<void> {
@@ -110,6 +139,7 @@ export async function handleDevicesWindow(host: WindowDevicesHost, ctx: WindowCo
       host.gitHubMacGone(message.runner, home);
       return send({ type: "ok", id: message.id });
     }
+    case "device.nickname": return nicknameComputer(host, ctx, message);
     case "device.remove": {
       if (!home || !node) return send({ type: "error", id: message.id, error: "unavailable" });
       if (typeof message.device !== "string" || message.device === node) return send({ type: "error", id: message.id, error: message.device === node ? "this_device" : "invalid" });

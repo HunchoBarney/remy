@@ -210,13 +210,13 @@ export class MailDrafts {
     if (!composer) return this.reread(account, thread, version)
     if (composer.base === undefined || composer.base >= version || composer.pressed || composer.other?.version === version || this.saves.has(composer.key)) return
     if (composer.other?.version === 0 || (key === composer.key && saved.unconfirmed)) return
-    if (key === composer.key && !composer.opened) return this.desk.composer(composer.key, { base: version })
+    if (key === composer.key && !composer.opened && !composer.discardRevision && !composer.touched && draft === undefined) return this.desk.composer(composer.key, { base: version })
     const fits = draft && forItem(composer, item)
     // What he typed on the card waits for his pick. Saving the one he keeps asks about this one then.
     const card = composer.other && composer.other.version === undefined ? composer.other.text : undefined
     if (card !== undefined && composer.touched) return
-    if (composer.touched || composer.draft || composer.base) return this.desk.composer(composer.key, { other: { version, ...(fits && { text: draft }) } })
-    if (fits) return this.desk.composer(composer.key, { text: draft, base: version })
+    if (composer.touched || ((composer.opened || composer.discardRevision || composer.base) && fits && draft === composer.text)) return this.desk.composer(composer.key, { other: { version, ...(fits && { text: draft }) } })
+    if (fits) return this.desk.composer(composer.key, { text: draft, base: version, opened: undefined, discardRevision: undefined })
     if (card !== undefined) return this.desk.composer(composer.key, { text: card, touched: true, other: { version } })
     this.desk.composer(composer.key, null)
     this.reread(account, thread, version)
@@ -265,8 +265,8 @@ export class MailDrafts {
     const composer = this.desk.composers()[key]
     if (!composer?.other) return
     const { version, text, draft } = composer.other
-    if (keep && version === 0) return this.desk.composer(key, { other: undefined, draft: undefined, opened: undefined, discardRevision: undefined, base: 0, touched: false })
-    const chosen = { other: undefined, base: version ?? composer.base, ...(version !== undefined && { opened: undefined, discardRevision: undefined }) }
+    if (keep && version === 0) return this.desk.composer(key, { other: undefined, draft: undefined, opened: undefined, discardRevision: undefined, base: undefined, saved: undefined, touched: false })
+    const chosen = { other: undefined, base: version ?? composer.base, ...(version !== undefined && { opened: undefined }) }
     if (keep) return this.desk.composer(key, { ...chosen, touched: true })
     if (text !== undefined) return this.desk.composer(key, { ...chosen, text, touched: version === undefined, saved: version === undefined ? undefined : "saved", ...(draft && { draft }) })
     this.desk.composer(key, null)

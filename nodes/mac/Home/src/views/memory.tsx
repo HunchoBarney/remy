@@ -2,16 +2,20 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
 import NumberFlow from "@number-flow/react"
-import { Pencil, Search, X } from "lucide-react"
+import { Pencil, Plus, Search, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
 import { Switch } from "@/components/ui/switch"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Empty } from "@/components/cards"
 import { InlineError } from "@/components/inline-error"
 import { Unsaved } from "@/components/unsaved"
+import type { RemyState } from "@/bridge/client"
+import { isNative } from "@/bridge/native"
 import type { Fact, FactKind } from "@/bridge/types"
 import { ago } from "@/lib/format"
 import { useWords } from "@/hooks/use-words"
@@ -23,8 +27,67 @@ const groups: { kind: FactKind; label: string }[] = [
   { kind: "person", label: "People" },
   { kind: "place", label: "Places" },
   { kind: "routine", label: "Routines" },
-  { kind: "note", label: "Notes" },
+  { kind: "note", label: "Other facts" },
 ]
+
+function factSession(state: RemyState) {
+  if (!state.loaded.memory || state.connection !== "online" || !state.features.includes("memory.remember")) return
+  return isNative() ? state.settings?.notes_session : "preview"
+}
+
+function AddFact({ session, onSaved }: { session?: string; onSaved: () => void }) {
+  const client = useClient()
+  const { homeGeneration, errors, writing, connection, loaded } = useRemyState()
+  const saving = writing["add-fact"]
+  const [draft, setDraft] = useState<string | null>(null)
+  const text = draft?.trim().replace(/\s+/g, " ") ?? ""
+  const tooLong = text.length > 500
+  const unavailable = connection !== "online" ? "Connect to add facts." : "Adding facts is unavailable."
+  const save = async () => {
+    if (!session || !text || tooLong || client.state.homeGeneration !== homeGeneration || factSession(client.state) !== session) return
+    const result = await client.write({ type: "memory.remember", text, session }, "add-fact", "memory")
+    if (result?.remembered && client.state.homeGeneration === homeGeneration) {
+      setDraft(null)
+      onSaved()
+      toast.success("Fact saved")
+    }
+  }
+  return (
+    <Dialog open={draft !== null} onOpenChange={(open) => {
+      if (client.state.homeGeneration !== homeGeneration || client.state.writing["add-fact"]) return
+      client.clearError("add-fact")
+      setDraft(open ? "" : null)
+    }}>
+      <DialogTrigger asChild>
+        <Button size="lg" disabled={!session || saving}><Plus />Add fact</Button>
+      </DialogTrigger>
+      {!session && loaded.memory && draft === null && <p className="basis-full text-small text-muted-foreground">{unavailable}</p>}
+      <DialogContent showCloseButton={!saving} className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
+        <DialogTitle>Add fact</DialogTitle>
+        <DialogDescription>Remy will use this fact in conversations.</DialogDescription>
+        <Textarea
+          aria-label="Fact"
+          placeholder="What should Remy remember?"
+          className="max-h-[35dvh]"
+          value={draft ?? ""}
+          disabled={saving}
+          aria-invalid={tooLong}
+          onChange={(e) => {
+            if (errors["add-fact"]) client.clearError("add-fact")
+            setDraft(e.target.value)
+          }}
+        />
+        <span className={cn("text-small text-muted-foreground", tooLong && "text-destructive")}>{text.length} / 500</span>
+        {!session && <p role="status">{unavailable}</p>}
+        {errors["add-fact"] && <p role="alert" className="wrap-anywhere text-destructive">{errors["add-fact"]}</p>}
+        <DialogFooter>
+          <Button variant="ghost" disabled={saving} onClick={() => setDraft(null)}>Cancel</Button>
+          <Button variant="primary" disabled={!session || !text || tooLong || saving} onClick={save}>{saving ? "Saving…" : "Save fact"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
 
 function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget: (fact: Fact) => void; onSaved: () => void; onMakeNote?: (text: string) => void }) {
   const client = useClient()
@@ -72,7 +135,7 @@ function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <p className="text-body text-pretty wrap-anywhere">{fact.text}</p>
-            <p className="mt-0.5 text-small text-muted-foreground">{fact.fromNote ? "From note" : fact.source === "learned" ? "Learned" : "Saved"} · {ago(fact.at)}</p>
+            <p className="mt-0.5 text-small text-muted-foreground">{fact.source === "learned" ? "Learned" : "Saved"} · {ago(fact.at)}</p>
           </div>
           {onMakeNote && <Button size="xs" variant="ghost" className="shrink-0 text-muted-foreground" onClick={() => onMakeNote(fact.text)}>Make a note</Button>}
           <div className="flex shrink-0 gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
@@ -89,7 +152,9 @@ function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget
 
 export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => void; target?: { id: string } } = {}) {
   const client = useClient()
-  const { facts, memorySearch, learning, loaded, errors, connection, writing, homeGeneration } = useRemyState()
+  const state = useRemyState()
+  const { facts, memorySearch, learning, loaded, errors, connection, writing, homeGeneration } = state
+  const session = factSession(state)
   const [query, setQuery] = useState("")
   const [editRevision, setEditRevision] = useState(0)
   const [selectedId, setSelectedId] = useState(target?.id)
@@ -154,16 +219,19 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
         <div className="min-w-0 flex-1">
           <label htmlFor="learning" className="text-body font-medium">Learn from conversations</label>
           <p className="mt-0.5 text-small leading-[17px] text-muted-foreground">
-            {learning ? "Remy can save preferences and names it hears." : "Paused. You can still save facts yourself."}
+            {learning ? "Remy can save preferences and names it hears." : session ? "Paused. You can still save facts yourself." : "Paused."}
           </p>
           <InlineError message={errors.learning} onDismiss={() => client.clearError("learning")} />
         </div>
         <Switch id="learning" checked={learning} disabled={!loaded.memory || offline} onCheckedChange={(on) => client.send({ type: "memory.learning", on }, "learning")} />
       </div>
 
-      <div className="relative mt-5">
-        <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input type="search" value={selected?.text ?? query} onChange={(e) => { setSelectedId(undefined); setQuery(e.target.value) }} placeholder="Search memory" aria-label="Search memory" className="h-8 pl-8 text-body" disabled={!loaded.memory} />
+      <div className="mt-5 flex flex-wrap items-center gap-2">
+        <div className="relative min-w-32 flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input type="search" value={selected?.text ?? query} onChange={(e) => { setSelectedId(undefined); setQuery(e.target.value) }} placeholder="Search memory" aria-label="Search memory" className="h-8 pl-8 text-body" disabled={!loaded.memory} />
+        </div>
+        <AddFact key={state.settings?.notes_session} session={session} onSaved={() => { setSelectedId(undefined); setQuery("") }} />
       </div>
       {failed && <InlineError message={visible.length ? "Memory search failed. Local matches only." : "Memory search failed."} onRetry={retry} />}
       {q && offline && visible.length > 0 && <p role="status" className="mt-2 text-small text-muted-foreground">Offline · Local matches only</p>}
