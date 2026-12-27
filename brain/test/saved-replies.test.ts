@@ -3530,3 +3530,77 @@ for (const cold of [false, true]) for (const edited of [false, true]) test(`old 
   const saved = restart().feed.sql.exec("SELECT draft, text, tried FROM feed_saved").toArray();
   assert.deepEqual(saved.map((one: any) => [one.draft, one.text, one.tried]), keep ? [[draft, edited ? OLD : NEW, null]] : []);
 });
+
+for (const owner of [false, true]) for (const recovered of [false, true]) {
+  for (const later of [false, true]) test(`old Home cannot replay a confirmed press: owner ${owner}, recovered ${recovered}, later question ${later}`, async (t) => {
+    const start = Math.floor(Date.now() / 1000) * 1000 + 13;
+    let now = start;
+    t.mock.method(Date, "now", () => now);
+    const { item, open, composio, say, restart, asksAgain, out, replies } = await both(t, owner);
+    const reopen = () => restart(owner, owner ? "owner" : "off");
+    assert.equal((await open()).id, item);
+    const first = oldPress(item, 1);
+    if (recovered) {
+      composio.fault = unclear("lost");
+      assert.equal((await say(first)).failed?.[0]?.maybe_sent, true);
+      composio.fault = undefined;
+      reopen();
+    }
+    assert.deepEqual((await say(first)).sent, [item]);
+    const copies = [NEW];
+    const replay = async (elapsed: number, confirmed = false) => {
+      now = start + elapsed;
+      const home = reopen();
+      assert.ok(home.feed.wasAnswering(item));
+      const answer = await say(first);
+      assert.deepEqual([replies(), out()], [copies, copies], `writes and Sent after ${elapsed} ms`);
+      assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], confirmed ? [[item], undefined] : [[], true]);
+      assert.equal(home.feed.hidden(item), true);
+      assert.equal(home.feed.unsent(item), undefined);
+    };
+    if (later) {
+      now += 60_000;
+      const next = await asksAgain(now);
+      assert.notEqual(next.id, item);
+      now += 4 * 60_000;
+      assert.deepEqual((await say(oldPress(next.id, 2))).sent, [next.id]);
+      copies.push(NEW);
+      await replay(63 * 60_000);
+    } else {
+      await replay(63 * 60_000);
+      await replay(24 * HOUR - 1);
+    }
+  });
+}
+
+test("old Home rechecks a hidden reply only with a current receipt, never as another send", async (t) => {
+  const start = Math.floor(Date.now() / 1000) * 1000 + 13;
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const { item, open, composio, say, mine, restart, out, replies } = await both(t);
+  await open();
+  const first = oldPress(item, 1);
+  assert.deepEqual((await say(first)).sent, [item]);
+  const replay = async (elapsed: number, confirmed: boolean) => {
+    now = start + elapsed;
+    restart();
+    const answer = await say(first);
+    assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+    assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], confirmed ? [[item], undefined] : [[], true]);
+  };
+  composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 503 } : undefined;
+  await replay(1000, false);
+  composio.fault = undefined;
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const data = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+    return data;
+  };
+  await replay(2000, false);
+  mine.run = run;
+  await replay(HOUR, true);
+  await replay(HOUR + 1, false);
+  await replay(HOUR + 120_000, false);
+  await replay(HOUR + 120_001, false);
+});
