@@ -133,7 +133,8 @@ async function verifyFiles(run: MailRun, mail: MailCompose, copy: Raw | undefine
 export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number, written?: WrittenDraft): Promise<{ thread?: string } | undefined> {
   const possible = (raw: Raw) => gmailLabels(raw).has("SENT") && (!mail.text.trim() || typeof raw.messageText !== "string" || same(raw.messageText, mail.text));
   if (mail.thread && !mail.forward) {
-    const all = await threadMessages(run, mail.thread);
+    const all = await threadMessages(run, mail.thread, undefined, true);
+    if (all.some((raw) => !Array.isArray(raw.labelIds))) throw new Error("Gmail didn't identify every message");
     const asked = pressed === undefined ? 0 : Math.max(0, ...all.filter((raw) => !gmailLabels(raw).has("SENT") && !gmailLabels(raw).has("DRAFT")).map(messageAt).filter((at) => at <= pressed));
     const later = (at: number) => !at || at >= (at % 1000 ? asked : Math.floor(asked / 1000) * 1000);
     const copies = all.filter((raw) => later(messageAt(raw)) && possible(raw));
@@ -145,10 +146,13 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
   const topic = (subject: string) => source ? plain(subject) : subject.replace(/\s+/g, " ").trim();
   const about = topic(source?.subject ?? mail.subject);
   const data = await run("GMAIL_FETCH_EMAILS", { query: `in:sent to:${mail.to[0]}`, max_results: 20, include_payload: false, verbose: true }) as Raw | null;
+  if (data?.nextPageToken || data?.next_page_token) throw new Error("Gmail didn't list all the sent mail");
   if (!Array.isArray(data?.messages)) {
     if ((data?.resultSizeEstimate ?? data?.result_size_estimate) === 0) return undefined;
     throw new Error("Gmail did not list his sent mail");
   }
+  if (data.messages.some((raw: Raw) => !raw || !messageId(raw) || !gmailLabels(raw).has("SENT")) ||
+      Number(data.resultSizeEstimate ?? data.result_size_estimate) > data.messages.length) throw new Error("Gmail didn't identify every sent message");
   const copies = data.messages.filter((raw: Raw) => raw && possible(raw) && (typeof raw.subject !== "string" ||
     (topic(raw.subject) === about && (!mail.forward || /^\s*fwd?\s*:/i.test(raw.subject)))));
   const found = await sentMessage(run, copies, { ...mail, revision: written?.revision, forwarded: source?.text }, since);

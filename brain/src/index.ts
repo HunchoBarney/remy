@@ -64,7 +64,7 @@ import { APP_VOICE_CAPABILITY, appVoiceRequest, type SpokenLine, spokenLines, TA
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_CAPABILITY, type MailAnswer, type MailOut, type MailRequest, ONE_DRAFT, OVER_ERROR } from "./mail-contract.ts";
-import { addresses, draftMade, gmailId, type HisDrafts, mailWords, messageAt, MultipleSent, type Raw, unseen } from "./mail-read.ts";
+import { addresses, draftMade, gmailId, type HisDrafts, mailWords, messageAt, DisputedSent, type Raw, unseen } from "./mail-read.ts";
 import { HELP_MS, MailDesk, mailLooks, type Over } from "./mail-desk.ts";
 import { type SavedReply, sameReceipt, staleReply, unchanged } from "./saved-replies.ts";
 import { MAIL_RETRY_MS, MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
@@ -5670,11 +5670,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const mailRival = (text: string) => !!(mailbox && thread && desk?.outbox.rivals({ account: mailbox, thread, to: [item.from?.handle ?? ""], text, subject: item.title }).length);
             const earlier = unsent ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
-              const found = await within(source.sent!(run, item, earlier.text, earlier.at, receipt), SEND_TIMEOUT_MS).then((proof) => ({ proof, multiple: false }), (error) => error instanceof MultipleSent ? { proof: undefined, multiple: true } : undefined);
+              const found = await within(source.sent!(run, item, earlier.text, earlier.at, receipt), SEND_TIMEOUT_MS).then((proof) => ({ proof, conflict: false }), (error) => error instanceof DisputedSent ? { proof: undefined, conflict: true } : undefined);
               const replay = competing && (!approvals || approvals.length >= 8 || !approval || approvals.includes(approval));
-              const disputed = found?.multiple || unsent?.disputed || this.feed.unsent(item.id)?.disputed || mailRival(earlier.text) || (mailbox && thread && desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text)?.disputed);
+              const disputed = found?.conflict || unsent?.disputed || this.feed.unsent(item.id)?.disputed || mailRival(earlier.text) || (mailbox && thread && desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text)?.disputed);
               independent = !!(disputed && !competing && reply.key && approval && unsent?.approvals?.length && !unsent.approvals.includes(approval) && !before?.tried && !this.feed.hidden(item.id));
-              if (!found || (!found.proof && replay) || ((found.proof || found.multiple) && disputed && !independent)) {
+              if (!found || (!found.proof && replay) || ((found.proof || found.conflict) && disputed && !independent)) {
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }

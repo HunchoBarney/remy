@@ -2065,6 +2065,15 @@ for (const homeFirst of [true, false]) for (const rival of ["confirmed", "later"
   }
   assert.deepEqual([composio.of(tool).length, composio.of(other).length], [1, 1]);
   if (!homeFirst && rival === "confirmed") {
+    mine.whole = false;
+    composio.fault = (name) => name === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" ? { status: 503 } : undefined;
+    const unreadable = await say(fromHome(item, "Later", { key: "compose-later" }));
+    assert.deepEqual([unreadable.sent, unreadable.failed?.[0].maybe_sent, composio.of(other).length], [[], true, 1]);
+    composio.fault = undefined;
+    for (const [key, text] of [["compose-home", "Later"], ["compose-later", "Noon?"]]) {
+      const held = await say(fromHome(item, text, { key }));
+      assert.deepEqual([held.sent, held.failed?.[0].maybe_sent, composio.of(other).length], [[], true, 1]);
+    }
     const later = await say(fromHome(item, "Later", { key: "compose-later" }));
     assert.deepEqual([later.sent, composio.of(other).length], [[item], 2]);
     restart(true);

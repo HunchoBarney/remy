@@ -426,7 +426,7 @@ test("a send found in Sent, now or after a restart, leaves no draft behind", asy
   }
 });
 
-for (const view of ["paged", "missing id", "two", "one"]) test(`a standalone retry needs one complete Sent result: ${view}`, async () => {
+for (const view of ["paged", "missing id", "two", "truncated", "partial", "one"]) test(`a standalone retry needs one complete Sent result: ${view}`, async () => {
   const { mine, ask, send, composio, restart, rest } = setup();
   const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
   const { draft, revision } = await ask({ type: "mail.draft.save", compose });
@@ -441,6 +441,8 @@ for (const view of ["paged", "missing id", "two", "one"]) test(`a standalone ret
   mine.run = (tool, args) => {
     const result = run(tool, args) as any;
     if (view === "missing id" && tool === "GMAIL_FETCH_EMAILS") delete result.messages[1].messageId;
+    if (view === "truncated" && tool === "GMAIL_FETCH_EMAILS") result.messages.pop();
+    if (view === "partial" && tool === "GMAIL_FETCH_EMAILS") delete result.messages[1].messageText;
     return result;
   };
   composio.fault = undefined;

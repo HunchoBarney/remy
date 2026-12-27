@@ -129,6 +129,13 @@ function shown(raw: unknown, field: string): string[] {
 /** How far before a send Gmail's copy may be stamped, for clocks that disagree. A copy that early may be the send or an older email. */
 const SLACK_MS = 2 * 60_000;
 
+function nearSent(copies: Raw[], since: number, stamp: (one: Raw) => number) {
+  return copies.filter((raw) => {
+    const at = (stamp(raw) < Date.now() + 86_400_000 && stamp(raw)) || messageAt(raw);
+    return !at || at >= since - SLACK_MS;
+  });
+}
+
 /**
  * The one of `copies`, his mail in Sent with the same words, that proves an email handed to Gmail at `since` went: no older than that
  * or than the email it answers (`after`), and to nobody else as far as Gmail shows. Throws when a copy may be it and nothing proves that.
@@ -136,10 +143,7 @@ const SLACK_MS = 2 * 60_000;
 export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial<MailCompose> & { revision?: string; forwarded?: string }, since: number, after = 0, stamp = messageAt): Raw | undefined {
   /** When Gmail says it went, or 0: a time that hasn't come yet is one that was misread. */
   const time = (raw: Raw) => stamp(raw) < Date.now() + 86_400_000 ? stamp(raw) : 0;
-  const near = copies.filter((raw) => {
-    const at = time(raw) || messageAt(raw);
-    return !at || at >= since - SLACK_MS;
-  });
+  const near = nearSent(copies, since, stamp);
   const lower = (all: string[] = []) => all.map((email) => email.toLowerCase());
   const meant = lower([...mail.to, ...mail.cc ?? [], ...mail.bcc ?? []]);
   const proof = near.find((raw) => {
@@ -163,18 +167,31 @@ export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial
 }
 
 export async function sentMessage(run: MailRun, ...args: Parameters<typeof sentProof>): Promise<Raw | undefined> {
-  const found = sentProof(...args);
-  if (!found) return;
-  const [, mail, ...timing] = args;
-  const id = messageId(found);
-  const full = header(found, "to") ? found : answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
-  if (!id || !full || messageId(full) !== id || !gmailLabels(full).has("SENT") || !header(full, "to") ||
-      (threadId(found) && threadId(full) !== threadId(found)) || (mail.thread && !mail.forward && threadId(full) !== mail.thread) ||
-      (found.subject !== undefined && full.subject !== found.subject) || !sentProof([full], mail, ...timing)) throw new Error("Gmail didn't confirm the sent message");
-  return full;
+  const [copies, mail, since, after, stamp = messageAt] = args;
+  const near = nearSent(copies, since, stamp);
+  const current = near.filter((one) => !stamp(one) || stamp(one) >= since);
+  let match: Raw | undefined, conflict = false;
+  for (const row of current.length ? current : near) {
+    const at = stamp(row);
+    if (!at || at >= Date.now() + 86_400_000) throw new Error("Gmail didn't date a sent message");
+    const id = messageId(row);
+    if (!id) throw new Error("Gmail didn't identify a sent message");
+    const missing = mail.thread && !mail.forward && typeof row.messageText !== "string";
+    const full = !missing && header(row, "to") ? row : answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+    const lower = current.length ? since : at;
+    if (!full || messageId(full) !== id || !gmailLabels(full).has("SENT") || !header(full, "to") ||
+        (threadId(row) && threadId(full) !== threadId(row)) || (mail.thread && !mail.forward && threadId(full) !== mail.thread) ||
+        (row.subject !== undefined && full.subject !== row.subject) ||
+        !sentProof([missing ? { ...row, messageText: full.messageText } : row], mail, lower, after, stamp) ||
+        !sentProof([full], mail, lower, after, stamp)) throw new Error("Gmail didn't confirm the sent message");
+    if (match && messageId(match) !== id) conflict = true;
+    match = full;
+  }
+  if (conflict || (match && !current.length)) throw new DisputedSent("Gmail couldn't tie the matching mail to this send.");
+  return match;
 }
 
-export class MultipleSent extends Error {}
+export class DisputedSent extends Error {}
 
 export async function sentReply(
   run: MailRun, mail: { to: string[]; thread: string; text: string }, since: number, after: number,
@@ -186,14 +203,7 @@ export async function sentReply(
   const messages = list(data.messages);
   if (messages.length !== data.messages.length || messages.some((one) => !Array.isArray(one.labelIds))) throw new Error("Gmail didn't identify the thread's messages.");
   const copies = messages.filter((one) => one.labelIds.includes("SENT") && (typeof one.messageText !== "string" || same(one.messageText, mail.text)));
-  const current = copies.filter((one) => !stamp(one) || stamp(one) >= since);
-  const matches = new Set<string>();
-  for (const message of current.length ? current : copies) {
-    const copy = await sentMessage(run, [message], mail, since, after, stamp);
-    if (copy) matches.add(messageId(copy)!);
-  }
-  if (matches.size > 1) throw new MultipleSent("Gmail showed more than one matching reply.");
-  return matches.size === 1;
+  return !!(await sentMessage(run, copies, mail, since, after, stamp));
 }
 
 function snippet(raw: Raw): string {
