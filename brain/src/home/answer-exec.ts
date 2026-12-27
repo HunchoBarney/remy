@@ -186,7 +186,9 @@ function wireRunCallbacks(
   };
   const spent = mailScope?.offer;
   if (spent) turn.onMailWrite = () => host.mail.wrote(spent, mailScope.kind);
+  const invite = asked && host.calendar.invites.get(asked);
   const canDispatch = (read = false) => {
+    if (invite && !invite.current()) return false;
     const may = !turn.abort.signal.aborted && !turn.uncertain && !run.checks?.size && !run.approval?.withdrawn && !run.approval?.checks.size
       && (!clarification || sameClarificationScope(clarification.scope, host.clarificationScope(requester))) && host.receiptDispatch(id);
     if (may && !read) host.openChats.changing(id);

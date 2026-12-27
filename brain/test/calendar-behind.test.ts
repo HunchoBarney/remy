@@ -30,8 +30,109 @@ function open(rows: Row[], extra: object = {}) {
     const shown = (await get(...WEEK, false)).events.find((e) => e.id === "googlecalendar:" + id)!;
     return async () => { await calendar.update(["googlecalendar"], run as never, { ...shown, start: shown.start + HOUR, end: shown.end + HOUR }, PACIFIC); return patches.at(-1)!; };
   };
-  return { sql, google, at, calendar, move, get, week: () => get(...WEEK, false), month: () => get(...MONTH, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
+  return { sql, google, at, calendar, run, patches, move, get, week: () => get(...WEEK, false), month: () => get(...MONTH, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
 }
+
+function invitation() {
+  const row = (title: string) => ({ ...event("invite", NOW + 3 * HOUR, title), attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }] });
+  const { at, calendar, google, run, patches } = open([row("Original")]);
+  const route = { key: "account", account: { app: "googlecalendar", id: "test" }, writable: true, run: run as never };
+  const apps = ["googlecalendar"], id = "googlecalendar:account:p:invite";
+  const read = (days: readonly [number, number], check = false) => calendar.get(apps, route.run, ...days, "UTC", true, route, undefined, check);
+  const ask = () => calendar.rsvp(apps, route.run, id, "yes", "UTC", route, true);
+  const send = () => calendar.rsvp(apps, route.run, id, "yes", "UTC", route);
+  return { at, calendar, google, row, route, id, patches, read, ask, send };
+}
+
+test("an invitation needs a current read at the hour, even without a cache write or an alarm", async () => {
+  const { at, calendar, route, id, patches, read, ask, send } = invitation();
+  assert.equal(calendar.cached(id, route), false);
+  await assert.rejects(ask(), /Refresh the calendar/);
+  const [event] = (await read(WEEK)).events;
+  at.now = NOW + HOUR - 1;
+  assert.equal(calendar.cached(id, route), true);
+  const current = calendar.inviteCheck(id, route);
+  assert.equal(current(), true);
+  const shown = { app: "googlecalendar", kind: "invite", title: "Original", id, at: NOW, due_at: event.start, end_at: event.end } as const;
+  assert.equal(current(shown), true);
+  assert.equal(current({ ...shown, title: "Previous" }), false);
+  assert.equal(current({ ...shown, due_at: event.start + HOUR }), false);
+  assert.match((await ask()).prompt, /Original/);
+  for (const elapsed of [HOUR, 71 * 60_000]) {
+    at.now = NOW + elapsed;
+    assert.equal(calendar.cached(id, route), false);
+    assert.equal(current(), false);
+    await assert.rejects(ask(), /Refresh the calendar/);
+    await assert.rejects(send(), /Refresh the calendar/);
+    assert.throws(() => calendar.remove(event, "UTC", route), /Refresh the calendar/);
+  }
+  await assert.rejects(calendar.update(["googlecalendar"], route.run, event, "UTC", route), /Refresh the calendar/);
+  assert.deepEqual(patches, []);
+});
+
+test("an independent checked window can still answer when the original expires", async () => {
+  const { at, google, row, patches, read, ask, send, calendar, id, route } = invitation();
+  await read(MONTH);
+  const old = calendar.inviteCheck(id, route);
+  at.now += 10 * 60_000;
+  google.rows = [row("Current")];
+  await read(WEEK, true);
+  at.now = NOW + HOUR;
+  assert.equal(old(), false);
+  assert.match((await ask()).prompt, /Current/);
+  await send();
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].event_id, "invite");
+});
+
+test("a later short check cannot renew permission for a carried invite", async () => {
+  const { at, google, row, read, ask } = invitation();
+  await read(WEEK);
+  at.now += 10 * 60_000;
+  google.rows = [row("Changed")];
+  await read(WEEK, true);
+  at.now += 40 * 60_000;
+  google.rows = [];
+  google.cut = "events";
+  await read(WEEK, true);
+  assert.match((await ask()).prompt, /Changed/);
+  at.now = NOW + HOUR;
+  await assert.rejects(ask(), /Refresh the calendar/);
+});
+
+test("a changed invite or conflicting duplicates need a fresh review", async () => {
+  const { google, row, calendar, route, id, read, ask } = invitation();
+  await read(WEEK);
+  const current = calendar.inviteCheck(id, route);
+  google.rows = [row("Changed")];
+  await read(WEEK, true);
+  assert.equal(current(), false);
+  assert.match((await ask()).prompt, /Changed/);
+  google.rows.push(row("Other"));
+  await read(WEEK, true);
+  await assert.rejects(ask(), /Refresh the calendar/);
+});
+
+test("Outlook historical guests cannot be overridden by a fresh guestless copy", async () => {
+  let now = NOW;
+  const calendar = new Calendar(memorySql(), () => now);
+  const row = { id: "e", subject: "Review", start: { dateTime: "2026-11-25T10:00:00" }, end: { dateTime: "2026-11-25T11:00:00" } };
+  const writes: string[] = [];
+  const run = async (tool: string) => {
+    if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "c", name: "Main", canEdit: true }] };
+    if (tool === "OUTLOOK_GET_CALENDAR_VIEW") return { value: [now === NOW ? { ...row, attendees: [{ emailAddress: { address: "guest@example.com" } }] } : row] };
+    writes.push(tool);
+    return {};
+  };
+  await calendar.get(["outlook"], run, ...MONTH, "UTC");
+  now += 30 * 60_000;
+  const [event] = (await calendar.get(["outlook"], run, ...WEEK, "UTC", true, undefined, undefined, true)).events;
+  now = NOW + HOUR - 1;
+  assert.equal(calendar.cached(event.id), true);
+  await assert.rejects(calendar.update(["outlook"], run, event, "UTC"), /has guests/);
+  assert.throws(() => calendar.remove(event, "UTC"), /Refresh/);
+  assert.deepEqual(writes, []);
+});
 
 test("a meeting the left column finds reaches the week on its next read", async () => {
   const { google, week, check, titles } = open([event("standup", NOW + 2 * HOUR)]);

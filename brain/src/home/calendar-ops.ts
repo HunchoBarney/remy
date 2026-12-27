@@ -115,13 +115,16 @@ export function calendarNow(host: CalendarHost, home: string | undefined, timeZo
 }); }
 
 export async function inviteRoute(host: CalendarHost, home: string | undefined, id: string, timeZone: string) {
-  const { apps, run, google } = await host.cloudReads(home);
+  let current: ReturnType<CalendarHost["calendar"]["inviteCheck"]> | undefined, refilled: Kept | undefined;
+  const { apps, run, google } = await host.cloudReads(home, true, () => current?.(refilled, timeZone) ?? true);
   const invite = host.feed.item(id, true);
   if (google && invite?.ref?.calendar === "primary" && invite.due_at !== undefined && !host.calendar.cached(id, google)) {
+    refilled = invite;
     const day = localDay(invite.due_at, timeZone);
     await host.calendar.cachePrimaryInvite(google, id, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
   }
-  return { apps, run, google };
+  current = host.calendar.inviteCheck(id, google);
+  return { apps, run, google, current };
 }
 
 /**

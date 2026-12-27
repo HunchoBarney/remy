@@ -21,7 +21,7 @@ import type { MailServices } from "./mail-services.ts";
 
 type LocalHost = Pick<MailServices,
   | "apps" | "bulk" | "calendar" | "changed" | "core" | "coreOn" | "deletions" | "did" | "feed" | "forgetAll"
-  | "forgetInChat" | "forgetTurns" | "from" | "homeCtx" | "inboxScan" | "inviteAnswered" | "invites"
+  | "forgetInChat" | "forgetTurns" | "from" | "homeCtx" | "inboxScan" | "inviteAnswered"
   | "mailChanged" | "mailSentBy" | "memoryFor" | "memoryNow" | "receipts" | "recorded" | "remy" | "runs"
   | "tasks" | "transcript" | "undos" | "unseenInChat" | "writtenTo" | "writtenToFor" | "writtenToReads"
 >;
@@ -34,9 +34,12 @@ export function local(host: LocalHost, action: AppAction, context: Local = {}): 
   if (action.tool === REMY_UNDO) return undoReceipt(host, String(action.arguments.receipt ?? ""), context);
   if (action.tool === REMY_UNSUBSCRIBE) return unsubscribe(host, action, context);
   if (action.tool === REMY_FORGET) return forgetApproved(host, action, context);
-  const invite = host.invites.get(action);
-  if (invite) return host.calendar.answerOnce(invite, async () => await (context.apps ?? await host.apps(context.home, true, context.canDispatch, context.approval))?.run(action, context.signal)
-    ?? { ok: false, text: "Cloud apps aren't available." });
+  const invite = host.calendar.invites.get(action);
+  if (invite) return host.calendar.answerOnce(invite.id, async () => {
+    const apps = context.apps ?? await host.apps(context.home, true, context.canDispatch, context.approval);
+    if (!invite.current()) return { ok: false, text: "Refresh the calendar and check that invite again. Nothing was sent." };
+    return await apps?.run(action, context.signal) ?? { ok: false, text: "Cloud apps aren't available." };
+  });
   if (action.tool !== REMY_DELETE_EVENT) return undefined;
   if (context.canDispatch?.() === false) return Promise.resolve({ ok: false, text: "Stopped before deleting." });
   return Promise.resolve(host.calendar.deleteOwn(String(action.arguments.id)) ? { ok: true, text: "Deleted." } : { ok: false, text: "That event had already gone." });
