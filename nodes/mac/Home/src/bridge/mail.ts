@@ -155,7 +155,7 @@ export class MailDesk {
   readonly writing = new MailDrafts({
     composers: () => this.state.composers,
     composer: (key, change) => this.composer(key, change),
-    online: () => this.state.on && this.state.online,
+    online: (account) => this.allows(account) && this.state.on && this.state.online,
     one: () => this.one,
     checking: (key) => this.unsent.checking(key),
     sent: (key) => this.sends.has(key),
@@ -274,8 +274,9 @@ export class MailDesk {
     const before = this.connected
     this.connected = next
     if (!next) return
+    this.writing.inventory(accounts ?? [], before)
     const seen = new Set([...(this.state.accounts ?? []).map((account) => account.key), ...(before ?? []), ...[...this.known.values(), ...this.unsent.parked.values()].map((row) => row.account), ...Object.values(this.state.composers).map((composer) => composer.account)])
-    for (const key of seen) if (!next.has(key)) this.retire(key)
+    for (const key of seen) if (!next.has(key)) this.retire(key, true)
     if (this.state.accounts && [...next].some((key) => !before?.has(key) && !this.state.accounts!.some((account) => account.key === key))) this.reload()
   }
 
@@ -293,7 +294,7 @@ export class MailDesk {
     if (on && online) this.begin()
   }
 
-  private retire(key: string) {
+  private retire(key: string, inventory = false) {
     if (!this.retired.has(key)) this.retired.set(key, { left: !this.connected?.has(key) })
     this.fail((entry) => entry.account === key, new MailError("Mailbox removed", "gone"))
     const mine = (id: string) => id.startsWith(key + ":")
@@ -310,11 +311,8 @@ export class MailDesk {
     for (const [id, out] of this.local) if (out.account === key) this.local.delete(id)
     const s = this.state
     const rest = s.accounts?.filter((account) => account.key !== key) ?? null
-    const composers = Object.fromEntries([...Object.entries(s.composers), ...this.unsent.retire(key)].flatMap(([id, composer]) => {
-      if (composer.account !== key) return [[id, composer]]
-      const other = composer.kind === "new" && !composer.kept ? rest?.[0] : undefined
-      return other ? [[id, { ...composer, account: other.key, draft: undefined, kept: undefined, saved: undefined, touched: true }]] : []
-    }))
+    this.unsent.retire(key)
+    const composers = this.writing.retire(key, inventory)
     if (this.lists.get(this.current) === undefined) {
       const { view, sorted } = s.list
       this.current = listKey(view.label?.startsWith("Label_") ? INBOX : view)
@@ -1431,7 +1429,7 @@ export class MailDesk {
     if (!composer || composer.kept || composer.account === account) return
     const saving = this.writing.saving(key)
     if (saving) Object.assign(saving, { account, next: undefined })
-    else if (composer.draft && !theirs(composer)) void this.discardDraft(composer.account, composer.draft, composer.opened)
+    else if (this.allows(composer.account) && !this.writing.stopped(composer.account) && composer.draft && !theirs(composer)) void this.discardDraft(composer.account, composer.draft, composer.opened)
     this.composer(key, { account, draft: undefined, opened: undefined, base: undefined, saved: undefined, touched: true, ...(theirs(composer) && { other: undefined }) })
   }
 
@@ -1601,6 +1599,7 @@ export class MailDesk {
   close(key: string) {
     const was = this.state.composers[key]
     if (!was) return
+    if (this.writing.stopped(was.account)) return this.composer(key, { shut: true })
     const composer = withTyped(was)
     if (composer !== was) this.composer(key, composer)
     // He hasn't picked between the two, so both wait here.
@@ -1670,7 +1669,7 @@ export class MailDesk {
 
   submit(at: string) {
     const was = this.state.composers[at]
-    if (!was || was.other) return
+    if (!was || was.other || !this.allows(was.account) || this.writing.stopped(was.account)) return
     const key = was.pressed === "changed" ? newKey() : at
     const composer = { ...was, key, pressed: undefined }
     this.sentFrom.set(key, composer)

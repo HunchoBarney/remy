@@ -63,13 +63,13 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const bcc = useRef<Settles>(null)
   const [over, setOver] = useState(false)
   const takes = composer.kind !== "forward" && !composer.kept
-  const from = accounts.find((account) => account.key === composer.account)
+  const from = accounts.find((account) => account.key === composer.account && !account.error)
   const reply = composer.thread !== undefined && composer.kind !== "new"
   const edit = (change: Partial<Composer>) => desk.composer(key, { ...change, touched: true })
   const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
   /** The conversation opened by itself, so the keys aren't his reply's yet. */
   const passing = !card && desk.snapshot().open?.auto === true
-  const able = ready(composer) && online && !composer.other
+  const able = ready(composer) && online && !desk.writing.stopped(composer.account) && !composer.other
 
   useLayoutEffect(() => {
     const el = area.current
@@ -124,11 +124,12 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       {copies && <Recipients ref={bcc} label="Bcc" value={composer.bcc} onChange={(bcc) => edit({ bcc })} {...half("bcc")} />}
       {!reply && (
         <>
-          {accounts.length > 1 && (
+          {(accounts.length > 1 || !from) && (
             <div className="flex h-8 items-center gap-2">
               <label htmlFor={key + "-from"} className="w-9 shrink-0 text-small text-muted-foreground">From</label>
-              {composer.forward || composer.thread || composer.kept ? <span className="truncate">{from?.address}</span> : (
+              {composer.forward || (composer.thread && from) || composer.kept ? <span className="truncate">{from?.address ?? "Mailbox unavailable"}</span> : (
                 <select id={key + "-from"} value={composer.account} onChange={(e) => desk.from(key, e.target.value)} className="h-6 min-w-0 rounded bg-transparent text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+                  {!from && <option value={composer.account} disabled>Choose a mailbox</option>}
                   {accounts.filter((account) => !account.error).map((account) => <option key={account.key} value={account.key}>{account.address}</option>)}
                 </select>
               )}

@@ -1,7 +1,7 @@
 import { written, composeOf, newKey, replySubject, sameAddress, savedDraft, theirs, uploading } from "@/lib/mail-compose"
 import { OVER_ERROR, type MailAnswer, type MailCompose, type MailThread, type MailUpload } from "@/lib/mail"
 import type { Composer } from "./mail-unsent"
-import type { FeedItem, KeptBase } from "./types"
+import type { ConnectionAccount, FeedItem, KeptBase } from "./types"
 import type { RemyState } from "./client"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
@@ -11,7 +11,7 @@ interface Saving { key: string; account: string; next?: MailCompose; saved?: Pic
 interface Desk {
   composers(): Record<string, Composer>
   composer(key: string, change: Partial<Composer> | Composer | null): void
-  online(): boolean
+  online(account: string): boolean
   /** Whether the brain keeps one reply for each conversation. */
   one(): boolean
   /** Whether Gmail's copy of this one is still being looked for, since the window last closed. */
@@ -62,6 +62,36 @@ export class MailDrafts {
   /** What each draft saved from here carries, so more can be added to it. */
   private files = new Map<string, { account: string; revision: string; files: MailUpload[] }>()
 
+  private paused = new Map<string, { stopped: string } | { replacement: string }>()
+
+  inventory(accounts: ConnectionAccount[], before: Set<string> | null) {
+    const previous = this.paused
+    this.paused = new Map()
+    for (const { kind, account } of Object.values(this.desk.composers())) {
+      if (kind !== "new") continue
+      const box = accounts.find((one) => one.key === account)
+      if (box) {
+        if (!box.removal && box.status !== "connected" && box.account && box.stopped_at) this.paused.set(account, { stopped: box.account })
+        continue
+      }
+      const lost = previous.get(account)
+      if (!lost) continue
+      const matches = accounts.filter((one) => !one.removal && one.status === "connected" && ("replacement" in lost
+        ? one.key === lost.replacement : !before?.has(one.key) && one.account === lost.stopped))
+      if (matches.length === 1) this.paused.set(account, { replacement: matches[0].key })
+    }
+  }
+
+  retire(account: string, inventory: boolean) {
+    const waiting = this.paused.get(account)
+    const keep = inventory && waiting && "replacement" in waiting
+    if (!keep) this.paused.delete(account)
+    for (const [draft, cached] of this.files) if (cached.account === account) this.files.delete(draft)
+    return Object.fromEntries(Object.entries(this.desk.composers()).filter(([, one]) => one.account !== account || (keep && one.kind === "new")))
+  }
+
+  stopped(account: string) { return this.paused.has(account) }
+
   uploads(account: string, draft: string, revision?: string) {
     const cached = this.files.get(draft)
     return cached?.account === account && cached.revision === revision ? cached.files : undefined
@@ -79,7 +109,7 @@ export class MailDrafts {
     for (const { timer } of this.timers.values()) clearTimeout(timer)
     for (const timer of this.discarding) clearTimeout(timer)
     this.discarding.clear()
-    for (const map of [this.timers, this.saves, this.failed, this.asked, this.files]) map.clear()
+    for (const map of [this.timers, this.saves, this.failed, this.asked, this.files, this.paused]) map.clear()
     this.items = []
   }
 
@@ -128,7 +158,7 @@ export class MailDrafts {
   /** Called on every change: what he has changed is saved once he pauses. */
   follow() {
     const composers = this.desk.composers()
-    for (const [key, { of, timer }] of this.timers) if (composers[key] !== of || !this.desk.online()) {
+    for (const [key, { of, timer }] of this.timers) if (composers[key] !== of || this.stopped(of.account) || !this.desk.online(of.account)) {
       clearTimeout(timer)
       this.timers.delete(key)
     }
@@ -149,7 +179,7 @@ export class MailDrafts {
 
   private due(composer: Composer) {
     const { key, touched, drafting, other, pressed, shut } = composer
-    return this.desk.online() && touched && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !(shut && uploading(composer))
+    return !this.stopped(composer.account) && this.desk.online(composer.account) && touched && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !(shut && uploading(composer))
   }
 
   /** The connection is back: what Gmail didn't get is saved now. */

@@ -149,12 +149,10 @@ export class UnsentMail {
     return composers
   }
 
-  /** A mailbox was removed. Answers with its messages that were still waiting for Gmail's copy. */
   retire(account: string) {
     const gone = [...this.parked].filter(([, composer]) => composer.account === account)
     for (const [key] of gone) this.parked.delete(key)
     this.changed = this.changed.filter((composer) => composer.account !== account)
-    return gone
   }
 
   /** The reply saved as this draft, or from this message, is over. */
