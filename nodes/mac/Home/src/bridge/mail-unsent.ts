@@ -21,7 +21,7 @@ export const shownRevision = (message: MailMessage) =>
   message.more || message.hidden || message.clipped || message.inline || (message.text === undefined && message.html === undefined) ? undefined : message.id
 
 export const sourceRecipients = (message: MailMessage) => ({
-  id: message.id, cc: message.cc.map((one) => one.email),
+  id: message.id, reviewed: true, cc: message.cc.map((one) => one.email),
   people: { to: message.to.map((one) => one.email), bcc: message.bcc?.map((one) => one.email) ?? [] },
 })
 
@@ -42,7 +42,7 @@ export interface Composer {
   opened?: string
   discardRevision?: string
   reviewed?: string | null
-  sourceRecipients?: { id: string; cc?: MailCompose["opened_cc"]; people?: MailCompose["opened_people"] }
+  sourceRecipients?: { id: string; reviewed?: boolean; cc?: MailCompose["opened_cc"]; people?: MailCompose["opened_people"] }
   sourceFiles?: { id: string; count: number; original?: MailCompose["opened_uploads"] }
   cleared?: boolean
   files?: ComposerFile[]

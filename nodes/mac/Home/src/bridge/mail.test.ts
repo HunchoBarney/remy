@@ -2025,6 +2025,50 @@ describe("files", () => {
     expect(t.count("mail.send")).toBe(2)
   })
 
+  it("sends the fully visible Gmail list even before a recipient changes", async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const conversation = thread("a")
+    const draft = { ...conversation.messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Original" }
+    t.desk.resume({ ...conversation, seen: ["a-1"], saved: 7, saved_draft: "d1", messages: [...conversation.messages, draft] }, draft)
+    const { key } = Object.values(t.desk.snapshot().composers)[0]
+    const original = { to: ["ana@example.com"], bcc: [] }
+    t.desk.submit(key)
+    expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", base: 7, opened: "m1", shown: ["a-1"], opened_people: original, opened_cc: [] })
+  })
+
+  for (const undo of [false, true]) for (const field of ["to", "bcc"]) for (const pause of [false, true]) it(`changes ${field} after a fresh-window recovery (Undo: ${undo}, pause: ${pause})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const key = "expired1"
+    const compose = { key, account: "work", thread: "a", to: ["ana@example.com"], subject: "Re: Hello", text: "Answer", shown: ["a-1"],
+      draft: "d1", opened: "m1", base: 7, opened_people: "1".repeat(64), opened_cc: "2".repeat(64) }
+    const failed: MailOut = { key, account: "work", thread: "a", to: compose.to, subject: compose.subject, at: NOW, state: "failed", error: "It wasn't sent in time", compose }
+    void t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [failed] })
+    await flush()
+    if (undo) {
+      await t.desk.sendAgain(key)
+      expect(t.last("mail.send").compose).toMatchObject(compose)
+      t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...failed, state: "held", error: undefined, due: NOW + 10_000 }] })
+      await flush()
+      const back = t.desk.takeBack(key)
+      t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+      await back
+    } else t.desk.reopen(key)
+    const writer = Object.values(t.desk.snapshot().composers)[0]
+    expect(writer.key).not.toBe(key)
+    const extra = "pat@example.com"
+    const edit = field === "to" ? { to: [...compose.to, extra] } : { bcc: [extra] }
+    t.desk.composer(writer.key, { ...edit, touched: true })
+    if (pause) await vi.advanceTimersByTimeAsync(1_500)
+    else t.desk.submit(writer.key)
+    const next = pause ? t.last("mail.draft.save").compose : t.last("mail.send").compose
+    expect(next).toMatchObject({ ...compose, ...edit, key: writer.key })
+  })
+
   for (const secondary of [false, true]) for (const undo of [false, true]) for (const pause of [false, true]) it(`edits a copy after restoring an upload (pause: ${pause}, secondary: ${secondary}, Undo: ${undo})`, async () => {
     const count = 1
     const t = await reply()

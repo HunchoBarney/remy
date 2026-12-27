@@ -863,7 +863,13 @@ export class MailDesk extends MailReader {
     if (composer.draft && composer.thread) this.dropDraft(composer.account, composer.thread, composer.draft)
     const compose = composeOf(composer)
     if (composer.kind === "new" && composer.thread) delete compose.thread
-    void this.sendMail(this.withShown(compose, composer.shown), undefined, was.pressed === "same")
+    const press = this.withShown(compose, composer.shown)
+    const source = composer.sourceRecipients
+    if (press.shown && press.draft && source?.reviewed && source.id === press.opened) {
+      press.opened_people = source.people
+      press.opened_cc = source.cc
+    }
+    void this.sendMail(press, undefined, was.pressed === "same")
   }
 
   discardDraft(account: string, draft: string, opened?: string) {

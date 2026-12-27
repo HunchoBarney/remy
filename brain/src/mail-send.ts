@@ -164,7 +164,7 @@ export class MissingDraftReceipt extends Error {}
 
 const FILES_GONE = "The draft with these files was sent or deleted. Add the files again.";
 
-export class DraftSaves extends Map<string, { id: Promise<string>; files: boolean; version?: number; uncertain?: string; uploads?: { scope: string; files: string[]; keys: string[]; original: string; source: string } }> {
+export class DraftSaves extends Map<string, { id: Promise<string>; files: boolean; version?: number; uncertain?: string; uploads?: { scope: string; files: string[]; keys: string[]; original?: string; source: string } }> {
   constructor(private free: (mail: MailCompose, draft?: string) => string | undefined) { super(); }
 
   uploadScope(mail: MailCompose, draft: string, revision: string) {
@@ -174,6 +174,7 @@ export class DraftSaves extends Map<string, { id: Promise<string>; files: boolea
   private async fileProof(mail: MailCompose, draft: string, revision: string) {
     const scope = await this.uploadScope(mail, draft, revision);
     const list = mail.files ?? [];
+    if (!list.length) return { scope, files: [], keys: [] };
     const [files, keys] = await Promise.all([
       Promise.all(list.map((file) => sha256(JSON.stringify([scope, file])))),
       Promise.all(list.map(({ key }) => sha256(JSON.stringify([scope, key])))),
@@ -182,7 +183,7 @@ export class DraftSaves extends Map<string, { id: Promise<string>; files: boolea
   }
 
   async uploadProof(mail: MailCompose, draft: string, revision: string) {
-    const [proof, source, original] = await Promise.all([this.fileProof(mail, draft, revision), savedContent(mail.text, mail), this.original(mail, mail.files ?? [], draft, revision)]);
+    const [proof, source, original] = await Promise.all([this.fileProof(mail, draft, revision), savedContent(mail.text, mail), mail.files?.length ? this.original(mail, mail.files, draft, revision) : undefined]);
     return { ...proof, source, original };
   }
 
