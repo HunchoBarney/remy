@@ -121,6 +121,45 @@ it.each([0, 1])("shows both identical posts through the first echo and reply (pr
   expect(saved("i218").comments?.map(c => c.text)).toEqual(["Thanks", "Thanks"])
 })
 
+it("keeps an unsent comment readable and clearable when a reset omits the issue", async () => {
+  Object.assign(source, { commentTarget: () => saved("i218") ? 1 : undefined })
+  await open("i218")
+  await type("Comment", "Check the release first.")
+  const original = saved("i218")
+  const refresh = () => act(async () => { await source.run({ type: "issue.update", issue: "i219", patch: { priority: 2 } }) })
+  source.read().issues = source.read().issues.filter(i => i.id !== original.id)
+  await refresh()
+  expect(field("Unsent comment")?.value).toBe("Check the release first.")
+  expect(field("Unsent comment")?.readOnly).toBe(true)
+  expect(field("Comment")).toBeNull()
+  expect(button("Start with Patch")).toBeUndefined()
+  await press("Clear draft")
+  source.read().issues = [original, ...source.read().issues]
+  await refresh()
+  expect(field("Comment")?.value).toBe("")
+  expect(saved("i218").comments ?? []).toEqual([])
+})
+
+it("shows the returned draft behind whitespace and keeps Start off until it is cleared", async () => {
+  let target = 1
+  Object.assign(source, { commentTarget: () => target })
+  await open("i218")
+  await type("Comment", "Original only")
+  const run = source.run
+  let refuse!: () => void
+  source.run = () => new Promise((_, reject) => { refuse = () => reject(new Error("No reply")) })
+  await act(async () => { field("Comment")!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+  await type("Comment", " ")
+  source.run = run
+  target++
+  await act(async () => { refuse() })
+  expect(field("Unsent comment")?.value).toBe("Original only")
+  expect(button("Start with Patch")?.disabled).toBe(true)
+  await press("Clear draft")
+  expect(field("Unsent comment")).toBeNull()
+  expect(button("Start with Patch")?.disabled).toBe(false)
+})
+
 it.each(["same", "replacement", "profile", "cancel"])("keeps corrections scoped while a reset omits the issue: %s", async outcome => {
   await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Deploy now." }) })
   await open("i218")

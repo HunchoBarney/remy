@@ -281,7 +281,8 @@ export class WorkStore {
     }
     const discussion = issue && this.source.commentTarget?.(issue.id)
     const comment = issue && lineAt(words, "comment:" + issue.id, discussion)
-    if (!going.length && !unsaved.length && !comment?.read().trim()) return undefined
+    const waiting = comment?.snapshot().all.some(line => line.text.trim())
+    if (!going.length && !unsaved.length && !waiting) return undefined
     const replay = command.type === "issue.update" && bot ? this.source.watchEdits?.(command.issue, bot) : undefined
     let body: string | undefined
     if (command.type === "issue.update") for (const { command: c, done } of this.pending) {
@@ -307,6 +308,7 @@ export class WorkStore {
       }
       // A comment changes the issue too, so it goes after the rest and never makes that save one of an older version.
       const rest = Promise.all(going)
+      if (waiting && comment && !comment.read().trim()) comment.write("")
       while (comment?.read().trim()) going.push(comment.send(async (text, key) => !(await rest).includes(false) && this.source.commentTarget?.(issue!.id) === discussion && save({ type: "issue.comment", key, issue: issue!.id, text })))
       if ((await Promise.all(going)).includes(false) || replay?.saved() === false) stop(why)
       return () => {

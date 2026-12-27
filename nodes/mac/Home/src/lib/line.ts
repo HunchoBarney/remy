@@ -19,6 +19,8 @@ export function lineAt(words: Words, place: string, target?: number) {
   const misplaced = (line: Line) => (line[discussion] ?? 0) !== (target ?? 0)
   return {
     snapshot: get,
+    misplaced,
+    discard: (line: Line) => set(({ all, going }) => ({ all: all.filter(one => one !== line), going })),
     conflict: (all = false) => get().all.some((line, i) => (all || !i) && line.text.trim() && misplaced(line)),
     read: () => get().all[0]?.text ?? "",
     // Emptying the field brings up the words still waiting behind it

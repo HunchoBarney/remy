@@ -1971,6 +1971,78 @@ it("recovers a native discussion after both reads time out and a new post succee
   expect(h.read().issues[0].comments?.map(c => c.text)).toEqual(["Earlier", "Later"])
 })
 
+it.each(["post", "description", "replacement"])("checks a pending description save before Start after a %s", async change => {
+  const h = await open()
+  await h.connect()
+  const draft = { key: "BUG-20", source: { app: "tracker", id: "20" }, title: "Review", body: "Before" }
+  const issue = h.elsewhere({ op: "issue.import", issues: [draft] }).imported![0].issue
+  await settle()
+  h.source.open(issue)
+  await settle()
+  const store = new WorkStore(h.source, h.error, undefined, () => h.client.words)
+  const field = lineAt(h.client.words, "comment:" + issue, h.source.commentTarget(issue))
+  field.write("Thanks")
+  h.hold()
+  const sent = field.send((text, key) => store.run({ type: "issue.comment", issue, text, key }))
+  const [post] = h.take()
+  h.client.words.set("issue:" + issue + ":body", { text: "Mine", was: "Before" })
+  const start = store.run({ type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } })
+  post()
+  const revision = h.core.store.need("issue", issue).revision
+  if (change === "description") h.elsewhere({ op: "issue.update", issue, set: { body: "Other" } })
+  if (change === "replacement") {
+    h.elsewhere({ op: "issue.delete", issue })
+    h.elsewhere({ op: "issue.import", issues: [draft] })
+  }
+  h.release()
+  expect(await sent).toBe(true)
+  expect(Boolean((await start)?.id)).toBe(change === "post")
+  const edits = h.mac.sent.flatMap(m => m.type === "core.change" && m.command.op === "issue.update" ? [m.command.expect] : [])
+  expect(edits).toEqual(change === "post" ? [revision] : [])
+  expect(h.core.store.body(issue)).toBe(change === "post" ? "Mine" : change === "description" ? "Other" : "Before")
+  expect(h.core.store.all("run", { issue })).toHaveLength(change === "post" ? 1 : 0)
+})
+
+it.each(["assignment", "start", "same"])("checks a returned comment behind whitespace on a closed card before %s", async action => {
+  const h = await open()
+  await h.connect()
+  const draft = { key: "BUG-21", source: { app: "tracker", id: "21" }, title: "Review" }
+  const issue = h.elsewhere({ op: "issue.import", issues: [draft] }).imported![0].issue
+  await settle()
+  const store = new WorkStore(h.source, h.error, undefined, () => h.client.words)
+  const field = () => lineAt(h.client.words, "comment:" + issue, h.source.commentTarget(issue))
+  field().write("Original only")
+  h.drop()
+  let original = ""
+  const sent = field().send((text, key) => {
+    original = key
+    return store.run({ type: "issue.comment", issue, text, key })
+  })
+  field().write(" ")
+  expect(await sent).toBe(false)
+  const same = action === "same"
+  if (!same) {
+    h.elsewhere({ op: "issue.delete", issue })
+    h.elsewhere({ op: "issue.import", issues: [draft] })
+  }
+  await settle()
+  await h.connect()
+  expect(field().conflict(true)).toBe(!same)
+  const before = h.mac.sent.length
+  const result = action === "start"
+    ? await store.run({ type: "thread.start", issue, agent: "remy", text: "Start" })
+    : await store.run({ type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } })
+  expect(Boolean(result?.id)).toBe(same)
+  if (same) {
+    const posts = h.mac.sent.slice(before).flatMap(m => m.type === "core.change" && m.command.op === "issue.comment" ? [m.key] : [])
+    expect(posts).toEqual([original])
+  } else {
+    expect(h.mac.sent.slice(before).filter(m => m.type === "core.change")).toEqual([])
+    expect(field().snapshot().all.map(line => line.text)).toEqual([" ", "Original only"])
+  }
+  expect(h.core.store.all("run", { issue })).toHaveLength(same ? 1 : 0)
+})
+
 it.each(["assignment", "start", "unchanged"])("keeps an unanswered composer draft with its discussion before %s", async action => {
   const h = await open()
   await h.connect()

@@ -12,7 +12,7 @@ import { WorkLocalCache } from "./local-cache"
 import * as from from "./from-core"
 import type { About as Open, Answer, Command, Entry, FileInfo, Invite, IssuePatch, SavedContact, Work, Workspace } from "./model"
 import { emptyWork } from "./model"
-import { bodyRead, CorePress, startsIssue } from "./core-press"
+import { bodyRead, CorePress, discussion, startsIssue } from "./core-press"
 import { canQueue, Outbox, transient, type Mutation } from "./outbox"
 import { printedBy } from "./printed"
 import { OFFLINE, Refused, UNSURE } from "./refused"
@@ -50,7 +50,6 @@ const inviteErrors: Record<string, string> = {
 /** A diff past this is one to read in his editor. */
 const MAX_PATCH = 2_000_000
 const uuid = () => crypto.randomUUID()
-const discussion = (issue?: Issue) => issue?.source ? issue.discussion ?? issue.revision : issue && 0
 
 type BodyVersion = Pick<Issue, "body_at" | "body_revision" | "excerpt">
 const sameBody = (a: BodyVersion, b: BodyVersion) => a.body_revision === b.body_revision && a.body_at === b.body_at && a.excerpt === b.excerpt

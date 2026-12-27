@@ -66,8 +66,15 @@ function IssueDetails({ id, route, container, onClose }: CardProps) {
     return <IssueComment key={key} issue={id!} comment={comment} loading={!issue?.comments} now={now}
       draft={drafts.get(key)} setDraft={setDraft} onRemoved={() => composer.current?.focus()} />
   }
-  if (!issue) return <DetailCard open={blocked} onOpenChange={(o) => !o && close()} container={container} layoutId={"issue-" + id} title="Unsaved comment changes">
+  const unsent = comment.snapshot().all.filter((line, i) => line.text.trim() && (!issue || (i > 0 && comment.misplaced(line))))
+  const recovery = unsent.map((line, i) => <div key={i} className="mb-3 flex flex-wrap items-center gap-2 text-small">
+    <p role="status">This comment wasn’t sent. Copy what you need before clearing it.</p>
+    <textarea aria-label="Unsent comment" readOnly rows={3} value={line.text} className="w-full rounded-md border bg-card px-2 py-1 text-body" />
+    <Button size="xs" variant="ghost" onClick={() => comment.discard(line)}>Clear draft</Button>
+  </div>)
+  if (!issue) return <DetailCard open={blocked || unsent.length > 0} onOpenChange={(o) => !o && close()} container={container} layoutId={"issue-" + id} title="Unsaved comment changes">
     {dirtyComments.map(key => row(key))}
+    {recovery}
   </DetailCard>
   const set = (patch: Parameters<typeof run>[0] extends infer C ? C extends { type: "issue.update"; patch: infer P } ? P : never : never) => {
     if (blocked && patch.assignee && patch.assignee !== "me") return void toast.error(beforeStart)
@@ -155,6 +162,7 @@ function IssueDetails({ id, route, container, onClose }: CardProps) {
       </section>
       {own && <section aria-label="Comments" className="mt-5 border-t pt-4">
         {[...rows].map(key => row(key, comments.get(key)))}
+        {recovery}
         {comment.conflict() && <p role="status" className="mb-2 text-small text-muted-foreground">A draft may be for another discussion. Copy what you need before clearing it. <button type="button" className="underline" onClick={() => comment.write("")}>Clear draft</button></p>}
         <form onSubmit={(e) => { e.preventDefault(); if (target === source.commentTarget?.(issue.id)) void comment.send((text, key) => run({ type: "issue.comment", key, issue: issue.id, text })) }}>
           <input ref={composer} aria-label="Comment" placeholder="Comment" readOnly={comment.conflict()} value={text} onChange={(e) => comment.write(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />

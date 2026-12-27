@@ -11,6 +11,7 @@ import { Refused, UNSURE } from "./refused"
 import { transient } from "./outbox"
 
 type Reply = Extract<CoreOutbound, { type: "core" }>
+export const discussion = (issue?: Issue) => issue?.source ? issue.discussion ?? issue.revision : issue && 0
 export const bodyRead = ({ body_at, body_revision, excerpt }: Issue, text: string) => ({ body_at, body_revision, excerpt, text })
 
 interface PressHost {
@@ -136,7 +137,7 @@ export class CorePress {
       }
       case "issue.update": {
         const { issue, patch, was } = command
-        const seen = copy.get("issue", issue)?.revision
+        const seen = discussion(copy.get("issue", issue))
         return was ? this.inTurn(issue, () => this.reword(issue, patch, was, seen)) : this.updateIssue(issue, patch)
       }
       // What he saw when he pressed it: an issue someone added to since then stays.
@@ -442,7 +443,7 @@ export class CorePress {
     const issue = read ? found(read) : this.host.copy.get("issue", id)
     if (!issue) throw new Refused("That issue is gone.")
     const latest = this.host.copy.get("issue", id)
-    if ((issue.source && issue.revision !== seen) || (latest?.source && latest.revision !== seen)) {
+    if ((seen || issue.source || latest?.source) && (!latest || discussion(issue) !== seen || discussion(latest) !== seen || issue.revision < latest.revision)) {
       throw new Refused("That issue changed. Check it and try again.", "conflict")
     }
     const moved = (now: string, from?: string, to?: string) => from !== undefined && now !== from && now !== to
