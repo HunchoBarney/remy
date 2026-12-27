@@ -1079,7 +1079,7 @@ describe("an event he moves or stretches", () => {
     expect(provider.props.events.map(e => e.title)).toEqual(confirmed ? ["Review"] : [])
   })
 
-  it.each(["borrowed", "loaded", "replaced", "reset"])("guards a move saved after paging to its empty week (%s)", async mode => {
+  it.each(["borrowed", "loaded", "replaced", "reset", "confirmed", "failed check"])("guards a move saved after paging to its empty week (%s)", async mode => {
     const view = open()
     const { client, push, reads, sent } = view
     const source = { ...work, connection_key: "studio" }
@@ -1124,6 +1124,35 @@ describe("an event he moves or stretches", () => {
       expect(toast).toHaveBeenLastCalledWith("Remy is still refreshing this. Try again in a moment.", { id: "stale-held" })
     }
     held()
+    if (mode === "confirmed" || mode === "failed check") {
+      const moved = { ...review, start: at(182, 23), end: at(183), notes: "From Studio" }
+      const reopen = () => {
+        act(() => client.browseCalendar(at(0), at(168)))
+        fail()
+        act(() => client.browseCalendar(at(168), at(336)))
+        fail()
+      }
+      const check = { slug: source.source, key: source.connection_key, checked_at: Date.now() }
+      const days = reads().at(-1)!
+      if (mode === "failed check") {
+        push({ ...days, type: "calendar", part: "mac", calendars: [], events: [] })
+        push({ ...days, type: "calendar", part: "brain", calendars: [source], events: [], checks: [{ ...check, status: "failed" }] })
+        held()
+        reopen()
+        held()
+        act(() => client.browseCalendar(at(168), at(336), true))
+      }
+      const read = reads().at(-1)!
+      push({ ...read, type: "calendar", part: "brain", calendars: [source], events: [moved], checks: [{ ...check, status: "ok" }] })
+      expect(provider.props.events).toMatchObject([{ title: "Review", description: "From Studio" }])
+      reopen()
+      push({ ...read, type: "calendar", part: "mac", calendars: [], events: [] })
+      expect(client.shown.calendarGrid).toMatchObject({ loading: false, unseen: mode === "confirmed", events: [moved] })
+      const [row] = provider.props.events
+      act(() => provider.props.onEventUpdate({ ...row, start: new Date(at(184)), end: new Date(at(185)) }))
+      expect(updates(view).map(m => m.event.id)).toEqual([review.id])
+      return
+    }
     fail()
     held()
     act(() => client.browseCalendar(at(0), at(168)))

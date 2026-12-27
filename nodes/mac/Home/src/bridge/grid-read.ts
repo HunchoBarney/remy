@@ -203,11 +203,12 @@ export class GridRead {
       const answer = this.move(event, calendars)?.answer
       if (answer !== "missing") rows.push(answer?.event ?? event)
     }
-    for (const { calendar, account, answer, access: permission } of this.moves.values()) {
+    for (const { calendar, account, answer, at, access: permission } of this.moves.values()) {
       const source = calendars.find(c => c.id === calendar && c.connection_key === account)
       if (!source) continue
       if (permission) access.set(source, latest(access.get(source), permission))
-      if (!answer || answer === "missing" || !answer.home || !source.shown) continue
+      if (!answer || answer === "missing" || !source.shown) continue
+      if (!answer.home && clock() - at > FRESH_FOR) continue
       const { event } = answer
       if (event.start < to && event.end > from && !rows.some(e => e.calendar === calendar && e.id === event.id)) rows.push(event)
     }
@@ -299,15 +300,18 @@ export class GridRead {
     if (!message.part) this.dropBorrowed("mac")
     const part = message.part ?? "brain"
     const cut = part === "brain" && this.asksApp && message.incomplete?.length
-    const partial = part === "brain" && this.moves.size && message.checks?.some(c => c.status === "partial")
-    if (cut || partial) this.dropBorrowed("brain")
+    const interrupted = part === "brain" && this.moves.size && message.checks?.some(c => c.status !== "ok")
+    if (cut || interrupted) this.dropBorrowed("brain")
     const to = Math.min(grid.to, grid.from + MOST_DAYS)
     this.reconcile({ ...message, to })
     const shown = this.parts[part]
     if (cut) this.parts[part] = together(message, shown)
-    else if (partial && shown) {
+    else if (interrupted && shown) {
       const events = shown.events.filter(e => this.move(e, shown.calendars))
-      const calendars = shown.calendars.filter(c => sourceCheck(c, message.checks)?.status === "partial" && events.some(e => e.calendar === c.id))
+      const calendars = shown.calendars.filter(c => {
+        const check = sourceCheck(c, message.checks)
+        return check && check.status !== "ok" && events.some(e => e.calendar === c.id)
+      })
       this.parts[part] = together(message, { calendars, events })
     } else this.parts[part] = { calendars: message.calendars, events: message.events }
     this.arrived.add(part)
