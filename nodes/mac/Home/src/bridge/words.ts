@@ -13,6 +13,7 @@ interface Kept { at: number; value: unknown }
  * written under; without a key it lasts as long as the page. Nothing here is ever sent, and it never leaves this Mac.
  */
 export class Words {
+  static beforeWrite?: (entries: Map<string, Kept>) => void
   private now = new Map<string, Kept>()
   /** What the next page opens with. */
   private next = new Map<string, Kept>()
@@ -25,6 +26,8 @@ export class Words {
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
 
+  entry(place: string) { return this.now.get(place) }
+
   get<T>(place: string) { return this.now.get(place)?.value as T | undefined }
 
   /** Everything kept at the places that start with `prefix`, by the rest of the place. */
@@ -33,8 +36,7 @@ export class Words {
   }
 
   /** Keeps what is at a place, or nothing. `next` is what the place opens with next time, when that differs: words on their way are out of their box here, and back in it there. */
-  set(place: string, value: unknown, next = value) {
-    const at = Date.now()
+  set(place: string, value: unknown, next = value, at = Date.now()) {
     if (value === undefined) this.now.delete(place)
     else this.now.set(place, { at, value })
     if (next === undefined) this.next.delete(place)
@@ -68,6 +70,7 @@ export class Words {
 
   private write() {
     if (!this.key) return
+    Words.beforeWrite?.(this.next)
     const store = () => this.next.size ? localStorage.setItem(WORDS_KEY, JSON.stringify({ key: this.key, places: Object.fromEntries(this.next) })) : localStorage.removeItem(WORDS_KEY)
     try { store() } catch {
       // No room left: his words matter more than a faster start.
