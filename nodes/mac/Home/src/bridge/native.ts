@@ -36,7 +36,8 @@ export function nativeBridge(): Bridge {
   const listeners = new Set<(message: Inbound) => void>()
   window.remy = { receive: (message) => listeners.forEach((listener) => listener(message)) }
   return {
-    send: (message: Outbound) => window.webkit!.messageHandlers!.remy!.postMessage(message),
+    workHome: () => window.remyHomeKey || null,
+    send: (message: Outbound, workHome) => window.webkit!.messageHandlers!.remy!.postMessage(workHome === undefined ? message : { ...message, workHome }),
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)

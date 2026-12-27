@@ -7,7 +7,11 @@ import { departureHour, type Departure } from "@/lib/day-strip"
 import { clock } from "@/lib/format"
 import { daypart } from "@/lib/clock"
 import { useClient, useRemyState } from "@/state"
-import { PlacePicker } from "./place-picker"
+import { later } from "./later"
+
+const PlacePicker = later(() => import("./place-picker").then((m) => m.PlacePicker), ({ children }) => (
+  <fieldset disabled className="contents">{children}</fieldset>
+))
 
 const icons = import.meta.glob("/node_modules/@meteocons/svg-static/fill/{clear,mostly-clear,partly-cloudy,overcast,fog,thunderstorms}-{day,night}.svg", { eager: true, query: "?url", import: "default" }) as Record<string, string>
 const wetIcons = import.meta.glob("/node_modules/@meteocons/svg-static/fill/partly-cloudy-{day,night}-{drizzle,rain,sleet,snow}.svg", { eager: true, query: "?url", import: "default" }) as Record<string, string>

@@ -1,7 +1,18 @@
 import { afterEach, expect, test, vi } from "vitest"
-import { acknowledgeNativeView } from "./native"
+import { acknowledgeNativeView, nativeBridge } from "./native"
 
 afterEach(() => vi.unstubAllGlobals())
+
+test("carries the Work owner from the sender rather than the current page", () => {
+  const postMessage = vi.fn()
+  vi.stubGlobal("window", { remyHomeKey: "b", webkit: { messageHandlers: { remy: { postMessage } } } })
+  const bridge = nativeBridge()
+  const edit = { type: "core.change", id: "queued" }
+  bridge.send(edit as never, "a")
+  expect(postMessage).toHaveBeenLastCalledWith({ ...edit, workHome: "a" })
+  bridge.send({ type: "hello", id: "start" })
+  expect(postMessage).toHaveBeenLastCalledWith({ type: "hello", id: "start" })
+})
 
 test("a view behind an open dialog does not get a successful render acknowledgment", () => {
   const postMessage = vi.fn()

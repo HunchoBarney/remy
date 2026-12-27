@@ -136,7 +136,7 @@
       "force_cast": 23,
       "force_try": 5,
       "force_unwrapping": 72,
-      "unhandled_throwing_task": 2,
+      "unhandled_throwing_task": 1,
       "unowned_variable_capture": 11,
       "weak_delegate": 1
     },

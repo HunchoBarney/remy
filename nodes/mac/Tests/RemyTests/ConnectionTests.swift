@@ -14,9 +14,10 @@ struct HomeHandshakeTests {
         var sent: [String] = []
 
         init() {
+            let defaults = UserDefaults(suiteName: "HomeHandshakeTests-\(UUID().uuidString)")!
             link = BrainLink(scheduleReceiptTimer: { [timer] in timer.schedule($0, $1) },
                              requiresReceipts: false, connections: ConnectionLog(write: { _, _ in }))
-            home = HomeLink(brain: link)
+            home = HomeLink(brain: link, defaults: defaults)
             link.dial = { try await Task.sleep(for: .seconds(60)) }
             link.frames = { [weak self] frame in
                 if let text = frame["text"] as? String { self?.sent.append(text) }
@@ -44,6 +45,104 @@ struct HomeHandshakeTests {
         func ask(_ id: String) {
             home.window.onMessage?(["type": "request", "id": id, "text": "Question \(id)", "receipt": true])
         }
+    }
+
+    @Test(arguments: [true, false])
+    func suspendedReminderOnlyWritesForTheSameHome(rotate: Bool) async throws {
+        let suite = "Reminder-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let home = HomeLink(brain: Rig().link, defaults: defaults, eventKit: HomeEventKit(defaults: defaults, access: false))
+        home.localSignIn = { "install-one" }
+        let first = try #require(home.savedHomeKey())
+        var adds = 0
+        let pending = home.addReminder("add", key: "card", open: {
+            await withCheckedContinuation { resume in
+                Task { @MainActor in
+                    if rotate { home.localSignIn = { "install-two" } }
+                    let current = home.savedHomeKey()
+                    #expect(current != nil)
+                    #expect((current != first) == rotate)
+                    resume.resume(returning: [])
+                }
+            }
+        }) { _ in
+            adds += 1
+            return .init(text: "Check dates", id: "", existing: false, verified: true)
+        }
+        await pending.value
+        #expect(adds == (rotate ? 0 : 1))
+        #expect(home.activity.compactMap { $0["text"] as? String } == (rotate ? [] : ["Check dates"]))
+        #expect((defaults.dictionary(forKey: HomeLink.receiptKey)?["card"] != nil) == !rotate)
+    }
+
+    @Test func receiptsStayWithTheirHomeAcrossKeyAndAccountChanges() throws {
+        let rig = Rig()
+        let home = rig.home
+        home.localSignIn = { "install-one" }
+        home.window.forgetStoredPage = { [weak rig] in rig?.page.append("clear") }
+        home.window.sendHomeKey = { [weak rig] key in rig?.page.append(key) }
+        home.savedHome(account: "a")
+        let first = try #require(home.savedHomeKey())
+        func add(_ id: String) {
+            home.fromBrain(.object(["type": .string("activity"), "item": .object(["id": .string(id), "at": .number(1)])]))
+        }
+        add("mac-calendar-a")
+        home.savedHome(account: "a")
+        #expect(home.activity.first?["id"] as? String == "mac-calendar-a")
+        rig.page = []
+        home.localSignIn = { "install-two" }
+        home.savedHome(account: "a")
+        let second = try #require(home.savedHomeKey())
+        #expect(first != second)
+        #expect(rig.page == [second])
+        #expect(home.activity.isEmpty)
+        add("mac-reminder-a")
+        #expect(home.activity.count == 1)
+        rig.page = []
+        home.savedHome(account: "b")
+        let third = try #require(home.savedHomeKey())
+        #expect(second != third)
+        #expect(rig.page == ["clear", third])
+        #expect(home.activity.isEmpty)
+        add("mac-calendar-b")
+        #expect(home.activity.compactMap { $0["id"] as? String } == ["mac-calendar-b"])
+    }
+
+    @Test func aReplacementHomeGetsOnlyTheCurrentHandshakeAfterItsKey() throws {
+        let rig = Rig()
+        let home = rig.home
+        home.localSignIn = { "install-token" }
+        home.window.forgetStoredPage = { [weak rig] in rig?.page.append("clear") }
+        home.window.sendHomeKey = { [weak rig] key in rig?.page.append(key) }
+        home.savedHome(account: "a")
+        rig.ready()
+        var old = try #require(home.savedHomeKey())
+        let offers: [(String, [String])] = [("b", ["core.v1"]), ("c", ["other"]), ("d", [])]
+        for (account, types) in offers {
+            rig.features(types)
+            rig.page = []
+            home.savedHome(account: account)
+            let key = try #require(home.savedHomeKey())
+            #expect(rig.page == ["clear", key, types.joined(separator: ","), "online"])
+            #expect(!home.acceptsWork(old))
+            #expect(home.acceptsWork(key))
+            rig.page = []
+            home.savedHome(account: account)
+            #expect(rig.page == [key])
+            old = key
+        }
+        rig.features(["core.v1"])
+        home.held = { true }
+        rig.page = []
+        home.savedHome(account: "e")
+        #expect(rig.page == ["clear"])
+        home.held = { false }
+        rig.link.disconnect(message: "lost", reconnecting: true)
+        rig.page = []
+        home.savedHome(account: "f")
+        let offline = try #require(home.savedHomeKey())
+        #expect(rig.page == ["clear", offline])
     }
 
     @Test func onlyFreshFeaturesCanPutHomeOnlineIncludingReloadAndRetry() {
