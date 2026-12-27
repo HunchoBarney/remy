@@ -681,12 +681,12 @@ export class Calendar {
 
   /** Whether the event `id` is in a calendar read Remy still holds. */
   cached(id: string, google?: GoogleCalendarRoute): boolean {
-    return this.cachedEvent(id, eventKey(id.split(":")[0], google)) !== undefined;
+    return this.cachedCopies(id, eventKey(id.split(":")[0], google)).current !== undefined;
   }
 
   inviteCheck(id: string, google?: GoogleCalendarRoute): (shown?: Kept, timeZone?: string) => boolean {
     const prefix = eventKey(id.split(":")[0], google);
-    const found = this.cachedEvent(id, prefix);
+    const found = this.cachedCopies(id, prefix).current;
     if (!found) return () => false;
     return this.reviewCheck({ id, prefix, calendar: found.calendar, until: found.until, digest: eventDigest(found.cached) });
   }
@@ -704,10 +704,6 @@ export class Calendar {
         && !!event.all_day === !!shown.all_day && shown.due_at !== undefined && event.start === at(shown.due_at)
         && (shown.end_at === undefined || event.end === at(shown.end_at));
     };
-  }
-
-  private cachedEvent(id: string, prefix: string) {
-    return this.cachedCopies(id, prefix).current;
   }
 
   /** Every saved copy may veto emailing guests or overwriting notes. Only matching current reads can authorize a change. */
@@ -746,7 +742,7 @@ export class Calendar {
     const scope = app === "googlecalendar" && google ? googleScope(google) : undefined;
     if (scope && (!google!.writable || !event.startsWith(scope))) throw new Refusal("Refresh the calendar first.");
     const prefix = eventKey(app, google);
-    const found = this.cachedEvent(event, prefix);
+    const found = this.cachedCopies(event, prefix).current;
     if (!found) throw new Refusal("Refresh the calendar first.");
     if (found.cached.attendees?.some((attendee) => attendee.you && attendee.organizer)) throw new Refusal("That's your own event.");
     if (!found.cached.attendees?.some((attendee) => attendee.you || attendee.organizer)) throw new Refusal("That event isn't an invite.");
@@ -958,8 +954,9 @@ export class Calendar {
   deleteCheck(action: AppAction, { id, calendar }: Pick<CalEvent, "id" | "calendar">, bound?: EventPress) {
     const review = this.reviews.get(action), scope = calendar.slice("outlook:".length);
     const check = bound ?? this.press(id, eventKey("outlook"), scope);
-    return (live?: Omit<CalEvent, "calendar">) => (review?.current() ?? true)
-      && (live && check.recheck ? check.match(scope + ":" + eventDigest(live)) : check.current());
+    return (live?: Omit<CalEvent, "calendar">, allows?: (copy: CalEvent) => boolean) => (review?.current() ?? true)
+      && (live && check.recheck ? check.match(scope + ":" + eventDigest(live)) : check.current())
+      && (!allows || this.cachedCopies(id, eventKey("outlook"), scope).copies.every(allows));
   }
 
   /** Deletes an event Remy made itself at once; any other event comes back as the question to ask, since a delete needs the person's yes. */
