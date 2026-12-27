@@ -668,6 +668,32 @@ describe("an event he moves or stretches", () => {
     expect(toast).toHaveBeenLastCalledWith("This calendar is read-only.")
   })
 
+  it.each([false, true])("holds only the moved preview alongside a confirmed meeting (Home first: %s)", first => {
+    const view = open()
+    const { client, reads, push, answer } = view
+    act(() => client.browseCalendar(at(0), at(168)))
+    push({ type: "error", id: reads().at(-1)!.id, error: "Not available" })
+    act(() => { client.edits.saved(review, { start: at(180), end: at(181) }); client.refreshCalendar() })
+    const today = reads().at(-2)!
+    const meeting = { ...review, id: "brief", title: "Brief", start: at(32), end: at(33) }
+    if (first) answer(today, [meeting])
+    act(() => client.browseCalendar(at(0), at(336)))
+    const month = reads().at(-1)!
+    if (!first) answer(today, [meeting])
+    push({ type: "error", id: month.id, error: "Not available" })
+    const row = (title: string) => provider.props.events.find(e => e.title === title)!
+    const remove = vi.spyOn(client.deletes, "remove").mockResolvedValue(undefined)
+    const details = provider.details as unknown as { refreshing: (id: string) => boolean }
+    expect(details.refreshing(row("Review").id)).toBe(true)
+    expect(details.refreshing(row("Brief").id)).toBe(false)
+    for (const title of ["Review", "Brief"]) {
+      act(() => provider.details.requestDelete(row(title).id))
+      act(() => provider.props.onEventUpdate({ ...row(title), start: new Date(at(34)), end: new Date(at(35)) }))
+    }
+    expect(remove.mock.calls.map(([event]) => event.id)).toEqual([meeting.id])
+    expect(updates(view).map(m => m.event.id)).toEqual([meeting.id])
+  })
+
   it("goes back to both of its old times on ⌘Z, with everything else it had", async () => {
     const view = grid()
     await move(view, at(16), at(18))

@@ -368,6 +368,23 @@ it.each([{ days: NEXT }, { days: MONTH }])("keeps a move read-only when Home ref
   expect(client.shown.calendarGrid).toMatchObject({ loading: false, saved: ["brain"], events: [{ id: standup.id, start: at(28, 15) }] })
 })
 
+it.each(["pending", "confirmed", "local only"])("doesn't borrow an in-range move after a contradictory half (Home: %s)", reply => {
+  const { client, go, asked, push, titles } = home()
+  go(MONTH)
+  push({ type: "error", id: asked()[0].id, error: "Not available" })
+  const moved = { ...standup, start: at(23, 15), end: at(23, 16) }
+  act(() => { client.edits.saved(standup, moved); client.refreshCalendar() })
+  const [today, month] = asked().slice(-2)
+  if (reply === "confirmed") push({ ...today, type: "calendar", calendars: [work], events: [moved] })
+  push({ ...month, type: "calendar", part: "brain", calendars: [work], events: [] })
+  if (reply === "local only") push({ ...today, type: "calendar", part: "mac", calendars: [], events: [] })
+  go(THIS)
+  expect(titles()).toEqual([])
+  if (reply !== "confirmed") push({ ...today, type: "calendar", calendars: [work], events: [] })
+  push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+  expect(titles()).toEqual([])
+})
+
 it("doesn't borrow an old move or unrelated events from an invalidated range", () => {
   const { client, go, answer, pass, titles } = home()
   go(NEXT)

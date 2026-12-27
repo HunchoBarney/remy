@@ -37,6 +37,8 @@ interface GridHome {
   checkToday: (quiet: boolean) => void
 }
 
+const sameOccurrence = (a: CalEvent, b: CalEvent) => a.calendar === b.calendar && a.id === b.id && a.start === b.start && a.end === b.end
+
 const same = <T>(was: T, now: T) => JSON.stringify(was) === JSON.stringify(now) ? was : now
 
 /** When the app was last asked for these days. An older Brain says when it first read them, even if Home had it ask again at `known`. */
@@ -63,7 +65,7 @@ export class GridRead {
   private borrowed = new Set<Part>()
   /** The days he has seen, kept while the app runs so they show at once, and stay readable offline. */
   private seen = { spans: [] as Span[], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
-  private moves = new WeakMap<CalEvent, { at: number; account?: string }>()
+  private moves = new WeakMap<CalEvent, { at: number; account?: string; answer?: "confirmed" | "missing" }>()
   /** How often he, Remy or another window changed an event since Home opened. */
   private changes = 0
   private readAt?: number
@@ -96,20 +98,26 @@ export class GridRead {
       const within = (e: CalEvent) => e.start < to && e.end > from
       const waiting = online && reached < to
       const fresh = clock() - FRESH_FOR
+      const missing: CalEvent[] = []
       const here = events.filter(e => {
         if (!within(e)) return false
-        if (!waiting) return true
         const move = this.moves.get(e)
-        return move && move.at >= fresh && calendars.some(c => c.id === e.calendar && c.connection_key === move.account)
+        if (move?.answer === "missing") {
+          if (calendar?.calendars.some(c => c.id === e.calendar && c.connection_key === move.account)) missing.push(e)
+          return false
+        }
+        if (!waiting) return true
+        return move && !move.answer && move.at >= fresh && calendars.some(c => c.id === e.calendar && c.connection_key === move.account)
       })
       const onMac = (id: string) => id.startsWith("mac:")
       let saved: Part[] | undefined = waiting && here.length ? [...new Set<Part>(here.map(e => onMac(e.calendar) ? "mac" : "brain"))] : undefined
       // Until any days are read here, the ones Home already shows
       if (reached < to && (!online || !this.seen.spans.length)) {
         const key = (e: CalEvent) => e.calendar + "\n" + e.id, known = new Set(here.map(key))
-        if (calendar) here.push(...calendar.events.filter(e => within(e) && e.start < calendar.to && e.end > calendar.from && !known.has(key(e))))
+        if (calendar) here.push(...calendar.events.filter(e => within(e) && e.start < calendar.to && e.end > calendar.from && !known.has(key(e)) && !missing.some(row => sameOccurrence(row, e))))
         this.borrowed = new Set<Part>(["mac", "brain"])
         if (stale.calendar !== undefined) saved = macFresh.calendar ? ["brain"] : ["mac", "brain"]
+        else if (saved) saved = saved.filter(half => here.every(e => onMac(e.calendar) !== (half === "mac") || this.preview(e)))
       }
       // The Mac still answers for its own calendars, which replaces its part
       this.parts = { mac: { calendars: calendars.filter(c => onMac(c.id)), events: here.filter(e => onMac(e.calendar)) },
@@ -151,6 +159,21 @@ export class GridRead {
     if (row) this.moves.set(row, { at: clock(), account: source.connection_key })
   }
 
+  preview(event: CalEvent) {
+    const move = this.moves.get(event)
+    return !!move && move.answer !== "confirmed"
+  }
+
+  private reconcile({ from, to, calendars, events }: Days & { from: number; to: number }) {
+    for (const event of this.seen.events) {
+      const move = this.moves.get(event)
+      if (!move || event.start >= to || event.end <= from) continue
+      const source = (c: CalendarSource) => c.id === event.calendar && c.connection_key === move.account
+      if (!calendars.some(source)) continue
+      move.answer = events.some(e => sameOccurrence(e, event)) ? "confirmed" : "missing"
+    }
+  }
+
   private stop() {
     clearTimeout(this.staying)
     this.home.stopReading()
@@ -189,11 +212,7 @@ export class GridRead {
         !Array.isArray(message.events) || !Array.isArray(message.calendars)) return
     const part = message.part ?? "brain"
     const to = Math.min(grid.to, grid.from + MOST_DAYS)
-    for (const event of this.seen.events) {
-      const move = this.moves.get(event)
-      if (!move || event.start >= to || event.end <= grid.from) continue
-      if (message.calendars.some(c => c.id === event.calendar && c.connection_key === move.account)) this.moves.delete(event)
-    }
+    if (!message.incomplete?.length) this.reconcile({ ...message, to })
     this.parts[part] = part === "brain" && this.asksApp && message.incomplete?.length ? together(message, this.parts.brain) : { calendars: message.calendars, events: message.events }
     this.arrived.add(part)
     this.borrowed.delete(part)
@@ -218,14 +237,16 @@ export class GridRead {
   }
 
   /** Home's days came, so they replace those borrowed from it, and nothing he can change here is older than what Home shows. Other days he had seen stay. */
-  lend(part: Part, { from, to, calendars, events }: Days & { from: number; to: number }) {
+  lend(part: Part, days: Days & { from: number; to: number; incomplete?: string[] }) {
+    const { from, to, calendars, events } = days
+    if (!days.incomplete?.length) this.reconcile(days)
     const grid = this.home.state().calendarGrid
     if (!grid || !this.borrowed.has(part) || grid.to <= from || grid.from >= to) return
     const borrowed = events.filter(e => e.start < to && e.end > from && e.start < grid.to && e.end > grid.from)
     const key = (e: CalEvent) => e.calendar + "\n" + e.id, now = new Set(borrowed.map(key)), seen = new Set(this.seen.events.map(key))
     const rest = this.parts[part]?.events.filter(e => (e.end <= from || e.start >= to) && seen.has(key(e)) && !now.has(key(e))) ?? []
     this.parts[part] = { calendars, events: [...rest, ...borrowed] }
-    this.show({ saved: rest.length ? grid.saved : grid.saved?.filter(half => half !== part) })
+    this.show({ saved: rest.length && !borrowed.length ? grid.saved : grid.saved?.filter(half => half !== part) })
   }
 
   /** The read failed. What shows stays. */
