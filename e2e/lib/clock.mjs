@@ -47,10 +47,12 @@ export const clocked = (Class: any) => class extends Class {
     for (const page of this.calendar.cache.calendarPages.pages.values()) {
       page.at -= ms;
       const read = page.value;
-      for (const key of ["checked_at", "read_at", "oldest_at", "rows_at"]) {
+      for (const key of ["checked_at", "read_at", "oldest_at", "rows_at", "confirmed_from"]) {
         if (typeof read?.[key] === "number") read[key] -= ms;
       }
-      if (Array.isArray(read?.confirmed_at)) read.confirmed_at = read.confirmed_at.map((at: number) => at - ms);
+      for (const key of ["confirmed_at", "row_origins"]) {
+        if (Array.isArray(read?.[key])) read[key] = read[key].map((at: number) => at - ms);
+      }
     }
   }
 };
