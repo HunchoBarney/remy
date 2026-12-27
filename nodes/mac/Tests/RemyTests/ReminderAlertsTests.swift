@@ -140,6 +140,66 @@ struct ReminderAlertsTests {
         #expect(harness.sent.count == 3)
     }
 
+    @Test func doneAfterSleepKeepsItsTimeEvenIfTheReplyIsLostAndTheReminderMoves() async throws {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let task = Reminder(issue: "TODO-1", text: "Water the fern 🌿", at: harness.at + Self.hour)
+        alerts.fromBrain(frame(task))
+        await settle()
+        #expect(harness.added.map(\.text) == [task.text])
+        #expect(harness.added.first?.date == task.date)
+
+        harness.clear()
+        harness.date += 3700
+        let (awake, _) = make(saved, harness)
+        let (delivered, press) = try #require(ReminderAlerts.press(ReminderAlerts.doneAction, ReminderAlerts.content(task)))
+        awake.send = { _ in }
+        awake.answer(delivered, press)
+        awake.answer(delivered, .snooze(minutes: 10))
+        awake.send = { harness.sent.append($0) }
+        awake.fromBrain(frame(task))
+        await settle()
+        #expect(harness.added.isEmpty)
+        #expect(harness.sent.count == 1)
+        let command = try #require(harness.commands.first)
+        #expect(command["was"] as? Int == task.at)
+        let id = try #require(harness.sent.first?["id"] as? String)
+        let key = try #require(harness.sent.first?["key"] as? String)
+
+        harness.clear()
+        let (restarted, _) = make(saved, harness)
+        let next = Reminder(issue: task.issue, text: "Water both ferns", at: harness.at + Self.hour)
+        restarted.fromBrain(frame(next))
+        await settle()
+        #expect(harness.sent.count == 1)
+        #expect(harness.sent.first?["key"] as? String == key)
+        #expect(harness.commands.first?["was"] as? Int == task.at)
+        #expect(harness.ids == ["remy-reminder-" + next.id])
+        #expect(harness.added.first?.text == next.text)
+
+        harness.clear()
+        harness.date += 3700
+        #expect(restarted.fromBrain(["type": "core", "id": id, "revision": 4]))
+        await settle()
+        restarted.fromBrain(frame(next))
+        await settle()
+        #expect(harness.added.isEmpty && harness.removed.isEmpty && harness.sent.isEmpty)
+    }
+
+    @Test func aLateSnoozeCannotBringBackAReplacedReminder() async {
+        let (alerts, harness) = make(defaults())
+        let task = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.fromBrain(frame(task))
+        await settle()
+        harness.clear()
+        let next = Reminder(issue: task.issue, text: task.text, at: task.at + Self.hour)
+        alerts.fromBrain(frame(next))
+        alerts.answer(task, .snooze(minutes: 10))
+        await settle()
+        #expect(harness.sent.isEmpty)
+        #expect(harness.ids == ["remy-reminder-" + next.id])
+    }
+
     @Test func notAllowedTellsNothingUntilHeAllowsIt() async {
         let (alerts, harness) = make(defaults())
         let mom = Reminder(issue: "TODO-1", text: "Call mom", at: harness.at)

@@ -56,9 +56,9 @@ final class ReminderAlerts {
         let at: Int?
 
         func applied(to reminder: Reminder) -> Reminder? {
-            guard reminder.issue == issue else { return reminder }
+            guard reminder.issue == issue, reminder.at == was else { return reminder }
             guard let at else { return nil }
-            return reminder.at == was ? Reminder(issue: issue, text: reminder.text, at: at) : reminder
+            return Reminder(issue: issue, text: reminder.text, at: at)
         }
 
         var message: [String: Any] {
@@ -66,7 +66,7 @@ final class ReminderAlerts {
             if let at {
                 command = ["op": "issue.remind", "issue": issue, "at": at, "was": was]
             } else {
-                command = ["op": "issue.update", "issue": issue, "set": ["state": "done"]]
+                command = ["op": "issue.update", "issue": issue, "was": was, "set": ["state": "done"]]
             }
             return ["type": "core.change", "id": ReminderAlerts.sent + key, "key": key, "command": command]
         }
@@ -186,7 +186,8 @@ final class ReminderAlerts {
     }
 
     func answer(_ reminder: Reminder, _ press: Press) {
-        guard !held(), press != .open else { return }
+        guard !held(), press != .open, given.contains(reminder.id),
+              current?.contains(where: { $0.id == reminder.id }) != false else { return }
         var at: Int?
         if case .snooze(let minutes) = press { at = Int(now().timeIntervalSince1970 * 1000) + minutes * 60_000 }
         let answer = Answer(issue: reminder.issue, was: reminder.at, at: at)
