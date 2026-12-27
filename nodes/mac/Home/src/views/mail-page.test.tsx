@@ -282,6 +282,7 @@ test.each(["Enter", "Tab"])("%s rechecks a pending name when only a delayed Mail
     else say()
   })
   const { client, paste, preview, field, writer, selected, east, west, key, of } = await openRecipients("Lunch?", setup)
+  await vi.waitFor(() => expect(client.state.feedCurrent).toBe(true))
   const desk = client.mail.desk!
   const accounts = desk.snapshot().accounts!
   const account = accounts[0].key
