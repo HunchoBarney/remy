@@ -618,6 +618,58 @@ it.each(retries)("checks overlapping legacy placement bounds once: %s", result =
   }
 })
 
+it.each(["earlier", "same time", "later", "unrelated"])("only clears a pending placement when a confirmation settles it: %s", result => {
+  const { client, go, asked, push, pass } = home()
+  const later = [at(34), at(41)] as const, third = [at(41), at(48)] as const
+  const a = { ...instance, start: at(27, 15), end: at(27, 16) }
+  const b = { ...a, start: at(35, 15), end: at(35, 16) }
+  const c = { ...a, ...(result === "unrelated" && { id: kickoff.id }), start: at(42, 15), end: at(42, 16) }
+  const origin = Date.now()
+  const read = (events: CalEvent[], from: number, at: number, partial = false) => {
+    const reply = asked().at(-1)!
+    push({ ...reply, type: "calendar", part: "brain", calendars: [work], events,
+      checks: [{ slug: work.source, status: partial ? "partial" : "ok", checked_at: at }],
+      calendar_evidence: { [work.id]: { list_at: Date.now(), events_from: from, events_at: at } },
+      ...(partial && { incomplete: ["Google Calendar"] }) })
+    push({ ...reply, type: "calendar", part: "mac", calendars: [], events: [] })
+  }
+  pass(MIN)
+  go(NEXT)
+  read([a], Date.now(), Date.now())
+  pass(MIN)
+  const latest = Date.now()
+  go(later)
+  const cached = asked().at(-1)!
+  read([b], origin, latest, true)
+  const retry = asked().at(-1)!
+  expect(retry.id).not.toBe(cached.id)
+  expect(retry).toMatchObject({ from: later[0], to: later[1], check_today: true, open: true })
+  pass(MIN)
+  read([], Date.now(), Date.now(), true)
+  expect(asked().at(-1)?.id).toBe(retry.id)
+  expect(client.shown.calendarGrid).toMatchObject({ events: [], unseen: true, loading: false })
+
+  go(third)
+  const checked = result === "later" ? Date.now() : result === "same time" ? latest : latest - MIN / 2
+  read([c], checked, checked)
+  expect(client.shown.calendarGrid).toMatchObject({ events: [c], unseen: false, loading: false })
+  go(later)
+  const next = asked().at(-1)!
+  read([], Date.now(), Date.now(), true)
+  expect(asked().at(-1)?.id).toBe(next.id)
+  expect(client.shown.calendarGrid).toMatchObject({ events: [], unseen: result !== "later", loading: false })
+
+  if (result === "earlier") {
+    pass(1)
+    act(() => client.browseCalendar(...later, true))
+    read([b], Date.now(), Date.now())
+    expect(client.shown.calendarGrid).toMatchObject({ events: [b], unseen: false, loading: false })
+    go(third)
+    push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+    expect(client.shown.calendarGrid?.events).toEqual([])
+  }
+})
+
 it.each(["newer", "first half", "omitted", "older", "failed", "calendar", "account", "provider", "repeats", "series"])(
   "only retires a confirmed move for a newer placement of that event (%s)", reply => {
     const { client, go, answer, asked, push } = home()

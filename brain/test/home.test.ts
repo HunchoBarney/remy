@@ -78,8 +78,10 @@ test("sign-out clears warm and pending Calendar pages across scopes without touc
   assert.deepEqual(scoped.saved(year), value);
   assert.deepEqual(raw(), before);
   let finish!: (value: unknown) => void;
-  const late = scoped.read(year + ":pending", () => new Promise((resolve) => { finish = resolve; }));
-  const cancelled = assert.rejects(late, /Your apps changed/);
+  const pending = new Promise((resolve) => { finish = resolve; });
+  const late = scoped.read(year + ":pending", () => pending);
+  const checked = scoped.read(list + ":today", () => pending, 0);
+  const cancelled = Promise.all([assert.rejects(late, /Your apps changed/), assert.rejects(checked, /Your apps changed/)]);
   assert.equal(await home.signOut(), true);
   finish(value);
   await cancelled;
@@ -88,6 +90,74 @@ test("sign-out clears warm and pending Calendar pages across scopes without touc
   assert.equal(scoped.saved(year + ":pending"), undefined);
   assert.deepEqual(raw(), before);
   assert.deepEqual(writes, []);
+});
+
+test("a surviving install reads a cold calendar list independently of a signed-out install", async () => {
+  for (const retiredFirst of [true, false]) {
+    const sql = memorySql(), kept = new Map<string, unknown>();
+    const socket = (node: string) => ({
+      readyState: 1,
+      deserializeAttachment: () => ({ home: "fixture", node, conn: node, install: node, kind: "mac", timeZone: "UTC" }),
+      send: (frame: string) => { const message = JSON.parse(frame); frames.set(message.id, message); },
+      close(code: number) { this.readyState = 3; closed.push([node, code]); },
+    });
+    const frames = new Map<string, { calendars: { source: string; name: string }[] }>();
+    const closed: [string, number][] = [];
+    const retired = socket("retired"), survivor = socket("survivor");
+    const ctx = {
+      storage: {
+        sql, get: async (key: string) => kept.get(key), put: async (key: string, value: unknown) => { kept.set(key, value); },
+        delete: async (keys: string | string[]) => [keys].flat().filter((key) => kept.delete(key)).length,
+      },
+      getWebSockets: () => [retired, survivor].filter((ws) => ws.readyState === 1), waitUntil() {},
+    };
+    const home = new Home(ctx as never, {} as never);
+    const oldList = Promise.withResolvers<string>(), newList = Promise.withResolvers<string>();
+    const lists: string[] = [];
+    const provider = (owner: string, list: Promise<string>) => async (tool: string) => {
+      if (tool === "GOOGLECALENDAR_EVENTS_LIST") return { items: [] };
+      assert.equal(tool, "GOOGLECALENDAR_LIST_CALENDARS");
+      lists.push(owner);
+      return { items: [{ id: "primary", summary: await list, primary: true, accessRole: "owner" }] };
+    };
+    let run = provider("retired", oldList.promise);
+    home.cloudReads = async () => ({
+      apps: ["googlecalendar"], feedApps: [], gmail: [], run,
+      google: { account: { app: "googlecalendar", id: "fixture-account" }, key: "fixture-account", writable: true, run },
+    });
+    const from = Date.UTC(2026, 11, 21);
+    const open = (ws: typeof retired, id: string) => home.window(ws as never, { type: "calendar.get", id, from, to: from + 86_400_000 });
+    const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+    const cancelled = assert.rejects(open(retired, "old"), /Your apps changed/);
+    await turn();
+    assert.deepEqual(lists, ["retired"]);
+    await home.installSignedOut("retired");
+    assert.deepEqual(closed, [["retired", 4003]]);
+
+    run = provider("survivor", newList.promise);
+    const first = open(survivor, "first");
+    await turn();
+    if (retiredFirst) {
+      oldList.resolve("Retired list");
+      await cancelled;
+      assert.equal(home.calendar.cache.saved("cal:googlecalendar:fixture-account:calendars"), undefined);
+    }
+    const joined = open(survivor, "joined");
+    await turn();
+    newList.resolve("Current list");
+    await Promise.all([first, joined]);
+    if (!retiredFirst) {
+      oldList.resolve("Retired list");
+      await cancelled;
+    }
+    await open(survivor, "warm");
+    assert.deepEqual(lists, ["retired", "survivor"], "the survivor starts a fresh read, then coalesces and hits the warm list");
+    assert.equal(frames.has("old"), false);
+    for (const id of ["first", "joined", "warm"]) {
+      assert.deepEqual(frames.get(id)?.calendars.filter((source) => source.source === "googlecalendar").map((source) => source.name), ["Current list"], id);
+    }
+  }
 });
 
 test("a device push drops stale sockets without skipping a healthy device", async (t) => {

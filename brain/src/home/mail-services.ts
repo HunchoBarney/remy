@@ -72,7 +72,6 @@ export interface MailServices {
   readonly undos: Undos;
   readonly bots: Bots;
   readonly receipts: WeakMap<AppAction, Omit<ActivityItem, "at" | "id">>;
-  readonly invites: WeakMap<AppAction, string>;
   readonly prunedPushSockets: WeakSet<WebSocket>;
   readonly revokedScanSockets: WeakSet<WebSocket>;
   readonly weather: Weather;

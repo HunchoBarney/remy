@@ -45,7 +45,8 @@ type Placement = { earliest: number; latest: number }
 type Observation = { source: CalendarSource; at: number; placement?: Placement }
 type Confirmation = { event: CalEvent; home: boolean; homeAt?: number }
 type Destination = Pick<CalEvent, "start" | "end">
-type Move = { calendar: string; provider: string; start: number; end: number; at: number; borrowed: boolean; account?: string; preview?: true; access?: Access; answer?: Confirmation | "missing"; placement?: Placement; pending?: (Destination & { latest: number })[] }
+type Candidate = Destination & { latest: number }
+type Move = { calendar: string; provider: string; start: number; end: number; at: number; borrowed: boolean; account?: string; preview?: true; access?: Access; answer?: Confirmation | "missing"; placement?: Placement; pending?: Candidate[] }
 type Reply = Pick<Read, "from" | "to" | "events" | "calendars" | "checks" | "age" | "oldest_at" | "calendar_evidence" | "incomplete">
 
 const sameOwner = (a: CalendarSource, b: CalendarSource) =>
@@ -53,6 +54,13 @@ const sameOwner = (a: CalendarSource, b: CalendarSource) =>
 
 const owner = (source: CalendarSource) => JSON.stringify([source.id, source.source, source.connection_key])
 const overlaps = (event: Destination, from: number, to: number) => event.start < to && event.end > from
+const sameDestination = (a: Destination, b: Destination) => a.start === b.start && a.end === b.end
+
+function remember(move: Move, candidate: Candidate) {
+  const prior = move.pending?.find(pending => sameDestination(pending, candidate))
+  if (prior) prior.latest = Math.max(prior.latest, candidate.latest)
+  else (move.pending ??= []).push(candidate)
+}
 
 const owns = (c: CalendarSource, move: Move) =>
   c.id === move.calendar && c.source === move.provider && c.connection_key === move.account
@@ -407,16 +415,12 @@ export class GridRead {
       if (older || undated || cut) {
         if (!move.answer) move.preview = true
         if (!home && replacement && !cut && older && placement && known && placement.latest > known.earliest) {
-          const { start, end } = replacement
-          const prior = move.pending?.find(candidate => candidate.start === start && candidate.end === end)
-          if (prior) prior.latest = Math.max(prior.latest, placement.latest)
-          else (move.pending ??= []).push({ start, end, latest: placement.latest })
+          remember(move, { start: replacement.start, end: replacement.end, latest: placement.latest })
           needsPlacement = true
         }
         continue
       }
-      if (replacement) move.pending = undefined
-      else if (pending && !uncertain && placement) {
+      if (!replacement && pending && !uncertain && placement) {
         move.pending = move.pending?.filter(candidate => !overlaps(candidate, from, to) || placement.earliest < candidate.latest)
       }
       if (!replacement && !here) continue
@@ -430,8 +434,17 @@ export class GridRead {
       move.placement = placement
       move.at = clock()
       move.answer = event ? { event, home } : "missing"
-      if (replacement && !this.moves.has(occurrence(replacement))) {
-        this.moves.set(occurrence(replacement), { ...move, start: replacement.start, end: replacement.end, answer: { event: replacement, home } })
+      if (replacement) {
+        const pending = move.pending
+        move.pending = undefined
+        const key = occurrence(replacement)
+        const next = this.moves.get(key) ?? { ...move, start: replacement.start, end: replacement.end, answer: { event: replacement, home } }
+        if (owns(source, next)) {
+          for (const candidate of pending ?? []) {
+            if (!sameDestination(candidate, replacement) && (!placement || placement.earliest <= candidate.latest)) remember(next, candidate)
+          }
+          this.moves.set(key, next)
+        }
       }
     }
     if (retired.size) this.seen.events = this.seen.events.filter(e => !retired.has(occurrence(e)))
