@@ -1528,7 +1528,9 @@ test("a saved reply without revision evidence needs a fresh choice even for iden
   assert.equal((await save(changed.version)).type, "error");
   const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
   const opened = thread.messages.find((one: any) => one.draft === draft).id;
-  assert.equal((await say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened }), base: changed.version })).draft, draft);
+  assert.ok(thread.saved > changed.version);
+  assert.ok((await say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened }), base: changed.version })).changed);
+  assert.equal((await say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened }), base: thread.saved })).draft, draft);
   assert.deepEqual(draftsOf(mine), [NEW]);
 });
 

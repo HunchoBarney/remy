@@ -46,6 +46,50 @@ it("writes one message, whether he types on the card or in Mail", async () => {
   expect(t.composers()).toHaveLength(1)
 })
 
+it.each(["late", "expanded", "visible", "unchanged"])("pins the question at Send while a save is pending: %s", async (when) => {
+  const t = open({ features: [MAIL_CAPABILITY, ONE_DRAFT, "feed.send", "feed.detail"] })
+  await flush()
+  const messages = [{ from: ana.from!, at: 1, text: "Lunch?", app: "gmail" }, { from: ana.from!, at: 2, text: "Wait", app: "gmail" }]
+  const detail = (count: number) => {
+    t.client.loadFeedDetail(ana.id, true)
+    const seen = ["m1", "m2"].slice(0, count)
+    t.push({ type: "feed.detail", id: t.last("feed.detail").id, item: { ...ana, thread: messages.slice(0, count), seen } })
+    expect(t.client.state.newerMail[ana.id].seen).toEqual(seen)
+  }
+  t.client.setReplyDraft(ana.id, "Noon works")
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(1)
+  if (when !== "late") detail(when === "visible" ? 2 : 1)
+  const { key } = t.composers()[0]
+  const press = () => t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  let sending = press()
+  await flush()
+  const later = when === "late" || when === "expanded"
+  if (later) detail(2)
+  expect(t.count("feed.send")).toBe(0)
+  t.push({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", version: 1 } as never)
+  await flush()
+  const seen = when === "late" ? [] : when === "visible" ? ["m1", "m2"] : ["m1"]
+  expect(t.count("feed.send")).toBe(1)
+  expect(t.last("feed.send").replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, seen }])
+  if (later) {
+    const newer = { seen: ["m1", "m2"], messages: messages.slice(1) }
+    t.push({ type: "feed", id: t.last("feed.send").id, sent: [], failed: [{ item: ana.id, error: "Nothing was sent", newer }] })
+    await sending
+    expect(t.client.state.replyEdits[ana.id]).toBe("Noon works")
+    expect(t.client.state.newerMail[ana.id].messages.map(({ text }) => text)).toContain("Wait")
+    expect(t.composers()[0].pressed).toBeUndefined()
+    sending = press()
+    await flush()
+    expect(t.count("feed.send")).toBe(2)
+    expect(t.last("feed.send").replies[0]).toEqual({ item: ana.id, text: "Noon works", key, over: 1, seen: ["m1", "m2"] })
+  }
+  t.push({ type: "feed", id: t.last("feed.send").id, sent: [ana.id] })
+  await sending
+  expect(t.composers()).toEqual([])
+  expect(t.count("mail.draft.save")).toBe(1)
+})
+
 it("sends the message Mail has, by its key, and takes it out of Mail once it went", async () => {
   const t = open()
   await flush()

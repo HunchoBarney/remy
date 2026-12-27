@@ -157,6 +157,45 @@ for (const where of ["Mail", "Home"] as const) {
   });
 }
 
+for (const when of ["late", "visible", "unchanged"]) test(`Home: a pending autosave cannot extend approval of incoming mail (${when})`, async (t) => {
+  const it = await kay(t);
+  const compose = { key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text: YES, thread: "a" };
+  const pending = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  it.composio.delay = (tool) => {
+    if (tool !== "GMAIL_CREATE_EMAIL_DRAFT") return;
+    pending.resolve();
+    return release.promise;
+  };
+  const saving = it.say({ type: "mail.draft.save", compose, base: 0 });
+  assert.equal(await Promise.race([pending.promise.then(() => true), saving.then(() => false)]), true);
+  const delivery = () => it.writes("a2", DANA, "Wait until Monday.");
+  const detail = async () => (await it.say({ type: "feed.detail", item: it.item, fresh: true })).item;
+  let shown: string[] = [];
+  try {
+    if (when === "visible") {
+      delivery();
+      shown = (await detail()).seen;
+      assert.deepEqual(shown, ["a1", "a2"]);
+    }
+    if (when === "late") {
+      delivery();
+      assert.deepEqual((await detail()).seen, ["a1", "a2"]);
+    }
+  } finally { release.resolve(); }
+  const { draft, version } = await saving;
+  const revision = it.mine.drafts.get(draft);
+  assert.ok(revision && version);
+  const send = (seen: string[]) => it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, key: compose.key, over: version, seen }] });
+  let result = await send(shown);
+  if (when === "late") {
+    assert.deepEqual([result.sent, it.replies(), it.mine.drafts.get(draft), it.composio.of("GMAIL_UPDATE_DRAFT").length, it.composio.of("GMAIL_DELETE_DRAFT").length], [[], [], revision, 0, 0]);
+    const { newer } = result.failed[0];
+    assert.deepEqual([newer.seen, newer.messages.map((one: any) => one.text)], [["a1", "a2"], ["Wait until Monday."]]);
+    result = await send(newer.seen);
+  }
+  assert.deepEqual([result.sent, it.replies()], [[it.item], [YES]]);
+});
+
 test("Home: a card's reply waits while someone has written since, says who and what, and goes once he has seen it", async (t) => {
   const { arrives, card, item, replies, rows, say } = await kay(t);
   const opened = (await say({ type: "feed.detail", item })).item;
@@ -577,7 +616,12 @@ test("Mail: autosave needs fresh approval when the mapping is gone even on the s
   assert.ok(changed.version > it.version);
   assert.deepEqual([it.mine.drafts.get(it.draft), it.composio.of("GMAIL_UPDATE_DRAFT").length, it.composio.of("GMAIL_DELETE_DRAFT").length], [it.original, 0, 0]);
   assert.equal((await it.rows())[0].saved_reply.gmail, YES);
-  assert.equal((await save(changed.version)).draft, it.draft);
+  assert.equal((await save(changed.version)).type, "error");
+  const { thread } = await it.say({ type: "mail.thread", account: work, thread: "a" });
+  const current = thread.messages.find((one: any) => one.draft === it.draft);
+  assert.deepEqual([current.id, current.text, it.composio.of("GMAIL_UPDATE_DRAFT").length], [it.original, YES, 0]);
+  const compose = { ...it.compose, draft: it.draft, opened: current.id, text: "Hold off." };
+  assert.equal((await it.say({ type: "mail.draft.save", compose, base: thread.saved })).draft, it.draft);
   assert.equal(it.mine.get(it.mine.drafts.get(it.draft)!)?.text, "Hold off.");
 });
 
