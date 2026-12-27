@@ -124,11 +124,11 @@ export class HomeReplies {
       const item = this.items().find(({ id }) => id === reply.item)
       if (item && this.desk) this.adopt(item, false)
       const composer = item && this.composer(item)
-      if (!composer || (blank(composer) && !composer.touched)) {
+      if (!item || !composer || (blank(composer) && !composer.touched)) {
         pressed.push(reply as unknown as T)
         continue
       }
-      const its = await this.desk?.writing.press(composer.key)
+      const its = await this.desk?.writing.press(composer.key, item)
       if (its) pressed.push({ item: reply.item, text: reply.text, key: its.key, ...(its.base && { over: its.base }) } as unknown as T)
       if (its?.text.trim() === reply.text) continue
       this.release(pressed)

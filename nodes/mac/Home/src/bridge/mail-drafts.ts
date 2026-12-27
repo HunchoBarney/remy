@@ -452,14 +452,14 @@ export class MailDrafts {
   }
 
   /** Home is about to send this one: nothing of it is saved from here on. Answers with it, unless he has to pick first. */
-  async press(key: string) {
+  async press(key: string, item: FeedItem) {
     const saving = this.saves.get(key)
     if (saving) {
       saving.next = undefined
       await saving.running
     }
     const composer = this.desk.composers()[key]
-    if (!composer || composer.other) return
+    if (!composer || composer.other || this.forCard(item) !== composer || Object.values(composer.typing ?? {}).some(Boolean)) return
     this.desk.composer(key, { pressed: "same", touched: false })
     return composer
   }

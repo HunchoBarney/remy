@@ -76,8 +76,8 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
   return { ...(recipient_email ? { recipient_email } : {}), ...(extra_recipients.length ? { extra_recipients } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}) };
 };
 
-export async function checkDraft(run: MailRun, draft: string, opened?: string, allowMissing = false): Promise<MailMessage | undefined> {
-  const body = opened ? await mailBody(run, opened).catch(() => undefined) : undefined;
+export async function checkDraft(run: MailRun, draft: string, opened?: string, allowMissing = false, approved?: MailCompose): Promise<MailMessage | undefined> {
+  const body = opened ? await mailBody(run, opened, undefined, approved).catch(() => undefined) : undefined;
   const index = opened || allowMissing ? await draftIndex(run).catch(() => undefined) : undefined;
   if (allowMissing && index?.missing(draft)) return;
   if (!opened || index?.ids.get(opened) !== draft || !body?.labels.includes("DRAFT") || body.labels.includes("TRASH") || body.more || body.hidden || body.clipped) {
@@ -115,11 +115,11 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
   if (mail.draft_files && mail.draft) {
     // Gmail keeps a draft's files when an update doesn't name any. Until the draft is sent, nothing has gone.
     const draft = mail.draft;
-    const check = async (revision?: string) => {
-      const body = await checkDraft(read, draft, revision);
+    const check = async (revision?: string, approved?: MailCompose) => {
+      const body = await checkDraft(read, draft, revision, false, approved);
       const proof = await checkedFiles(mail, body);
       if (mail.thread && (mail.seen || mail.shown)) {
-        const held = await unseen(read, mail.thread, mail.seen ?? mail.shown, undefined, mail.seen ? undefined : { after: "you opened this", replacing: true }, undefined, revision, proof.files);
+        const held = await unseen(read, mail.thread, mail.seen ?? mail.shown, undefined, mail.seen ? undefined : { after: "you opened this", replacing: true }, undefined, revision, proof.files, approved);
         if (held) throw new Refusal(held.why);
       }
       return proof;
@@ -127,7 +127,7 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
     const original = await check(mail.opened);
     const updated = await saveDraftCopy(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
     if (updated.draft !== draft || !updated.revision) throw new Refusal("Gmail couldn't verify the updated draft");
-    const current = await check(updated.revision);
+    const current = await check(updated.revision, mail);
     if (current.evidence !== original.evidence) throw new Refusal("Open this draft again to check its files");
     written?.({ revision: updated.revision, ...current });
     const thread = threadId(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }) as Raw ?? {}) ?? mail.thread;
@@ -163,8 +163,8 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
   if (mail.thread && !mail.forward) {
     const all = await threadMessages(run, mail.thread, undefined, true);
     if (all.some((raw) => !Array.isArray(raw.labelIds))) throw new Error("Gmail didn't identify every message");
-    const { after: asked, before } = pressed === undefined ? { after: 0, before: undefined } : replyPeriod(all, pressed);
-    const later = (at: number) => !at || at >= Math.floor(asked / 1000) * 1000;
+    const { after: asked, before } = replyPeriod(all, pressed ?? since, pressed === undefined ? mail.seen ?? mail.shown : undefined);
+    const later = (at: number) => pressed === undefined || !at || at >= Math.floor(asked / 1000) * 1000;
     const copies = all.filter((raw) => later(messageAt(raw)) && gmailLabels(raw).has("SENT"));
     const found = await sentMessage(run, possible, copies, { ...mail, before, question: asked, revision: written?.revision }, since);
     if (pressed !== undefined && !found && asked <= since) throw new Error("The earlier reply remains unconfirmed");

@@ -138,14 +138,14 @@ function nearSent(copies: Raw[], since: number, stamp: (one: Raw) => number) {
 
 const sameBody = (mail: Partial<MailCompose>, copy: unknown, text: string) => mail.thread && !mail.forward ? unchanged(copy, text) : sameWords(copy, text);
 
-export function replyPeriod(messages: Raw[], pressed: number) {
+export function replyPeriod(messages: Raw[], pressed: number, shown?: string[]) {
   let after = 0, before = Infinity;
   for (const one of messages) {
     const labels = gmailLabels(one);
     if (labels.has("SENT") || labels.has("DRAFT")) continue;
     const at = messageAt(one);
     if (!at) throw new Error("Gmail didn't date the conversation");
-    if (at <= pressed) after = Math.max(after, at);
+    if (at <= pressed && (!shown || shown.includes(messageId(one)!))) after = Math.max(after, at);
     else before = Math.min(before, at);
   }
   return { after, before };
@@ -208,7 +208,7 @@ export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean,
     const { raw, full, inconsistent } = await sentDetail(run, row, id, mail);
     const time = stamp(full);
     if (!time || time >= Date.now() + 86_400_000 || (time < since) !== (at < since)) throw new Error("Gmail didn't confirm when it went");
-    if (mail.question && at < mail.question && time < mail.question && at % 1000 && time % 1000) continue;
+    if (mail.question && mail.question > since && at < mail.question && time < mail.question && at % 1000 && time % 1000) continue;
     const to = shown([row, full], "to").map((email) => email.toLowerCase());
     const elsewhere = mail.thread && !mail.forward && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length &&
         shown(row, "to").length && new Set(to).size === 1 && EMAIL.test(to[0]) && to[0] !== mail.to[0].toLowerCase() &&
@@ -222,7 +222,7 @@ export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean,
       unmatched = true;
       continue;
     }
-    if (mail.question && mail.question % 1000 === 0 && (at === mail.question || time === mail.question)) throw new Error("Gmail didn't confirm which question that answered");
+    if (mail.question && mail.question % 1000 === 0 && Math.min(at, time) < mail.question + 1000) throw new Error("Gmail didn't confirm which question that answered");
     const lower = Math.min(at, since);
     const summary = mail.thread || typeof row.messageText === "string" ? { ...row, messageText: full.messageText } : row;
     if ((row.subject !== undefined && full.subject !== row.subject) || !sentProof([summary], mail, lower, after, stamp) ||
@@ -490,11 +490,22 @@ export async function forwardSource(run: MailRun, id: string) {
   return { subject: subject(raw), text: typeof raw.messageText === "string" ? raw.messageText : undefined };
 }
 
+function approvedDraft(raw: Raw, body: MailMessage, approved: MailCompose) {
+  const matches = (text: unknown) => typeof text === "string" && text.replace(/\r\n/g, "\n") === approved.text.replace(/\r\n/g, "\n");
+  if (body.html !== undefined || !matches(body.text) || (raw.messageText !== undefined && !matches(raw.messageText))) return false;
+  if (approved.thread ? threadId(raw) !== approved.thread : subject(raw) !== approved.subject) return false;
+  return (["to", "cc", "bcc"] as const).every((field) => {
+    const expected = (approved[field] ?? []).map((email) => email.toLowerCase()).sort();
+    const actual = (body[field] ?? []).map(({ email }) => email.toLowerCase()).sort();
+    return actual.length === expected.length && actual.every((email, i) => email === expected[i]);
+  });
+}
+
 /** One message with its whole body. */
-export async function mailBody(run: MailRun, id: string, signal?: AbortSignal): Promise<MailMessage> {
+export async function mailBody(run: MailRun, id: string, signal?: AbortSignal, approved?: MailCompose): Promise<MailMessage> {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }, signal));
   const found = raw && message(raw, true);
-  if (!found || found.id !== id) throw new NoWords();
+  if (!raw || !found || found.id !== id || (approved && !approvedDraft(raw, found, approved))) throw new NoWords();
   if (jsonBytes(found) <= FRAME_BYTES) return found;
   if (found.html !== undefined && found.text !== undefined) delete found.text;
   const key = found.html !== undefined ? "html" : "text";
@@ -615,7 +626,7 @@ const held = (why: string, seen: string[] = [], newer: Raw[] = []): Held => ({ w
  * His own reply isn't held for mail he sent himself, nor because Gmail's answer can't be proven to be all of it, or he could never answer a very long one.
  * With `written`, it also waits for a draft he began there himself, and goes only when Gmail listed something to look for one in.
  */
-export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply, written?: HisDrafts, revision?: string, files?: MailFile[]): Promise<Held | undefined> {
+export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply, written?: HisDrafts, revision?: string, files?: MailFile[], approved?: MailCompose): Promise<Held | undefined> {
   const timeout = AbortSignal.timeout(UNSEEN_MS);
   const limit = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const all = (his || seen.length) && await threadMessages(run, thread, limit, true).catch((error) => {
@@ -626,7 +637,7 @@ export async function unseen(run: MailRun, thread: string, seen: string[] = [], 
   if (!all || ((!his || written) && !all.length) || (his?.replacing && all.some((raw) => !Array.isArray(raw.labelIds)))) return held("That conversation couldn't be read");
   if (revision) {
     const raw = all.find((one) => messageId(one) === revision), body = raw && draftBody(raw);
-    if (!body || (files && (body.inline || JSON.stringify(files) !== JSON.stringify(body.files)))) return held("You changed this draft somewhere else");
+    if (!body || (approved && !approvedDraft(raw!, body, approved)) || (files && (body.inline || JSON.stringify(files) !== JSON.stringify(body.files)))) return held("You changed this draft somewhere else");
   }
   const there = delivered(all);
   const from = (raw: Raw) => sender(raw).email.toLowerCase();
