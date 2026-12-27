@@ -9,7 +9,7 @@ import { contactWork, type ContactWork } from "./contacts.ts";
 import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
-import { messageAt, type Raw, sentProof, threadId, type UnsentDraft } from "./mail-read.ts";
+import { draftChoices, messageAt, type Raw, sentReply, threadId, type UnsentDraft } from "./mail-read.ts";
 import { type HomeReply, SavedReplies, type SavedReply } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
@@ -62,7 +62,7 @@ export interface FeedItem {
   /** Remy's suggested reply, once the window asked for one with feed.draft. */
   draft?: string;
   /** He has begun a reply himself, in Mail or in Gmail: `draft` is then his own words, or nothing when only Mail can show them. A Send names the `version` he saw. */
-  saved_reply?: { version: number; thread: string; /** The message in Mail it was saved from. */ key?: string };
+  saved_reply?: { version: number; thread: string; /** The message in Mail it was saved from. */ key?: string; alternative?: string };
   reply_expected?: boolean | null;
   /** A send to it timed out and Remy couldn't yet tell whether it posted; a Send checks the thread first. */
   maybe_sent?: boolean;
@@ -480,7 +480,7 @@ export const SOURCES: Record<string, {
   /** Sends `text` as the person's reply in the item's own thread, to whoever wrote it, and says whether the app showed it landed. */
   reply?(run: Execute, item: Kept, text: string): Promise<Proof>;
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
-  sent?(run: Execute, item: Kept, text: string, since: number): Promise<Proof | undefined>;
+  sent?(run: Execute, item: Kept, text: string, since: number, receipt?: { page?: Raw }): Promise<Proof | undefined>;
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
   detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** The unsent drafts in the conversation. */ drafts?: UnsentDraft[] }>;
 }> = {
@@ -523,12 +523,10 @@ export const SOURCES: Record<string, {
       return { verified: list([sent]).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")),
         ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
     },
-    async sent(run, item, text, since) {
+    async sent(run, item, text, since, receipt) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
-      const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as any;
-      if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
-      const copies = list(data.messages).filter((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT") && same(message.messageText ?? message.preview?.body, text));
-      return sentProof(copies, { to: [item.from.handle] }, since, item.at, (message) => time(message.messageTimestamp, 0)) ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
+      const found = await sentReply(run, { to: [item.from.handle], thread: item.ref.thread, message: item.ref.message, text }, since, item.at, same, (one) => time(one.messageTimestamp, 0), receipt);
+      return found ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
     },
     async detail(run, item) {
       const threadId = item.ref?.thread;
@@ -561,7 +559,7 @@ export const SOURCES: Record<string, {
           ...(Number(file.size) > 0 ? { size: Number(file.size) } : {}), url,
         }))).slice(0, FILES_MAX),
         history: [...earlier.values()],
-        drafts: drafts.map((message) => ({ id: String(message.messageId ?? ""), text: String(message.messageText ?? message.preview?.body ?? "") })),
+        drafts: draftChoices(drafts, item.from?.handle?.toLowerCase() ?? ""),
       };
     },
   },
@@ -708,7 +706,6 @@ export class Feed {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_hidden (id TEXT PRIMARY KEY, until INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_muted (app TEXT NOT NULL, sender TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (app, sender))");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_drafts (item TEXT PRIMARY KEY, at INTEGER NOT NULL, draft TEXT NOT NULL)");
-    sql.exec("CREATE TABLE IF NOT EXISTS feed_unsure (item TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL)");
     this.promises = new Promises(sql, now);
     // Conversations read before saved replies were known list his drafts as sent.
     if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_saved'").toArray().length) sql.exec("DELETE FROM feed_cache WHERE key LIKE 'gmail:%:detail:%'");
@@ -866,8 +863,11 @@ export class Feed {
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
     if (item.app === "gmail") this.answering(item);
     const mailbox = drafts && mailboxOf(item);
-    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts).map(({ text }) => text), now);
-    return { ...base(), ...found };
+    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts), now);
+    const result = { ...base(), ...found };
+    const draft = drafts?.[0];
+    if (result.saved_reply && draft?.plain && this.savedFor(item)?.revision === draft.id) result.saved_reply.alternative = draft.text;
+    return result;
   }
 
   /** Keeps an email he may be answering, so he still can once a newer one has taken its place. */
@@ -1252,15 +1252,15 @@ export class Feed {
   }
 
   /** A reply to `id` whose send timed out, so it may have posted: kept until readback settles it, with a seven-day warning for a migrated id. */
-  unsure(id: string, text: string, at: number): void {
+  unsure(id: string, text: string, at: number, disputed = false, approvals?: string[]): void {
     this.sql.exec("DELETE FROM feed_unsure WHERE at < ? AND item NOT IN (SELECT tried FROM feed_saved WHERE tried IS NOT NULL)", this.now() - UNSURE_AGE);
-    this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", id, at, text);
+    this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text, disputed, approvals) VALUES (?, ?, ?, ?, ?)", id, at, text, disputed ? 1 : null, approvals?.join(",") ?? null);
   }
 
   /** The reply that may have posted to `id`, and when it was sent. */
-  unsent(id: string): { at: number; text: string } | undefined {
-    const row = this.sql.exec("SELECT at, text FROM feed_unsure WHERE item = ?", id).toArray()[0];
-    return row ? { at: Number(row.at), text: String(row.text) } : undefined;
+  unsent(id: string): { at: number; text: string; disputed?: true; approvals?: string[] } | undefined {
+    const row = this.sql.exec("SELECT at, text, disputed, approvals FROM feed_unsure WHERE item = ?", id).toArray()[0];
+    return row ? { at: Number(row.at), text: String(row.text), ...(typeof row.approvals === "string" && { approvals: row.approvals.split(",") }), ...(row.disputed === 1 && { disputed: true as const }) } : undefined;
   }
 
   legacyUnsent(id: string): boolean {
@@ -1315,7 +1315,7 @@ export class Feed {
   /** His reply to `item` waits for a draft he began: its card points to that one from now on. */
   heldForDraft(item: Kept, drafts: UnsentDraft[]): void {
     const mailbox = mailboxOf(item);
-    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts).map(({ text }) => text), this.now());
+    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts), this.now());
   }
 
   /** The draft Remy wrote for `item`, kept while the item is unchanged. */

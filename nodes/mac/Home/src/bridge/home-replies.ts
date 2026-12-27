@@ -64,11 +64,7 @@ export class HomeReplies {
   /** Mail's store, when it does. */
   private get desk() { return this.one ? this.home.mail.desk : undefined }
 
-  /** The message in Mail that answers this item, when its card can show it. */
-  private composer(item: FeedItem) {
-    const found = item.app === "gmail" ? this.desk?.writing.find(item.connection_key, item.conversation) : undefined
-    return found && this.desk!.writing.fits(found, item) ? found : undefined
-  }
+  private composer(item: FeedItem) { return this.desk?.writing.forCard(item) }
 
   /** Brings the cards and Mail together after either changed. */
   follow() {
@@ -79,32 +75,8 @@ export class HomeReplies {
     if (now.every((part, n) => part === this.seen[n])) return
     this.seen = now
     for (const item of this.items()) this.adopt(item)
-    const { composers } = desk.snapshot()
-    const edits = { ...this.home.state().replyEdits }, bases = { ...this.home.state().replyBases }
-    let changed = false
-    for (const [id, { key, typed }] of Object.entries(bases)) if (key && !typed && !composers[key] && !this.home.busy(id)) {
-      delete edits[id]
-      delete bases[id]
-      changed = true
-    }
-    for (const item of this.items()) {
-      const { id } = item, composer = this.composer(item)
-      if (this.home.busy(id)) continue
-      if (!composer) {
-        if (!bases[id]?.key || bases[id].typed) continue
-        delete edits[id]
-        delete bases[id]
-        changed = true
-        continue
-      }
-      if (blank(composer) && !composer.draft && edits[id] === undefined) continue
-      const base: KeptBase = { key: composer.key, ...(composer.base && { over: composer.base }), ...(composer.other && { other: { text: composer.other.text } }) }
-      if (edits[id] === composer.text && JSON.stringify(bases[id]) === JSON.stringify(base)) continue
-      edits[id] = composer.text
-      bases[id] = base
-      changed = true
-    }
-    if (changed) this.home.set({ replyEdits: edits, replyBases: bases })
+    const changed = desk.writing.toHome(this.items(), this.home.state(), (id) => this.home.busy(id))
+    if (changed) this.home.set(changed)
   }
 
   /** What he typed on a card before Mail's store was here. With other words in Mail by now, he picks. */
@@ -152,11 +124,11 @@ export class HomeReplies {
       const item = this.items().find(({ id }) => id === reply.item)
       if (item && this.desk) this.adopt(item, false)
       const composer = item && this.composer(item)
-      if (!composer || (blank(composer) && !composer.touched)) {
+      if (!item || !composer || (blank(composer) && !composer.touched)) {
         pressed.push(reply as unknown as T)
         continue
       }
-      const its = await this.desk?.writing.press(composer.key)
+      const its = await this.desk?.writing.press(composer.key, item)
       if (its) pressed.push({ item: reply.item, text: reply.text, key: its.key, ...(its.base && { over: its.base }) } as unknown as T)
       if (its?.text.trim() === reply.text) continue
       this.release(pressed)

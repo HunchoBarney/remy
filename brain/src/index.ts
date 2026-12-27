@@ -65,9 +65,9 @@ import { APP_VOICE_CAPABILITY, appVoiceRequest, type SpokenLine, spokenLines, TA
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_CAPABILITY, type MailAnswer, type MailOut, type MailRequest, ONE_DRAFT, OVER_ERROR } from "./mail-contract.ts";
-import { addresses, draftMade, gmailId, type HisDrafts, mailWords, messageAt, type Raw, unseen } from "./mail-read.ts";
+import { addresses, draftMade, gmailId, type HisDrafts, mailWords, messageAt, DisputedSent, type Raw, unseen } from "./mail-read.ts";
 import { HELP_MS, MailDesk, mailLooks, type Over } from "./mail-desk.ts";
-import { type SavedReply, staleReply, unchanged } from "./saved-replies.ts";
+import { type SavedReply, sameReceipt, staleReply, unchanged } from "./saved-replies.ts";
 import { MAIL_RETRY_MS, MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
 import { outlookActionSource } from "./outlook-mail.ts";
 import { outlookGrant, type OutlookGrantRequest, OutlookLinks, outlookMailConfig, type OutlookMailBroker, OUTLOOK_MAIL_USER_PREFIX } from "./outlook-grants.ts";
@@ -775,6 +775,13 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
   return { id, key: id + "\n" + title, title, ...(typeof task?.notes === "string" && task.notes.trim() ? { notes: task.notes } : {}),
     ...(due !== undefined ? { due, ...(task?.due_all_day === true ? { due_all_day: true } : {}) } : {}) };
 };
+function checkSentReply(work: Promise<Proof | undefined>) {
+  return within(work, SEND_TIMEOUT_MS).then(
+    (proof) => ({ proof, conflict: false }),
+    (error) => error instanceof DisputedSent ? { proof: undefined, conflict: true } : undefined,
+  );
+}
+
 /** How far back a second Send on an email he already answered looks for the same words before sending them again. */
 const REPLY_AGAIN_MS = 60 * 60 * 1000;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
@@ -2046,6 +2053,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (this.mailDesk?.home !== home) {
       let apps: Promise<ComposioApps | undefined> | undefined;
       this.mailDesk = { home, desk: new MailDesk({
+        replies: this.feed.saved,
+        homeReply: (id) => this.feed.item(id, true) ?? this.feed.listed(id),
         storage: this.ctx.storage, sql: this.ctx.storage.sql, apps: () => apps ??= this.apps(home).catch((error) => { apps = undefined; throw error; }),
         push: (items, ended) => {
           if (ended) this.did(rows.mailed(ended));
@@ -4817,7 +4826,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (this.wiped || appRead(action.tool, action.arguments)) return;
     const app = action.tool === REMY_BULK ? String(action.arguments.app ?? "") : action.tool.split("_")[0].toLowerCase();
     if (app === "gmail") {
-      await this.mailSentBy(home, action);
       return this.mailChanged(home);
     }
     if (app !== "googlecalendar") return;
@@ -5572,62 +5580,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const { rows, failed } = query ? await this.recentMail.find(gmail, query) : { rows: [], failed: false };
         return send({ type: "feed.found", id: message.id, items: rows, ...(failed ? { failed: true } : {}) });
       }
-      case "feed.detail": {
-        const current = this.feed.current();
-        const found = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? "")) ?? this.feed.wasAnswering(String(message.item ?? ""));
-        if (!found) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
-        if (found.app === "gmail" && !this.gmailInventory) await this.cloudReads(home, false);
-        const item = this.scopedMail(found);
-        const outlook = item.app === "outlook";
-        let stillLinked: (() => boolean) | undefined;
-        let run: Execute;
-        if (outlook) {
-          const reader = home && item.outlookAccount ? await this.outlookReader(home, item.outlookAccount) : undefined;
-          if (!reader || !await reader.verify().catch(() => false)) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
-          run = reader.run;
-          stillLinked = reader.allowed;
-        } else {
-          const apps = await this.apps(home);
-          if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
-          const route = item.gmailAccount ? { app: item.app, id: item.gmailAccount } : undefined;
-          if (item.app === "gmail") {
-            if (!route) throw new Refusal("That Gmail card is out of date. Refresh Inbox and choose an email again.");
-            const active = await apps.activeAccount(route).catch((error) => {
-              console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "account", ...feedFailure(error) }));
-              throw error instanceof Refusal ? error : new Refusal("Couldn't check the Gmail connection. Try again.");
-            });
-            if (!active) {
-              const key = await sha256(route.id);
-              const known = this.gmailInventory?.keys.has(key);
-              if (known) await this.cloudReads(home, false).catch((error) => console.warn(JSON.stringify({ event: "apps_check_failed", ...feedFailure(error) })));
-              if (!known || this.gmailInventory?.keys.has(key)) this.feed.retireMailbox("gmail", key);
-              console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
-              throw new Refusal(GMAIL_GONE);
-            }
-            const mailbox = item.id.split(":")[1];
-            stillLinked = () => !this.gmailInventory || this.gmailInventory.keys.has(mailbox);
-          }
-          run = async (tool, args) => {
-            const found = await apps.execute(tool, args, undefined, item.gmailAccount);
-            if (stillLinked?.() === false) throw new Refusal(GMAIL_GONE);
-            return found;
-          };
-        }
-        if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
-        const detail = await this.feed.detail(item, run, timeZone, message.fresh === true).catch((error) => {
-          console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "read", ...feedFailure(error) }));
-          throw error instanceof Refusal ? error : new Refusal(`Couldn't open this ${APP_NAMES[item.app] ?? "app"} item. Try again.`);
-        });
-        if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
-        if (stillLinked?.() === false) throw new Refusal(outlook ? "That Outlook mailbox or link isn't connected. Refresh Inbox." : GMAIL_GONE);
-        if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
-        console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
-        // His reply as it is now, so what a window is told of it only ever moves forward.
-        const read = { ...detail, draft: undefined, saved_reply: undefined, ...this.feed.reply(item) };
-        const shown = mailActions ? this.withMailReply(read) : read;
-        // "" takes the place of a draft the window already has.
-        return send({ type: "feed.detail", id: message.id, item: shown.saved_reply ? { ...shown, draft: shown.draft ?? "" } : shown });
-      }
+      case "feed.detail": return this.feedDetail(home, timeZone, mailActions, message, send);
       case "feed.send": {
         const batch = Array.isArray(message.replies) ? message.replies : [];
         if (batch.length > DRAFTS_AT_ONCE) throw new Refusal(`Send up to ${DRAFTS_AT_ONCE} replies at a time.`);
@@ -5655,14 +5608,16 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             continue;
           }
           const run: Execute = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
+          const receipt: { page?: Raw } = {};
+          let independent = false;
           const answered = (proof: Proof, text: string, used: SavedReply | undefined, recorded = false, done = true) => {
-            this.feed.sure(item.id);
+            if (!independent) this.feed.sure(item.id);
             if (done) {
               this.feed.hide(item.id);
-              this.feed.hideWith(item, reply.seen);
+              if (went) this.feed.hideWith(item, reply.seen);
               sent.push(item.id);
             }
-            if (item.app === "gmail") this.ctx.waitUntil(this.mailReplied(home, item, desk, text, used, done ? reply.key : undefined));
+            if (item.app === "gmail" && (went || used)) this.ctx.waitUntil(this.mailReplied(home, item, desk, text, used, went && done ? reply.key : undefined, went && reply.over === used?.version));
             if (recorded && attached(ws).did) return;
             if (!recorded) this.did(rows.replied(`${message.id}:${item.id}`, item, text, "done", proof.proof?.url), { gone });
             const quoted = text.replace(/\s+/g, " ");
@@ -5676,34 +5631,47 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           let went = false;
           this.sending.add(item.id);
           try {
+            const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
+            const thread = item.ref?.thread;
             const unsent = this.feed.unsent(item.id), before = this.feed.savedFor(item);
+            const competing = !!mailbox && !!unsent && sameReceipt(unsent.text, reply.text);
+            const approval = mailbox ? await sha256(JSON.stringify([item.id, reply.key ? "composer" : "press", reply.key ?? message.id])) : undefined;
+            const approvals = competing ? unsent?.approvals : undefined;
+            const mailRival = (text: string) => !!(mailbox && thread && desk?.outbox.rivals({ account: mailbox, thread, to: [item.from?.handle ?? ""], text, subject: item.title }).length);
             const earlier = unsent ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
-              const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
-              if (!found) {
+              const found = await checkSentReply(source.sent!(run, item, earlier.text, earlier.at, receipt));
+              const replay = competing && (!approvals || approvals.length >= 8 || !approval || approvals.includes(approval));
+              const disputed = found?.conflict || unsent?.disputed || this.feed.unsent(item.id)?.disputed || mailRival(earlier.text) || (mailbox && thread && desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text)?.disputed);
+              independent = !!(disputed && !competing && reply.key && approval && unsent?.approvals?.length && !unsent.approvals.includes(approval) && !before?.tried && !this.feed.hidden(item.id));
+              if (!found || (!found.proof && replay) || ((found.proof || found.conflict) && disputed && !independent)) {
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }
-              if (found.proof) {
+              if (found.proof && !independent) {
                 const his = this.feed.savedFor(item);
-                answered(found.proof, earlier.text, his?.tried === item.id && his.version <= earlier.at ? his : undefined, !unsent, earlier.text === reply.text);
+                answered(found.proof, earlier.text, this.feed.saved.wasTried(item.id, his) ? his : undefined, !unsent, earlier.text === reply.text);
                 if (earlier.text !== reply.text) {
                   refused = true;
                   failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
                 }
                 continue;
               }
-              this.feed.sure(item.id);
+              if (!competing && !independent) this.feed.sure(item.id);
             }
-            const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
-            const thread = item.ref?.thread;
-            const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
-              { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }, (drafts) => this.feed.hisDrafts(item, reply, drafts)) : undefined;
+            const review = (snapshot?: unknown) => item.app === "gmail" && thread ? unseen((tool, args, signal) =>
+              snapshot && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && !args.page_token ? Promise.resolve(snapshot) : apps.execute(tool, args, signal, item.gmailAccount),
+              thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
+              { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at, replacing: !!before || reply.over !== undefined,
+                ...(before?.state === "native" && reply.over === before.version && { nativeTo: item.from?.handle?.toLowerCase() ?? "" }) }, (drafts) => this.feed.hisDrafts(item, reply, drafts)) : undefined;
+            const unshown = (receipt.page && await review(receipt.page)) || await review();
             const saved = this.feed.savedFor(item);
             const shown = saved && this.feed.reply(item).draft;
             const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
             const outdated = () => {
               const over = mine && this.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), now = this.feed.savedFor(item);
+              if (now?.version !== before?.version || now?.tracked !== before?.tracked) return "Your reply changed in Mail. Check it, then send.";
+              if (now?.state === "saved" && now.to && now.to !== item.from?.handle?.toLowerCase()) return "Your unsent reply has a different recipient. Review it in Mail first.";
               return over ? OVER_ERROR[over] : mailbox && staleReply(reply, now, now && this.feed.reply(item).draft, this.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined);
             };
             const stale = outdated();
@@ -5717,7 +5685,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               if (unshown.drafts && reply.shows && (saved || reply.text !== this.feed.draft(item)?.trim())) this.feed.heldForDraft(item, unshown.drafts);
               if (unshown.drafts && unsent) {
                 // Nothing went this time, but the one before it still may have.
-                this.feed.unsure(item.id, unsent.text, unsent.at);
+                this.feed.unsure(item.id, unsent.text, unsent.at, unsent.disputed, unsent.approvals);
                 if (before?.tried === item.id) this.feed.saved.tried(before.mailbox, before.thread, before.version, item.id);
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again. ${unshown.why}.`, maybe_sent: true });
                 continue;
@@ -5726,35 +5694,37 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               failed.push({ item: item.id, error: replies.length > 1 ? `${unshown.why}, so that reply wasn't sent` : unshown.text, ...(unshown.newer.length ? { newer: { seen: unshown.seen, messages: unshown.newer.slice(-5).map((raw) => mailMessage(raw)) } } : {}) });
               continue;
             }
-            const used = shown !== undefined || reply.over !== undefined ? saved : undefined;
+            const used = shown !== undefined || reply.over !== undefined ? before : undefined;
             const tried = used?.tried ? this.feed.unsent(used.tried) : undefined;
             const unsure = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", reply.text) : undefined;
-            const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
+            const doubt = unsure ?? (used && tried && (sameReceipt(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
             if (doubt) {
               // Sent for an earlier email here, so it counts whatever has come in since.
-              const found = await within(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
-              if (!found) {
+              const found = await checkSentReply(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at, receipt));
+              if (!found || found.conflict || (found.proof && (doubt.disputed || mailRival(doubt.text)))) {
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }
-              unsure?.settle(Boolean(found.proof));
-              if (used?.tried) this.feed.sure(used.tried);
+              if (found.proof) unsure?.settle(true);
+              if (used?.tried && (found.proof || used.tried !== item.id)) this.feed.sure(used.tried);
               if (found.proof) {
-                answered(found.proof, doubt.text, used && unchanged(used.copies[0], doubt.text) ? used : undefined, false, false);
+                answered(found.proof, doubt.text, undefined, false, false);
                 refused = true;
                 failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
                 continue;
               }
               // He may have sent or changed it in Mail while Sent was read.
-              const since = outdated();
+              const latest = await review(receipt.page) || await review();
+              const since = outdated() ?? latest?.text;
               if (since) {
                 refused = true;
-                failed.push({ item: item.id, error: since });
+                failed.push({ item: item.id, error: since, ...(latest?.newer.length && { newer: { seen: latest.seen, messages: latest.newer.slice(-5).map((raw) => mailMessage(raw)) } }) });
                 continue;
               }
             }
             const started = Date.now();
-            settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft) : undefined;
+            const disputed = competing || !!unsure || mailRival(reply.text);
+            settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, item.title, disputed) : undefined;
             work = source.reply(run, item, reply.text);
             let proof: Proof | undefined;
             try {
@@ -5762,9 +5732,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               if (mailbox && !proof.verified) throw new UnconfirmedWrite();
             } catch (error) {
               if (!unknownOutcome(error) || !source.sent) throw error;
-              this.feed.unsure(item.id, reply.text, started);
-              if (used) this.feed.saved.tried(used.mailbox, used.thread, used.version, item.id);
-              proof = await within(source.sent(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
+              this.feed.unsure(item.id, reply.text, started, disputed, approval ? [...(approvals ?? []), approval] : undefined);
+              if (used) this.feed.saved.tried(used.mailbox, used.thread, used.version, item.id, used);
+              proof = disputed ? undefined : await within(source.sent(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
               if (!proof) {
                 console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
                 failed.push({ item: item.id, error: `${name} didn't say whether it sent. Check ${name} before sending again.`, maybe_sent: true });
@@ -7165,6 +7135,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private draftedInChat({ tool, arguments: args }: AppAction, data: unknown): void {
     if (tool !== "GMAIL_CREATE_EMAIL_DRAFT" && tool !== "GMAIL_UPDATE_DRAFT") return;
     const made = draftMade(data);
+    if (tool === "GMAIL_UPDATE_DRAFT") {
+      const draft = made?.draft ?? args.draft_id;
+      if (typeof draft === "string" && this.feed.saved.changedInChat(draft)) return;
+    }
     if (made) this.feed.saved.made(made.draft, made.message, tool === "GMAIL_CREATE_EMAIL_DRAFT" ? "written" : args.body ?? args.message_body ? "again" : "saved");
   }
 
@@ -7488,7 +7462,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.inviteAnswered(home, googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
     }
     if (what.size || receipt) await this.changed(ws, home, timeZone, receipt && item, [...what]);
-    if (approved) await this.mailSentBy(home, approved);
     if (mailed) this.mailChanged(home);
   }
 
@@ -7554,6 +7527,65 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }), ...rows.filter((row) => (row.reply_expected || row.needed) && row.matters && !row.answered && !have.has(row.id) && (row.needed === "said" || row.at > Date.now() - 14 * 86_400_000)).map(asks)];
   }
 
+  private async feedDetail(home: string | undefined, timeZone: string, mailActions: boolean,
+    message: Inbound & { type: "feed.detail" }, send: (reply: Record<string, unknown>) => void): Promise<void> {
+    const current = this.feed.current();
+    const found = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? "")) ?? this.feed.wasAnswering(String(message.item ?? ""));
+    if (!found) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
+    if (found.app === "gmail" && !this.gmailInventory) await this.cloudReads(home, false);
+    const item = this.scopedMail(found);
+    const outlook = item.app === "outlook";
+    let stillLinked: (() => boolean) | undefined;
+    let run: Execute;
+    if (outlook) {
+      const reader = home && item.outlookAccount ? await this.outlookReader(home, item.outlookAccount) : undefined;
+      if (!reader || !await reader.verify().catch(() => false)) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
+      run = reader.run;
+      stillLinked = reader.allowed;
+    } else {
+      const apps = await this.apps(home);
+      if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
+      const route = item.gmailAccount ? { app: item.app, id: item.gmailAccount } : undefined;
+      if (item.app === "gmail") {
+        if (!route) throw new Refusal("That Gmail card is out of date. Refresh Inbox and choose an email again.");
+        const active = await apps.activeAccount(route).catch((error) => {
+          console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "account", ...feedFailure(error) }));
+          throw error instanceof Refusal ? error : new Refusal("Couldn't check the Gmail connection. Try again.");
+        });
+        if (!active) {
+          const key = await sha256(route.id);
+          const known = this.gmailInventory?.keys.has(key);
+          if (known) await this.cloudReads(home, false).catch((error) => console.warn(JSON.stringify({ event: "apps_check_failed", ...feedFailure(error) })));
+          if (!known || this.gmailInventory?.keys.has(key)) this.feed.retireMailbox("gmail", key);
+          console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
+          throw new Refusal(GMAIL_GONE);
+        }
+        const mailbox = item.id.split(":")[1];
+        stillLinked = () => !this.gmailInventory || this.gmailInventory.keys.has(mailbox);
+      }
+      run = async (tool, args) => {
+        const found = await apps.execute(tool, args, undefined, item.gmailAccount);
+        if (stillLinked?.() === false) throw new Refusal(GMAIL_GONE);
+        return found;
+      };
+    }
+    if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
+    const detail = await this.feed.detail(item, run, timeZone, message.fresh === true).catch((error) => {
+      console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "read", ...feedFailure(error) }));
+      throw error instanceof Refusal ? error : new Refusal(`Couldn't open this ${APP_NAMES[item.app] ?? "app"} item. Try again.`);
+    });
+    if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
+    if (stillLinked?.() === false) throw new Refusal(outlook ? "That Outlook mailbox or link isn't connected. Refresh Inbox." : GMAIL_GONE);
+    if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
+    console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
+    // His reply as it is now, so what a window is told of it only ever moves forward.
+    const read = { ...detail, draft: undefined, saved_reply: undefined, ...this.feed.reply(item) };
+    if (read.saved_reply && read.saved_reply.version === detail.saved_reply?.version && detail.saved_reply.alternative) read.saved_reply.alternative = detail.saved_reply.alternative;
+    const shown = mailActions ? this.withMailReply(read) : read;
+    // "" takes the place of a draft the window already has.
+    return send({ type: "feed.detail", id: message.id, item: shown.saved_reply ? { ...shown, draft: shown.draft ?? "" } : shown });
+  }
+
   /** The item behind an id he answers from: a card, or any email in his list that a person wrote. */
   private answerable(id: string): Kept | undefined {
     const listed = this.feed.item(id, true) ?? this.feed.listed(id) ?? this.feed.wasAnswering(id);
@@ -7597,19 +7629,17 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** A reply he sent from Home is in Gmail: the draft it was, or took the place of, goes unless he has changed it since, and every open Mail reads that conversation again. */
-  private async mailReplied(home: string | undefined, item: Kept, desk: MailDesk | undefined, text: string, used?: SavedReply, key?: string): Promise<void> {
+  private async mailReplied(home: string | undefined, item: Kept, desk: MailDesk | undefined, text: string, used?: SavedReply, key?: string, picked = false): Promise<void> {
     const thread = item.ref?.thread;
     if (!thread || !item.gmailAccount) return;
     const saved = this.feed.savedFor(item);
     // Before anything is waited for, so nothing else can send it again or save into its draft.
     const mail = { text, to: [item.from?.handle ?? ""] };
-    // An older Home sends over a reply it can't show without asking him, so that one stays.
-    const its = saved?.version === used?.version && (saved?.text || key || unchanged(saved?.copies[0], text));
-    if (saved && its) this.feed.saved.end(saved.mailbox, thread, saved, mail);
-    const over = saved && (its ? saved : this.feed.saved.sent(saved.mailbox, thread, mail));
+    const over = used && saved?.version === used.version && (!used.draft || (used.tracked && used.tracked === saved.tracked)) && (saved.text || key || unchanged(saved.copies[0], text)) ? saved : undefined;
+    if (over) this.feed.saved.end(over.mailbox, thread, over, mail);
     const account = await connectionKey("gmail", item.gmailAccount);
     if (key) desk?.outbox.spend(key, account);
-    const gone = over && await desk?.over(account, thread, over);
+    const gone = over && await desk?.over(account, thread, over, key && picked ? mail.to[0].toLowerCase() : undefined);
     this.tellReplied(home, account, thread, { ...(key ? { key } : {}), ...gone });
   }
 
@@ -7618,14 +7648,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (this.wiped || !this.mailDeskFor(home)) return;
     const frame = JSON.stringify({ type: "mail.replied", account, thread, ...its } satisfies MailAnswer);
     for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home) this.pushToSocket(socket, frame);
-  }
-
-  /** A reply went from Chat or an agent through Gmail's own tools: what he had saved of it is over. */
-  private async mailSentBy(home: string | undefined, { tool, account, arguments: args }: AppAction): Promise<void> {
-    if (tool !== "GMAIL_REPLY_TO_THREAD" && tool !== "GMAIL_SEND_DRAFT") return;
-    const said = (value: unknown) => typeof value === "string" && value ? value : undefined;
-    await this.deskOf(home)?.sentElsewhere(account?.id, { thread: said(args.thread_id), draft: said(args.draft_id), text: said(args.message_body), to: said(args.recipient_email) })
-      .catch((error) => console.warn(JSON.stringify({ event: "mail_reply_end_failed", ...feedFailure(error) })));
   }
 
   /** Sends every open window whose feed is older than `at` its feed again. */

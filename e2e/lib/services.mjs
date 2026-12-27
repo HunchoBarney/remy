@@ -35,7 +35,7 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
     if (!boxes.has(row.mailbox)) boxes.set(row.mailbox, makeMailbox(row.mailbox, now, row.state.val.displayName))
     return boxes.get(row.mailbox)
   }
-  const mail = (one) => ({ messageId: one.messageId, threadId: one.threadId, sender: one.sender, to: one.to, subject: one.subject, labelIds: one.labelIds, messageTimestamp: one.messageTimestamp, preview: { subject: one.subject, body: one.body.slice(0, 90) }, messageText: one.body })
+  const mail = (one) => ({ messageId: one.messageId, threadId: one.threadId, sender: one.sender, to: one.to, cc: one.cc, bcc: one.bcc, subject: one.subject, labelIds: one.labelIds, messageTimestamp: one.messageTimestamp, preview: { subject: one.subject, body: one.body.slice(0, 90) }, messageText: one.body })
   const deliver = (to, subject, body, threadId, quoted) => {
     const messageId = "19sent" + (++made).toString(16).padStart(6, "0")
     const at = Date.now()
@@ -59,7 +59,7 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
     const at = Date.now()
     const threadId = args.thread_id ?? messageId
     const subject = args.subject ?? "Re: " + (world.gmail.all.find((one) => one.threadId === threadId)?.subject ?? "").replace(/^Re: /, "")
-    world.gmail.all.unshift({ messageId, threadId, sender: ME.name + " <" + ME.email + ">", to: args.recipient_email ?? "", subject, labelIds: ["DRAFT"], messageTimestamp: new Date(at).toISOString(), at, body: args.body ?? "", from: ME.email, curated: true })
+    world.gmail.all.unshift({ messageId, threadId, sender: ME.name + " <" + ME.email + ">", to: [args.recipient_email, ...(args.extra_recipients ?? [])].filter(Boolean).join(", "), cc: args.cc?.join(", "), bcc: args.bcc?.join(", "), subject, labelIds: ["DRAFT"], messageTimestamp: new Date(at).toISOString(), at, body: args.body ?? "", from: ME.email, curated: true })
     drafts[id] = messageId
     return { id, message: { id: messageId, threadId } }
   }
@@ -170,7 +170,9 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
       if (!data?.id) throw Object.assign(new Error("Not Found"), { status: 404 })
       return dates.length ? { ...data, id: args.event_id, recurringEventId: undefined } : data
     },
-    GMAIL_FETCH_MESSAGE_BY_THREAD_ID: ({ thread_id }) => ({ messages: world.gmail.all.filter((one) => one.threadId === thread_id).sort((a, b) => a.at - b.at).map(mail) }),
+    GMAIL_FETCH_MESSAGE_BY_THREAD_ID: ({ thread_id }) => ({ messages: world.gmail.all.filter((one) => one.threadId === thread_id).sort((a, b) => a.at - b.at).map((one) => ({
+      ...mail(one), ...(one.labelIds.includes("DRAFT") && { payload: { mimeType: "text/plain", body: { data: Buffer.from(one.body).toString("base64url") } } }),
+    })) }),
     GMAIL_SEND_EMAIL: (args) => deliver(args.recipient_email, args.subject ?? "", args.body),
     /** Composio: "quoting the latest delivered message", whichever that is when it runs. */
     GMAIL_REPLY_TO_THREAD: (args) => {

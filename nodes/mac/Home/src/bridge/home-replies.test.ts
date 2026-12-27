@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { MAIL_CAPABILITY, ONE_DRAFT, OVER_ERROR } from "@/lib/mail"
+import { CHECK_REPLACEMENT, MAIL_CAPABILITY, ONE_DRAFT, OVER_ERROR } from "@/lib/mail"
 import { RemyClient } from "./client"
 import { MailDesk } from "./mail"
 import type { FeedItem, Inbound, Outbound } from "./types"
@@ -18,7 +18,8 @@ function open({ features = [MAIL_CAPABILITY, ONE_DRAFT, "feed.send"], mail = tru
   push({ type: "connection", state: "online" })
   push({ type: "settings", settings: { epoch: "e", account_key: "a", hotkey: "", apps: [] } } as Inbound)
   push({ type: "features", types: features } as Inbound)
-  push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected", accounts: [{ key: "work", account: "me@example.com", status: "connected" }] }] } as Inbound)
+  const apps = (id?: string) => push({ type: "apps", id, apps: [{ slug: "gmail", name: "Gmail", status: "connected", accounts: [{ key: "work", account: "me@example.com", status: "connected" }] }] } as Inbound)
+  apps()
   push({ type: "feed", items })
   if (mail) client.mail.start(MailDesk)
   const last = (type: string) => sent.filter((m) => m.type === type).at(-1)!
@@ -28,7 +29,7 @@ function open({ features = [MAIL_CAPABILITY, ONE_DRAFT, "feed.send"], mail = tru
     push({ type: "mail.draft", id: last("mail.draft.save").id, ...answer } as never)
     await flush()
   }
-  return { client, push, sent, last, composers, saved, count: (type: string) => sent.filter((m) => m.type === type).length }
+  return { client, push, sent, last, apps, composers, saved, count: (type: string) => sent.filter((m) => m.type === type).length }
 }
 
 beforeEach(() => { vi.useFakeTimers(); localStorage.clear() })
@@ -61,6 +62,327 @@ it("sends the message Mail has, by its key, and takes it out of Mail once it wen
   await sending
   expect(t.composers()).toEqual([])
 })
+
+for (const timing of ["before", "during", "unchanged"]) it(`holds the incoming messages he saw at Send through a pending save: ${timing}`, async () => {
+  const t = open({ features: [MAIL_CAPABILITY, ONE_DRAFT, "feed.send", "feed.detail"] })
+  await flush()
+  const newer = { seen: ["a1", "a2"], messages: [{ from: ana.from, at: 2, text: "Please wait", app: "gmail" }] }
+  const detail = async (both: boolean) => {
+    t.client.loadFeedDetail(ana.id, true)
+    t.push({ type: "feed.detail", id: t.last("feed.detail").id, item: { ...ana, seen: both ? newer.seen : ["a1"], thread: both ? newer.messages : [] } } as never)
+    await flush()
+  }
+  await detail(false)
+  t.client.setReplyDraft(ana.id, "Noon works")
+  await vi.advanceTimersByTimeAsync(1_550)
+  expect(t.count("mail.draft.save")).toBe(1)
+  if (timing === "before") await detail(true)
+  const press = () => t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  const pending = press()
+  await flush()
+  if (timing === "during") await detail(true)
+  expect(t.count("feed.send")).toBe(0)
+  t.push({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "m1", version: 1 } as never)
+  await flush()
+  expect(t.count("feed.send")).toBe(1)
+  expect(t.last("feed.send").replies).toMatchObject([{ item: ana.id, text: "Noon works", seen: timing === "before" ? newer.seen : ["a1"], over: 1 }])
+  let sending = pending
+  if (timing === "during") {
+    expect(t.client.state.newerMail[ana.id].seen).toEqual(newer.seen)
+    t.push({ type: "feed", id: t.last("feed.send").id, sent: [], failed: [{ item: ana.id, error: "Ana wrote again", newer }] } as never)
+    await pending
+    expect(t.composers()).toMatchObject([{ text: "Noon works", draft: "d1" }])
+    expect(t.composers()[0].pressed).toBeUndefined()
+    sending = press()
+    await flush()
+    expect(t.count("feed.send")).toBe(2)
+    expect(t.last("feed.send").replies).toMatchObject([{ text: "Noon works", seen: newer.seen }])
+  }
+  t.push({ type: "feed", id: t.last("feed.send").id, sent: [ana.id] })
+  await sending
+  expect(t.composers()).toEqual([])
+})
+
+for (const field of ["to", "cc", "bcc", "typing", "files", "text", "unchanged"]) it(`rechecks the Mail composer after Home waits for a save: ${field}`, async () => {
+  const t = open()
+  await flush()
+  t.client.setReplyDraft(ana.id, "Noon works")
+  await vi.advanceTimersByTimeAsync(1_550)
+  const key = t.composers()[0].key
+  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  await flush()
+  const change = field === "text" ? { text: "Try tomorrow" } : field === "typing" ? { typing: { bcc: "private@" } }
+    : field === "files" ? { files: [{ id: "file", name: "terms.pdf", mime: "application/pdf", key: "A", size: 10 }] } : { [field]: ["lee@example.com"] }
+  if (field !== "unchanged") t.client.mail.desk!.composer(key, { ...change, ...(field !== "typing" && { touched: true }) })
+  t.push({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "m1", version: 1 } as never)
+  await flush()
+  if (t.count("feed.send")) t.push({ type: "feed", id: t.last("feed.send").id, sent: [ana.id] })
+  await sending
+  if (field === "unchanged") {
+    expect(t.count("feed.send")).toBe(1)
+    expect(t.composers()).toEqual([])
+    return
+  }
+  expect(t.composers()).toMatchObject([{ key, ...change, opened: "m1", draft: "d1" }])
+  expect(t.composers()[0].pressed).toBeUndefined()
+  expect(t.count("feed.send")).toBe(0)
+  expect(t.count("mail.send")).toBe(0)
+  expect(t.count("mail.draft.discard")).toBe(0)
+  expect(t.client.state.errors.send).toBe("Your reply changed in Mail. Check it, then send.")
+})
+
+async function pendingRecipient() {
+  const t = open()
+  await flush()
+  t.client.setReplyDraft(ana.id, "Noon works")
+  await t.saved({ draft: "d1", revision: "m1", version: 1 })
+  const desk = t.client.mail.desk!, key = t.composers()[0].key
+  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  await flush()
+  const feed = async () => {
+    t.push({ type: "feed", id: t.last("feed.send").id, sent: [ana.id], items: [] } as never)
+    await sending
+  }
+  const replied = () => t.push({ type: "mail.replied", account: "work", thread: "t1", draft: "d1", key } as never)
+  return { ...t, desk, key, feed, replied }
+}
+
+for (const first of ["feed", "replied"]) for (const wait of ["close", "autosave", "edit", "space"]) it(`an old save error can't consume the next recipient after ${first}: ${wait}`, async () => {
+  const t = await pendingRecipient()
+  const to = ["lee@example.com"]
+  const text = wait === "space" ? "Noon works " : "Noon works"
+  t.desk.composer(t.key, wait === "space" ? { text, touched: true } : { to, touched: true })
+  await vi.advanceTimersByTimeAsync(2_000)
+  const prior = t.last("mail.draft.save")
+  expect(prior.compose).toMatchObject({ key: t.key, draft: "d1", text })
+  if (wait === "space") t.desk.composer(t.key, { to, touched: true })
+  if (first === "feed") await t.feed()
+  else t.replied()
+  const fresh = t.composers()[0].key
+  expect(fresh).not.toBe(t.key)
+  const current = wait === "edit" ? ["sam@example.com"] : to
+  if (wait === "edit") t.desk.composer(fresh, { to: current, touched: true })
+  if (wait === "close") t.desk.close(fresh)
+  else await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(2)
+  t.push({ type: "error", id: prior.id, error: OVER_ERROR.sent } as never)
+  await flush()
+  if (first === "feed") t.replied()
+  else await t.feed()
+  expect(t.composers()).toMatchObject([{ key: fresh, to: current, text, base: 0 }])
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(3)
+  const next = t.last("mail.draft.save")
+  expect(next).toMatchObject({ base: 0, compose: { key: fresh, to: current, text } })
+  expect(next.compose.draft ?? next.compose.opened ?? next.opened).toBeUndefined()
+  t.push({ type: "mail.draft", id: next.id, draft: "d2", revision: "m2", version: 2 } as never)
+  await flush()
+  expect(t.composers()).toMatchObject(wait === "close" ? [] : [{ key: fresh, draft: "d2", opened: "m2", to: current }])
+  expect([t.count("feed.send"), t.count("mail.send"), t.count("mail.draft.discard")]).toEqual([1, 0, 0])
+})
+
+for (const first of ["feed", "replied"]) for (const bcc of ["lee@", "lee@example.com", ""]) it(`keeps uncommitted Bcc through ${first}: ${bcc || "cleared"}`, async () => {
+  const t = await pendingRecipient()
+  t.desk.composer(t.key, { typing: { bcc: bcc || undefined } })
+  if (first === "feed") await t.feed()
+  t.replied()
+  if (first !== "feed") await t.feed()
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.composers()).toMatchObject(bcc ? [{ text: "Noon works", typing: { bcc }, bcc: [], base: 0 }] : [])
+  expect([t.count("feed.send"), t.count("mail.send"), t.count("mail.draft.save")]).toEqual([1, 0, 1])
+  if (bcc) {
+    const [writer] = t.composers()
+    expect(writer.key).not.toBe(t.key)
+    expect(writer.draft ?? writer.opened ?? writer.pressed).toBeUndefined()
+    const back = open({ items: [] })
+    await flush()
+    expect(back.composers()).toMatchObject([{ key: writer.key, text: "Noon works", typing: { bcc }, bcc: [] }])
+  }
+})
+for (const close of ["before", "after"]) it(`keeps a partial Bcc on Close ${close} Home settles`, async () => {
+  const t = await pendingRecipient()
+  t.desk.composer(t.key, { typing: { bcc: "lee@" } })
+  if (close === "before") t.desk.close(t.key)
+  await t.feed()
+  t.replied()
+  if (close === "after") t.desk.close(t.composers()[0].key)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.composers()).toMatchObject([{ text: "Noon works", shut: true, typing: { bcc: "lee@" }, bcc: [], base: 0 }])
+  expect([t.count("feed.send"), t.count("mail.send"), t.count("mail.draft.save")]).toEqual([1, 0, 1])
+})
+
+
+for (const commit of ["before", "after"]) it(`uses the queued body revision when To is committed ${commit} its ACK before detail`, async () => {
+  const t = open()
+  await flush()
+  t.client.setReplyDraft(ana.id, "Noon works")
+  await t.saved({ draft: "d1", revision: "m1", version: 1 })
+  const desk = t.client.mail.desk!, { key } = t.composers()[0]
+  const body = async (text: string) => {
+    desk.composer(key, { text, touched: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+  }
+  await body("Later")
+  const pending = t.last("mail.draft.save")
+  await body("Even later")
+  expect(t.count("mail.draft.save")).toBe(2)
+  const to = ["lee@example.com"]
+  desk.composer(key, { typing: { to: "lee@" } })
+  t.push({ type: "mail.draft", id: pending.id, draft: "d1", revision: "m2", version: 2 } as never)
+  await flush()
+  const queued = t.last("mail.draft.save")
+  expect(queued).toMatchObject({ base: 2, opened: "m2", compose: { key, draft: "d1", opened: "m2", text: "Even later", to: ["ana@example.com"] } })
+  expect(t.composers()[0].typing?.to).toBe("lee@")
+  const change = () => desk.composer(key, { to, typing: undefined, touched: true })
+  if (commit === "before") change()
+  t.push({ type: "mail.draft", id: queued.id, draft: "d1", revision: "m3", version: 3 } as never)
+  await flush()
+  if (commit === "after") change()
+  await vi.advanceTimersByTimeAsync(2_000)
+  const save = t.last("mail.draft.save")
+  expect(save).toMatchObject({ base: 3, opened: "m3", compose: { key, draft: "d1", opened: "m3", text: "Even later", to } })
+  expect(save.compose.shown ?? save.compose.seen).toBeUndefined()
+  t.push({ type: "mail.draft", id: save.id, draft: "d1", revision: "m4", version: 4 } as never)
+  await flush()
+  expect(t.composers()).toMatchObject([{ key, to, text: "Even later", opened: "m4", saved: "saved" }])
+  expect([t.count("mail.draft.save"), t.count("feed.send"), t.count("mail.send")]).toEqual([4, 0, 0])
+})
+
+for (const action of ["add", "replace", "remove", "id only", "unconfirmed"]) it(`edits a Home upload before detail: ${action}`, async () => {
+  const t = open()
+  await flush()
+  t.client.setReplyDraft(ana.id, "Noon works")
+  await t.saved({ draft: "d1", revision: "m1", version: 1 })
+  const desk = t.client.mail.desk!, { key } = t.composers()[0]
+  const attach = async (name: string, version: number) => {
+    vi.stubGlobal("FileReader", class {
+      result = "data:application/pdf;base64,AAAA"
+      onload?: () => void
+      readAsDataURL() { queueMicrotask(() => this.onload?.()) }
+    })
+    try {
+      desk.attach(key, [new File(["pdf"], name + ".pdf", { type: "application/pdf" })])
+      await flush()
+    } finally { vi.unstubAllGlobals() }
+    const request = t.last("mail.attach")
+    expect(request.source).toEqual({ thread: "t1", draft: "d1", opened: "m" + version })
+    t.push({ type: "mail.attached", id: request.id, key: name } as never)
+    await flush()
+  }
+  await attach("A", 1)
+  await t.saved({ draft: "d1", revision: "m2", version: 2 })
+  expect(t.last("mail.draft.save").compose.files).toMatchObject([{ key: "A" }])
+  if (action !== "add") desk.unattach(key, t.composers()[0].files![0].id)
+  const removing = action === "remove" || action === "id only" || action === "unconfirmed"
+  if (!removing) await attach("B", 2)
+  await vi.advanceTimersByTimeAsync(2_000)
+  const save = t.last("mail.draft.save")
+  const expected = action === "add" ? ["A", "B"] : action === "replace" ? ["B"] : []
+  expect([save.opened, save.compose.draft, save.base, save.compose.shown ?? save.compose.seen]).toEqual(["m2", removing ? undefined : "d1", removing ? undefined : 2, undefined])
+  expect((save.compose.files ?? []).map((one: { key: string }) => one.key)).toEqual(expected)
+  const draft = removing ? "d2" : "d1"
+  if (action === "unconfirmed") t.push({ type: "error", id: save.id, error: CHECK_REPLACEMENT } as never)
+  else t.push({ type: "mail.draft", id: save.id, draft, version: 3, ...(action !== "id only" && { revision: "m3" }) } as never)
+  await flush()
+  expect([t.count("mail.send"), t.count("feed.send"), t.count("mail.draft.discard")]).toEqual([0, 0, Number(action === "remove")])
+  if (action === "id only" || action === "unconfirmed") {
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(t.composers()).toMatchObject([{ key, text: "Noon works", files: [], draft: "d1", opened: "m2", other: { review: null } }])
+    expect(t.composers()[0].saved).not.toBe("saved")
+    expect(t.count("mail.draft.save")).toBe(3)
+    expect([t.count("mail.draft.discard"), t.count("mail.send"), t.count("feed.send")]).toEqual([0, 0, 0])
+    return
+  }
+  if (removing) {
+    const discard = t.last("mail.draft.discard")
+    expect(discard).toMatchObject({ draft: "d1", opened: "m2" })
+    t.push({ type: "ok", id: discard.id } as never)
+  }
+  desk.composer(key, { text: "One works", touched: true })
+  await t.saved({ draft, revision: "m4", version: 4 })
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 3, opened: "m3", compose: { draft, text: "One works", opened: "m3" } })
+  expect(t.composers()).toMatchObject([{ key, draft, opened: "m4", saved: "saved" }])
+  expect([t.count("mail.draft.save"), t.count("feed.detail"), t.count("mail.send")]).toEqual([4, 0, 0])
+})
+
+for (const refused of [true, false]) for (const field of ["to", "bcc"]) it(`edits ${field} after Home autosave before detail, refused ${refused}`, async () => {
+  const t = open()
+  await flush()
+  t.client.setReplyDraft(ana.id, "Noon works")
+  await t.saved({ draft: "d1", revision: "m1", version: 1 })
+  const { key } = t.composers()[0]
+  if (refused) {
+    const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+    await flush()
+    t.push({ type: "feed", id: t.last("feed.send").id, sent: [], failed: [{ item: ana.id, error: "Not sent" }] } as never)
+    await sending
+  }
+  const change = { [field]: ["lee@example.com"] }
+  t.client.mail.desk!.composer(key, { ...change, touched: true })
+  await vi.advanceTimersByTimeAsync(2_000)
+  const save = t.last("mail.draft.save")
+  expect(save).toMatchObject({ opened: "m1", base: 1, compose: { key, ...change, draft: "d1", opened: "m1" } })
+  expect(save.compose.shown ?? save.compose.seen).toBeUndefined()
+  t.push({ type: "mail.draft", id: save.id, draft: "d1", revision: "m2", version: 2 } as never)
+  await flush()
+  expect(t.composers()).toMatchObject([{ ...change, saved: "saved", opened: "m2" }])
+  expect([t.count("feed.send"), t.count("mail.send"), t.count("mail.draft.save")]).toEqual([Number(refused), 0, 2])
+})
+
+for (const edit of ["bcc", "typed bcc", "to queued before ACK", "to autosaved after ACK", "to after dispatch"]) it(`keeps a recipient change across Home Send and autosave: ${edit}`, async () => {
+  const t = open()
+  await flush()
+  t.client.setReplyDraft(ana.id, "Noon works")
+  await vi.advanceTimersByTimeAsync(1_550)
+  const desk = t.client.mail.desk!, key = t.composers()[0].key
+  const first = t.last("mail.draft.save")
+  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  await flush()
+  const ack = async () => {
+    t.push({ type: "mail.draft", id: first.id, draft: "d1", revision: "m1", version: 1 } as never)
+    await flush()
+  }
+  const later = edit === "to after dispatch"
+  if (later) await ack()
+  const close = edit.includes("bcc")
+  const addresses = close ? { to: ["ana@example.com"], bcc: ["lee@example.com"] } : { to: ["lee@example.com"] }
+  desk.composer(key, edit === "typed bcc" ? { typing: { bcc: "lee@example.com" } } : { ...addresses, touched: true })
+  if (close) desk.close(key)
+  if (edit === "to queued before ACK") await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(1)
+  if (!later) await ack()
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(2)
+  const second = t.last("mail.draft.save")
+  expect(second).toMatchObject({ base: 1, opened: "m1", compose: { ...addresses, text: "Noon works", key, draft: "d1" } })
+  expect(t.count("feed.send")).toBe(Number(later))
+  if (later) {
+    t.push({ type: "error", id: second.id, error: OVER_ERROR.sent } as never)
+    await flush()
+    t.push({ type: "mail.replied", account: "work", thread: "t1", draft: "d1", key } as never)
+    t.push({ type: "feed", id: t.last("feed.send").id, sent: [ana.id], items: [] } as never)
+    await sending
+    expect(t.composers()).toMatchObject([{ ...addresses, text: "Noon works", base: 0 }])
+    expect(t.composers()[0].key).not.toBe(key)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.count("mail.draft.save")).toBe(3)
+    const fresh = t.last("mail.draft.save")
+    expect(fresh).toMatchObject({ base: 0, compose: { ...addresses, key: t.composers()[0].key, text: "Noon works" } })
+    expect(fresh.compose.draft).toBeUndefined()
+    expect(fresh.compose.opened).toBeUndefined()
+    t.push({ type: "mail.draft", id: fresh.id, draft: "d2", revision: "m2", version: 2 } as never)
+  } else {
+    expect(t.composers()).toMatchObject([{ ...addresses, text: "Noon works", key }])
+    t.push({ type: "mail.draft", id: second.id, draft: "d1", revision: "m2", version: 2 } as never)
+    await sending
+    expect(t.client.state.errors.send).toBe("Your reply changed in Mail. Check it, then send.")
+  }
+  await flush()
+  expect(t.composers()).toMatchObject(close ? [] : [{ ...addresses, draft: later ? "d2" : "d1", opened: "m2", text: "Noon works" }])
+  expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
+  expect(t.count("feed.send")).toBe(Number(later))
+})
+
 
 it("doesn't send words that changed in Mail after he read them on the card", async () => {
   const t = open()
@@ -141,6 +463,14 @@ it("asks before what he types on a card takes the place of a reply it couldn't s
   t.client.setReplyDraft(ana.id, "On my way")
   await vi.advanceTimersByTimeAsync(5_000)
   expect(t.count("mail.draft.save")).toBe(0)
+  expect(t.client.state.replyEdits[ana.id]).toBe("On my way")
+  expect(t.composers()).toEqual([])
+  t.client.settleReply(t.client.state.feed[0], true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(0)
+  t.push({ type: "feed", items: [{ ...ana, draft: "From Mail", saved_reply: { version: 7, thread: "t1" } }] })
+  await flush()
+  expect(t.composers()[0].other?.text).toBe("From Mail")
   expect(t.composers()).toMatchObject([{ text: "On my way", other: { version: 7 } }])
   t.client.settleReply(t.client.state.feed[0], true)
   await vi.advanceTimersByTimeAsync(2_000)
@@ -150,9 +480,11 @@ it("asks before what he types on a card takes the place of a reply it couldn't s
 it("carries a pick he made before Mail was here into Mail, also when he sends at once", async () => {
   for (const send of [false, true]) {
     localStorage.clear()
-    const item: FeedItem = { ...ana, draft: undefined, saved_reply: { version: 7, thread: "t1" } }
-    const t = open({ mail: false, items: [item] })
+    const item: FeedItem = { ...ana, draft: "From Mail", saved_reply: { version: 7, thread: "t1" } }
+    const t = open({ mail: false })
     t.client.setReplyDraft(ana.id, "On my way")
+    t.push({ type: "feed", items: [item] })
+    expect(t.client.state.feed[0].draft).toBe("From Mail")
     t.client.settleReply(item, true)
     if (send) {
       void t.client.sendReplies([{ item: ana.id, text: "On my way", over: 7 }], "send")
@@ -230,6 +562,10 @@ it("saves what he closed soon after the connection is back, also with a save cut
   desk.composer("mail-key-1", { text: "From Mail, all of it", touched: true })
   desk.close("mail-key-1")
   t.push({ type: "connection", state: "online" } as never)
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(t.count("mail.draft.save")).toBe(1)
+  expect(t.composers()[0].text).toBe("From Mail, all of it")
+  t.apps(t.last("apps.list").id)
   await vi.advanceTimersByTimeAsync(3_000)
   expect(t.count("mail.draft.save")).toBe(2)
   expect(t.last("mail.draft.save").compose.text).toBe("From Mail, all of it")
@@ -398,13 +734,101 @@ it("keeps the card's words for his pick whatever becomes of the reply in Mail", 
   }
 })
 
+it("lets him keep his words over the verified plain alternative Home actually shows", async () => {
+  const item = { ...ana, draft: undefined, saved_reply: { version: 9, thread: "t1", alternative: "From Gmail" } }
+  const t = open({ items: [item] })
+  await flush()
+  t.client.setReplyDraft(ana.id, "From the card")
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(0)
+  expect(t.composers()[0].other).toMatchObject({ text: "From Gmail", version: 9 })
+  t.client.settleReply(item, true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(1)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 9, compose: { text: "From the card" } })
+  expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+})
+
+it("lets him choose the plain alternative carried with an empty detail draft", async () => {
+  const item = { ...ana, draft: "", saved_reply: { version: 9, thread: "t1", alternative: "From Gmail" } }
+  const t = open({ items: [item] })
+  await flush()
+  t.client.setReplyDraft(ana.id, "From the card")
+  expect(t.composers()[0].other).toEqual({ version: 9, text: "From Gmail" })
+  t.client.settleReply(item, true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 9, compose: { text: "From the card" } })
+})
+
+it("restores a visible choice when detail follows a summary of the same version", async () => {
+  const item = { ...ana, draft: undefined, saved_reply: { version: 9, thread: "t1" } }
+  const t = open()
+  await flush()
+  t.client.setReplyDraft(ana.id, "From the card")
+  t.push({ type: "feed", items: [item] })
+  await flush()
+  expect(t.composers()[0].other).toEqual({ version: 9 })
+  t.client.settleReply(item, true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(0)
+  const visible = { ...item, saved_reply: { ...item.saved_reply, alternative: "From Gmail" } }
+  t.push({ type: "feed", items: [visible] })
+  await flush()
+  expect(t.composers()[0].other).toEqual({ version: 9, text: "From Gmail" })
+  t.client.settleReply(visible, true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(1)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 9, compose: { text: "From the card" } })
+})
+
+it("waits for the actual Gmail words after a version-only conflict, even after another pick", async () => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  desk.composer("mail-key-1", { ...mailReply, draft: "d1", opened: "v1", base: 1, touched: true })
+  await t.saved({ draft: "", changed: { version: 2 } })
+  expect.soft(desk.writing.canKeep(t.composers()[0])).toBe(false)
+  desk.writing.settle("mail-key-1", true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(1)
+  expect(t.composers()[0]).toMatchObject({ text: "From Mail", draft: "d1", opened: "v1" })
+  const current = draftIn("d1", "From the phone")
+  desk.resume(Object.assign(thread(current), { saved: 2 }), current as never)
+  await flush()
+  expect(t.composers()[0].other).toMatchObject({ text: "From the phone", review: { opened: "m-d1" } })
+  desk.writing.settle("mail-key-1", true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 2, opened: "m-d1", compose: { draft: "d1", text: "From Mail", opened: "m-d1" } })
+})
+
+it("uses the newer plain reply he picked over, not the version he originally opened", async () => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  desk.composer("mail-key-1", { ...mailReply, draft: "d1", opened: "v1", base: 1, touched: true })
+  t.push(elsewhere(9))
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(0)
+  expect(t.composers()[0].other).toMatchObject({ text: "Rewritten elsewhere", version: 9 })
+  t.client.settleReply(t.client.state.feed[0], true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  const next = t.last("mail.draft.save")
+  expect(next).toMatchObject({ base: 9, compose: { draft: "d1", text: "From Mail" } })
+  expect([next.opened, next.compose.opened]).toEqual([undefined, undefined])
+  t.push({ type: "mail.draft", id: next.id, draft: "d1", revision: "v10", version: 10 } as never)
+  await flush()
+  desk.composer("mail-key-1", { text: "A newer local edit", touched: true })
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 10, compose: { draft: "d1", opened: "v10" } })
+})
+
 it("never deletes a draft another window has put newer words in, unless he turned them down", async () => {
   for (const how of ["close", "discard", "from", "kept"] as const) for (const picked of [false, true]) {
     localStorage.clear()
     const t = open()
     await flush()
     const desk = t.client.mail.desk!
-    desk.composer("mail-key-1", { ...mailReply, ...(how === "close" && { text: "" }), draft: "d1", base: 1, touched: true })
+    desk.composer("mail-key-1", { ...mailReply, ...(how === "close" && { text: "" }), draft: "d1", opened: "v1", base: 1, touched: true })
     t.push(elsewhere(9))
     await flush()
     expect(t.composers()[0].other).toMatchObject({ version: 9 })
@@ -414,6 +838,7 @@ it("never deletes a draft another window has put newer words in, unless he turne
     else desk[how === "close" ? "close" : "discard"]("mail-key-1")
     await vi.advanceTimersByTimeAsync(8_000)
     expect.soft(t.sent.filter((m) => m.type === "mail.draft.discard").map((m) => m.draft), how).toEqual(picked ? ["d1"] : [])
+    if (picked) expect.soft(t.last("mail.draft.discard"), how).toMatchObject({ opened: "v1" })
     if (how === "from") expect.soft(t.composers()[0].other).toBeUndefined()
   }
 })
@@ -422,11 +847,21 @@ it("deletes his own draft when he discards it with the card's words still unpick
   const t = open({ mail: false })
   t.client.setReplyDraft(ana.id, "From the card")
   const desk = t.client.mail.start(MailDesk)
-  desk.composer("mail-key-1", { ...mailReply, draft: "d1", saved: "saved", base: 1 })
+  desk.composer("mail-key-1", { ...mailReply, draft: "d1", opened: "v1", saved: "saved", base: 1 })
   await flush()
   desk.discard("mail-key-1")
   await flush()
-  expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1" })
+  expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "v1" })
+})
+
+it("leaves an unpinned draft in Gmail until it can be reviewed", async () => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  desk.composer("mail-key-1", { ...mailReply, draft: "d1", saved: "saved", base: 1 })
+  desk.discard("mail-key-1")
+  await vi.advanceTimersByTimeAsync(8_000)
+  expect(t.count("mail.draft.discard")).toBe(0)
 })
 
 it("opens a reply he closed before picking when he clicks its draft", async () => {
@@ -452,7 +887,11 @@ it("goes on from the save that was still running when he takes a Send back", asy
   await vi.advanceTimersByTimeAsync(1_600)
   desk.submit("mail-key-1")
   await flush()
-  t.push({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", version: 2 } as never)
+  expect(t.count("mail.send")).toBe(0)
+  t.push({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "v2", version: 2 } as never)
+  await flush()
+  expect(t.count("mail.send")).toBe(1)
+  expect(t.last("mail.send").compose).toMatchObject({ text: "One two", draft: "d1", opened: "v2", base: 2 })
   const { id, compose } = t.last("mail.send")
   t.push({ type: "mail.outbox", id, items: [{ key: "mail-key-1", account: "work", state: "held", to: ["ana@example.com"], subject: "Re: Lunch?", at: Date.now(), due: Date.now() + 9_000, thread: "t1", compose }], spent: [] } as never)
   await flush()
@@ -460,18 +899,23 @@ it("goes on from the save that was still running when he takes a Send back", asy
   await flush()
   t.push({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] } as never)
   await flush()
-  expect(t.composers()).toMatchObject([{ text: "One two", draft: "d1", base: 2 }])
+  expect(t.composers()).toMatchObject([{ text: "One two", draft: "d1", opened: "v2", base: 2 }])
 })
 
 it("saves his next reply at once when the connection cut off a discard", async () => {
   const t = open()
   await flush()
   const desk = t.client.mail.desk!
-  desk.composer("mail-key-1", { ...mailReply, draft: "d1", saved: "saved", base: 1 })
+  desk.composer("mail-key-1", { ...mailReply, draft: "d1", opened: "v1", saved: "saved", base: 1 })
   desk.discard("mail-key-1")
+  expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "v1" })
   t.push({ type: "connection", state: "offline" } as never)
   desk.composer("mail-key-2", { ...mailReply, key: "mail-key-2", text: "Another", touched: true })
   t.push({ type: "connection", state: "online" } as never)
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(t.count("mail.draft.save")).toBe(0)
+  expect(t.composers()[0].text).toBe("Another")
+  t.apps(t.last("apps.list").id)
   await vi.advanceTimersByTimeAsync(3_000)
   expect(t.last("mail.draft.save")?.compose.text).toBe("Another")
 })

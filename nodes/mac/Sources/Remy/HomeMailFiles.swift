@@ -17,7 +17,12 @@ final class HomeMailFiles {
               let bytes = Self.bytes(message["data"]) else { return nil }
         waiting[id] = (bytes, mime)
         let md5 = Insecure.MD5.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-        return ["type": "mail.upload", "id": id, "account": account, "name": name, "mime": mime, "md5": md5, "size": bytes.count]
+        var request: [String: Any] = ["type": "mail.upload", "id": id, "account": account, "name": name, "mime": mime, "md5": md5, "size": bytes.count]
+        if let source = message["source"] as? [String: String],
+           let thread = source["thread"], let draft = source["draft"], let opened = source["opened"] {
+            request["source"] = ["thread": thread, "draft": draft, "opened": opened]
+        }
+        return request
     }
 
     /// Takes the brain's answer to a file it was asked about. Everything else, a refusal included, is the page's to hear.

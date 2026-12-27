@@ -13,6 +13,7 @@ export const MAIL_CAPABILITY = "mail.v1";
 export const ONE_DRAFT = "mail.one_draft";
 /** Why a reply that is over can't be sent or saved. */
 export const OVER_ERROR: Record<"refused" | "sent" | "discarded", string> = { refused: "You sent another reply instead of this one", sent: "You already sent this", discarded: "You discarded this draft" };
+export const CHECK_REPLACEMENT = "Open Drafts to check whether Gmail saved your reply without the files";
 
 export interface MailAddress { name: string; email: string }
 /** `id` is Gmail's: INBOX, SENT, STARRED, DRAFT, SPAM, TRASH, or Label_12 for one he made. */
@@ -126,10 +127,12 @@ export interface MailCompose {
   files?: MailUpload[];
   /** The Gmail draft it was saved as, deleted once it's sent. */
   draft?: string;
+  opened?: string;
   /** On mail.send, the version of the conversation's reply these words build on. A later one from another window stays. */
   base?: number;
   /** Sends the files that draft already has in Gmail, as they are there. Not together with `files`, which would replace them. */
   draft_files?: true;
+  draft_evidence?: MailFile[] | string;
 }
 /** held: Undo works until `due`. unsure: Gmail never answered, so it may have sent; sending again is his call. */
 export type MailOutState = "held" | "sending" | "sent" | "failed" | "unsure";
@@ -173,9 +176,9 @@ export type MailRequest =
   | { type: "mail.outbox.item"; id: string; key: string }
   | { type: "mail.outbox.clear"; id: string; key: string }
   /** `base`: the version of the conversation's reply these words build on, 0 when there was none. With another there by now, nothing is saved. */
-  | { type: "mail.draft.save"; id: string; compose: MailCompose; base?: number }
-  | { type: "mail.draft.discard"; id: string; account: string; draft: string }
-  | { type: "mail.upload"; id: string; account: string; name: string; mime: string; md5: string; size: number }
+  | { type: "mail.draft.save"; id: string; compose: MailCompose; base?: number; opened?: string }
+  | { type: "mail.draft.discard"; id: string; account: string; draft: string; opened?: string }
+  | { type: "mail.upload"; id: string; account: string; name: string; mime: string; md5: string; size: number; source?: { thread: string; draft: string; opened: string } }
   | { type: "mail.help"; id: string; account: string; thread: string; kind: MailHelp["kind"]; /** What he wants the reply to say, in his words. */ note?: string };
 
 /** What the brain answers. A request that failed gets `{ type: "error", id, error }` like every other one. */
@@ -196,7 +199,7 @@ export type MailAnswer =
   /** Pushed, never an answer: a reply he sent from Home is in this conversation now, or, with no `thread`, a new email of his went or was thrown away. `draft` is the one that is over with it, which it was saved as or took the place of, and `key` the message in Mail that was. */
   | { type: "mail.replied"; id?: undefined; account: string; thread: string; draft?: string; key?: string }
   /** `version`: what it is now, for the next `base`. `changed`: nothing was saved, because he has since saved this one somewhere else; no `text` when only Gmail can show it. */
-  | { type: "mail.draft"; id: string; draft: string; version?: number; changed?: { version: number; text?: string } }
+  | { type: "mail.draft"; id: string; draft: string; version?: number; revision?: string; changed?: { version: number; text?: string } }
   | { type: "mail.upload"; id: string; key: string; url: string; headers?: Record<string, string> }
   | ({ type: "mail.help"; id: string } & MailHelp);
 

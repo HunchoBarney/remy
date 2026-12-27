@@ -2,6 +2,7 @@ import { Refusal } from "./calendar.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailCompose, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailSort, type MailThread, type MailView } from "./mail-contract.ts";
 import { gmailMailKind } from "./mail-kind.ts";
+import { TEXT_MAX, sameWords, unchanged } from "./saved-replies.ts";
 
 /** One mailbox's Gmail tools: the brain's scoped Composio call, or a stand-in in tests. */
 export type MailRun = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
@@ -128,28 +129,136 @@ function shown(raw: unknown, field: string): string[] {
 /** How far before a send Gmail's copy may be stamped, for clocks that disagree. A copy that early may be the send or an older email. */
 const SLACK_MS = 2 * 60_000;
 
+function nearSent(copies: Raw[], since: number, stamp: (one: Raw) => number) {
+  return copies.filter((raw) => {
+    const at = (stamp(raw) < Date.now() + 86_400_000 && stamp(raw)) || messageAt(raw);
+    return !at || at >= since - SLACK_MS;
+  });
+}
+
+const sameBody = (mail: Partial<MailCompose>, copy: unknown, text: string) => mail.thread && !mail.forward ? unchanged(copy, text) : sameWords(copy, text);
+
+export function replyPeriod(messages: Raw[], pressed: number, shown?: string[], home?: { at: number; message?: string }) {
+  let after = 0, before = Infinity;
+  for (const one of messages) {
+    const labels = gmailLabels(one);
+    if (labels.has("SENT") || labels.has("DRAFT")) continue;
+    const at = messageAt(one);
+    if (!at) throw new Error("Gmail didn't date the conversation");
+    const id = messageId(one);
+    const known = at <= pressed && (!shown || !!id && shown.includes(id));
+    if (known) after = Math.max(after, at);
+    if (!known || (home && (!home.message || id !== home.message) && (at % 1000 ? at : at + 999) >= home.at)) before = Math.min(before, at);
+  }
+  return { after, before };
+}
+
 /**
  * The one of `copies`, his mail in Sent with the same words, that proves an email handed to Gmail at `since` went: no older than that
  * or than the email it answers (`after`), and to nobody else as far as Gmail shows. Throws when a copy may be it and nothing proves that.
  */
-export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to" | "cc" | "bcc">, since: number, after = 0, stamp = messageAt): Raw | undefined {
+export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial<MailCompose> & { revision?: string; forwarded?: string; before?: number; question?: number }, since: number, after = 0, stamp = messageAt): Raw | undefined {
   /** When Gmail says it went, or 0: a time that hasn't come yet is one that was misread. */
   const time = (raw: Raw) => stamp(raw) < Date.now() + 86_400_000 ? stamp(raw) : 0;
-  const near = copies.filter((raw) => {
-    const at = time(raw) || messageAt(raw);
-    return !at || at >= since - SLACK_MS;
-  });
+  const near = nearSent(copies, since, stamp);
   const lower = (all: string[] = []) => all.map((email) => email.toLowerCase());
   const meant = lower([...mail.to, ...mail.cc ?? [], ...mail.bcc ?? []]);
   const proof = near.find((raw) => {
     const at = time(raw);
     const to = lower(shown(raw, "to"));
-    // Gmail stamps some mail to the second.
-    return at >= (at % 1000 ? since : Math.floor(since / 1000) * 1000) && at >= after
+    if (mail.text !== undefined) {
+      if ((!mail.thread && mail.subject !== undefined && typeof raw.subject !== "string") || !messageId(raw) || !to.length || gmailLabels(raw).has("TRASH") || gmailLabels(raw).has("DRAFT")) return false;
+      if (!sameBody(mail, raw.messageText, mail.text) && !(mail.forwarded !== undefined && sameWords(raw.messageText, mail.text + "\n" + mail.forwarded))) return false;
+      if (mail.revision && messageId(raw) !== mail.revision) return false;
+      if (!mail.forward && !mail.files?.length && !mail.draft_files && carries(raw)) return false;
+      for (const field of ["cc", "bcc"] as const) {
+        const found = lower(shown(raw, field));
+        if (lower(mail[field]).some((email) => !found.includes(email))) return false;
+      }
+    }
+    return at >= since && at >= after
       && [...to, ...lower(shown(raw, "cc")), ...lower(shown(raw, "bcc"))].every((email) => meant.includes(email)) && (!to.length || lower(mail.to).every((email) => to.includes(email)));
   });
   if (!proof && near.length) throw new Error("Nothing says which email that is");
   return proof;
+}
+
+async function sentDetail(run: MailRun, row: Raw, id: string, mail: Parameters<typeof sentProof>[1]): Promise<{ raw: Raw; full: Raw; inconsistent: boolean }> {
+  const data = await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }) as Raw | undefined;
+  const full = answered(data) ?? (Array.isArray(data?.messages) && data.messages.length === 1 ? answered(data.messages[0]) : undefined);
+  if (!full || data?.nextPageToken || data?.next_page_token || messageId(full) !== id || !gmailLabels(full).has("SENT") ||
+      gmailLabels(full).has("TRASH") || gmailLabels(full).has("DRAFT") || !named(header(full, "to")).some((email) => EMAIL.test(email)) ||
+      (threadId(row) && threadId(full) !== threadId(row)) || (mail.thread && !mail.forward && threadId(full) !== mail.thread) ||
+      ((!mail.thread || mail.forward) && (typeof full.subject !== "string" || (mail.subject && !full.subject)))) throw new Error("Gmail didn't identify the sent message");
+  const body = hasParts(full) || full.payload?.mimeType || full.payload?.parts || full.payload?.body ? parts(full) : undefined;
+  const words = body ? body.text : full.messageText;
+  if (body?.incomplete || typeof words !== "string" || (!body && !words.trim() && mail.text?.trim())) {
+    throw new Error("Gmail didn't return the whole message");
+  }
+  return { raw: full, full: { ...full, messageText: words }, inconsistent: !!body?.html && !sameBody(mail, htmlText(body.html), words) };
+}
+
+export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean, ...args: Parameters<typeof sentProof>): Promise<Raw | undefined> {
+  const [copies, mail, since, after = mail.question, stamp = messageAt] = args;
+  const near = nearSent(copies, since, stamp);
+  if (near.length > 20) throw new Error("Too many sent messages to check");
+  let match: Raw | undefined, conflict = false, unmatched = false;
+  for (const row of near) {
+    const at = stamp(row), id = messageId(row);
+    if (!id || !at || at >= Date.now() + 86_400_000) throw new Error("Gmail didn't identify a sent message");
+    if (mail.revision && id !== mail.revision) continue;
+    const { raw, full, inconsistent } = await sentDetail(run, row, id, mail);
+    const time = stamp(full);
+    if (!time || time >= Date.now() + 86_400_000 || (time < since) !== (at < since)) throw new Error("Gmail didn't confirm when it went");
+    if (mail.question && at < mail.question && time < mail.question && at % 1000 && time % 1000) {
+      if (mail.question <= since && (inconsistent || possible(full) || (typeof raw.messageText === "string" && possible(raw)))) unmatched = true;
+      continue;
+    }
+    const to = shown([row, full], "to").map((email) => email.toLowerCase());
+    const elsewhere = mail.thread && !mail.forward && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length &&
+        shown(row, "to").length && new Set(to).size === 1 && EMAIL.test(to[0]) && to[0] !== mail.to[0].toLowerCase() &&
+        !shown([row, full], "cc").length && !shown([row, full], "bcc").length;
+    if (inconsistent && !elsewhere) throw new Error("Gmail didn't confirm the message body");
+    if (!possible(full)) {
+      if (typeof raw.messageText === "string" && possible(raw)) throw new Error("Gmail didn't confirm the message body");
+      continue;
+    }
+    if (elsewhere) {
+      unmatched = true;
+      continue;
+    }
+    if (mail.question && mail.question % 1000 === 0 && Math.min(at, time) < mail.question + 1000) throw new Error("Gmail didn't confirm which question that answered");
+    const lower = Math.min(at, since);
+    const summary = mail.thread || typeof row.messageText === "string" ? { ...row, messageText: full.messageText } : row;
+    if ((row.subject !== undefined && full.subject !== row.subject) || !sentProof([summary], mail, lower, after, stamp) ||
+        !sentProof([full], mail, lower, after, stamp)) throw new Error("Gmail didn't confirm the sent message");
+    const later = (date: number) => mail.before !== undefined && date >= (date % 1000 ? mail.before : Math.floor(mail.before / 1000) * 1000);
+    if (later(at) !== later(time)) throw new Error("Gmail didn't confirm which question that answered");
+    if (at < since || later(at)) unmatched = true;
+    else {
+      if (match && messageId(match) !== id) conflict = true;
+      match = full;
+    }
+  }
+  if (mail.revision && near.length && !match) throw new Error("Gmail didn't confirm the written message");
+  if (conflict || (unmatched && !match)) throw new DisputedSent("Gmail couldn't tie the matching mail to this send.");
+  return match;
+}
+
+export class DisputedSent extends Error {}
+
+export async function sentReply(
+  run: MailRun, mail: { to: string[]; thread: string; message?: string; text: string }, since: number, after: number,
+  same: (copy: string, text: string) => boolean, stamp: (message: Raw) => number, receipt?: { page?: Raw },
+) {
+  const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: mail.thread }) as Raw | undefined;
+  if (!Array.isArray(data?.messages) || data.nextPageToken || data.next_page_token) throw new Error("Gmail didn't list the whole thread.");
+  if (receipt) receipt.page = data;
+  const messages = list(data.messages);
+  if (messages.length !== data.messages.length || messages.some((one) => !Array.isArray(one.labelIds))) throw new Error("Gmail didn't identify the thread's messages.");
+  const copies = messages.filter((one) => one.labelIds.includes("SENT"));
+  const { before } = replyPeriod(messages, since, undefined, { at: since, message: after ? mail.message : undefined });
+  return !!(await sentMessage(run, (one) => unchanged(one.messageText, mail.text) || same(one.messageText, mail.text), copies, { ...mail, before }, since, after, stamp));
 }
 
 function snippet(raw: Raw): string {
@@ -166,13 +275,13 @@ const attached = (raw: Raw): MailFile[] => list(raw.attachmentList).filter((file
 const PART = /^part:(\d{1,4}(?:\.\d{1,4}){0,12})$/;
 const partAt = (raw: Raw, path: string): Raw | undefined => path.split(".").slice(1).reduce<Raw | undefined>((part, n) => list(part?.parts)[Number(n)], raw.payload);
 
-interface Body { html?: string; text?: string; files: MailFile[]; inline: Record<string, MailFile> }
+interface Body { incomplete?: true; html?: string; text?: string; files: MailFile[]; inline: Record<string, MailFile> }
 
 /** The parts a mail app shows: the richest body, the files beside it, and the pictures its HTML points at. */
 function parts(raw: Raw): Body {
   const found: Body = { files: [], inline: {} };
   const walk = (part: Raw, depth: number, path: string) => {
-    if (depth > 12) return;
+    if (depth > 12) { found.incomplete = true; return; }
     const mime = text(part.mimeType).toLowerCase();
     const of = (name: string) => text(list(part.headers).find((one) => text(one.name).toLowerCase() === name)?.value);
     const name = headerText(part.filename);
@@ -184,11 +293,17 @@ function parts(raw: Raw): Body {
       else found.files.push(file);
       return;
     }
-    if ((mime === "text/html" || mime === "text/plain") && text(part.body?.data)) {
+    if (mime === "text/html" || mime === "text/plain") {
+      const encoded = part.body?.data;
+      const data = typeof encoded === "string" ? bytes(encoded) : undefined;
+      if (!data || (encoded && !data.length) || (part.body?.size != null && Number(part.body.size) !== data.length)) {
+        found.incomplete = true;
+        return;
+      }
       const key = mime === "text/html" ? "html" : "text";
-      const body = decode(bytes(part.body.data), /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1]);
+      const body = decode(data, /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1]);
       found[key] = found[key] === undefined ? body : `${found[key]}${key === "html" ? "<br>" : "\n\n"}${body}`;
-    }
+    } else if ((!mime.startsWith("multipart/") && !list(part.parts).length) || part.body?.data || part.body?.size > 0) found.incomplete = true;
     list(part.parts).forEach((inner, n) => walk(inner, depth + 1, `${path}.${n}`));
   };
   if (raw.payload && typeof raw.payload === "object") walk(raw.payload, 0, "0");
@@ -206,23 +321,32 @@ function parts(raw: Raw): Body {
   return found;
 }
 
-const hasParts = (raw: Raw) => Boolean(raw.payload && (text(raw.payload.body?.data) || list(raw.payload.parts).length));
+const hasParts = (raw: Raw) => Boolean(raw.payload && (typeof raw.payload.body?.data === "string" || /^text\/(plain|html)$/i.test(raw.payload.mimeType) || list(raw.payload.parts).length));
 
 function message(raw: Raw, whole: boolean): MailMessage | undefined {
   const id = messageId(raw);
   if (!id) return;
   const labels = [...gmailLabels(raw)];
   const body: Body = hasParts(raw) ? parts(raw) : { files: attached(raw), inline: {} };
-  if (whole && body.html === undefined && body.text === undefined) {
+  if (body.html && body.text === "") delete body.text;
+  if (labels.includes("DRAFT") && (body.incomplete || (!body.text && !body.html && hasParts(raw) && text(raw.messageText).trim()))) {
+    delete body.text;
+    delete body.html;
+  } else if (whole && typeof raw.messageText === "string" && (!labels.includes("DRAFT") || raw.messageText.trim()) && body.html === undefined && body.text === undefined) {
     const said = text(raw.messageText);
     body[HTML.test(said) ? "html" : "text"] = said;
   }
   const clipped = [body.html, body.text].some((value) => (value?.length ?? 0) > BODY_CHARS);
-  const bcc = recipients(raw, "bcc");
+  const people = { to: recipients(raw, "to"), cc: recipients(raw, "cc"), bcc: recipients(raw, "bcc") };
+  const { to, cc, bcc } = people;
+  const hidden = labels.includes("DRAFT") && (["to", "cc", "bcc"] as const).reduce((count, field) => {
+    const known = new Set(people[field].map((one) => one.email.toLowerCase()));
+    return count + new Set(shown(raw, field).map((email) => email.toLowerCase()).filter((email) => !known.has(email))).size;
+  }, 0);
   const reply = recipients(raw, "reply-to");
   const from = sender(raw);
   return {
-    id, from: { ...from, ...(labels.includes("SENT") || labels.includes("DRAFT") ? { you: true as const } : {}) }, to: recipients(raw, "to"), cc: recipients(raw, "cc"),
+    id, from: { ...from, ...(labels.includes("SENT") || labels.includes("DRAFT") ? { you: true as const } : {}) }, to, cc, ...(hidden ? { hidden } : {}),
     ...(bcc.length ? { bcc } : {}), ...(reply.length && reply.some(({ email }) => email.toLowerCase() !== from.email.toLowerCase()) ? { reply_to: reply } : {}),
     at: messageAt(raw), labels, snippet: snippet(raw), files: body.files,
     ...(body.html !== undefined ? { html: body.html.slice(0, BODY_CHARS) } : {}), ...(body.text !== undefined ? { text: body.text.slice(0, BODY_CHARS) } : {}),
@@ -238,10 +362,24 @@ export function carries(raw: Raw): boolean {
   return files.length > 0 || Boolean(inline) || attached(raw).length > 0;
 }
 
+export function draftBody(raw: Raw) {
+  const body = message(raw, false);
+  if (body?.labels.includes("DRAFT") && !body.labels.includes("TRASH") && !body.hidden && !body.more && !body.clipped) return body;
+}
+
+export function readableDraft(raw: Raw) {
+  return !!draftBody(raw);
+}
+
+export function plainDraft(raw: Raw, words: string): boolean {
+  const body = message(raw, false);
+  return raw.messageText === words && body?.text === words && !body.hidden && !body.clipped && !body.html && !carries(raw);
+}
+
 /** Whether a message goes to this one address, with no copies, files or pictures. */
-export function onlyTo(raw: Raw, email: string): boolean {
-  const { to, cc, bcc = [], files, inline } = message(raw, true) ?? { to: [], cc: [], files: [] };
-  return to.length === 1 && to[0].email.toLowerCase() === email && !cc.length && !bcc.length && !files.length && !inline && !attached(raw).length;
+export function onlyTo(raw: Raw, email: string | null): boolean {
+  const { to, cc, bcc = [], files, inline, hidden } = message(raw, true) ?? { to: [], cc: [], files: [] };
+  return !hidden && to.length === 1 && (email === null || to[0].email.toLowerCase() === email) && !cc.length && !bcc.length && !files.length && !inline && !attached(raw).length;
 }
 
 const bare = ({ html: _html, text: _text, inline: _inline, clipped: _clipped, ...rest }: MailMessage): MailMessage => ({ ...rest, more: true });
@@ -351,17 +489,28 @@ const answered = (data: unknown): Raw | undefined => {
 export class NoWords extends Error { constructor() { super("Gmail did not return that message"); } }
 
 /** What a message is called, for telling its forward apart from other mail to the same person. */
-export async function mailSubject(run: MailRun, id: string): Promise<string> {
-  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "metadata" }));
-  if (!raw) throw new Error("Gmail did not return that message");
-  return subject(raw);
+export async function forwardSource(run: MailRun, id: string) {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+  if (!raw || messageId(raw) !== id) throw new Error("Gmail did not return that message");
+  return { subject: subject(raw), text: typeof raw.messageText === "string" ? raw.messageText : undefined };
+}
+
+function approvedDraft(raw: Raw, body: MailMessage, approved: MailCompose) {
+  const matches = (text: unknown) => typeof text === "string" && text.replace(/\r\n/g, "\n") === approved.text.replace(/\r\n/g, "\n");
+  if (body.html !== undefined || !matches(body.text) || (raw.messageText !== undefined && !matches(raw.messageText))) return false;
+  if (approved.thread ? threadId(raw) !== approved.thread : subject(raw) !== approved.subject) return false;
+  return (["to", "cc", "bcc"] as const).every((field) => {
+    const expected = (approved[field] ?? []).map((email) => email.toLowerCase()).sort();
+    const actual = (body[field] ?? []).map(({ email }) => email.toLowerCase()).sort();
+    return actual.length === expected.length && actual.every((email, i) => email === expected[i]);
+  });
 }
 
 /** One message with its whole body. */
-export async function mailBody(run: MailRun, id: string, signal?: AbortSignal): Promise<MailMessage> {
+export async function mailBody(run: MailRun, id: string, signal?: AbortSignal, approved?: MailCompose): Promise<MailMessage> {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }, signal));
   const found = raw && message(raw, true);
-  if (!found || found.id !== id) throw new NoWords();
+  if (!raw || !found || found.id !== id || (approved && !approvedDraft(raw, found, approved))) throw new NoWords();
   if (jsonBytes(found) <= FRAME_BYTES) return found;
   if (found.html !== undefined && found.text !== undefined) delete found.text;
   const key = found.html !== undefined ? "html" : "text";
@@ -386,7 +535,9 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
   for (let page = 0; page < 5; page++) {
     const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: thread, ...(cursor ? { page_token: cursor } : {}) }, signal) as Raw | null;
     if (!Array.isArray(data?.messages)) throw new Unproven("Gmail did not return that conversation", oldestFirst(found));
-    for (const raw of list(data.messages)) {
+    const messages = list(data.messages);
+    if (whole && (messages.length !== data.messages.length || messages.some((raw) => !messageId(raw)))) throw new Error("Gmail did not identify every message in that conversation");
+    for (const raw of messages) {
       const id = messageId(raw);
       if (id && !found.has(id)) found.set(id, raw);
     }
@@ -399,7 +550,7 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
 }
 
 /** Told of the unsent drafts in a conversation, says which are over and so aren't shown, and which version his reply is. */
-export type Drafts = (drafts: { id?: string; text: string }[]) => { over: boolean[]; saved?: number; saved_draft?: string };
+export type Drafts = (drafts: { id?: string; message: string; text: string }[]) => { over: boolean[]; saved?: number; saved_draft?: string };
 
 /** A whole conversation. A message Gmail sent without its parts is read again when it's one he'll see open, and left for mail.body otherwise. */
 export async function mailThread(run: MailRun, account: string, thread: string, signal?: AbortSignal, sorting?: () => Promise<Sorter>, unsent?: Drafts): Promise<MailThread> {
@@ -411,14 +562,14 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
   const messages = await Promise.all(raws.map(async (raw) => {
     if (open.has(messageId(raw))) return mailBody(run, messageId(raw)!, signal).catch((error) => {
       if (error instanceof Refusal) throw error;
-      return message(raw, true);
+      return message(raw, !gmailLabels(raw).has("DRAFT"));
     });
     return message(raw, hasParts(raw));
   }));
   const ids = await drafts;
   const sort = (sorter.now() ?? await sorter.wait())(raws);
   const written = raws.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH"));
-  const { over, ...his } = unsent?.(written.map((raw) => ({ id: ids?.get(messageId(raw)!), text: text(raw.messageText ?? raw.preview?.body) }))) ?? { over: [] };
+  const { over, ...his } = unsent?.(written.map((raw) => ({ id: ids?.get(messageId(raw)!), message: messageId(raw)!, text: text(raw.messageText ?? raw.preview?.body) }))) ?? { over: [] };
   const hidden = new Set(written.filter((_, i) => over[i]).map(messageId));
   const all = messages.filter((one): one is MailMessage => one !== undefined && !hidden.has(one.id)).map((one) => one.draft === undefined ? one : { ...one, draft: ids?.get(one.id) ?? "" });
   const kept = all.some((one) => !one.labels.includes("TRASH")) ? all.filter((one) => !one.labels.includes("TRASH")) : all;
@@ -440,6 +591,8 @@ const UNSEEN_MS = 10_000;
 
 /** A reply he writes or approves himself, rather than one of a bot's. */
 export interface HisReply {
+  replacing?: boolean;
+  nativeTo?: string;
   /** Ends "Priya wrote …": what he had done by then. */
   after: string;
   /** The newest he had been told of: when he was asked, or when the email he answers came. Whatever is dated by then, or not dated, he isn't held for. */
@@ -448,13 +601,25 @@ export interface HisReply {
   asked?: number;
 }
 /** An unsent draft in a conversation. Gmail gives it a new `id` whenever its words change. */
-export interface UnsentDraft { id: string; text: string }
+export interface UnsentDraft { id: string; text: string; plain?: boolean }
+
+export function draftChoices(drafts: Raw[], recipient: string): UnsentDraft[] {
+  return drafts.map((message) => {
+    const text = String(message.messageText ?? message.preview?.body ?? "");
+    const plain = drafts.length === 1 && gmailId(message.messageId) && !gmailLabels(message).has("TRASH") &&
+      text.length <= TEXT_MAX && !unchanged(text, "") && plainDraft(message, text) && onlyTo(message, recipient);
+    return { id: String(message.messageId ?? ""), text, plain };
+  });
+}
 /** Which of a conversation's unsent drafts he wrote himself, so that a reply waits for them. */
 export type HisDrafts = (drafts: UnsentDraft[]) => UnsentDraft[] | Promise<UnsentDraft[]>;
 /** Whether he took everything out of a draft, going by all Gmail gives of it. */
 const emptied = (raw: Raw) => {
-  const { text: plain, html = "" } = message(raw, true) ?? {};
-  return [raw.messageText, raw.preview?.body].every((said) => typeof said === "string" && !said.trim()) && !plain?.trim() && !htmlText(html).trim() && !carries(raw);
+  const body = message(raw, false);
+  if (!body || body.more || body.clipped) return false;
+  const { text: plain, html = "" } = body;
+  return (raw.attachmentList === undefined || (Array.isArray(raw.attachmentList) && !raw.attachmentList.length)) &&
+    [raw.messageText, raw.preview?.body].every((said) => typeof said === "string" && !said.trim()) && !plain?.trim() && !htmlText(html).trim() && !carries(raw);
 };
 /** Why a reply can't go: `why` alone, or as a sentence in `text`. `seen` is every message there is now and `newer` the ones he wasn't shown, oldest first. `drafts` is every unsent one, when it waits for his. */
 export interface Held { why: string; text: string; seen: string[]; newer: Raw[]; drafts?: UnsentDraft[] }
@@ -466,14 +631,19 @@ const held = (why: string, seen: string[] = [], newer: Raw[] = []): Held => ({ w
  * His own reply isn't held for mail he sent himself, nor because Gmail's answer can't be proven to be all of it, or he could never answer a very long one.
  * With `written`, it also waits for a draft he began there himself, and goes only when Gmail listed something to look for one in.
  */
-export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply, written?: HisDrafts): Promise<Held | undefined> {
-  const limit = AbortSignal.timeout(UNSEEN_MS);
-  const all = (his || seen.length) && await threadMessages(run, thread, signal ? AbortSignal.any([signal, limit]) : limit, true).catch((error) => {
-    if (!his || !(error instanceof Unproven) || (written && !error.found.length)) return undefined;
+export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply, written?: HisDrafts, revision?: string, files?: MailFile[], approved?: MailCompose): Promise<Held | undefined> {
+  const timeout = AbortSignal.timeout(UNSEEN_MS);
+  const limit = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const all = (his || seen.length) && await threadMessages(run, thread, limit, true).catch((error) => {
+    if (!his || his.replacing || !(error instanceof Unproven) || (written && !error.found.length)) return undefined;
     console.warn(JSON.stringify({ event: "gmail_thread_unproven", stage: "reply", messages: error.found.length }));
     return error.found;
   });
-  if (!all || ((!his || written) && !all.length)) return held("That conversation couldn't be read");
+  if (!all || ((!his || written) && !all.length) || (his?.replacing && all.some((raw) => !Array.isArray(raw.labelIds)))) return held("That conversation couldn't be read");
+  if (revision) {
+    const raw = all.find((one) => messageId(one) === revision), body = raw && draftBody(raw);
+    if (!body || (approved && !approvedDraft(raw!, body, approved)) || (files && (body.inline || JSON.stringify(files) !== JSON.stringify(body.files)))) return held("You changed this draft somewhere else");
+  }
   const there = delivered(all);
   const from = (raw: Raw) => sender(raw).email.toLowerCase();
   const me = new Set(there.filter((raw) => gmailLabels(raw).has("SENT")).map(from).filter(Boolean));
@@ -481,8 +651,17 @@ export async function unseen(run: MailRun, thread: string, seen: string[] = [], 
   const newer = there.filter((raw) => !seen.includes(messageId(raw)!) && (!his || (!own(raw) && (his.at === undefined || messageAt(raw) > his.at))));
   const last = newer.at(-1);
   if (!last) {
-    const drafts = written ? all.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH") && !emptied(raw)).map((raw) => ({ id: messageId(raw)!, text: text(raw.messageText ?? raw.preview?.body) })) : [];
-    if (!drafts.length || !(await written!(drafts)).length) return undefined;
+    const unsent = written ? all.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH") && (his?.replacing || !emptied(raw))) : [];
+    const drafts = unsent.map((raw) => ({ id: messageId(raw)!, text: text(raw.messageText ?? raw.preview?.body) }));
+    if (!drafts.length) return undefined;
+    if (!(await written!(drafts)).length) {
+      if (his?.nativeTo === undefined) return undefined;
+      if (unsent.length === 1 && plainDraft(unsent[0], drafts[0].text) && onlyTo(unsent[0], his.nativeTo)) {
+        if (revision === drafts[0].id) return undefined;
+        const ids = await draftIds(run, limit).catch(() => undefined);
+        if (ids?.get(drafts[0].id)) return unseen(run, thread, seen, limit, his, written, drafts[0].id);
+      }
+    }
     const why = "You have an unsent draft in that conversation";
     return { ...held(why, there.map((raw) => messageId(raw)!)), text: `${why}, so nothing was sent. Finish or delete it in Gmail first`, drafts };
   }
@@ -500,11 +679,23 @@ export async function sentWords(run: MailRun, max: number, to?: string, signal?:
 
 /** Gmail's draft id for each draft message, which its message id can't stand in for. */
 export async function draftIds(run: MailRun, signal?: AbortSignal): Promise<Map<string, string>> {
+  return (await draftIndex(run, signal)).ids;
+}
+
+export async function draftIndex(run: MailRun, signal?: AbortSignal) {
   const data = await run("GMAIL_LIST_DRAFTS", { max_results: 100, verbose: false }, signal) as Raw | null;
-  return new Map(list(data?.drafts).flatMap((draft) => {
-    const message = [draft.message?.id, draft.message?.messageId, draft.messageId, draft.message_id].find(gmailId);
-    return message && typeof draft.id === "string" ? [[message, draft.id] as [string, string]] : [];
+  const rows = list(data?.drafts).map((draft) => ({
+    id: draft.id,
+    messages: new Set([draft.message?.id, draft.message?.messageId, draft.messageId, draft.message_id].filter(gmailId)),
   }));
+  const ids = new Map(rows.flatMap(({ id, messages }) => {
+    const [message] = messages;
+    if (typeof id !== "string" || !message || messages.size !== 1 || rows.filter((one) => one.id === id || one.messages.has(message)).length !== 1) return [];
+    return [[message, id] as [string, string]];
+  }));
+  const complete = !!data && Array.isArray(data.drafts) && data.drafts.length === rows.length && rows.length < 100 &&
+    rows.every(({ id }) => gmailId(id)) && !data.nextPageToken && !data.next_page_token;
+  return { ids, missing: (id: string) => complete && !rows.some((one) => one.id === id) };
 }
 
 /** The draft Gmail says it has just written, and the message in it, when it names both. */

@@ -1087,7 +1087,7 @@ export class RemyClient {
     const was = this.state
     this.state = { ...was, ...patch }
     keepReplies(this.words, was, this.state)
-    if (patch.connection || patch.features || patch.apps || patch.settings || patch.feed || patch.mail || patch.foundMail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
+    if (patch.connection || patch.features || patch.apps || patch.settings || patch.feed || patch.mail || patch.foundMail || patch.loaded?.feed !== undefined || was.stale.apps !== this.state.stale.apps) this.mail.sync(this.state)
     this.replies.follow()
     this.listeners.forEach((listener) => listener())
     this.saveTimer ??= setTimeout(() => {
@@ -1259,7 +1259,7 @@ export class RemyClient {
       this.fail(target, "A reply is already being sent.")
       return
     }
-    const generation = this.state.homeGeneration
+    const { homeGeneration: generation, feed, mail, foundMail, newerMail } = this.state
     const done = () => replies.forEach(({ item }) => this.sending.delete(item))
     for (const reply of replies) this.sending.add(reply.item)
     const pressing = this.replies.press(replies)
@@ -1267,8 +1267,8 @@ export class RemyClient {
     if (generation !== this.state.homeGeneration) return
     if (!pressed) return done(), this.replies.follow(), this.fail(target, "Your reply changed in Mail. Check it, then send.")
     const shown = pressed.map((reply) => {
-      const item = [this.state.feed, this.state.mail ?? [], this.state.foundMail].flat().find(({ id }) => id === reply.item)
-      return item?.app === "gmail" ? { ...reply, seen: this.state.newerMail[reply.item]?.seen ?? [] } : reply
+      const item = [feed, mail ?? [], foundMail].flat().find(({ id }) => id === reply.item)
+      return item?.app === "gmail" ? { ...reply, seen: newerMail[reply.item]?.seen ?? [] } : reply
     })
     const result = await this.write({ type: "feed.send", replies: shown }, target, "feed", 60_000 * replies.length + 15_000)
     if (generation !== this.state.homeGeneration) return
@@ -1294,7 +1294,7 @@ export class RemyClient {
 
   /** His reply changed in Mail after he began changing it here: takes Mail's, or keeps this one. */
   settleReply(item: FeedItem, keep: boolean) {
-    if (this.sending.has(item.id) || this.replies.settle(item, keep)) return
+    if ((keep && item.saved_reply && !item.draft && !item.saved_reply.alternative) || this.sending.has(item.id) || this.replies.settle(item, keep)) return
     const { [item.id]: _edit, ...replyEdits } = this.state.replyEdits
     const { [item.id]: _base, ...replyBases } = this.state.replyBases
     if (!keep) this.set({ replyEdits, replyBases })

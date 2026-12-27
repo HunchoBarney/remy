@@ -19,6 +19,18 @@ struct HomeMailFilesTests {
         #expect(files.take(file("big", Data(count: HomeMailFiles.limit + 1))) == nil)
     }
 
+    @Test func forwardsOnlyTheDraftSourceForAReplacement() {
+        let files = HomeMailFiles()
+        var message = file("one")
+        message["source"] = ["thread": "a", "draft": "d1", "opened": "v1", "extra": "unused"]
+        let request = files.take(message)
+        #expect(request?["source"] as? [String: String] == ["thread": "a", "draft": "d1", "opened": "v1"])
+        #expect(request?["data"] == nil)
+        message["id"] = "two"
+        message["source"] = ["thread": "a", "draft": "d1"]
+        #expect(files.take(message)?["source"] == nil)
+    }
+
     @Test func sendsOnlyToAnHttpsAddressAndTakesNoAnswerItDidNotAskFor() {
         let files = HomeMailFiles()
         var said: [String] = []

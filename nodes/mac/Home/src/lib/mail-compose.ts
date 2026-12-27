@@ -59,7 +59,7 @@ export const lastDraft = (thread: MailThread) => {
 }
 
 /** Whether its Gmail draft has words from somewhere else that he hasn't turned down, so it isn't this one's to delete. */
-export const theirs = ({ other }: Composer) => other?.version !== undefined
+export const theirs = ({ other }: Composer) => other?.version !== undefined || other?.review !== undefined
 
 /** A message with the addresses he had typed but not yet entered. */
 export function withTyped(composer: Composer): Composer {
@@ -79,16 +79,26 @@ export const uploading = (composer: Composer) => (composer.files ?? []).some((fi
 export const composeOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,
   ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
-  ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),
-  ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
+  ...(composer.kind !== "new" && composer.thread && { thread: composer.thread, ...(composer.base !== undefined && { base: composer.base }) }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }),
+  ...(composer.draft && composer.opened && { opened: composer.opened }),
+  ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const, draft_evidence: composer.kept.length ? composer.kept : composer.evidence }),
 })
 
 /** His words back on screen from what the brain still holds of them. */
 export const composerOf = (compose: MailCompose, key: string): Composer => ({
   key, account: compose.account, kind: compose.forward ? "forward" : compose.thread ? "reply" : "new", to: compose.to, cc: compose.cc ?? [], bcc: compose.bcc ?? [],
-  subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, card: !compose.thread, touched: true, files: filesOf(compose.files), ...(compose.draft_files && { kept: [] }),
+  subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, opened: compose.opened, base: compose.base, card: !compose.thread, touched: true, ...(compose.files && { files: filesOf(compose.files) }), ...(compose.draft_files && { kept: Array.isArray(compose.draft_evidence) ? compose.draft_evidence : [], evidence: typeof compose.draft_evidence === "string" ? compose.draft_evidence : undefined }),
 })
 
+export const reviewed = (message: MailMessage) => !!message.id && !message.more && !message.hidden && !message.clipped && !message.labels.includes("TRASH") && (message.text !== undefined || message.html !== undefined)
+
+export function edited(was: Composer | undefined, change: Partial<Composer>): Composer {
+  const next = { ...was, ...change, ...(was?.pressed && change.touched && { pressed: "changed" }) } as Composer
+  if (written(next)) delete next.cleared
+  else if (was && change.touched && written(was)) next.cleared = true
+  return next
+}
+
 /** Whether there's anything in it worth keeping. */
-export const written = (composer: Composer) => composer.text.trim() !== "" || Boolean(composer.files?.length || composer.kept) || (composer.kind === "new" && (composer.subject.trim() !== "" || composer.to.length > 0))
+export const written = (composer: Composer) => composer.text.trim() !== "" || Boolean(composer.files?.length || composer.kept || (composer.draft && (composer.cc.length || composer.bcc.length))) || (composer.kind === "new" && (composer.subject.trim() !== "" || composer.to.length > 0))
 export const ready = (composer: Composer) => composer.to.length > 0 && (composer.files ?? []).every((file) => file.key) && (composer.kind === "forward" || Boolean(composer.files?.length || composer.kept) || composer.text.trim() !== "")

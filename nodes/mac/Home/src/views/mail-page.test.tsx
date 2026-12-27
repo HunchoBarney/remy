@@ -48,6 +48,20 @@ async function open(change = (message: Inbound) => message, scene: Parameters<ty
 const see = (check: () => void) => vi.waitFor(async () => { await act(async () => { await new Promise((done) => setTimeout(done, 20)) }); check() }, 5_000)
 const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button")].find((one) => one.textContent === name || one.getAttribute("aria-label") === name || one.getAttribute("title") === name)
 
+test("From stays with the mailbox holding Gmail's files even on a standalone card", async () => {
+  const { client } = await open()
+  await see(() => expect(client.mail.desk?.snapshot().accounts).toHaveLength(2))
+  const desk = client.mail.desk!
+  act(() => { desk.write({ to: "ana@example.com", subject: "Lease", text: "Attached" }) })
+  const selector = "[data-mail-writer] select[id$='-from']"
+  await see(() => expect(document.querySelector(selector)).toBeTruthy())
+  const [writer] = Object.values(desk.snapshot().composers)
+  const address = desk.snapshot().accounts!.find((one) => one.key === writer.account)!.address!
+  act(() => desk.composer(writer.key, { draft: "d1", opened: "v1", kept: [] }))
+  await see(() => expect(document.querySelector(selector)).toBeNull())
+  expect(document.querySelector("[data-mail-writer]")?.textContent).toContain(address)
+})
+
 test("⌘Enter sends to the address still being typed, and never without one that isn't finished", async () => {
   const { client, of } = await open()
   await see(() => expect(client.mail.desk?.snapshot().accounts).toBeTruthy())
@@ -245,6 +259,32 @@ async function opened(messages = 1, change?: (message: Inbound) => Inbound) {
   await pass(400)
   return { desk, row, of, changes: () => of("mail.change").flatMap(({ threads, change }) => threads.map((id: string) => [id, change])) }
 }
+
+for (const text of ["lee@", "lee@example.com"]) test(`the recipient field stays visible across settlement without committing the input: ${text}`, async () => {
+  const { desk, row, of } = await opened(2)
+  act(() => desk.go(row))
+  await pass(500)
+  let reply = ""
+  act(() => {
+    reply = desk.answer(desk.threadOf(row).thread!, "reply")!
+    desk.composer(reply, { text: "Noon works", pressed: "same" })
+  })
+  await see(() => expect(named("Cc Bcc")).toBeTruthy())
+  act(() => named("Cc Bcc")!.click())
+  const bcc = () => page.querySelectorAll<HTMLInputElement>("[data-mail-writer] input[role=combobox]")[2]
+  await act(async () => {
+    const field = bcc()
+    field.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text)
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  expect(document.activeElement).toBe(bcc())
+  act(() => desk.writing.went(reply))
+  expect(bcc()?.value).toBe(text)
+  expect(document.activeElement).toBe(bcc())
+  expect(Object.values(desk.snapshot().composers)).toMatchObject([{ bcc: [], typing: { bcc: text } }])
+  expect(of("mail.send")).toHaveLength(0)
+}, 20_000)
 
 test("keys that aren't about the email that opened by itself leave it unread, and one that is counts as turning to it", async () => {
   const { desk, row, changes } = await opened()

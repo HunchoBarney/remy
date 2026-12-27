@@ -1,6 +1,6 @@
 import { type ComponentType, useSyncExternalStore } from "react"
 
-export { MAIL_CAPABILITY, MAIL_PAGE_SIZE, ONE_DRAFT, OVER_ERROR, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "../../../../../brain/src/mail-contract"
+export { CHECK_REPLACEMENT, MAIL_CAPABILITY, MAIL_PAGE_SIZE, ONE_DRAFT, OVER_ERROR, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "../../../../../brain/src/mail-contract"
 export type {
   MailAccount, MailAddress, MailAnswer, MailChange, MailCompose, MailEventDraft, MailFile, MailHelp, MailLabel, MailMessage, MailOut,
   MailOutState, MailPage, MailRequest, MailRow, MailSort, MailTaskDraft, MailThread, MailUpload, MailView,
@@ -8,7 +8,7 @@ export type {
 
 /** Files between Mail and the Mac, which takes one's bytes to where the brain says. The page is never told the address. */
 export type MailFileOut =
-  | { type: "mail.attach"; id: string; account: string; name: string; mime: string; /** The bytes in base64. */ data: string }
+  | { type: "mail.attach"; id: string; account: string; name: string; mime: string; /** The bytes in base64. */ data: string; source?: { thread: string; draft: string; opened: string } }
   | { type: "mail.attach.stop"; id: string }
   | { type: "mail.save"; id: string; name: string; data: string }
 export type MailFileIn =

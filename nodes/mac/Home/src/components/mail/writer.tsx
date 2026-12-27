@@ -54,7 +54,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const accounts = useMail((state) => state.accounts) ?? []
   const online = useMail((state) => state.online)
   const { key, card } = composer
-  const [copies, setCopies] = useState(composer.cc.length > 0 || composer.bcc.length > 0)
+  const [copies, setCopies] = useState(composer.cc.length > 0 || composer.bcc.length > 0 || !!composer.typing?.cc || !!composer.typing?.bcc)
   const area = useRef<HTMLTextAreaElement>(null)
   const box = useRef<HTMLDivElement>(null)
   const picker = useRef<HTMLInputElement>(null)
@@ -63,13 +63,14 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const bcc = useRef<Settles>(null)
   const [over, setOver] = useState(false)
   const takes = composer.kind !== "forward" && !composer.kept
-  const from = accounts.find((account) => account.key === composer.account)
+  const from = accounts.find((account) => account.key === composer.account && !account.error)
   const reply = composer.thread !== undefined && composer.kind !== "new"
   const edit = (change: Partial<Composer>) => desk.composer(key, { ...change, touched: true })
   const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
   /** The conversation opened by itself, so the keys aren't his reply's yet. */
   const passing = !card && desk.snapshot().open?.auto === true
-  const able = ready(composer) && online && !composer.other
+  const typing = !passing && (composer.typing?.bcc ? "bcc" : composer.typing?.cc ? "cc" : composer.typing?.to ? "to" : undefined)
+  const able = ready(composer) && online && !desk.writing.stopped(composer.account) && !composer.other
 
   useLayoutEffect(() => {
     const el = area.current
@@ -81,7 +82,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   }, [composer.text, card])
 
   useEffect(() => {
-    if (passing || composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
+    if (passing || typing || composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
     const el = area.current
     el?.focus({ preventScroll: true })
     el?.setSelectionRange(composer.text.length, composer.text.length)
@@ -116,19 +117,20 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false) }}
       onDrop={(e) => { if (!takes || !carriesFiles(e.dataTransfer)) return; e.preventDefault(); setOver(false); desk.attach(key, [...e.dataTransfer.files]) }}
       className={cn("flex flex-col", over && (card ? "rounded-xl shadow-[0_0_0_2px_var(--ring)]" : "ring-2 ring-ring"), !card && "rounded-2xl border bg-background/80 px-4 pt-2 pb-3 shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-16px_rgb(0_0_0/0.18)] dark:bg-card/80")}>
-      <Recipients ref={to} label="To" value={composer.to} onChange={(to) => edit({ to })} {...half("to")} autoFocus={!composer.to.length && !passing}>
+      <Recipients ref={to} label="To" value={composer.to} onChange={(to) => edit({ to })} {...half("to")} autoFocus={typing === "to" || (!typing && !composer.to.length && !passing)}>
         {!copies && <button type="button" className="h-6 shrink-0 rounded px-1 text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => setCopies(true)}>Cc Bcc</button>}
         {!card && <Button size="icon-xs" variant="ghost" aria-label="Close reply" className="-mr-1.5 rounded-full text-muted-foreground" onClick={onClose}><X /></Button>}
       </Recipients>
-      {copies && <Recipients ref={cc} label="Cc" value={composer.cc} onChange={(cc) => edit({ cc })} {...half("cc")} />}
-      {copies && <Recipients ref={bcc} label="Bcc" value={composer.bcc} onChange={(bcc) => edit({ bcc })} {...half("bcc")} />}
+      {copies && <Recipients ref={cc} label="Cc" value={composer.cc} onChange={(cc) => edit({ cc })} {...half("cc")} autoFocus={typing === "cc"} />}
+      {copies && <Recipients ref={bcc} label="Bcc" value={composer.bcc} onChange={(bcc) => edit({ bcc })} {...half("bcc")} autoFocus={typing === "bcc"} />}
       {!reply && (
         <>
-          {accounts.length > 1 && (
+          {(accounts.length > 1 || !from) && (
             <div className="flex h-8 items-center gap-2">
               <label htmlFor={key + "-from"} className="w-9 shrink-0 text-small text-muted-foreground">From</label>
-              {composer.forward || composer.thread ? <span className="truncate">{from?.address}</span> : (
+              {composer.forward || (composer.thread && from) || composer.kept ? <span className="truncate">{from?.address ?? "Mailbox unavailable"}</span> : (
                 <select id={key + "-from"} value={composer.account} onChange={(e) => desk.from(key, e.target.value)} className="h-6 min-w-0 rounded bg-transparent text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+                  {!from && <option value={composer.account} disabled>Choose a mailbox</option>}
                   {accounts.filter((account) => !account.error).map((account) => <option key={account.key} value={account.key}>{account.address}</option>)}
                 </select>
               )}
@@ -145,11 +147,12 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       {composer.other && (
         <div role="status" className="mt-3 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
           <div className="min-w-0 flex-1 basis-48">
-            <p className="text-muted-foreground">You have another reply here</p>
-            {composer.other.text !== undefined && <p dir="auto" className="mt-0.5 line-clamp-3 whitespace-pre-line">{composer.other.text}</p>}
+            <p className="text-muted-foreground">{composer.other.missing ? "Gmail no longer has this draft. Copy your changes into a new reply and attach the files again." : composer.other.review === null ? "Open the saved draft in Drafts to compare your changes" : composer.other.review ? "Saved in Gmail" : "You have another reply here"}</p>
+            {composer.other.review && !desk.writing.canKeep(composer) && <p>The recipients, subject or files differ. Copy your changes before switching.</p>}
+            {composer.other.text !== undefined && <p dir="auto" className="mt-0.5 max-h-32 overflow-y-auto whitespace-pre-line break-words">{composer.other.text}</p>}
           </div>
-          <Button size="xs" variant="ghost" className="rounded-full" onClick={() => desk.writing.settle(key, true)}>Keep this one</Button>
-          <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => desk.writing.settle(key, false)}>Use the other one</Button>
+          {desk.writing.canKeep(composer) && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => desk.writing.settle(key, true)}>Keep this one</Button>}
+          {composer.other.review !== null && <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => desk.writing.settle(key, false)}>{composer.other.review ? "Use Gmail draft" : "Use the other one"}</Button>}
         </div>
       )}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />

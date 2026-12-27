@@ -1831,6 +1831,7 @@ test("a send that timed out keeps its item locked until the app answers, so a se
   const executed: string[] = [];
   let finish: (() => void) | undefined;
   let thread: unknown[] = [{ messageId: "m1", labelIds: ["INBOX"] }];
+  let full: unknown = {};
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string, init: RequestInit) => {
     const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
@@ -1845,6 +1846,11 @@ test("a send that timed out keeps its item locked until the app answers, so a se
         return Response.json({ result_type: "completed", data: { id: "m9", threadId: "t1", labelIds: ["SENT"] } });
       }
       if (body.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return Response.json({ result_type: "completed", data: { messages: thread } });
+      if (body.tool_slug === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") {
+        assert.equal(body.arguments.message_id, "m9");
+        assert.equal(body.arguments.format, "full");
+        return Response.json({ result_type: "completed", data: full });
+      }
       return Response.json({ result_type: "completed", data: DATA[body.tool_slug] ?? {} });
     }
     return Response.json({ error: { message: "unexpected" } }, { status: 500 });
@@ -1868,8 +1874,18 @@ test("a send that timed out keeps its item locked until the app answers, so a se
     finish!();
     await new Promise((resolve) => setImmediate(resolve));
     executed.length = 0;
-    await say({ type: "feed.send", id: "s3", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
+    await say({ type: "feed.send", id: "incomplete", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
     assert.deepEqual(executed, ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+    assert.equal(sent.pop().failed[0].maybe_sent, true);
+    thread = [{ messageId: "m9", threadId: "t1", to: "priya@example.com", payload: { headers: [{ name: "To", value: "priya@example.com" }] }, labelIds: ["SENT"], messageTimestamp: new Date().toISOString(), messageText: "Yes" }];
+    executed.length = 0;
+    await say({ type: "feed.send", id: "summary", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
+    assert.deepEqual(executed, ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"]);
+    assert.equal(sent.pop().failed[0].maybe_sent, true);
+    full = { ...thread[0] as object, payload: { headers: [{ name: "To", value: "priya@example.com" }], mimeType: "text/plain", body: { data: Buffer.from("Yes").toString("base64url") } } };
+    executed.length = 0;
+    await say({ type: "feed.send", id: "s3", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
+    assert.deepEqual(executed, ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"]);
     assert.deepEqual(sent.pop().failed, undefined);
   } finally {
     mock.timers.reset();
