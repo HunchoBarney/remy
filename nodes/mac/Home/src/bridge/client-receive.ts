@@ -96,8 +96,9 @@ function finishInboundFrame(host: ClientHost, message: Inbound, id: string | und
   if (message.type === "calendar" && (wholeMacPart(message, client.state.calendar) || freshParts(message, client.state.calendar).length)) {
     const now = Date.now()
     const checks = (message.checks ?? []).map(check => check.checked_at)
-    const asOf = checks.length ? Math.min(now, Math.max(...checks)) : now
-    session.calendarAt[message.part ?? "brain"] = Math.min(asOf - Math.max(0, message.age ?? 0), ...checks)
+    const age = Math.max(0, message.age ?? 0)
+    const oldest = message.oldest_at ?? (checks.length ? Math.max(...checks) : now) - age
+    session.calendarAt[message.part ?? "brain"] = Math.min(now - age, oldest, ...checks)
     watchCalendar(host)
   }
   if (refresh) client.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")

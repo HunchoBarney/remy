@@ -240,6 +240,49 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(titles()).toEqual(["New result"])
   })
 
+  it("keeps the cached Home and borrowed grid rows after an Undo push and failed refresh until their original hour", () => {
+    const from = today(), to = from + 3 * 86_400_000, checked = from + 10 * 3_600_000
+    vi.setSystemTime(checked)
+    const { client, push, sent } = open()
+    push({ type: "connection", state: "online" })
+    const answer = {
+      type: "calendar", part: "brain", from, to, oldest_at: checked,
+      checks: [{ slug: "googlecalendar", status: "ok", checked_at: checked }],
+      calendars: [{ id: "c", name: "Work", source: "googlecalendar", shown: true }],
+      events: [{ id: "e", calendar: "c", title: "Standup", start: from, end: to }],
+    }
+    push({ ...answer, age: 0 })
+    vi.advanceTimersByTime(45 * 60_000)
+    client.browseCalendar(from, to)
+    const before = sent.length
+    push({ ...answer, age: 45 * 60_000 })
+    const refresh = sent.slice(before).filter(m => m.type === "calendar.get")
+    expect(refresh).toHaveLength(2)
+    for (const { id } of refresh) push({ type: "error", id, error: "Unavailable" })
+    vi.advanceTimersByTime(15 * 60_000 - 1)
+    expect(client.state.calendar?.events.map(e => e.title)).toEqual(["Standup"])
+    expect(client.state.calendarGrid?.events.map(e => e.title)).toEqual(["Standup"])
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!).calendar.at).toBe(checked)
+    vi.advanceTimersByTime(1)
+    expect(client.state.calendar?.events ?? []).toEqual([])
+    expect(client.state.calendarGrid?.events).toEqual([])
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Standup")
+  })
+
+  it("expires a delayed pair from one provider at the earlier page, not the latest check or arrival", () => {
+    const from = today(), first = from + 10 * 3_600_000
+    vi.setSystemTime(first + 50 * 60_000)
+    const { client, push } = open()
+    push({ type: "calendar", from, to: from + 3 * 86_400_000, age: 45 * 60_000, oldest_at: first,
+      checks: [{ slug: "googlecalendar", status: "ok", checked_at: first + 15 * 60_000 }],
+      calendars: ["a", "b"].map(id => ({ id, name: id, source: "googlecalendar", shown: true })),
+      events: ["a", "b"].map(id => ({ id, calendar: id, title: id, start: first, end: first + 3_600_000 })) })
+    vi.advanceTimersByTime(10 * 60_000 - 1)
+    expect(client.state.calendar?.events).toHaveLength(2)
+    vi.advanceTimersByTime(1)
+    expect(client.state.calendar).toBeNull()
+  })
+
   it.each([0, 45_000])("uses the earlier of the source check and reported age (%i ms) on restart", age => {
     const checked = today() + 10 * 3_600_000
     vi.setSystemTime(checked + 20_000)
