@@ -38,7 +38,7 @@ const linkErrors: Record<DeviceLinkError, string> = {
 /** One entry in the list: the TV is the Mac's paired TV from settings, a computer that only does work brings its own detail, and the rest are installs. */
 type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: boolean; stuck: boolean; runs: Run[]; s?: Seen; codes?: Coder }
 /** A computer that does coding work. `part`: it is shown as part of a device that has Remy too. */
-export interface Coder { id: string; name: string; nickname?: string; /** Not a rented machine. */ pc: boolean; status: string; online: boolean; detail: (part: boolean) => ReactNode; leave?: (device?: string) => ReactNode; remove?: () => Promise<boolean> }
+export interface Coder { id: string; name: string; nickname?: string; /** Not a rented machine. */ pc: boolean; status: string; online: boolean; reportedOnline?: boolean; detail: (part: boolean) => ReactNode; leave?: (name: string, paired: boolean) => ReactNode; remove?: () => Promise<boolean> }
 /** The computers that code, and how one is added. `ready`: the list is current. `show` opens the one that was added. */
 export interface Computers { list: Coder[]; ready: boolean; add: (show: (id: string) => void) => ReactNode }
 
@@ -232,14 +232,15 @@ function TvActions({ tv }: { tv: TvSettings }) {
 }
 
 function Detail({ e, more, settled }: { e: Entry; more?: ReactNode; /** Whether it is known if this PC codes. */ settled: boolean }) {
-  const { deviceStates, settings, errors } = useRemyState()
+  const { deviceStates, settings, errors, connection, devices, stale } = useRemyState()
   const client = useClient()
   const state = deviceStates[e.id]
   const tv = e.kind === "tv" && !e.s ? settings?.tv : undefined
   const unset = Boolean(tv && !tv.tv)
-  const leave = e.codes?.leave?.(e.s && e.name)
+  const fresh = connection === "online" && devices !== null && stale.devices === undefined && !errors["load-devices"]
+  const leave = fresh && settled && e.codes?.leave?.(e.name, !!e.s)
   const computer = e.s ? (e.s.d.kind === "mac" || e.s.d.kind === "windows" ? e.s.d : undefined) : e.codes
-  const removable = e.s && !e.s.d.this && e.s.known && (settled || e.kind !== "windows") ? e.s : undefined
+  const removable = fresh && e.s && !e.s.d.this && (settled || e.kind !== "windows") ? e.s : undefined
   const width = e.kind === "ios" ? 78 : e.kind === "tv" ? 236 : 208
   return (
     <div className="space-y-0">
@@ -261,7 +262,7 @@ function Detail({ e, more, settled }: { e: Entry; more?: ReactNode; /** Whether 
       </>}
       {e.codes?.detail(Boolean(e.s))}
       {(e.s || !e.codes) && <Recent e={e} />}
-      {(leave || removable) && <Group title="This home">{leave}{removable && <Remove key={e.id + e.codes?.id} s={removable} name={e.name} codes={e.codes} />}</Group>}
+      {(leave || removable) && <Group key={JSON.stringify([e.id, e.codes?.id, e.name])} title="This home">{leave}{removable && <Remove s={removable} name={e.name} codes={e.codes} />}</Group>}
     </div>
   )
 }

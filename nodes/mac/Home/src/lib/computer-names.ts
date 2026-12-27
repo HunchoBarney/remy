@@ -3,12 +3,12 @@ import type { Device } from "@/bridge/types"
 export const deviceRunner = (id: string) => "dev_" + id.slice(0, 16)
 
 /** Which device each coding computer is, by what Windows calls both. A PC whose app was set up again is listed twice for a while, so the one in use counts. */
-export function pairs<C extends { name: string; pc: boolean; online: boolean }>(devices: { d: Device; online: boolean }[], coders: C[]): Map<string, C> {
+export function pairs<C extends { name: string; pc: boolean; online: boolean; reportedOnline?: boolean }>(devices: { d: Device }[], coders: C[]): Map<string, C> {
   const found = new Map<string, C>()
-  for (const coder of [...coders].reverse().sort((a, b) => Number(b.online) - Number(a.online))) {
+  for (const coder of [...coders].reverse().sort((a, b) => Number(b.reportedOnline ?? b.online) - Number(a.reportedOnline ?? a.online))) {
     if (!coder.pc) continue
     const matches = devices.filter(({ d }) => d.kind === "windows" && d.computer?.toLowerCase() === coder.name.toLowerCase() && !found.has(d.id))
-      .sort((a, b) => Number(b.online) - Number(a.online) || (b.d.linked_at ?? 0) - (a.d.linked_at ?? 0))
+      .sort((a, b) => Number(b.d.online === true) - Number(a.d.online === true) || (b.d.linked_at ?? 0) - (a.d.linked_at ?? 0))
     if (matches.some(({ d }) => d.nickname) && (matches.length > 1 || coders.some((c) => c !== coder && c.pc && c.name.toLowerCase() === coder.name.toLowerCase()))) continue
     if (matches.length) found.set(matches[0].d.id, coder)
   }

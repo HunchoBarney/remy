@@ -27,9 +27,9 @@ export function useComputers(work: (id: string) => ReactNode): Computers | undef
       const status = offline ? "Can't check" : !c.engines.length ? "Setting up" : !c.online ? "Offline" + (c.seen_at ? " · " + ago(c.seen_at, now) : "") : working ? working + " working" : busy ? stateWords[waits] : "Ready to code"
       const online = !offline && c.online
       return {
-        id: c.id, name: c.name, nickname: c.nickname, pc: c.kind === "pc", status, online,
+        id: c.id, name: c.name, nickname: c.nickname, pc: c.kind === "pc", status, online, reportedOnline: c.online,
         detail: (part) => <>{(part || c.engines.length > 0) && <Does computer={c} state={part && !online ? status : undefined} />}{work(c.id)}</>,
-        ...(ready && { leave: (device) => <Leave key={c.id} computer={c} device={device} busy={busy} />, remove: () => run({ type: "computer.remove", computer: c.id }).then(Boolean) }),
+        ...(ready && { leave: (name, paired) => <Leave computer={c} name={name} paired={paired} busy={busy} />, remove: () => run({ type: "computer.remove", computer: c.id }).then(Boolean) }),
       }
     }),
     add: (show) => <AddPc show={show} />,
@@ -48,13 +48,13 @@ function Does({ computer, state }: { computer: Computer; state?: string }) {
 }
 
 /** Takes the computer away, or on a `device` that has Remy too, only its coding. */
-function Leave({ computer, device, busy }: { computer: Computer; device?: string; busy: number }) {
+function Leave({ computer, name, paired, busy }: { computer: Computer; name: string; paired: boolean; busy: number }) {
   const run = useRun()
   const [ask, setAsk] = useState(false)
   const [removing, setRemoving] = useState(false)
   const remove = async () => { setRemoving(true); if (!(await run({ type: "computer.remove", computer: computer.id }))) { setRemoving(false); setAsk(false) } }
   const since = new Date(computer.added_at).toLocaleDateString("en-US", { month: "long", day: "numeric" })
-  const words = device ? { label: "Codes since " + since, ask: `Stop coding on ${device}?`, open: "Stop coding…", yes: "Stop coding", doing: "Stopping…" } : { label: "Added " + since, ask: `Remove ${computer.nickname ?? computer.name}?`, open: "Remove…", yes: "Remove", doing: "Removing…" }
+  const words = paired ? { label: "Codes since " + since, ask: `Stop coding on ${name}?`, open: "Stop coding…", yes: "Stop coding", doing: "Stopping…" } : { label: "Added " + since, ask: `Remove ${name}?`, open: "Remove…", yes: "Remove", doing: "Removing…" }
   return (
     <Row label={ask ? words.ask : words.label} hint={ask && busy ? (busy === 1 ? "The task it is working on stops." : `The ${busy} tasks it is working on stop.`) : undefined}>
       {ask ? (

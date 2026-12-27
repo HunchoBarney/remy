@@ -129,6 +129,58 @@ it("shows a PC that has Remy and codes as one device, and stops its coding befor
   expect(sent).toHaveBeenCalledWith({ type: "device.remove", device: "pc" }, "devices")
 })
 
+it("holds both removal actions on a missed nickname push without rematching two Windows PCs", async () => {
+  const pc = { kind: "windows" as const, computer: "STUDY-PC" }
+  const a = { ...pc, id: "older", name: "Office", online: true, linked_at: 1 }
+  const b = { ...pc, id: "newer", name: "Studio", online: false, linked_at: 2 }
+  const mac = { id: "here", kind: "mac" as const, this: true, name: "Mac", online: true }
+  const work = source.read()
+  const runner = { ...work.computers[0], name: pc.computer, engines: ["codex"] }
+  vi.spyOn(source, "read").mockReturnValue({ ...work, computers: [
+    { ...runner, id: "rnr_one", online: true, parallel: 1 },
+    { ...runner, id: "rnr_two", online: false, parallel: 2 },
+  ] })
+  const remove = vi.spyOn(source, "run").mockResolvedValue({})
+  const { el, client, part } = await open(Devices, { type: "features", types: ["device.nickname"] }, { type: "devices", devices: [{ ...mac, nickname: "Travel" }, a, b] })
+  const sent = vi.spyOn(client, "send")
+  const id = (type: string) => sent.mock.calls.filter(([m]) => m.type === type).at(-1)![0].id!
+  const press = (label: string) => act(async () => { [...el.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)!.click() })
+  const choose = (index: number) => act(async () => { el.querySelectorAll<HTMLElement>("nav button")[index].click() })
+  const receive = (message: Inbound) => act(async () => { push(message) })
+
+  await choose(2)
+  expect(part("What it does")).toContain("Up to 2 tasks")
+  await choose(0)
+  await press("Edit nickname")
+  await act(async () => { [...document.querySelectorAll("button")].find((button) => button.textContent === "Reset nickname")!.click() })
+  await receive({ type: "ok", id: id("device.nickname") })
+  await choose(2)
+  expect(part("What it does")).toContain("Up to 2 tasks")
+  expect(part("This home")).toBeUndefined()
+  await receive({ type: "error", id: id("devices.list"), error: "unavailable" })
+  expect(part("This home")).toBeUndefined()
+  await press("Retry")
+  expect(part("This home")).toBeUndefined()
+  await receive({ type: "devices", id: id("devices.list"), devices: [mac, a, b] })
+  await press("Stop coding…")
+  expect(part("This home")).toContain("Stop coding on Studio?")
+  const renamed = { ...b, name: "Studio East" }
+  await receive({ type: "devices", devices: [mac, a, renamed] })
+  expect(part("This home")).not.toContain("?")
+  await press("Stop coding…")
+  expect(part("This home")).toContain("Stop coding on Studio East?")
+  await act(async () => { client.loadDevices() })
+  expect(part("This home")).toBeUndefined()
+  await receive({ type: "devices", id: id("devices.list"), devices: [mac, a, renamed] })
+  expect(part("This home")).not.toContain("?")
+  expect(remove).not.toHaveBeenCalled()
+  await press("Stop coding…")
+  await press("Stop coding")
+  expect(remove).toHaveBeenCalledTimes(1)
+  expect(remove).toHaveBeenCalledWith({ type: "computer.remove", computer: "rnr_two" })
+  expect(sent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "device.remove" }), "devices")
+})
+
 it("asks again when the computer behind a question changes, and doesn't take a PC away before it knows if it codes", async () => {
   const pc = { id: "pc", kind: "windows", name: "Karanvir's PC", computer: "STUDIO-PC", online: true, linked_at: 1 }
   const { el, part } = await open(Devices, { type: "features", types: ["devices.link"] }, { type: "devices", devices: [pc] })
