@@ -1084,7 +1084,9 @@ for (const moved of [true, false]) test("recover a queue already saved with a st
     assert.deepEqual(await later.waits(), moved ? words : undefined);
   }));
 
-for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart", "reconnect", "Run now", "accepted", "question", "identical", "literal", "discard", "replace", "approval", "decline", "lost", "stale yes", "local", "approved question", "Ask first", "old approval"]) {
+for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart", "reconnect", "Run now", "accepted", "question", "identical", "literal", "discard", "replace", "approval", "decline", "lost", "stale yes", "local", "approved question", "Ask first", "old approval",
+  "schedule yes retry yes", "schedule yes retry no", "schedule no retry yes", "schedule no retry no",
+  "heartbeat first", "heartbeat always", "capacity", "connection ended", "replaced helper", "first hold", "first restart", "first folder"]) {
   test("a scheduled Mac bot cannot resume a held workspace: " + action, (t) =>
     trial({ task: undefined }, async (mac, again) => {
       let now = Date.UTC(2026, 0, 5);
@@ -1092,7 +1094,7 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
       const runner = "dev_test", folder = plainRepo(mac.root), base = git(folder, "rev-parse", "HEAD");
       const scheduled = "It's time for your scheduled run. Do what your instructions say.";
       const user = "Review my change.\n\nLeave the title.";
-      const follow = action === "message" || action === "withdraw" || action === "identical";
+      const follow = action.startsWith("schedule ") || action === "message" || action === "withdraw" || action === "identical";
       const held = follow ? user : scheduled;
       const sent = (text) => [text, "m", base];
       const starts = [];
@@ -1120,6 +1122,7 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
         };
         await until(() => ws.readyState === WebSocket.OPEN);
         const { result: { projectId } } = await next.ask("project.open", { path: folder });
+        if (action === "capacity") next.core.host.parallel = 1;
         next.core.link.context.send = (data) => ws.send(data);
         await next.ask("runner.connect", { name: "Mac", folders: [projectId], app: "app" });
         await until(() => next.core.ready);
@@ -1129,8 +1132,59 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
         const project = brain.change({ op: "project.create", project: { name: "App", repos: [], folders: [{ runner, folder: brain.get("runner", runner).folders[0].folder, name: "app" }] } }).made;
         const schedule = { minute: 1, time_zone: "UTC" };
         const agent = brain.change({ op: "agent.create", agent: { name: "Reader", instructions: "Read the changes.", tools: ["code"], read_only: true, model: "m", runner, project, schedule } }).made;
+        const fresh = action.startsWith("first ");
+        if (fresh) probe.gate.fresh = "different";
         const thread = brain.change({ op: "agent.run", agent }).made;
         const [first] = brain.runs(thread);
+        if (fresh) {
+          const ended = await brain.ended(first.id);
+          const { threadId } = mac.state.tasks[0];
+          const prompt = mac.saved(first.id).spec.prompt;
+          t.diagnostic("First hold " + JSON.stringify({ action, base, workspace: !!brain.get("thread", thread).workspace, sent: probe.actual.length }));
+          assert.equal(ended.state, "failed");
+          assert.ok(!ended.started_at);
+          assert.deepEqual(await mac.waits(), [prompt]);
+          assert.deepEqual(probe.actual, []);
+          probe.gate.fresh = "m";
+          if (action === "first restart") {
+            helper.core.shut();
+            socket.close();
+            await until(() => !brain.get("runner", runner).online);
+            await brain.restart();
+            await connect(await again());
+          }
+          const review = reviewOn(helper, threadId);
+          const retry = () => brain.change({ op: "thread.retry", thread, review }).made;
+          assert.deepEqual(await helper.waits(), [prompt]);
+          assert.deepEqual(probe.actual, []);
+          if (action === "first folder") {
+            const { folders } = brain.get("project", project);
+            brain.change({ op: "project.update", project, set: { folders: [] } });
+            assert.throws(retry, /folder|project/i);
+            assert.deepEqual(probe.actual, []);
+            brain.change({ op: "project.update", project, set: { folders } });
+          }
+          if (action === "first restart") {
+            now++;
+            brain.change({ op: "thread.send", thread, text: "What happened?" });
+            const reply = await brain.ended(brain.runs(thread).at(-1).id);
+            t.diagnostic("First restart reply " + JSON.stringify({ state: reply.state, sent: probe.actual }));
+            assert.equal(reply.state, "failed");
+            assert.deepEqual(probe.actual, []);
+            assert.deepEqual(await helper.waits(), [prompt]);
+          }
+          now++;
+          const id = retry();
+          assert.equal((await brain.ended(id)).state, "done");
+          assert.equal(starts.find((one) => one.command.run === id).command.workspace.id, first.id);
+          assert.equal(helper.state.tasks.length, 1);
+          assert.equal(probe.actual.length, 1);
+          assert.ok(probe.actual[0][0].endsWith(prompt));
+          assert.deepEqual(probe.actual[0].slice(1), ["m", base]);
+          assert.equal(await helper.waits(), undefined);
+          t.diagnostic("First confirmed " + JSON.stringify(probe.actual));
+          return;
+        }
         assert.equal((await brain.ended(first.id)).state, "done");
         const { threadId, pinned } = mac.state.tasks[0];
         assert.ok(!pinned && brain.get("thread", thread).workspace);
@@ -1296,6 +1350,90 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
             assert.equal(starts.at(-1).via, "runner.ready");
             assert.deepEqual(probe.actual, []);
             assert.deepEqual(await helper.waits(), words);
+          }
+          const heartbeat = async () => {
+            helper.core.link.hello();
+            await until(() => helper.core.link.welcomed);
+          };
+          const result = async (id) => {
+            const { state, reason } = await brain.ended(id);
+            t.diagnostic(action + " result " + JSON.stringify({ state, reason, sent: probe.actual }));
+            return state;
+          };
+          if (action.startsWith("schedule ")) {
+            brain.change({ op: "agent.update", agent, set: { ask_first: true } });
+            now = Math.floor(now / 86_400_000 + 1) * 86_400_000 + 60_000;
+            brain.tick();
+            const due = brain.requests().find((one) => one.agent === agent && !one.run);
+            assert.ok(due && !JSON.stringify(due).includes(user));
+            const id = retry(review);
+            const own = brain.requests().find((one) => one.run === id);
+            assert.ok(own && own.details.some(({ value }) => /retry the waiting messages/i.test(value)));
+            yes(due.id, action.startsWith("schedule yes"));
+            brain.change({ op: "thread.update", thread, set: { title: "Still waiting" } });
+            if (brain.get("run", id).sent) await result(id);
+            assert.deepEqual(probe.actual, []);
+            assert.deepEqual(await helper.waits(), [user]);
+            assert.equal(brain.get("request", own.id).state, "open");
+            assert.ok(!brain.get("run", id).sent);
+            const agreed = action.endsWith("retry yes");
+            yes(own.id, agreed);
+            assert.equal(await result(id), agreed ? "done" : "stopped");
+            assert.deepEqual(probe.actual, agreed ? [sent(user)] : []);
+            assert.deepEqual(await helper.waits(), agreed ? undefined : [user]);
+            return;
+          }
+          if (action === "capacity") {
+            probe.gate.hold = true;
+            const busy = brain.thread(project, "Keep working.");
+            await until(() => probe.gate.active);
+            const prior = probe.actual.slice();
+            assert.equal(prior.length, 1);
+            const id = retry(review);
+            assert.ok(!brain.get("run", id).sent);
+            await heartbeat();
+            assert.deepEqual(probe.actual, prior);
+            probe.gate.hold = false;
+            probe.gate.active.finish("completed");
+            assert.equal((await brain.ended(brain.runs(busy)[0].id)).state, "done");
+            assert.equal(await result(id), "done");
+            assert.deepEqual(probe.actual, [...prior, sent(held)]);
+            return;
+          }
+          if (action.startsWith("heartbeat ") || action === "connection ended" || action === "replaced helper") {
+            brain.change({ op: "agent.update", agent, set: action === "heartbeat first" ? { ask_first: true } : { ask_always: true } });
+            const id = retry(review);
+            const own = brain.requests().find((one) => one.run === id);
+            if (action.startsWith("heartbeat ")) {
+              await heartbeat();
+              await heartbeat();
+            } else if (action === "connection ended") {
+              helper.core.disconnect();
+              socket.close();
+              await until(() => !brain.get("runner", runner).online);
+              await connect(helper);
+              await until(() => helper.core.link.welcomed);
+            } else {
+              const { result: { projectId } } = await helper.ask("project.open", { path: folder });
+              await helper.ask("runner.connect", { name: "Mac", folders: [projectId], app: "replacement" });
+              await until(() => helper.core.link.welcomed);
+            }
+            assert.deepEqual(probe.actual, []);
+            assert.equal(brain.get("request", own.id).state, "open");
+            yes(own.id, true);
+            if (action.startsWith("heartbeat ")) {
+              assert.equal(await result(id), "done");
+              assert.deepEqual(probe.actual, [sent(held)]);
+              return;
+            }
+            assert.equal(await result(id), "failed");
+            assert.deepEqual(await helper.waits(), words);
+            assert.deepEqual(probe.actual, []);
+            const current = retry(reviewOn(helper, threadId));
+            yes(brain.requests().find((one) => one.run === current).id, true);
+            assert.equal(await result(current), "done");
+            assert.deepEqual(probe.actual, [sent(held)]);
+            return;
           }
           const proof = reviewOn(helper, threadId);
           const id = retry(proof);
