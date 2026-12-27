@@ -773,6 +773,13 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
   return { id, key: id + "\n" + title, title, ...(typeof task?.notes === "string" && task.notes.trim() ? { notes: task.notes } : {}),
     ...(due !== undefined ? { due, ...(task?.due_all_day === true ? { due_all_day: true } : {}) } : {}) };
 };
+function checkSentReply(work: Promise<Proof | undefined>) {
+  return within(work, SEND_TIMEOUT_MS).then(
+    (proof) => ({ proof, conflict: false }),
+    (error) => error instanceof DisputedSent ? { proof: undefined, conflict: true } : undefined,
+  );
+}
+
 /** How far back a second Send on an email he already answered looks for the same words before sending them again. */
 const REPLY_AGAIN_MS = 60 * 60 * 1000;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
@@ -5670,7 +5677,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const mailRival = (text: string) => !!(mailbox && thread && desk?.outbox.rivals({ account: mailbox, thread, to: [item.from?.handle ?? ""], text, subject: item.title }).length);
             const earlier = unsent ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
-              const found = await within(source.sent!(run, item, earlier.text, earlier.at, receipt), SEND_TIMEOUT_MS).then((proof) => ({ proof, conflict: false }), (error) => error instanceof DisputedSent ? { proof: undefined, conflict: true } : undefined);
+              const found = await checkSentReply(source.sent!(run, item, earlier.text, earlier.at, receipt));
               const replay = competing && (!approvals || approvals.length >= 8 || !approval || approvals.includes(approval));
               const disputed = found?.conflict || unsent?.disputed || this.feed.unsent(item.id)?.disputed || mailRival(earlier.text) || (mailbox && thread && desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text)?.disputed);
               independent = !!(disputed && !competing && reply.key && approval && unsent?.approvals?.length && !unsent.approvals.includes(approval) && !before?.tried && !this.feed.hidden(item.id));
@@ -5730,8 +5737,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const doubt = unsure ?? (used && tried && (sameReceipt(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
             if (doubt) {
               // Sent for an earlier email here, so it counts whatever has come in since.
-              const found = await within(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at, receipt), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
-              if (!found || (found.proof && (doubt.disputed || mailRival(doubt.text)))) {
+              const found = await checkSentReply(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at, receipt));
+              if (!found || found.conflict || (found.proof && (doubt.disputed || mailRival(doubt.text)))) {
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }
