@@ -2,7 +2,7 @@ import { Refusal } from "./calendar.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailCompose, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailSort, type MailThread, type MailView } from "./mail-contract.ts";
 import { gmailMailKind } from "./mail-kind.ts";
-import { TEXT_MAX, unchanged } from "./saved-replies.ts";
+import { TEXT_MAX, sameWords, unchanged } from "./saved-replies.ts";
 
 /** One mailbox's Gmail tools: the brain's scoped Composio call, or a stand-in in tests. */
 export type MailRun = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
@@ -136,6 +136,8 @@ function nearSent(copies: Raw[], since: number, stamp: (one: Raw) => number) {
   });
 }
 
+const sameBody = (mail: Partial<MailCompose>, copy: unknown, text: string) => mail.thread && !mail.forward ? unchanged(copy, text) : sameWords(copy, text);
+
 /**
  * The one of `copies`, his mail in Sent with the same words, that proves an email handed to Gmail at `since` went: no older than that
  * or than the email it answers (`after`), and to nobody else as far as Gmail shows. Throws when a copy may be it and nothing proves that.
@@ -151,7 +153,7 @@ export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial
     const to = lower(shown(raw, "to"));
     if (mail.text !== undefined) {
       if ((!mail.thread && mail.subject !== undefined && typeof raw.subject !== "string") || !messageId(raw) || !to.length || gmailLabels(raw).has("TRASH") || gmailLabels(raw).has("DRAFT")) return false;
-      if (!unchanged(raw.messageText, mail.text) && !(mail.forwarded !== undefined && unchanged(raw.messageText, mail.text + "\n" + mail.forwarded))) return false;
+      if (!sameBody(mail, raw.messageText, mail.text) && !(mail.forwarded !== undefined && sameWords(raw.messageText, mail.text + "\n" + mail.forwarded))) return false;
       if (mail.revision && messageId(raw) !== mail.revision) return false;
       if (!mail.forward && !mail.files?.length && !mail.draft_files && carries(raw)) return false;
       for (const field of ["cc", "bcc"] as const) {
@@ -178,7 +180,7 @@ async function sentDetail(run: MailRun, row: Raw, id: string, mail: Parameters<t
   if (body?.incomplete || typeof words !== "string" || (!body && !words.trim() && mail.text?.trim())) {
     throw new Error("Gmail didn't return the whole message");
   }
-  return { raw: full, full: { ...full, messageText: words }, inconsistent: !!body?.html && !unchanged(htmlText(body.html), words) };
+  return { raw: full, full: { ...full, messageText: words }, inconsistent: !!body?.html && !sameBody(mail, htmlText(body.html), words) };
 }
 
 export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean, ...args: Parameters<typeof sentProof>): Promise<Raw | undefined> {

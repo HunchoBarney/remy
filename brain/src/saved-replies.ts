@@ -69,10 +69,11 @@ export function staleReply(reply: HomeReply, saved: SavedReply | undefined, show
 }
 
 const words = (text: string) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+export const sameWords = (copy: unknown, text: string) => typeof copy === "string" && words(copy) === words(text);
 /** The email a reply answers, quoted under a dated line to the very end: anything he wrote below that isn't part of it. */
 const QUOTED = /\n *On (?=[^\n]*\d)[^\n]{1,300}wrote: *(?:\n *(?:>[^\n]*)?)*$/;
 /** Whether a draft in Gmail still says exactly what was saved, also with the email it answers quoted under it. */
-export const unchanged = (copy: unknown, text: string) => typeof copy === "string" && [copy, copy.replace(/\r/g, "").replace(/&gt;/g, ">").replace(QUOTED, "")].some((one) => words(one) === words(text));
+export const unchanged = (copy: unknown, text: string) => typeof copy === "string" && [copy, copy.replace(/\r/g, "").replace(/&gt;/g, ">").replace(QUOTED, "")].some((one) => sameWords(one, text));
 export const sameReceipt = (first: unknown, second: string) => typeof first === "string" && (unchanged(first, second) || unchanged(second, first));
 /** Whether a draft with these words, and this id if Gmail gave one, is the reply that is over. */
 export const isOver = (over: OverReply, draft: string | undefined, copy: unknown) =>

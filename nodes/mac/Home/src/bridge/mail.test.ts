@@ -1095,6 +1095,46 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
   })
 
+  for (const base of [1, undefined]) for (const action of ["during", "retry", "to", "bcc"]) it(`follows a file-free reply replacement: ${action}, base ${base}`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.composer(t.key, { text: "Attached", touched: true })
+    t.desk.attach(t.key, [file("A.pdf")])
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "A" })
+    await vi.advanceTimersByTimeAsync(1_500)
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "v1", version: base })
+    await flush()
+    t.desk.unattach(t.key, t.writer().files![0].id)
+    t.desk.composer(t.key, { text: "Without it", touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    const save = t.last("mail.draft.save")
+    expect(save.opened).toBe("v1")
+    expect(save.compose.draft).toBeUndefined()
+    if (action === "during") t.desk.submit(t.key)
+    if (action === "retry") {
+      t.say({ type: "error", id: save.id, error: "Busy" })
+      await vi.advanceTimersByTimeAsync(5_100)
+      expect(t.last("mail.draft.save").id).not.toBe(save.id)
+      expect(t.last("mail.draft.save").opened).toBe("v1")
+    }
+    expect([t.count("mail.send"), t.count("mail.draft.discard")]).toEqual([0, 0])
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d2", revision: "v2", version: base && 2 })
+    await flush()
+    expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "v1" })
+    t.say({ type: "ok", id: t.last("mail.draft.discard").id })
+    await flush()
+    const edit = action === "to" ? { to: [...t.writer().to, "lee@example.com"] } : action === "bcc" ? { bcc: ["lee@example.com"] } : {}
+    if (action !== "during") {
+      t.desk.composer(t.key, { ...edit, touched: true })
+      t.desk.submit(t.key)
+    }
+    expect(t.count("mail.send")).toBe(1)
+    const sent = t.last("mail.send").compose
+    expect(sent).toMatchObject({ draft: "d2", opened: "v2", text: "Without it", files: [], ...edit })
+    expect(sent.base).toBe(base && 2)
+  })
+
   it("leaves no file behind in Gmail's draft once he has removed them all", async () => {
     const t = await reply()
     t.desk.attach(t.key, [file("Wrong.pdf")])

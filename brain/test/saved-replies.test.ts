@@ -437,7 +437,7 @@ for (const primary of [true, false]) for (const change of ["add", "remove", "rep
   if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
 });
 
-async function lateReply(t: TestContext, primary: boolean, undo: boolean, cold = false) {
+async function uploadedReply(t: TestContext, primary: boolean) {
   const { mine, compose, say, composio, inside, out, restart } = await both(t);
   if (!primary) mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
   const tracked = await say({ type: "mail.draft.save", compose: compose(primary ? OLD : "Other reply"), base: 0 });
@@ -449,6 +449,66 @@ async function lateReply(t: TestContext, primary: boolean, undo: boolean, cold =
   const saved = await say({ type: "mail.draft.save", compose: compose(OLD, { key, draft, opened, files: [a] }), base: primary ? tracked.version : undefined });
   assert.equal(saved.revision, mine.drafts.get(draft));
   if (!primary) assert.equal(saved.version, undefined);
+  return { mine, compose, say, composio, inside, out, restart, tracked, draft, a, key, saved };
+}
+
+for (const primary of [true, false]) for (const action of ["delay", "retry", "send after refusal", "lost", "lost after Open", "to", "bcc", "save to", "save bcc"]) test(`file-free replacement: ${action}, primary ${primary}`, async (t) => {
+  const { mine, compose, say, composio, inside, out, tracked, draft, key: original, saved } = await uploadedReply(t, primary);
+  const key = action === "lost after Open" ? "compose-open" : original;
+  const create = () => say({ type: "mail.draft.save", compose: compose(NEW, { key }), opened: saved.revision });
+  const sends = () => composio.of("GMAIL_REPLY_TO_THREAD");
+  const made = () => composio.of("GMAIL_CREATE_EMAIL_DRAFT").length;
+  const start = made();
+  const send = async (copy: typeof saved, edit = {}) => {
+    const mail = compose(NEW, { key, draft: copy.draft, opened: copy.revision, base: copy.version, shown: ["a1"], files: [], ...edit });
+    await say({ type: "mail.send", compose: mail, hold: 10_000 });
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
+    await inside.mailDesk.desk.outbox.run();
+    assert.deepEqual([out(), sends().map(({ args }) => args.attachment)], [[NEW], [undefined]]);
+    if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
+  };
+  if (action.startsWith("lost") || action === "retry" || action === "send after refusal") {
+    composio.fault = (tool) => tool === "GMAIL_CREATE_EMAIL_DRAFT" ? (action.startsWith("lost") ? "lost" : { status: 429 }) : undefined;
+    assert.equal((await create()).type, "error");
+    composio.fault = undefined;
+    assert.deepEqual([made(), mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT"), out()], [start + 1, saved.revision, [], []]);
+    if (action.startsWith("lost")) {
+      assert.equal((await create()).type, "error");
+      assert.deepEqual([made(), [...mine.drafts.values()].filter((id) => mine.get(id)?.text === NEW).length, out()], [start + 1, 1, []]);
+      return;
+    }
+    if (action === "send after refusal") return send(saved);
+  }
+  const wait = Promise.withResolvers<void>();
+  if (action === "delay") composio.delay = (tool) => tool === "GMAIL_CREATE_EMAIL_DRAFT" ? wait.promise : undefined;
+  const pending = create();
+  if (action === "delay") {
+    await until(() => made() === start + 1);
+    assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT"), sends()], [saved.revision, [], []]);
+    wait.resolve();
+  }
+  let copy = await pending;
+  assert.equal(copy.type, "mail.draft");
+  assert.notEqual(copy.draft, draft);
+  assert.equal(copy.version !== undefined, primary);
+  await say({ type: "mail.draft.discard", account: work, draft, opened: saved.revision });
+  assert.deepEqual([mine.drafts.has(draft), mine.drafts.get(copy.draft), mine.get(copy.revision)?.files], [false, copy.revision, undefined]);
+  const added = ["lee@acme.example"];
+  const edit = action.endsWith("to") ? { to: ["dana@acme.example", ...added] } : action.endsWith("bcc") ? { bcc: added } : {};
+  if (action.startsWith("save")) {
+    const again = await say({ type: "mail.draft.save", compose: compose(NEW, { key, draft: copy.draft, opened: copy.revision, ...edit }), base: copy.version });
+    assert.deepEqual([again.type, again.draft], ["mail.draft", copy.draft]);
+    assert.notEqual(again.revision, copy.revision);
+    copy = again;
+  }
+  await send(copy, edit);
+  const { extra_recipients, bcc } = sends()[0].args;
+  assert.deepEqual([extra_recipients, bcc], [action.endsWith("to") ? added : undefined, action.endsWith("bcc") ? added : undefined]);
+  if (action === "delay" || action === "retry") assert.equal(mine.drafts.has(copy.draft), false);
+});
+
+async function lateReply(t: TestContext, primary: boolean, undo: boolean, cold = false) {
+  const { mine, compose, say, composio, inside, out, restart, tracked, draft, a, key, saved } = await uploadedReply(t, primary);
   const first = compose(OLD, { key, draft, opened: saved.revision, base: saved.version, files: [a] });
   await say({ type: "mail.send", compose: first, hold: 10_000 });
   inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 4 * 60_000);
