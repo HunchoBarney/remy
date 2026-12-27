@@ -1299,6 +1299,8 @@ export class RemyClient {
     else if (item.saved_reply) this.set({ replyBases: { ...replyBases, [item.id]: { over: item.saved_reply.version, kept: true } } })
   }
 
+  maybeSent(item: FeedItem) { return !!item.maybe_sent || this.unsureReplies.has(item.id) }
+
   private feedWithReceipts(items: FeedItem[]) {
     return items.filter((item) => !this.sentReplies.has(item.id)).map((item) => this.unsureReplies.has(item.id) ? { ...item, maybe_sent: true as const } : item)
   }

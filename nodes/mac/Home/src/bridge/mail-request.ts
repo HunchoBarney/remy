@@ -1,4 +1,5 @@
 import { toast } from "sonner"
+import { openMail, type MailThread } from "@/lib/mail"
 import type { MailAnswer, MailCompose, MailFileIn, MailFileOut, MailOut, MailRequest } from "@/lib/mail"
 
 export type Said = MailAnswer | MailFileIn
@@ -28,34 +29,73 @@ export interface Pending { account?: string; again: boolean; wait(ms?: number): 
 const snapshot = (item: MailOut) => JSON.stringify(item, (_, value) => value && typeof value === "object" && !Array.isArray(value)
   ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value)
 
-export type LocalSend = MailOut & { resume?: boolean }
+export type LocalSend = MailOut & { resume?: boolean; previous?: MailOut }
 export type Checking = { previous?: MailOut; abbreviated: boolean }
 
-export function holding(compose: MailCompose, hold: number, resume = false): LocalSend {
+export function holding(compose: MailCompose, hold: number, resume = false, previous?: MailOut): LocalSend {
   const at = Date.now()
   return { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []],
-    subject: compose.subject, thread: compose.thread, at, due: at + hold, compose, ...(resume && { resume }) }
+    subject: compose.subject, thread: compose.thread, at, due: at + hold, compose, ...(resume && { resume }), ...(previous && { previous }) }
+}
+
+const abbreviated = (item: MailOut) => ({ ...item, compose: undefined, more: true as const })
+
+function matches(full: MailOut, row: MailOut) {
+  return snapshot(row.more ? abbreviated(full) : full) === snapshot(row)
+}
+
+export function checkedItem(out: MailOut, item: MailOut, current: MailOut | undefined) {
+  const { compose } = item
+  if (!compose || item.more || !current || !matches(item, out) || !matches(item, current) ||
+    compose.key !== out.key || compose.account !== out.account || compose.thread !== out.thread) throw new MailError("Check this message again", "answer")
+  return compose
 }
 
 export function unchanged(check: Checking | undefined, item: MailOut) {
-  const previous = check?.previous
-  if (!check || !previous || (item.state !== "failed" && item.state !== "unsure")) return false
-  if (!item.more) return snapshot(previous) === snapshot(item)
-  if (!previous.compose || snapshot({ ...previous, compose: undefined, more: true }) !== snapshot(item)) return false
-  check.abbreviated = true
+  if (!check?.previous || !matches(check.previous, item)) return false
+  if (item.more) check.abbreviated = true
   return true
 }
 
+export function cancelled(check: Checking | undefined) {
+  return check?.abbreviated && check.previous ? abbreviated(check.previous) : check?.previous
+}
+
+export async function reviewAgain(
+  out: MailOut, local: LocalSend | undefined, reviewed: string[] | undefined, words: MailCompose | Promise<MailCompose | undefined>,
+  current: () => MailOut | undefined, read: (account: string, thread: string) => Promise<MailThread | undefined>,
+  send: (compose: MailCompose, check: Checking) => void,
+) {
+  const compose = words instanceof Promise ? await words.catch((error: MailError) => {
+    if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message })
+  }) : words
+  if (!compose) return
+  const previous = local ? local.previous : out.more ? { ...out, more: undefined, compose } : out
+  const check: Checking = { previous, abbreviated: false }
+  const valid = () => {
+    const now = current()
+    return now === out || !!now && unchanged(check, now)
+  }
+  if (!valid()) return
+  const { thread, shown, account } = compose
+  if (!reviewed && thread && shown && out.state === "failed") {
+    const messages = await read(account, thread)
+    if (!valid()) return
+    const his = messages?.messages.filter((one) => one.labels.includes("SENT") || one.labels.includes("DRAFT")).map((one) => one.id)
+    if ((messages?.seen ?? messages?.messages.map((one) => one.id))?.some((id) => !shown.includes(id) && !his?.includes(id))) return openMail({ account, thread })
+  }
+  send(reviewed ? { ...compose, shown: reviewed } : compose, check)
+}
+
 export async function sendChecked(
-  compose: MailCompose, hold: number, resume: boolean, previous: MailOut | undefined, preparing: Map<string, Checking>,
+  compose: MailCompose, hold: number, resume: boolean, check: Checking, preparing: Map<string, Checking>,
   viewed: () => string[] | undefined, replace: (next: MailCompose) => void,
   current: () => boolean, available: () => boolean, ask: <T extends Said["type"]>(message: Ask, type: T) => Promise<Answer<T>>,
 ) {
   if (!available()) throw new MailError("Reconnect or update Remy to send Gmail replies. Check Sent before trying again.", "answer")
-  const key = compose.key
+  const key = compose.key, { previous } = check
   const request = { compose: structuredClone(compose), hold, ...(previous?.state === "unsure" && { retry: true as const }) }
   const still = JSON.stringify([compose, viewed()])
-  const check: Checking = { previous, abbreviated: false }
   preparing.set(key, check)
   try {
     const ready = await ask({ type: "mail.prepare", ...request, ...(resume && { resume: true }) }, "mail.ready")

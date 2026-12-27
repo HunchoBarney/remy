@@ -10,12 +10,12 @@ export async function answer(client: RemyClient, shown: RemyState, pressed: Card
   const view = (state: RemyState): (CardReply | null)[] => pressed.map((reply) => {
     const item = [state.feed, state.mail ?? [], state.foundMail].flat().find(({ id }) => id === reply.item)
     if (item?.app !== "gmail") return reply.item.startsWith("gmail:") ? null : reply
-    if (!item.connection_key || !item.conversation || !item.from?.handle) return null
+    if (!item.connection_key || !item.conversation || !item.from?.handle || !!reply.retry !== client.maybeSent(item)) return null
     if (reply.key && client.mail.desk?.snapshot().composers[reply.key]?.pressed !== "same") return null
     const old = [shown.feed, shown.mail ?? [], shown.foundMail].flat().find((one) => one.id === reply.item)?.saved_reply
     if (state !== shown && item.saved_reply?.version !== old?.version && item.saved_reply?.version !== reply.over) return null
     const route = { account: item.connection_key, thread: item.conversation, to: item.from.handle, version: reply.over ?? reply.saved ?? item.saved_reply?.version ?? null }
-    return { ...reply, route, seen: state.newerMail[reply.item]?.seen ?? [], ...(item.maybe_sent && { retry: true as const }) }
+    return { ...reply, route, seen: state.newerMail[reply.item]?.seen ?? [] }
   })
   const replies = view(shown).filter((one): one is CardReply => !!one)
   const unchanged = () => current() && replies.length === pressed.length && JSON.stringify(replies) === JSON.stringify(view(client.state)) &&

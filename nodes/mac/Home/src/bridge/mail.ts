@@ -4,7 +4,7 @@ import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, type Checking, type LocalSend, holding, notifyOutbox, sendChecked, unchanged, UPLOAD, WAIT } from "./mail-request"
+import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, type Checking, type LocalSend, cancelled, checkedItem, holding, notifyOutbox, reviewAgain, sendChecked, unchanged, UPLOAD, WAIT } from "./mail-request"
 export { MailError } from "./mail-request"
 import { capture, composeOf, composerOf, edited, reviewed, FILES_MAX, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailChange, MailCompose, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
@@ -1177,8 +1177,14 @@ export class MailDesk {
   // Sending
 
   private takeOutbox(items: MailOut[], spent: string[] = []) {
+    for (const [key, check] of this.preparing) if (check.previous && !items.some((item) => item.key === key)) {
+      this.preparing.delete(key)
+      this.local.delete(key)
+      toast.dismiss("mail-send-" + key)
+    }
     const mine = items.filter((item) => this.allows(item.account) && !unchanged(this.preparing.get(item.key), item))
     for (const item of mine) {
+      this.preparing.delete(item.key)
       this.local.delete(item.key)
       const was = this.state.outbox.find((out) => out.key === item.key)
       if (item.state === "held" || item.state === "sending") this.pressed.set(item.key, Math.min(this.pressed.get(item.key) ?? item.at, item.at))
@@ -1241,11 +1247,11 @@ export class MailDesk {
    * brain's own list decides: there, it's going; not there, it never left. One the brain says is
    * spent already went; a brain that can't say has only dealt with it when he had pressed Send `before` the window closed.
    */
-  async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false): Promise<void> {
+  async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false, check: Checking = { abbreviated: false }): Promise<void> {
     if (this.sends.has(compose.key)) return
     this.sends.add(compose.key)
-    const previous = this.stuck(compose.key), lost = previous?.state === "unsure" ? "unsure" : "failed"
-    let out = holding(compose, hold, before || (previous?.state === "failed" && this.local.get(compose.key)?.resume))
+    const lost = check.previous?.state === "unsure" ? "unsure" : "failed"
+    let out = holding(compose, hold, before || this.local.get(compose.key)?.resume, check.previous)
     this.hold(out)
     const saving = this.writing.saving(compose.key)
     if (saving) saving.next = undefined
@@ -1274,7 +1280,7 @@ export class MailDesk {
       }
       const reply = compose.thread && !compose.forward
       const accepted = reply
-        ? await sendChecked(compose, hold, !!out.resume, previous, this.preparing, () => this.viewed(compose), replace,
+        ? await sendChecked(compose, hold, !!out.resume, check, this.preparing, () => this.viewed(compose), replace,
           () => this.local.get(compose.key) === out && session === this.session && !this.takingBack.has(compose.key),
           () => !!checked && checked === this.checked, (message, type) => this.ask(message, type))
         : await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")
@@ -1294,7 +1300,7 @@ export class MailDesk {
       this.takeOutbox(items, [compose.key])
       toast("Already sent", { id: "mail-send-" + compose.key, description: compose.to[0], duration: 2_500, action: undefined })
     } catch (error) {
-      if (session !== this.session || (error as MailError).kind === "gone" || !this.local.has(compose.key)) return
+      if (session !== this.session || (error as MailError).kind === "gone" || this.local.get(compose.key) !== out) return
       if ((error as MailError).kind === "answer") return this.hold({ ...out, state: lost, due: undefined, error: (error as MailError).message })
       if (!this.state.online && (error as MailError).kind === "offline") return this.hold({ ...out, state: lost, due: undefined, error: "Offline" })
       this.hold({ ...out, state: "sending", due: undefined })
@@ -1317,9 +1323,9 @@ export class MailDesk {
   private async askWords(out: MailOut) {
     if (!out.more) return
     const { item } = await this.ask({ type: "mail.outbox.item", key: out.key }, "mail.outbox.item")
-    if (!item.compose || item.key !== out.key || item.account !== out.account || item.compose.key !== out.key || item.compose.account !== out.account || item.compose.thread !== out.thread) throw new MailError("Check this message again", "answer")
-    this.set({ outbox: this.state.outbox.map((one) => one.key === out.key ? { ...one, more: undefined, compose: item.compose } : one) })
-    return item.compose
+    const compose = checkedItem(out, item, this.state.outbox.find((one) => one.key === out.key))
+    this.set({ outbox: this.state.outbox.map((one) => one.key === out.key ? item : one) })
+    return compose
   }
 
   /** Takes back a message still being held. Answers with his words, or nothing when it had already gone. */
@@ -1369,6 +1375,14 @@ export class MailDesk {
 
   /** Undo on a message still being held: it opens again as he wrote it. Sent once more, it's a new message to the brain. */
   async takeBack(key: string) {
+    if (this.stuck(key)) return
+    const previous = cancelled(this.preparing.get(key))
+    if (previous && this.local.get(key)?.state === "held") {
+      this.preparing.delete(key)
+      this.local.delete(key)
+      toast.dismiss("mail-send-" + key)
+      return this.set({ outbox: this.state.outbox.map((one) => one.key === key ? previous : one) })
+    }
     this.takingBack.add(key)
     this.unsent.keep()
     const compose = await this.unsend(key)
@@ -1383,22 +1397,14 @@ export class MailDesk {
 
   /** Sends a message that didn't go once more, as it is and with its own key: the brain looks in Sent first for one that may have gone, so there's nothing to undo. */
   async sendAgain(key: string) {
-    const out = this.stuck(key)
+    const out = this.stuck(key), session = this.session
     if (!out) return
-    const reviewed = out.state === "failed" ? this.viewed(out) : undefined, session = this.session
-    const compose = this.wordsOf(out) || await this.askWords(out).catch((error: MailError) => {
-      if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message })
-    })
-    if (!compose || session !== this.session || !this.stuck(key)) return
-    const { thread, shown, account } = compose
-    if (!reviewed && thread && shown && out.state === "failed") {
-      const read = await this.thread(account, thread)
-      const his = read?.messages.filter((one) => one.labels.includes("SENT") || one.labels.includes("DRAFT")).map((one) => one.id)
-      if ((read?.seen ?? read?.messages.map((one) => one.id))?.some((id) => !shown.includes(id) && !his?.includes(id))) return openMail({ account, thread })
-      if (session !== this.session || !this.stuck(key)) return
-    }
-    this.sends.delete(key)
-    void this.sendMail(reviewed ? { ...compose, shown: reviewed } : compose, out.state === "unsure" ? 0 : undefined)
+    return reviewAgain(out, this.local.get(key), out.state === "failed" ? this.viewed(out) : undefined,
+      this.wordsOf(out) ?? this.askWords(out), () => session === this.session ? this.stuck(key) : undefined,
+      (account, thread) => this.thread(account, thread), (compose, check) => {
+        this.sends.delete(key)
+        void this.sendMail(compose, out.state === "unsure" ? 0 : undefined, false, check)
+      })
   }
 
   /** Opens a message that didn't go. The old one is dealt with then and its key is spent, so what he sends from here is a new one. */

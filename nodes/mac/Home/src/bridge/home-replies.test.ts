@@ -925,3 +925,29 @@ it("saves his next reply at once when the connection cut off a discard", async (
   await vi.advanceTimersByTimeAsync(3_000)
   expect(t.last("mail.draft.save")?.compose.text).toBe("Another")
 })
+
+it("preserves Send anyway only when pressed, including when Mail supplies the key after a timeout", async () => {
+  const t = open()
+  await flush()
+  const text = "Noon works"
+  t.client.setReplyDraft(ana.id, text)
+  await t.saved({ draft: "d1", version: 1 })
+  const { key } = t.composers()[0]
+  const send = (retry?: true) => t.client.sendReplies([{ item: ana.id, text, ...(retry && { retry }) }], "send")
+  const first = send()
+  await flush()
+  expect(t.last("feed.commit").replies[0].retry).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(76_000)
+  await first
+  expect(t.client.maybeSent(ana)).toBe(true)
+  await send()
+  expect(t.count("feed.prepare")).toBe(1)
+  const again = send(true)
+  await flush()
+  expect(t.count("feed.commit")).toBe(2)
+  expect(t.last("feed.commit").replies).toMatchObject([{ item: ana.id, text, key, retry: true, over: 1 }])
+  t.push({ type: "feed", id: t.last("feed.commit").id, sent: [ana.id] })
+  await again
+  expect(t.composers()).toEqual([])
+  expect(t.client.maybeSent(ana)).toBe(false)
+})

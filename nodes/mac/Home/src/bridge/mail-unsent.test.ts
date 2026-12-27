@@ -1471,3 +1471,29 @@ it("keeps the original reply identity when an Undo times out and the list is emp
   expect(t.of("mail.prepare")[1]).toMatchObject({ resume: true, compose: { key: "k1" } })
   expect(t.of("mail.commit")[1].compose.key).toBe("k1")
 })
+
+it("Undo before ready leaves the failed reply alone across a window close", async () => {
+  const first = open("home-a", ["work"], false, false, false)
+  first.desk.composer("k1", { ...words, kind: "reply", thread: "a", shown: ["a-1"] })
+  first.desk.submit("k1")
+  await first.say("mail.prepare", { type: "mail.ready", permit: "first" })
+  const compose = first.of("mail.commit")[0].compose
+  const failed: MailOut = { key: "k1", account: "work", thread: "a", state: "failed", at: NOW, to: words.to, subject: words.subject, compose, error: "Not sent" }
+  await first.say("mail.commit", { type: "mail.outbox", items: [failed] })
+  void first.desk.sendAgain("k1")
+  await first.say("mail.thread", { type: "mail.thread", thread: { id: "a", account: "work", messages: [], seen: ["a-1"], labels: [], subject: words.subject } })
+  expect(first.of("mail.prepare")).toHaveLength(2)
+  const undo = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { label: string; onClick(): void }
+  expect(undo.label).toBe("Undo")
+  undo.onClick()
+  await first.say("mail.prepare", { type: "mail.ready", permit: "late" })
+  expect(first.of("mail.commit")).toHaveLength(1)
+  expect(first.composers()).toEqual({})
+  const next = open("home-a", ["work"], false, false, false)
+  expect(next.composers()).toEqual({})
+  await next.outbox([], failed)
+  expect(next.desk.snapshot().outbox).toEqual([failed])
+  expect(next.composers()).toEqual({})
+  expect(next.of("mail.prepare")).toEqual([])
+  expect(next.of("mail.commit")).toEqual([])
+})
