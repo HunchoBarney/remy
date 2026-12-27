@@ -345,6 +345,7 @@ function applySettingsFrame(host: ClientHost, message: Extract<Inbound, { type: 
   }
   const { tv: previous, ...others } = s.deviceStates
   const reset = previous && (!tv?.on || tv.tv?.host !== s.settings?.tv?.tv?.host || tv.revision !== s.settings?.tv?.revision)
+  client.contacts.permission(settings.contacts_access)
   const appOnly = s.appOnly || settings.appOnly === true
   host.set({ settings, appOnly, voice: appOnly && (!s.appOnly || (s.settings?.talk && !settings.talk)) ? initial.voice : s.voice, ...(reset ? { deviceStates: others } : {}), ...(changed ? { updates: [] } : {}) })
 }
