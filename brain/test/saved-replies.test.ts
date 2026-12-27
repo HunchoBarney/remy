@@ -948,10 +948,12 @@ for (const outcome of ["prior", "overlap", "direct", "later", "unrelated", "ambi
       await open();
       const sql = inside.feed.sql;
       const mail = compose("Noon?", { key: "standalone-1", thread: undefined });
-      if (pair || outcome === "later with other account") {
+      const otherAccount = async () => {
         inside.feed.unsure("approval:another", await sha256(JSON.stringify(["ca_other", "a", mail.to[0], mail.text])), now);
-      }
+        assert.deepEqual(sql.exec("SELECT item FROM feed_unsure").toArray().map((row: any) => row.item), ["approval:another"]);
+      };
       if (pair) {
+        await otherAccount();
         const add = mine.add.bind(mine);
         t.mock.method(mine, "add", (one: Parameters<typeof add>[0]) => add(one.labels?.includes("SENT") ? { ...one, id: "copy", thread: "a" } : one));
         if (home) {
@@ -964,6 +966,7 @@ for (const outcome of ["prior", "overlap", "direct", "later", "unrelated", "ambi
       } else {
         assert.deepEqual((await say(fromHome(item, mail.text))).sent, [item]);
         assert.equal(sql.exec("SELECT 1 FROM feed_unsure").toArray().length, 0);
+        if (outcome === "later with other account") await otherAccount();
       }
       restart(true);
       now += 500;
