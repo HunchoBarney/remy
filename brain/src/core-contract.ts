@@ -587,7 +587,7 @@ export type RunnerCommand = { command: string; run: string } & (
   /** The thread was deleted. Remove its copy, unless something in it is only there. `run` was its last one on this runner. */
   | { op: "close"; thread: string; workspace: Workspace }
   | {
-      op: "start"; thread: string; title: string; text: string;
+      op: "start"; thread: string; title: string; text: string; typed?: true;
       agent: { id: string; name: string; instructions: string };
       model?: string; effort?: Effort;
       /** Even with `write`, merging, deploying and deleting need a request. */

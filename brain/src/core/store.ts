@@ -374,6 +374,13 @@ export class CoreStore {
     this.sql.exec("UPDATE core_events SET taker = ?, command = ? WHERE log = ? AND seq = ?", run, command ?? null, log, seq);
   }
 
+  typedStart(log: string, run: string): boolean {
+    const [row] = this.sql.exec("SELECT body FROM core_events WHERE log = ? AND taker = ? AND run IS NULL AND command IS NULL ORDER BY seq DESC LIMIT 1", log, run).toArray();
+    if (!row) return false;
+    const body = JSON.parse(String(row.body)) as EventBody;
+    return body.type === "message" && body.from === "me" && body.typed === true && !body.instruction;
+  }
+
   /** The agent that wrote the message `command` hands over. None when he did, or Chat for him. */
   sender(log: string, command: string): string | undefined {
     const row = this.sql.exec("SELECT body FROM core_events WHERE log = ? AND command = ?", log, command).toArray()[0];

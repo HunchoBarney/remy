@@ -151,11 +151,12 @@ export class CoreRuns {
   private perform(command: Command): unknown {
     switch (command.method) {
       case "run.start": {
-        const spec = command.params as FolderSpec;
+        const { typed, ...spec } = command.params as FolderSpec;
         checkFiles(spec.files);
         const there = this.runs.get(spec.runId);
         if (there) return { state: there.journal.saved.state };
         const run = this.add(Journal.create(this.root, spec.runId, spec));
+        run.resume = typed === true && !this.before(run) && !this.look(run)?.active;
         this.overrule(run.work);
         return { state: run.journal.saved.state };
       }
@@ -372,7 +373,8 @@ export class CoreRuns {
     if (at && spec) {
       const words: { commandId: string; text: string }[] = [];
       const { said } = journal.saved;
-      const first: Said[] = !started && spec.workspace ? [{ key: journal.runId, text: spec.prompt, ...(spec.files && { files: spec.files }) }] : [];
+      const paused = error instanceof ProtocolError && error.extra.reason === "heldQueue";
+      const first: Said[] = !started && spec.workspace && !paused ? [{ key: journal.runId, text: spec.prompt, ...(spec.files && { files: spec.files }) }] : [];
       for (const word of [...first, ...said]) {
         const commandId = nameOf(word.queue ? word.key + ":own" : word.key);
         if (word.given || this.host.had(commandId)) continue;
@@ -431,7 +433,7 @@ export class CoreRuns {
           const prompt = await run.brought.whole(journal.runId, { text: spec.prompt, files: spec.files });
           if (prompt === undefined) continue;
           if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: prompt, ...choice }, spec, this.link.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
-          else begin(started, await this.host.next(at!.threadId, { commandId, text: prompt, ...choice }));
+          else begin(started, await this.host.next(at!.threadId, { commandId, text: prompt, ...choice }, run.resume));
         } else return this.fail(run, "This work's folder isn't on this computer any more.");
         continue;
       }

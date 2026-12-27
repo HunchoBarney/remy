@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CoreOutbound, PullRequest, Run, Runner, RunnerInbound, RunnerOutbound, RunnerReport, Workspace } from "../core-contract.ts";
+import type { CoreOutbound, PullRequest, Run, Runner, RunnerCommand, RunnerInbound, RunnerOutbound, RunnerReport, Workspace } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import type { Agents } from "./agents.ts";
 import { completedCheckout, unavailable } from "./plan-checkout.ts";
@@ -156,6 +156,14 @@ export class Runners {
     }
   }
 
+  private delivery(command: RunnerCommand): RunnerCommand {
+    if (command.op !== "start" || !command.workspace || command.parent) return command;
+    const { store } = this.hub;
+    const run = store.get("run", command.run);
+    if (!run || run.scheduled || run.stopping || !run.runner || store.get("runner", run.runner)?.kind !== "mac") return command;
+    return store.typedStart(run.thread, run.id) ? { ...command, typed: true } : command;
+  }
+
   private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs, codex, receipts }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
     const rechecking = this.checking.delete(runner);
@@ -212,7 +220,7 @@ export class Runners {
     this.sent.set(runner, orders.at(-1)?.n ?? 0);
     const questions: { run: string; command: string }[] = [];
     const commands = orders.flatMap(({ command }) => {
-      if (command.op !== "receipt") return [command];
+      if (command.op !== "receipt") return [this.delivery(command)];
       if (receipts && kind === "mac") questions.push({ run: command.run, command: command.command });
       return [];
     });
@@ -496,7 +504,7 @@ export class Runners {
     for (const [runner, last] of this.sent) {
       for (const { n, command } of store.orders(runner, last)) {
         // Its next connection starts with a hello, which says again what it needs.
-        if (!devices.send(runner, command.op === "receipt" ? { type: "runner.ask" } : { type: "runner.command", command })) { this.sent.delete(runner); break; }
+        if (!devices.send(runner, command.op === "receipt" ? { type: "runner.ask" } : { type: "runner.command", command: this.delivery(command) })) { this.sent.delete(runner); break; }
         this.sent.set(runner, n);
       }
     }

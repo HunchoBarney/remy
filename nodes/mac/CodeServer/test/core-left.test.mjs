@@ -76,7 +76,7 @@ const open = async (root, { task, saved } = {}) => {
     /** The Brain is heard for the first time. */
     ready: () => (core.connect("Mac", [], false, false, "opening-2"), (core.ready = true), core.kickAll()),
     /** His next message in the Brain's thread. */
-    next: (text) => (core.perform({ method: "run.start", key: "y", params: { runId: "run_y", prompt: text, workspace: "run_x", ...SPEC } }), core.kickAll()),
+    next: (text) => (core.perform({ method: "run.start", key: "y", params: { runId: "run_y", prompt: text, workspace: "run_x", typed: true, ...SPEC } }), core.kickAll()),
     saved: (run = "run_x") => core.runs.get(run).journal.saved,
     rests: () => until(() => !adapter.activeByThread.has("task") && !adapter.asks.has("task")),
   };
@@ -1061,8 +1061,8 @@ for (const moved of [true, false]) test("recover a queue already saved with a st
     assert.deepEqual(await later.waits(), moved ? words : undefined);
   }));
 
-for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart"]) {
-  test("a scheduled Mac bot cannot resume a held workspace: " + action, () =>
+for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart", "reconnect", "Run now", "accepted"]) {
+  test("a scheduled Mac bot cannot resume a held workspace: " + action, (t) =>
     trial({ task: undefined }, async (mac, again) => {
       let now = Date.UTC(2026, 0, 5);
       const brain = await coreBrain(brainPath, "mac", true, () => now);
@@ -1072,13 +1072,29 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
       const follow = action === "message" || action === "withdraw";
       const held = follow ? user : scheduled;
       const sent = (text) => [text, "m", base];
-      let socket, helper, probe;
+      const starts = [];
+      let socket, helper, probe, delay, waiting;
       const connect = async (next) => {
         helper = next;
         probe = checkedMac(helper);
         const ws = new WebSocket(brain.url);
         socket = ws;
-        ws.onmessage = ({ data }) => next.core.receive(data, false);
+        ws.onmessage = ({ data }) => {
+          const frame = JSON.parse(data);
+          if (delay && frame.command?.op === "start") {
+            delay = false;
+            if (action === "accepted") {
+              waiting = true;
+              brain.change({ op: "thread.send", thread: frame.command.thread, text: "And this." });
+            }
+            next.core.planChanged("managed");
+            return;
+          }
+          if (waiting && frame.command?.op === "message") return;
+          if (frame.type === "runner.ready") waiting = false;
+          for (const command of frame.commands ?? [frame.command]) if (command?.op === "start") starts.push({ command, via: frame.type });
+          next.core.receive(data, false);
+        };
         await until(() => ws.readyState === WebSocket.OPEN);
         const { result: { projectId } } = await next.ask("project.open", { path: folder });
         next.core.link.context.send = (data) => ws.send(data);
@@ -1098,6 +1114,8 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
         assert.equal(probe.actual.length, 1);
         assert.ok(probe.actual[0][0].endsWith("He pressed Run now. Do what your instructions say."));
         assert.deepEqual(probe.actual[0].slice(1), ["m", base]);
+        t.diagnostic("Scheduled " + action + " fixture HEAD " + base);
+        const words = [held];
         const start = async (text) => {
           const seen = new Set(brain.runs(thread).map(({ id }) => id));
           now += text ? 1 : 86_400_000;
@@ -1110,7 +1128,14 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
           const added = brain.runs(thread).filter(({ id }) => !seen.has(id));
           assert.equal(added.length, 1);
           assert.equal(!!added[0].scheduled, !text);
-          return brain.ended(added[0].id);
+          const [{ id }] = added;
+          const order = brain.orders().find(({ command }) => command.run === id && command.op === "start");
+          assert.ok(order && !("typed" in order.command));
+          const ended = await brain.ended(id);
+          const [start] = starts.filter(({ command }) => command.run === id);
+          assert.equal(start.command.typed, text ? true : undefined);
+          assert.equal("typed" in helper.saved(id).spec, false);
+          return ended;
         };
         if (action === "eligible") {
           assert.equal((await start()).state, "done");
@@ -1133,16 +1158,34 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
           await until(() => !brain.get("runner", runner).online);
           await brain.restart();
           await connect(await again());
-          assert.deepEqual(await helper.waits(), [held]);
+          assert.deepEqual(await helper.waits(), words);
           assert.deepEqual(probe.actual, []);
           prior = 0;
         };
         if (action === "restart") await replace();
+        delay = action === "reconnect" || action === "accepted";
         const tick = await start();
+        if (action === "reconnect" || action === "accepted") assert.equal(starts.at(-1).via, "runner.ready");
         assert.deepEqual(probe.actual.slice(prior), []);
         assert.equal(tick.state, "failed");
         assert.match(tick.reason, /waiting|continue/i);
-        assert.deepEqual(await helper.waits(), [held]);
+        assert.equal(helper.saved(tick.id).started, undefined);
+        if (action === "accepted") {
+          const [one] = helper.saved(tick.id).said;
+          assert.equal(one.text, "And this.");
+          assert.equal(one.given, true);
+          words.push(one.text);
+        }
+        if (action === "Run now") {
+          now++;
+          const previous = new Set(brain.runs(thread).map(({ id }) => id));
+          assert.equal(brain.change({ op: "agent.run", agent }).made, thread);
+          const next = brain.runs(thread).find(({ id }) => !previous.has(id));
+          assert.equal((await brain.ended(next.id)).state, "failed");
+          assert.equal(starts.at(-1).command.typed, undefined);
+          assert.deepEqual(probe.actual.slice(prior), []);
+        }
+        assert.deepEqual(await helper.waits(), words);
         await replace();
         if (action === "withdraw" || action === "Stop") {
           if (action === "withdraw") {
@@ -1154,7 +1197,7 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
           assert.deepEqual(probe.actual, [sent(scheduled)]);
         } else {
           assert.equal((await start("Retry.")).state, "done");
-          assert.deepEqual(probe.actual, [sent("Retry."), sent(held)]);
+          assert.deepEqual(probe.actual, [sent("Retry."), ...words.map(sent)]);
           assert.equal(await helper.waits(), undefined);
         }
       } finally {
@@ -1691,7 +1734,7 @@ for (const why of ["model", "provider", "other limit"]) for (const action of ["r
       assert.equal(later.saved("run_y").said.length, 2);
       assert.deepEqual(replay.actual, []);
       if (action === "Brain") {
-        later.core.perform({ method: "run.start", key: "z", params: { runId: "run_z", prompt: "Retry.", workspace: "run_x", ...SPEC } });
+        later.core.perform({ method: "run.start", key: "z", params: { runId: "run_z", prompt: "Retry.", workspace: "run_x", typed: true, ...SPEC } });
         later.core.kickAll();
         await until(() => later.saved("run_z").state === "done");
       } else {

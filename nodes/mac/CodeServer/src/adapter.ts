@@ -370,11 +370,13 @@ export class Adapter extends TurnEngine {
       },
       parked: (commandId) => harness.parked(commandId),
       park: (threadId, words, error) => this.parkMessages(harness, threadId, words, error),
-      next: async (threadId, { commandId, text, ...asked }) => {
+      next: async (threadId, { commandId, text, ...asked }, resume) => {
         await harness.recover();
         return this.ask(threadId, async (task, still) => {
           if (this.activeByThread.has(threadId)) fail("busy", "A turn is already running on this thread.");
-          if (!commandId && task.queue?.length && !nextQueued(task)) fail("stale", "Send a new message to continue.", { reason: "heldQueue" });
+          if (!resume && ((task.queue?.length && !nextQueued(task)) || this.core?.left(threadId)?.words.length)) {
+            fail("stale", "Messages are waiting in this task. Check them in Create, then send a new message to continue.", { reason: "heldQueue" });
+          }
           // Swift shows nothing of a project he removed, so he couldn't see or stop it here.
           if (!this.offered.has(task.projectId)) fail("stale", "This task's project isn't open in Remy on this computer any more.");
           return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true }));

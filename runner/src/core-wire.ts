@@ -167,6 +167,7 @@ export class CoreWire {
       const base = workspace?.base ?? start.base;
       return {
         ...run, thread: start.thread, title: start.title,
+        ...(workspace && start.typed === true && { typed: true }),
         ...(!workspace && { folder: start.folder }), ...(repo && { repo }), ...(base && { base }), ...(workspace?.branch && { branch: workspace.branch }),
         ...(start.include_uncommitted && { includeUncommitted: true }),
         ...(start.pinned && { pinned: true }), ...(start.report_checkout && { reportCheckout: true }),
