@@ -1480,6 +1480,62 @@ for (const enabled of [false, true]) for (const mode of ["confirmed", "disputed"
   });
 }
 
+for (const enabled of [false, true]) for (const delayed of [false, true]) {
+  for (const mode of ["overlap", "equal", "competing", "precise earlier", "second earlier", "same attempt", "precise same"]) {
+    test("ordering a Home copy and a reviewed question: " + JSON.stringify({ enabled, delayed, mode }), async (t) => {
+      const start = Math.floor(Date.now() / 1000) * 1000;
+      const same = mode === "same attempt" || mode === "precise same";
+      let now = start + (same ? 25 : 0);
+      t.mock.method(Date, "now", () => now);
+      const { item, say, mine, composio, restart, replies, out, open, compose, desk } = await both(t, enabled);
+      if (same) mine.get("a1")!.at = start + 10;
+      await open();
+      const run = mine.run.bind(mine);
+      let hidden = true;
+      t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+        const data = run(tool, args) as any;
+        if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && hidden) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+        if (!mode.startsWith("precise") && mode !== "equal") for (const one of data?.messages ?? [data]) {
+          if (one?.messageTimestamp && one.labelIds.includes("SENT") && one.messageId !== "later") one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+        }
+        return data;
+      });
+      composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+      assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+      const original = mine.messages.find((one) => one.labels.includes("SENT"))!;
+      if (mode === "equal") original.at = start + 19;
+      if (!same) mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "And now?", at: start + (mode === "second earlier" ? 1000 : 19) });
+      if (mode === "competing") mine.add({ ...original, id: "later", at: start + 2000 });
+      now += 180_000;
+      restart(true);
+      hidden = delayed;
+      composio.fault = undefined;
+      const mail = compose(NEW, { key: "compose-2", shown: same ? ["a1"] : ["a1", "a2"] });
+      const press = async () => {
+        const box = desk().outbox;
+        box.recheckMs = 0;
+        await say({ type: "mail.send", compose: mail, hold: 0 });
+        await box.run();
+      };
+      const status = async (check?: string) => {
+        const row = (await say({ type: "mail.outbox", check })).items.find((one: any) => one.key === mail.key);
+        return [row.state, row.compose];
+      };
+      await press();
+      const before = await status();
+      restart(true);
+      hidden = false;
+      const checked = await status(mail.key);
+      restart(true);
+      await press();
+      const fresh = !delayed && (mode === "precise earlier" || mode === "second earlier");
+      const held = ["unsure", mail], expected = same || fresh ? ["sent", undefined] : held;
+      assert.deepEqual([before, checked, await status(), replies().length, out().length, composio.of("GMAIL_DELETE_DRAFT").length],
+        [delayed ? held : expected, expected, expected, fresh ? 2 : 1, fresh || mode === "competing" ? 2 : 1, 0]);
+    });
+  }
+}
+
 for (const mode of ["competing", "new question", "same second", "other mailbox", "missing proof"]) {
   test("the first Mail approval still needs the right Home evidence: " + mode, async (t) => {
     const newer = mode === "new question" || mode === "same second";
