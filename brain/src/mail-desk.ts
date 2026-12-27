@@ -59,7 +59,7 @@ interface Mailboxes {
   upload(tool: string, file: { app: string; name: string; mime: string; md5: string }): Promise<{ key: string; url: string; headers?: Record<string, string> }>;
 }
 export interface MailHost {
-  apps(): Promise<Mailboxes | undefined>;
+  apps(canDispatch?: () => boolean): Promise<Mailboxes | undefined>;
   storage: { get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<unknown> };
   sql: Sql;
   /** Shows every open Home what's in the outbox. */
@@ -284,7 +284,7 @@ export class MailDesk {
   /** One write to a mailbox, never tried again here: whoever asked decides what an unclear answer means. */
   private writer(route: Route, agent = false, composing?: MailCompose, permit?: ReplyPermit): MailRun {
     return async (tool, args) => {
-      const apps = await this.host.apps();
+      const apps = await this.host.apps(permit?.canDispatch);
       if (!apps) throw new Refusal("Cloud apps aren't available");
       const update = composing && tool === "GMAIL_UPDATE_DRAFT" && typeof args.draft_id === "string" ? args.draft_id : undefined;
       const read = this.reader(route);

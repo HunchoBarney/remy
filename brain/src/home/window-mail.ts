@@ -449,6 +449,8 @@ async function sendSingleFeedReply(
       return checked.refused;
     }
     const { mailbox, thread, used, approvals } = checked;
+    const writer = permit ? await host.apps(home, true, permit.canDispatch) : apps;
+    if (!writer) throw new Refusal(REVIEW_REPLY);
     await permit?.verify();
     started = Date.now();
     settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.version, approval, approvals?.markers, started) : undefined;
@@ -462,13 +464,14 @@ async function sendSingleFeedReply(
         else if (!unsure) attempt?.confirm();
       };
     }
-    work = source.reply(run, item, reply.text);
+    work = source.reply((tool, args) => writer.execute(tool, args, undefined, item.gmailAccount), item, reply.text);
     let proof: Proof | undefined;
     try {
       proof = await within(work, SEND_TIMEOUT_MS);
       if (mailbox && !proof.verified) throw new UnconfirmedWrite();
     } catch (error) {
       if (!unknownOutcome(error) || !source.sent) throw error;
+      if (permit && !permit.dispatched) throw new Refusal(REVIEW_REPLY);
       host.feed.unsure(item.id, reply.text, started);
       if (used) host.feed.saved.tried(used.mailbox, used.thread, used.version, item.id);
       const attempt = approvals?.find(approval);
@@ -495,7 +498,7 @@ async function sendSingleFeedReply(
       host.sending.delete(item.id);
       settled?.(wasRefused, !went);
     };
-    if (work) work.then((proof) => {
+    if (work && (!permit || permit.dispatched)) work.then((proof) => {
       try {
         if (!went && item.app === "gmail" && proof.verified) {
           went = true;
@@ -503,7 +506,7 @@ async function sendSingleFeedReply(
         }
       } finally { release(); }
     }, (error) => release(!unknownOutcome(error)));
-    else release();
+    else release(true);
   }
   return refused;
 }

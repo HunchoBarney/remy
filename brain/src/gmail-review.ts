@@ -81,8 +81,15 @@ export async function takeReply(session: Session, source: ReviewSource, ticket: 
   try {
     if (row.scope !== await sha256(JSON.stringify([source.account, source.thread])) || row.body !== await sha256(JSON.stringify(source.body))) throw new Refusal(REVIEW_REPLY);
     current();
+    let dispatched = false;
     return {
       current, release,
+      canDispatch() {
+        current();
+        dispatched = true;
+        return true;
+      },
+      get dispatched() { return dispatched; },
       async verify() {
         current();
         if (row.snapshot === "check") throw new Refusal(REVIEW_REPLY);

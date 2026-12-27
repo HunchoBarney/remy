@@ -3518,7 +3518,7 @@ test("an uncertain Gmail attachment and its newer edit survive a separate text d
   assert.deepEqual([mine.drafts.get(draft), mine.get(version.id)?.text, mine.get(version.id)?.files, out()], [version.id, "I changed this in Gmail.", [file], []]);
 });
 
-for (const view of ["Home", "Mail", "Gmail files"]) for (const change of ["none", "closed", "replaced", "expired", "refresh", "after dispatch"]) {
+for (const view of ["Home", "Mail", "Gmail files"]) for (const change of ["none", "closed", "replaced", "expired", "refresh", "after dispatch", ...(view === "Home" ? ["meter timeout"] : [])]) {
   test(view + " reply at the final metered write: " + change, async (t) => {
     let now = Date.now(), refills = 0;
     t.mock.method(Date, "now", () => now);
@@ -3539,11 +3539,16 @@ for (const view of ["Home", "Mail", "Gmail files"]) for (const change of ["none"
     const files = view === "Gmail files" ? await keptReply(t) : undefined;
     const { inside, replace, item, open, wire, composio, compose, desk, out } = files ?? await both(t);
     const directory = inside.env.DIRECTORY, service = directory.get("directory");
+    const refill = Promise.withResolvers<void>();
     t.mock.method(directory, "get", () => ({ ...service, callsTake: async (...args: any[]) => {
       const grant = await service.callsTake(...args);
       if (waiting) {
         waiting = false;
         refills++;
+        if (change === "meter timeout") {
+          t.mock.timers.tick(20_001);
+          await refill.promise;
+        }
         if (change === "closed") inside.ctx.getWebSockets()[0].readyState = 3;
         if (change === "replaced") replace();
         if (change === "expired") now += 300_000;
@@ -3565,7 +3570,14 @@ for (const view of ["Home", "Mail", "Gmail files"]) for (const change of ["none"
       await open();
       const reply = { item, text: NEW, seen: ["a1"] };
       const { review } = await wire({ type: "feed.review", reply });
+      if (change === "meter timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
       const result = await wire({ type: "feed.submit", replies: [{ ...reply, ticket: review.ticket }] });
+      if (change === "meter timeout") {
+        t.mock.timers.reset();
+        refill.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.equal(result.type, "error");
+      }
       state = result?.sent?.includes(item) ? "sent" : inside.feed.unsent(item) ? "unsure" : "failed";
     } else {
       const mail = files?.mail ?? compose(NEW, { shown: ["a1"] });

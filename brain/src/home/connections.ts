@@ -191,7 +191,9 @@ export function deskOf(host: ConnectionHost, home: string | undefined): MailDesk
   if (host.mailDesk?.home !== home) {
     let apps: Promise<ComposioApps | undefined> | undefined;
     host.mailDesk = { home, desk: new MailDesk({
-      storage: host.homeCtx.storage, sql: host.homeCtx.storage.sql, apps: () => apps ??= host.apps(home).catch((error) => { apps = undefined; throw error; }),
+      storage: host.homeCtx.storage, sql: host.homeCtx.storage.sql,
+      apps: (canDispatch) => canDispatch ? host.apps(home, true, canDispatch)
+        : apps ??= host.apps(home).catch((error) => { apps = undefined; throw error; }),
       push: (items, ended) => {
         if (ended) host.did(rows.mailed(ended));
         const frame = JSON.stringify({ type: "mail.outbox", items });
