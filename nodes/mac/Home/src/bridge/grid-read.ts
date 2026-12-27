@@ -698,7 +698,7 @@ export class GridRead {
   }
 
   /** Takes an account's calendars out of the kept days. */
-  remove(theirs: (calendar: CalendarSource) => boolean, clean: (event: CalEvent) => CalEvent) {
+  remove(theirs: (calendar: SourceAccess) => boolean, clean: (event: CalEvent) => CalEvent) {
     const left = <T extends Days>(days: T): T => {
       const gone = new Set(days.calendars.filter(theirs).map(c => c.id))
       return { ...days, calendars: days.calendars.filter(c => !gone.has(c.id)), events: days.events.filter(e => !gone.has(e.calendar)).map(clean) }
