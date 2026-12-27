@@ -844,9 +844,12 @@ export class Work {
     return store.set("issue", issue, { remind_at: at ?? undefined });
   }
 
-  comment(name: string, text: string, from: "me" | "agent" = "me", run?: Run): void {
+  comment(name: string, text: string, from: "me" | "agent" = "me", run?: Run, post?: { discussion: number; id: string }): void {
     const issue = this.store.need("issue", name);
-    this.store.append(name, { type: "message", from, ...(from === "me" && { comment: id("comment") }), ...(run ? { agent: run.agent } : {}), text }, run?.id);
+    if (post && post.discussion !== (issue.source ? issue.discussion ?? issue.revision : 0)) {
+      throw new CoreError("conflict", "That issue was replaced. Check your comment before sending it.", { kind: "issue", object: issue });
+    }
+    this.store.append(name, { type: "message", from, ...(from === "me" && { comment: id("comment") }), ...(post && { post: post.id }), ...(run ? { agent: run.agent } : {}), text }, run?.id);
     this.store.set("issue", issue, {});
   }
 
