@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { after, test } from "node:test"
+import { after, before, test } from "node:test"
 import { setClock } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
@@ -11,6 +11,7 @@ const dir = mkdtempSync(join(tmpdir(), "remy-rig-"))
 let rig, me
 const start = async (options) => { rig = await startRig({ dir, ...options }); me = await person(rig) }
 const stop = async () => { await me?.close(); await rig?.stop(); me = rig = undefined }
+before(setClock)
 after(stop)
 
 test("paused, Remy takes no request; resumed, it answers again", async () => {
@@ -59,8 +60,6 @@ test("apps whose items are on screen say they were checked", async () => {
 
 test("an event about to start keeps its guests inside its card", async () => {
   await stop()
-  // Late morning, so twelve minutes from now is still today whenever this runs.
-  setClock()
   rig = await startRig({ connected: ["googlecalendar"] })
   const review = rig.services.world.events.find(({ summary }) => summary === "Design review")
   review.start = Date.now() + 12 * 60_000
