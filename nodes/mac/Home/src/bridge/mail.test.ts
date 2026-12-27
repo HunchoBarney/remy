@@ -529,7 +529,7 @@ describe("sending", () => {
     await expect(late).resolves.toBeUndefined()
   })
 
-  it("saves one draft at a time and discards one that lands after he sent", async () => {
+  it("serializes saves without discarding a revision that lands after Send", async () => {
     const t = setup(["work"])
     t.desk.composer("k1", { key: "k1", kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "", text: "" })
     void t.desk.saveDraft(compose({ text: "One" }))
@@ -543,7 +543,7 @@ describe("sending", () => {
     t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
     await flush()
     expect(t.count("mail.draft.save")).toBe(2)
-    expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1" })
+    expect(t.count("mail.draft.discard")).toBe(0)
   })
 })
 
@@ -953,7 +953,7 @@ describe("files", () => {
     await vi.advanceTimersByTimeAsync(20_000)
     expect(t.count("mail.draft.discard")).toBe(0)
     t.desk.submit(writer().key)
-    expect(t.last("mail.send").compose).toMatchObject({ draft: "d9", draft_files: true })
+    expect(t.last("mail.send").compose).toMatchObject({ draft: "d9", draft_files: true, opened: "a-2" })
     expect(t.last("mail.send").compose.files).toBeUndefined()
   })
 })

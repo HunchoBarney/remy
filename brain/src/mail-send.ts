@@ -2,7 +2,7 @@ import { Refusal } from "./calendar.ts";
 import { same } from "./feed.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, sentProof, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, draftIds, draftMade, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, sentProof, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -64,6 +64,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
     if (from.forward && files.length) throw new Refusal("A forward can't take more files yet");
   }
   return { key: from.key, account: from.account, to, subject, text: from.text, ...(from.signed === true ? { signed: true } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
+    ...(from.draft && gmailId(from.opened) ? { opened: from.opened } : {}),
     ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
 }
 
@@ -73,11 +74,25 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
   return { ...(recipient_email ? { recipient_email } : {}), ...(extra_recipients.length ? { extra_recipients } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}) };
 };
 
+export async function checkDraft(run: MailRun, draft: string, opened?: string): Promise<void> {
+  const ids = opened && await draftIds(run).catch(() => undefined);
+  if (!opened || !ids || ids.get(opened) !== draft || [...ids.values()].filter((one) => one === draft).length !== 1) {
+    throw new Refusal("You changed this draft somewhere else or Gmail couldn't verify it. Open it again to check it, then send");
+  }
+}
+
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
-export async function deliver(run: MailRun, mail: MailCompose, timezone?: string): Promise<string | undefined> {
+export async function deliver(run: MailRun, mail: MailCompose, timezone?: string, read = run): Promise<string | undefined> {
   if (mail.draft_files && mail.draft) {
     // Gmail keeps a draft's files when an update doesn't name any. Until the draft is sent, nothing has gone.
-    await saveDraft(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
+    await checkDraft(read, mail.draft, mail.opened);
+    let updated: ReturnType<typeof draftMade>;
+    await saveDraft(async (tool, args) => {
+      const data = await run(tool, args);
+      updated = draftMade(data);
+      return data;
+    }, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
+    await checkDraft(read, mail.draft, updated?.draft === mail.draft ? updated.message : undefined);
     const thread = threadId(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }) as Raw ?? {}) ?? mail.thread;
     return gmailId(thread) ? thread : undefined;
   }

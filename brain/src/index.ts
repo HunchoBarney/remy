@@ -4803,7 +4803,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (this.wiped || appRead(action.tool, action.arguments)) return;
     const app = action.tool === REMY_BULK ? String(action.arguments.app ?? "") : action.tool.split("_")[0].toLowerCase();
     if (app === "gmail") {
-      await this.mailSentBy(home, action);
       return this.mailChanged(home);
     }
     if (app !== "googlecalendar") return;
@@ -5644,7 +5643,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               this.feed.hideWith(item, reply.seen);
               sent.push(item.id);
             }
-            if (item.app === "gmail") this.ctx.waitUntil(this.mailReplied(home, item, desk, text, used, done ? reply.key : undefined, went && reply.over === used?.version));
+            if (item.app === "gmail" && (went || used)) this.ctx.waitUntil(this.mailReplied(home, item, desk, text, used, went && done ? reply.key : undefined, went && reply.over === used?.version));
             if (recorded && attached(ws).did) return;
             if (!recorded) this.did(rows.replied(`${message.id}:${item.id}`, item, text, "done", proof.proof?.url), { gone });
             const quoted = text.replace(/\s+/g, " ");
@@ -5668,7 +5667,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               }
               if (found.proof) {
                 const his = this.feed.savedFor(item);
-                answered(found.proof, earlier.text, his?.tried === item.id && his.version <= earlier.at ? his : undefined, !unsent, earlier.text === reply.text);
+                answered(found.proof, earlier.text, this.feed.saved.wasTried(item.id, his) ? his : undefined, !unsent, earlier.text === reply.text);
                 if (earlier.text !== reply.text) {
                   refused = true;
                   failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
@@ -5687,7 +5686,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
             const outdated = () => {
               const over = mine && this.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), now = this.feed.savedFor(item);
-              if (now?.version !== before?.version) return "Your reply changed in Mail. Check it, then send.";
+              if (now?.version !== before?.version || now?.tracked !== before?.tracked) return "Your reply changed in Mail. Check it, then send.";
               if (now?.state === "saved" && now.to && now.to !== item.from?.handle?.toLowerCase()) return "Your unsent reply has a different recipient. Review it in Mail first.";
               return over ? OVER_ERROR[over] : mailbox && staleReply(reply, now, now && this.feed.reply(item).draft, this.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined);
             };
@@ -5725,7 +5724,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               unsure?.settle(Boolean(found.proof));
               if (used?.tried) this.feed.sure(used.tried);
               if (found.proof) {
-                answered(found.proof, doubt.text, used && unchanged(used.copies[0], doubt.text) ? used : undefined, false, false);
+                answered(found.proof, doubt.text, undefined, false, false);
                 refused = true;
                 failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
                 continue;
@@ -5748,7 +5747,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             } catch (error) {
               if (!unknownOutcome(error) || !source.sent) throw error;
               this.feed.unsure(item.id, reply.text, started);
-              if (used) this.feed.saved.tried(used.mailbox, used.thread, used.version, item.id);
+              if (used) this.feed.saved.tried(used.mailbox, used.thread, used.version, item.id, used);
               proof = await within(source.sent(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
               if (!proof) {
                 console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
@@ -7447,7 +7446,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.inviteAnswered(home, googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
     }
     if (what.size || receipt) await this.changed(ws, home, timeZone, receipt && item, [...what]);
-    if (approved) await this.mailSentBy(home, approved);
     if (mailed) this.mailChanged(home);
   }
 
@@ -7562,7 +7560,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const saved = this.feed.savedFor(item);
     // Before anything is waited for, so nothing else can send it again or save into its draft.
     const mail = { text, to: [item.from?.handle ?? ""] };
-    const over = used && saved?.version === used.version && (saved.text || key || unchanged(saved.copies[0], text)) ? saved : undefined;
+    const over = used && saved?.version === used.version && (!used.draft || (used.tracked && used.tracked === saved.tracked)) && (saved.text || key || unchanged(saved.copies[0], text)) ? saved : undefined;
     if (over) this.feed.saved.end(over.mailbox, thread, over, mail);
     const account = await connectionKey("gmail", item.gmailAccount);
     if (key) desk?.outbox.spend(key, account);
@@ -7575,14 +7573,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (this.wiped || !this.mailDeskFor(home)) return;
     const frame = JSON.stringify({ type: "mail.replied", account, thread, ...its } satisfies MailAnswer);
     for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home) this.pushToSocket(socket, frame);
-  }
-
-  /** A reply went from Chat or an agent through Gmail's own tools: what he had saved of it is over. */
-  private async mailSentBy(home: string | undefined, { tool, account, arguments: args }: AppAction): Promise<void> {
-    if (tool !== "GMAIL_REPLY_TO_THREAD" && tool !== "GMAIL_SEND_DRAFT") return;
-    const said = (value: unknown) => typeof value === "string" && value ? value : undefined;
-    await this.deskOf(home)?.sentElsewhere(account?.id, { thread: said(args.thread_id), draft: said(args.draft_id), text: said(args.message_body), to: said(args.recipient_email) })
-      .catch((error) => console.warn(JSON.stringify({ event: "mail_reply_end_failed", ...feedFailure(error) })));
   }
 
   /** Sends every open window whose feed is older than `at` its feed again. */

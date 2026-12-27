@@ -427,20 +427,20 @@ test("a draft goes with the files it already has in Gmail and his latest words, 
   const saved = (id: string) => mine.drafts.set(id, mine.add({ from: "Kay <kay@work.example>", to: "priya@acme.example", subject: "Lease", labels: ["DRAFT"], text: "so far", files }).id);
   saved("r-1");
   await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lease", text: "nearly", draft: "r-1" } });
-  await send({ subject: "Lease", text: "Signed", draft: "r-1", draft_files: true });
+  await send({ subject: "Lease", text: "Signed", draft: "r-1", draft_files: true, opened: mine.drafts.get("r-1") });
   assert.equal((await rest())[0].state, "sent");
   assert.deepEqual(mine.messages.map((one) => [one.labels, one.text, one.files]), [[["SENT"], "Signed", files]]);
   assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_SEND_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [0, 1, 0]);
 
   saved("r-2");
   composio.fault = (tool) => tool === "GMAIL_UPDATE_DRAFT" ? { status: 500 } : undefined;
-  await send({ key: "compose-2", text: "Changed", draft: "r-2", draft_files: true });
+  await send({ key: "compose-2", text: "Changed", draft: "r-2", draft_files: true, opened: mine.drafts.get("r-2") });
   assert.deepEqual((await rest())[0].error, "Gmail couldn't save what you changed");
   assert.equal((await rest())[0].state, "failed");
   assert.equal(composio.of("GMAIL_SEND_DRAFT").length, 1);
 
   composio.fault = (tool) => tool === "GMAIL_SEND_DRAFT" ? "lost" : undefined;
-  await send({ key: "compose-2", subject: "Lease", text: "Changed", draft: "r-2", draft_files: true });
+  await send({ key: "compose-2", subject: "Lease", text: "Changed", draft: "r-2", draft_files: true, opened: mine.drafts.get("r-2") });
   assert.equal((await rest())[0].state, "sent");
   for (const wrong of [{ draft: undefined }, { files: [{ key: "k", name: "a", mime: "a/b", size: 1 }] }, { forward: "a1" }]) assert.equal((await send({ key: "compose-3", draft: "r-2", draft_files: true, ...wrong })).type, "error");
 });

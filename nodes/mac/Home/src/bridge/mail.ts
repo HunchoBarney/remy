@@ -1275,10 +1275,7 @@ export class MailDesk {
     const out: MailOut = { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []], subject: compose.subject, thread: compose.thread, at, due: at + hold, compose }
     this.hold(out)
     const saving = this.writing.saving(compose.key)
-    if (saving) {
-      saving.next = undefined
-      void saving.running.then((draft) => { if (draft && draft !== compose.draft) void this.discardDraft(compose.account, draft) })
-    }
+    if (saving) saving.next = undefined
     const session = this.session
     try {
       const { items, spent } = await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")

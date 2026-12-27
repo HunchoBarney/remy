@@ -126,6 +126,7 @@ export interface MailCompose {
   files?: MailUpload[];
   /** The Gmail draft it was saved as, deleted once it's sent. */
   draft?: string;
+  opened?: string;
   /** On mail.send, the version of the conversation's reply these words build on. A later one from another window stays. */
   base?: number;
   /** Sends the files that draft already has in Gmail, as they are there. Not together with `files`, which would replace them. */
