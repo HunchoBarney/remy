@@ -965,6 +965,38 @@ test("opposite words never confirm an uncertain Home approval", async (t) => {
   assert.deepEqual([again.sent, again.failed?.[0]?.maybe_sent, replies()], [[], true, ["Approve"]]);
 });
 
+for (const reveal of ["first", "second", "fresh"]) test("an unresolved Home reply cannot claim another approval's copy: " + reveal, async (t) => {
+  const { item, say, mine, composio, restart, replies, out } = await both(t);
+  const thread = mine.thread.bind(mine);
+  const hidden = t.mock.method(mine, "thread", (id: string) => thread(id).filter((one) => !one.labels.includes("SENT")));
+  const press = (key: string) => say(fromHome(item, NEW, { key }));
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+  assert.equal((await press("compose-1")).failed[0].maybe_sent, true);
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+  assert.equal((await press("compose-2")).failed[0].maybe_sent, true);
+  restart();
+  composio.fault = undefined;
+  hidden.mock.restore();
+  for (const key of [reveal === "first" ? "compose-1" : reveal === "second" ? "compose-2" : "compose-3", "compose-1", "compose-2"]) {
+    const checked = await press(key);
+    assert.deepEqual([checked.sent, checked.failed?.[0]?.maybe_sent, replies(), out()], [[], true, [NEW, NEW], [NEW]]);
+  }
+});
+
+for (const whole of [true, false]) for (const cc of [true, false]) test("Home checks the full Sent recipients (whole: " + whole + ", Cc: " + cc + ")", async (t) => {
+  const { item, say, mine, composio, restart, replies } = await both(t);
+  const press = () => say(fromHome(item, NEW));
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+  assert.equal((await press()).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  mine.whole = whole;
+  const copy = mine.add({ from: mine.address, thread: "a", to: "dana@acme.example", ...(cc && { cc: "sam@acme.example" }), text: NEW, at: Date.now(), labels: ["SENT"] });
+  restart();
+  const checked = await press();
+  assert.deepEqual([checked.sent, checked.failed?.[0]?.maybe_sent, replies()], [cc ? [] : [item], cc ? true : undefined, [NEW]]);
+  assert.ok(composio.of("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").some(({ args }) => args.message_id === copy.id && args.format === "full"));
+});
+
 test("a refused second approval doesn't erase the first while Gmail's Sent copy is delayed", async (t) => {
   const { item, say, mine, composio, restart, replies, out } = await both(t);
   const thread = mine.thread.bind(mine);

@@ -1420,6 +1420,14 @@ describe("sending again", () => {
     await vi.advanceTimersByTimeAsync(1_500)
     const request = next.last("mail.draft.save")
     expect(request.compose.text).toBe("Local edits")
+    if (version === "same") expect(request.compose.key).toBe(key)
+    else {
+      expect(request.compose.key).not.toBe(key)
+      expect(next.desk.snapshot().composers[key]).toBeUndefined()
+      next.say({ type: "mail.draft", id: request.id, draft: "d2", opened: "m3" })
+      await flush()
+      expect(Object.values(next.desk.snapshot().composers)).toMatchObject([{ draft: "d2", opened: "m3" }, { draft: "d1", opened: "m2" }])
+    }
     expect(request.compose.draft).toBe(version === "same" ? "d1" : undefined)
     expect(request.compose.opened).toBe(version === "same" ? "m1" : undefined)
     expect(next.count("mail.draft.discard")).toBe(0)
