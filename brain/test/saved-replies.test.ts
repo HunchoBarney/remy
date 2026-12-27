@@ -2079,6 +2079,88 @@ for (const when of ["before", "after"]) test("unversioned Mail uses only the sav
     ["sent", [NEW], [NEW], earlier ? undefined : saved.version, earlier ? undefined : id]);
 });
 
+function omitSentPreview(t: TestContext, mine: FakeMailbox) {
+  const run = mine.run.bind(mine);
+  t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+    const data = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") for (const one of data.messages) if (one.labelIds.includes("SENT")) {
+      delete one.messageText;
+      delete one.preview.body;
+    }
+    return data;
+  });
+}
+
+for (const deferred of [false, true]) for (const change of ["different", "same", "original"]) {
+  test("Home recovery tracks the save it sent within one tick: " + JSON.stringify({ change, deferred }), async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const { say, compose, item, open, mine, composio, replies, out, restart, desk } = await both(t);
+    await open();
+    const first = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+    const original = change === "original";
+    const save = (text: string, key: string) => say({ type: "mail.draft.save", compose: compose(text, { key, draft: first.draft }), base: first.version });
+    const used = original ? await save(NEW, "compose-1") : first;
+    if (original) assert.equal(used.version, now + 1);
+    else now += 1000;
+    const press = () => say(fromHome(item, NEW, { saved: used.version }));
+    composio.fault = unclear("lost");
+    assert.equal((await press()).failed[0].maybe_sent, true);
+    composio.fault = undefined;
+    const later = original ? undefined : await save(change === "same" ? NEW : OLD, "compose-2");
+    if (!original) assert.deepEqual([later.draft, later.version], [first.draft, now]);
+    const id = mine.drafts.get(first.draft);
+    assert.ok(id);
+    restart();
+    omitSentPreview(t, mine);
+    composio.fault = (tool) => deferred && tool === "GMAIL_LIST_DRAFTS" ? { status: 503 } : undefined;
+    assert.deepEqual((await press()).sent, [item]);
+    composio.fault = undefined;
+    restart();
+    await say({ type: "mail.thread", thread: "a", account: work });
+    const current = desk().replies.find(await sha256("ca_work"), "a");
+    assert.deepEqual([replies(), out(), current?.version, mine.drafts.get(first.draft), composio.of("GMAIL_DELETE_DRAFT").length],
+      [[NEW], [NEW], later?.version, original ? undefined : id, Number(original)]);
+  });
+}
+
+for (const delayed of [false, true]) for (const changed of [false, true]) {
+  test("Mail checks the original question when a draft ID is reused: " + JSON.stringify({ changed, delayed }), async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const { say, compose, item, open, mine, composio, replies, out, restart, desk, asksAgain } = await both(t);
+    await open();
+    const first = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+    const prior = mine.drafts.get(first.draft);
+    composio.fault = unclear("lost");
+    assert.equal((await say(fromHome(item, NEW, { saved: first.version }))).failed[0].maybe_sent, true);
+    composio.fault = undefined;
+    const sent = mine.messages.find((one) => one.labels.includes("SENT"))!;
+    now += 5000;
+    await asksAgain(now - 1000);
+    restart();
+    const key = "compose-2";
+    const next = compose(NEW, { key, draft: first.draft, shown: changed ? ["a1", sent.id, "a2"] : ["a1"] });
+    const saved = changed ? await say({ type: "mail.draft.save", compose: next, base: first.version }) : first;
+    assert.equal(saved.draft, first.draft);
+    assert.equal(mine.drafts.get(first.draft) !== prior, changed);
+    restart();
+    omitSentPreview(t, mine);
+    composio.fault = (tool) => delayed && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 503 } : undefined;
+    const box = desk().outbox;
+    box.recheckMs = 0;
+    await say({ type: "mail.send", compose: { ...next, base: saved.version }, hold: 0 });
+    await box.run();
+    const state = box.items()[0].state;
+    composio.fault = undefined;
+    restart();
+    const checked = (await say({ type: "mail.outbox", check: key })).items[0].state;
+    const writes = changed && !delayed ? [NEW, NEW] : [NEW];
+    assert.deepEqual([state, checked, replies(), out(), mine.drafts.size],
+      [delayed ? "unsure" : "sent", delayed && changed ? "unsure" : "sent", writes, writes, Number(writes.length === 1)]);
+  });
+}
+
 test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {
   const { say, mine, composio, replies, out, compose, item, inside } = await both(t);
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW) });
