@@ -231,24 +231,40 @@ test("checking an older uncertain reply settles its original key without another
   const mail = { key: "older-dinner", account: dinner.account, thread: dinner.id, to: [to], subject: earlier.subject, text: "See you at seven by the door." }
   const start = rig.mac.pageFrames.length
   await rig.cloud.olderReply(rig.account, mail, Date.now() - 5000)
-  const check = reader.getByRole("button", { name: /^(Send again|Check Sent)$/ })
+  const check = reader.getByRole("button", { name: "Check Sent", exact: true })
   await check.waitFor()
-  const copy = rig.services.deliver({ from: rig.services.signedIn.email, subject: mail.subject, body: mail.text, thread: dinner.id, labels: ["SENT"] })
-  copy.to = to
+  const review = reader.getByRole("button", { name: "Review in Gmail" })
+  await review.waitFor()
   const writes = rig.services.outbox.length
   const calls = rig.services.calls.length
+  const response = (id) => rig.mac.pageFrames.slice(start).find((f) => f.to === "page" && f.message.id === id)?.message
+  const presses = (type) => frames(type).filter((f) => f.compose?.key === mail.key)
   await check.click()
-  const press = (type) => frames(type).findLast((f) => f.compose?.key === mail.key)
+  await until(() => presses("mail.commit").length && response(presses("mail.commit")[0].id))
+  const [first] = presses("mail.commit")
+  assert.deepEqual(first.compose, mail)
+  const unsure = response(first.id)?.items?.find((row) => row.key === mail.key)
+  assert.equal(unsure?.state, "unsure")
+  assert.deepEqual(unsure?.compose, mail)
+  await me.sees(/Couldn’t confirm delivery/)
+  await review.waitFor()
+  assert.equal(await reader.getByRole("button", { name: /^(Send again|Open)$/ }).count(), 0)
+  assert.equal(presses("mail.prepare").length, 1)
+  const copy = rig.services.deliver({ from: rig.services.signedIn.email, subject: mail.subject, body: mail.text, thread: dinner.id, labels: ["SENT"] })
+  copy.to = to
+  await check.click()
+  const press = (type) => presses(type)[1]
   await until(() => press("mail.prepare"))
   const ready = press("mail.prepare")
   assert.deepEqual(ready.compose, mail)
   assert.equal(ready.retry, true)
-  const response = (id) => rig.mac.pageFrames.slice(start).find((f) => f.to === "page" && f.message.id === id)?.message
   await until(() => response(ready.id))
   assert.equal(response(ready.id)?.type, "mail.ready")
   await until(() => press("mail.commit") && response(press("mail.commit").id))
   const commit = press("mail.commit")
   assert.deepEqual(commit.compose, mail)
+  assert.notEqual(commit.permit, first.permit)
+  assert.equal(presses("mail.commit").length, 2)
   assert.equal(commit.permit, response(ready.id).permit)
   assert.equal(response(commit.id)?.items?.find((row) => row.key === mail.key)?.state, "sent")
   await check.waitFor({ state: "detached" })

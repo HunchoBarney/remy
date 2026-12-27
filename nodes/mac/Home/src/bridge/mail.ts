@@ -4,7 +4,7 @@ import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, type Checking, type LocalSend, cancelReview, checkedItem, holding, notifyOutbox, refreshed, reviewAgain, sendChecked, unchanged, verifyWords, UPLOAD, WAIT } from "./mail-request"
+import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, type Checking, type LocalSend, cancelReview, checkedItem, checkOnly, checkSent, reviewOlder, holding, notifyOutbox, refreshed, reviewAgain, sendChecked, unchanged, verifyWords, UPLOAD, WAIT } from "./mail-request"
 export { MailError } from "./mail-request"
 import { capture, composeOf, composerOf, edited, reviewed, FILES_MAX, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailChange, MailCompose, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
@@ -1389,22 +1389,25 @@ export class MailDesk {
   }
 
   /** Sends a message that didn't go once more, as it is and with its own key: the brain looks in Sent first for one that may have gone, so there's nothing to undo. */
-  async sendAgain(key: string) {
-    const out = this.stuck(key), session = this.session
-    if (!out) return
+  async sendAgain(key: string, original?: MailOut) {
+    const out = this.stuck(key), session = this.session, checked = this.checked
+    if (!out || (original && original !== out)) return
     return reviewAgain(out, this.local.get(key), out.state === "failed" ? this.viewed(out) : undefined,
       this.wordsOf(out) ?? this.askWords(out), () => session === this.session ? this.stuck(key) : undefined,
       (account, thread) => this.thread(account, thread), (compose, check) => {
+        if (checkOnly(check.previous)) return checkSent(compose, check, () => session === this.session ? this.stuck(key) : undefined,
+          () => this.viewed(compose), () => !!checked && checked === this.checked, (m, type) => this.ask(m, type), (items) => this.takeOutbox(items))
         this.sends.delete(key)
         void this.sendMail(compose, out.state === "unsure" ? 0 : undefined, false, check)
       })
   }
 
   /** Opens a message that didn't go. The old one is dealt with then and its key is spent, so what he sends from here is a new one. */
-  reopen(key: string) {
+  reopen(key: string, original?: MailOut) {
     const out = this.stuck(key)
-    if (!out) return
+    if (!out || (original && original !== out)) return
     const compose = this.wordsOf(out)
+    if (checkOnly(out)) return void reviewOlder(out, compose ?? this.askWords(out))
     if (!compose) return void this.askWords(out).then((words) => { if (words) this.reopen(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t open it", { description: error.message }) })
     const next = newKey()
     this.clearOut(key)

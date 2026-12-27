@@ -22,10 +22,11 @@ type Permit = {
   readbacks?: Readbacks;
 };
 
-const fingerprint = (words: unknown) => sha256(JSON.stringify(words, (_, value) =>
+export const replySnapshot = (words: unknown) => JSON.stringify(words, (_, value) =>
   value && typeof value === "object" && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
-    : value));
+    : value);
+const fingerprint = (words: unknown) => sha256(replySnapshot(words));
 
 export class ReplyChecks {
   private readonly pending = new Map<string, Permit>();

@@ -4,6 +4,7 @@ import { FRAME_BYTES, jsonBytes } from "./mail-read.ts";
 import type { WrittenDraft } from "./mail-send.ts";
 import type { Sql } from "./memory.ts";
 import { sameReceipt } from "./saved-replies.ts";
+import { replySnapshot, REVIEW_REPLY } from "./reply-checks.ts";
 
 /** A message that couldn't go out within this long of when it was due isn't sent later without him. */
 export const LATE_MS = 3 * 60_000;
@@ -73,6 +74,28 @@ export class MailOutbox {
   private row(key: string) { return this.rows("key = ?", key)[0]; }
 
   hasKey(key: string) { return this.row(key) !== undefined; }
+
+  olderReply(compose: MailCompose) {
+    const row = this.row(compose.key), mail = row?.mail;
+    if (row?.state !== "unsure" || !mail?.thread || mail.forward || mail.seen || mail.shown) return;
+    const { approved: _, repeat: __, disputed, ...original } = mail;
+    if (row.account !== compose.account || replySnapshot(original) !== replySnapshot(compose)) throw new Refusal(REVIEW_REPLY);
+    const since = row.tried;
+    return {
+      stamp: [row.at, row.tried],
+      proof: async () => {
+        if (disputed || !since || this.unchecked(row.key)) return false;
+        const copy = await this.courier.sent(original, since).catch(() => undefined);
+        return copy?.thread === mail.thread && !await this.courier.pendingHome?.(original);
+      },
+      confirm: () => {
+        if (JSON.stringify(this.row(row.key)) !== JSON.stringify(row)) throw new Refusal(REVIEW_REPLY);
+        if (!since || this.rivals(original).length || this.unsureFromHome(original.account, mail.thread!, original.to[0], original.text) ||
+            this.sentFromHome(original.account, mail.thread!, original.to[0], original.text, since)) return;
+        this.set(row.key, "sent", undefined, mail.thread);
+      },
+    };
+  }
 
   undone(key: string, account: string) {
     const row = this.row(key);
@@ -238,6 +261,7 @@ export class MailOutbox {
     if (before?.state === "unsure") {
       if (!before.mail) throw new Refusal(NO_ANSWER);
       const { approved: original, repeat: _, disputed: __, ...attempt } = before.mail;
+      if (attempt.thread && !attempt.forward && !attempt.seen && !attempt.shown && (mail.seen || mail.shown)) throw new Refusal(REVIEW_REPLY);
       const envelope = ({ seen: _seen, shown: _shown, draft, opened, ...body }: MailCompose) =>
         JSON.stringify(attempt.thread || attempt.draft ? { ...body, draft, opened } : body);
       if (envelope(attempt) !== envelope(mail)) throw new Refusal(NO_ANSWER);

@@ -2068,3 +2068,51 @@ it.each(["Undo", "back", "compact", "other body", "other receipt", "other hydrat
   expect(t.desk.snapshot().outbox).toEqual([delivered])
   expect(Object.values(t.desk.snapshot().composers)).toEqual([])
 })
+
+it.each(["full", "compact", "changed", "removed", "lost", "failed"])("reviewing a reply from before Mail tracked incoming IDs: %s", async (mode) => {
+  const t = setup(["work"], false)
+  const meta = { key: "older-key", account: "work", thread: "a", to: ["ana@example.com"], subject: "Re: A" }
+  const compose = { ...meta, text: "Friday", draft: "d1", opened: "v1", base: 43 }
+  const row: MailOut = { ...meta, compose, at: NOW - 10, state: mode === "failed" ? "failed" : "unsure" }
+  const compact: MailOut = { ...row, compose: undefined, draft: "d1", more: true }
+  void t.desk.loadOutbox()
+  t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [mode === "compact" ? compact : row] })
+  await flush()
+  t.desk.go({ account: "work", id: "a" })
+  t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: ["a1", "a2"] } })
+  await flush()
+  if (mode !== "failed") {
+    t.desk.reopen(row.key)
+    if (mode === "compact") t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: row })
+    await flush()
+    expect(t.desk.snapshot().outbox).toEqual([row])
+    expect(t.desk.snapshot().composers).toEqual({})
+    expect(t.count("mail.prepare")).toBe(0)
+  }
+  void t.desk.sendAgain(row.key)
+  await flush()
+  const ready = t.last("mail.prepare")
+  const expected = mode === "failed" ? { ...compose, shown: ["a1", "a2"] } : compose
+  expect(ready.compose).toEqual(expected)
+  if (mode !== "failed") {
+    expect(ready.retry).toBe(true)
+    expect(t.desk.snapshot().outbox).toEqual([row])
+  }
+  if (mode === "changed") t.say({ type: "mail.outbox", items: [{ ...row, compose: { ...compose, text: "Tuesday" } }] })
+  if (mode === "removed") t.say({ type: "mail.outbox", items: [] })
+  if (mode === "lost") t.sync({ features: ["mail.v1"] })
+  t.say({ type: "mail.ready", id: ready.id, permit: "once" })
+  await flush()
+  const commit = ["failed", "full", "compact"].includes(mode)
+  expect(t.count("mail.commit")).toBe(commit ? 1 : 0)
+  if (commit) {
+    const request = t.last("mail.commit")
+    expect(request.compose).toEqual(expected)
+    expect(request.permit).toBe("once")
+    expect(request.hold).toBe(mode === "failed" ? 8000 : 0)
+    t.say({ type: "mail.outbox", id: request.id, items: [row] })
+    await flush()
+    expect(t.desk.snapshot().outbox).toEqual([row])
+  }
+  expect(t.sent.filter(({ type }) => ["mail.outbox.clear", "mail.send", "mail.draft.discard", "mail.unsend"].includes(type))).toEqual([])
+})

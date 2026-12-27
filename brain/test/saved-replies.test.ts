@@ -4654,3 +4654,85 @@ for (const moment of ["Undo held", "socket closed", "incoming", "working"]) test
   assert.deepEqual([replies(), out()], deliver ? [[NEW], [NEW]] : [[], []]);
   assert.deepEqual(desk.outbox.items().map((item: any) => item.state), deliver ? ["sent"] : moment === "incoming" ? ["failed"] : []);
 });
+
+for (const proof of ["late", "empty", "missing detail", "two copies", "new question", "wrong recipient", "old copy", "no start", "rival", "Undo", "new check", "remove", "disconnect", "clear", "draft changed"]) test(`checking an older unsure reply never resends it: ${proof}`, async (t) => {
+  const { wire, compose, mine, composio, inside, restart, replies, ws } = await both(t);
+  const { draft, revision, version } = await wire({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+  assert.ok(draft && revision);
+  const original = compose(NEW, { draft, opened: revision, base: version });
+  const box = inside.mailDesk.desk.outbox;
+  box.recheckMs = 1;
+  composio.fault = unclear({ status: 503 });
+  box.hold(original, 0, { draft, revision, version });
+  await box.run();
+  await until(() => box.item(original.key).state === "unsure");
+  composio.fault = undefined;
+  if (proof === "no start") inside.feed.sql.exec("UPDATE mail_outbox SET tried = NULL WHERE key = ?", original.key);
+  const row = box.row(original.key);
+  const tried = row.tried ?? row.at;
+  if (proof === "rival") inside.feed.sql.exec("INSERT INTO mail_outbox (key, account, state, at, tried, mail) VALUES (?, ?, 'unsure', ?, ?, ?)", "other-key", work, row.at, tried, JSON.stringify({ ...original, key: "other-key" }));
+  const current = restart(true);
+  const before = (await wire({ type: "mail.outbox.item", key: original.key })).item;
+  assert.deepEqual(before.compose, JSON.parse(JSON.stringify(original)));
+  const live = current.mailDesk.desk.outbox;
+  if (proof === "new question") mine.add({ id: "a2", thread: "a", from: original.to[0], text: "Tomorrow too?", at: tried + 1000 });
+  const { thread } = await wire({ type: "mail.thread", account: work, thread: "a" });
+  assert.ok(thread.seen.includes(proof === "new question" ? "a2" : "a1"));
+  const body = { compose: before.compose, hold: 0, retry: true };
+  const prepare = { type: "mail.prepare", ...body };
+  const start = composio.calls.length;
+  if (proof === "late") {
+    assert.equal((await wire({ ...prepare, retry: undefined })).type, "error");
+    for (const change of [{ key: "another-key" }, { account: "other" }, { thread: "b" }, { text: OLD }, { shown: thread.seen }, { seen: thread.seen }, { to: ["other@work.example"] }, { opened: "other" }]) {
+      assert.equal((await wire({ ...prepare, compose: { ...before.compose, ...change } })).type, "error");
+    }
+    const { permit } = await wire(prepare);
+    assert.ok(permit);
+    assert.equal((await wire({ type: "mail.commit", ...body, hold: 100, permit })).type, "error");
+    assert.equal((await wire({ type: "mail.commit", ...body, permit })).type, "error");
+    assert.deepEqual(live.row(original.key), row);
+  }
+  const { permit } = await wire(prepare);
+  assert.ok(permit);
+  assert.deepEqual(live.row(original.key), row);
+  assert.equal(composio.calls.slice(start).some(({ tool }) => tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"), false);
+  const commit = { type: "mail.commit", ...body, permit };
+  const copy = { thread: "a", from: mine.address, to: proof === "wrong recipient" ? "other@work.example" : original.to[0], subject: original.subject, labels: ["SENT"], text: NEW, at: tried + (proof === "old copy" ? -3000 : 3000) };
+  if (proof !== "empty") mine.add({ ...copy, id: "s1" });
+  if (proof === "two copies") mine.add({ ...copy, id: "s2" });
+  if (proof === "missing detail") composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" ? { status: 503 } : undefined;
+  const pause = ["Undo", "new check", "remove", "disconnect", "clear", "draft changed"].includes(proof);
+  const reached = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  if (pause) composio.delay = (tool) => {
+    if (tool !== "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return;
+    reached.resolve();
+    return release.promise;
+  };
+  const waiting = wire(commit);
+  try {
+    if (pause) {
+      assert.equal(await Promise.race([reached.promise.then(() => true), waiting.then(() => false)]), true);
+      assert.deepEqual(live.row(original.key), row);
+      if (proof === "Undo") await wire({ type: "mail.unsend", key: original.key });
+      if (proof === "new check") assert.ok((await wire(prepare)).permit);
+      if (proof === "remove") await current.connectionRemoved("gmail", "ca_work");
+      if (proof === "disconnect") await current.webSocketClose(ws);
+      if (proof === "clear") await wire({ type: "mail.outbox.clear", key: original.key });
+      if (proof === "draft changed") current.feed.sql.exec("UPDATE feed_saved SET version = version + 1");
+    }
+  } finally { release.resolve(); }
+  const result = await waiting;
+  if (!pause) assert.equal(result.type, "mail.outbox");
+  if (proof === "late") {
+    assert.equal(result.items[0].key, original.key);
+    assert.equal(result.items[0].state, "sent");
+    assert.equal(result.items[0].compose, undefined);
+  } else if (proof === "remove" || proof === "clear") assert.equal(live.row(original.key).state, "gone");
+  else assert.deepEqual(live.row(original.key), row);
+  assert.equal((await wire(commit))?.type, "error");
+  await live.run();
+  const reads = composio.calls.slice(start);
+  assert.equal(reads.some(({ tool }) => tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"), proof !== "no start");
+  assert.deepEqual(reads.filter(({ tool }) => /GMAIL_(REPLY|SEND|DELETE|UPDATE_DRAFT|CREATE_EMAIL_DRAFT)/.test(tool)), []);
+  assert.deepEqual([replies(), mine.drafts.get(draft)], [[NEW], revision]);
+});

@@ -864,7 +864,9 @@ export class MailDesk {
         const mail = composeOf(message.compose);
         const reply = mail.thread && !mail.forward;
         if (message.type === "mail.send" && session && reply) throw new Refusal(UPDATE_REPLY);
-        if (message.type !== "mail.send" && (!reply || !session || !(mail.seen ?? mail.shown)?.length)) throw new Refusal(REVIEW_REPLY);
+        const older = this.outbox.olderReply(message.compose);
+        if (older && (message.type === "mail.send" || message.retry !== true)) throw new Refusal(REVIEW_REPLY);
+        if (message.type !== "mail.send" && (!reply || !session || (!older && !(mail.seen ?? mail.shown)?.length))) throw new Refusal(REVIEW_REPLY);
         if (mail.draft_files && message.compose.draft_evidence !== undefined) mail.draft_evidence = await draftEvidence(mail, message.compose.draft_evidence);
         let routes = this.revision;
         const route = await this.route(mail.account);
@@ -882,7 +884,7 @@ export class MailDesk {
           return [mailbox, row?.version, row?.tracked, row?.draft, row?.state, row?.tried, this.replies.messageIn(mail.draft)];
         };
         const checked = JSON.stringify(revision());
-        const words = ["mail", replacement ? { ...message.compose, key: replacement } : message.compose, message.hold, message.type !== "mail.send" && message.retry === true, checked];
+        const words = ["mail", replacement ? { ...message.compose, key: replacement } : message.compose, message.hold, message.type !== "mail.send" && message.retry === true, checked, older?.stamp];
         if (message.type === "mail.prepare") {
           const scopes = [mail.account + ":" + mail.thread, "key:" + mail.key];
           if (replacement) scopes.push("key:" + message.compose.key);
@@ -906,6 +908,7 @@ export class MailDesk {
         if (message.type === "mail.commit") {
           const check = await session!.take(message.permit, words);
           try {
+            const proven = older && await older.proof();
             while (routes !== this.revision) {
               routes = this.revision;
               if (!check.valid() || (await this.route(mail.account)).id !== route.id) throw new Refusal(REVIEW_REPLY);
@@ -914,7 +917,8 @@ export class MailDesk {
             const waiting = this.outbox.replying(mail.account, mail.thread!, Date.now(), mail.key);
             if (waiting === "held" || waiting === "sending" || waiting === "home") throw new Refusal("A reply is already on its way. Check Sent first.");
             if (waiting === "unsure" && message.retry !== true) throw new Refusal("It may already have sent. Check Sent before trying again.");
-            this.outbox.hold(mail, message.hold, approved, repeated);
+            if (!older) this.outbox.hold(mail, message.hold, approved, repeated);
+            else if (proven) older.confirm();
           } finally { check.finish(); }
         } else this.outbox.hold(mail, message.hold, approved, repeated);
         return outbox([mail.key]);

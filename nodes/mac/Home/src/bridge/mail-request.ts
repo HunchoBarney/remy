@@ -73,10 +73,36 @@ export function cancelReview(key: string, preparing: Map<string, Checking>, loca
   return check.abbreviated ? { ...check.previous, more: true as const } : check.previous
 }
 
+export const checkOnly = (out?: MailOut) => out?.state === "unsure" && !!out.thread && !out.compose?.forward && !out.compose?.seen && !out.compose?.shown
+
+export async function reviewOlder(out: MailOut, words: MailCompose | Promise<MailCompose | undefined>) {
+  try {
+    if (await words) openMail({ account: out.account, thread: out.thread! })
+  } catch (error) {
+    if ((error as MailError).kind !== "gone") toast.error("Couldn’t open it", { description: (error as MailError).message })
+  }
+}
+
+export async function checkSent(
+  compose: MailCompose, check: Checking, row: () => MailOut | undefined, viewed: () => string[] | undefined,
+  available: () => boolean, ask: Parameters<typeof sendChecked>[9], update: (items: MailOut[]) => void,
+) {
+  const live = row()
+  const current = () => !!live && row() === live
+  const id = "mail-send-" + compose.key
+  toast("Checking Sent…", { id })
+  const answer = await sendChecked(compose, 0, false, check, new Map(), viewed, () => {}, current, available, ask).catch(() => undefined)
+  if (!current()) return
+  if (answer) update(answer.items)
+  if (!answer?.items.some((item) => item.key === compose.key && item.state === "sent")) {
+    toast("Couldn’t confirm delivery", { id, description: "Review the conversation in Gmail before replying. Sending again could send two copies." })
+  }
+}
+
 export async function reviewAgain(
   out: MailOut, local: LocalSend | undefined, reviewed: string[] | undefined, words: MailCompose | Promise<MailCompose | undefined>,
   current: () => MailOut | undefined, read: (account: string, thread: string) => Promise<MailThread | undefined>,
-  send: (compose: MailCompose, check: Checking) => void,
+  send: (compose: MailCompose, check: Checking) => void | Promise<void>,
 ) {
   const compose = words instanceof Promise ? await words.catch((error: MailError) => {
     if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message })
@@ -97,7 +123,7 @@ export async function reviewAgain(
     const his = messages?.messages.filter((one) => one.labels.includes("SENT") || one.labels.includes("DRAFT")).map((one) => one.id)
     if ((messages?.seen ?? messages?.messages.map((one) => one.id))?.some((id) => !shown.includes(id) && !his?.includes(id))) return openMail({ account, thread })
   }
-  send(reviewed ? { ...compose, shown: reviewed } : compose, check)
+  return send(reviewed ? { ...compose, shown: reviewed } : compose, check)
 }
 
 export async function sendChecked(
