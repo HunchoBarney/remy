@@ -1,9 +1,11 @@
+import { ComposioError, DraftNotStarted, unknownOutcome } from "./apps.ts";
 import { Refusal } from "./calendar-store.ts";
+import { sha256 } from "./homes.ts";
 import { same } from "./feed-core.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT } from "./saved-replies.ts";
-import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
+import { DRAFT_CHANGED, type MailChange, type MailCompose, type MailUpload } from "./mail-contract.ts";
+import { addresses, draftMade, gmailId, jsonBytes, savedContent, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -141,6 +143,95 @@ export async function saveDraft(run: MailRun, mail: MailCompose, signature = fal
 }
 
 export class MissingDraftReceipt extends Error {}
+
+const FILES_GONE = "The draft with these files was sent or deleted. Add the files again.";
+
+export class DraftSaves extends Map<string, { id: Promise<string>; files: boolean; version?: number; uncertain?: string; uploads?: { scope: string; files: string[]; source: string } }> {
+  constructor(private free: (mail: MailCompose, draft?: string) => string | undefined) { super(); }
+
+  uploadScope(mail: MailCompose, draft: string, revision: string) {
+    return sha256(JSON.stringify([mail.account, mail.thread, draft, revision]));
+  }
+
+  private async fileProof(mail: MailCompose, draft: string, revision: string) {
+    const scope = await this.uploadScope(mail, draft, revision);
+    const files = await Promise.all((mail.files ?? []).map((file) => sha256(JSON.stringify([scope, file]))));
+    return { scope, files };
+  }
+
+  async uploadProof(mail: MailCompose, draft: string, revision: string) {
+    const [proof, source] = await Promise.all([this.fileProof(mail, draft, revision), savedContent(mail.text, mail)]);
+    return { ...proof, source };
+  }
+
+  async uploaded(mail: MailCompose, revision: string) {
+    if (!mail.draft || (mail.opened && mail.opened !== revision)) return;
+    const { scope, files: next } = await this.fileProof(mail, mail.draft, revision);
+    if ([...this.values()].some((entry) => entry.uncertain === scope)) throw new Refusal(DRAFT_CHANGED);
+    if (mail.draft_files) return;
+    const distinct = new Set((mail.files ?? []).map((file) => file.key)).size === next.length;
+    return [...this.values()].find(({ uploads }) => {
+      if (uploads?.scope !== scope) return false;
+      const saved = uploads.files;
+      if (!saved.length) return mail.opened === revision && mail.opened_files === undefined;
+      if (mail.opened_files === undefined) return saved.length === next.length && saved.every((id, i) => next[i] === id);
+      if (!distinct || mail.opened !== revision || mail.opened_files !== saved.length) return false;
+      if (saved.length < next.length) return saved.every((id, i) => next[i] === id);
+      let kept = 0;
+      for (const id of saved) if (next[kept] === id) kept++;
+      return kept === next.length;
+    })?.uploads;
+  }
+
+  save(run: MailRun, mail: MailCompose, version?: number, key = mail.key): Promise<string> {
+    const files = Boolean(mail.files?.length || mail.draft_files);
+    const kept = this.get(key);
+    // Gmail keeps a draft's files when it's saved without any, so once he has removed them all Mail asks for a new one.
+    const earlier = kept?.files && !files && !mail.draft ? undefined : kept?.id;
+    const uncertain = async () => {
+      if (!mail.thread || !mail.draft || !mail.opened) return;
+      const scope = await this.uploadScope(mail, mail.draft, mail.opened);
+      const entry = this.get(key);
+      if (entry?.id === saving) {
+        entry.uploads = undefined;
+        entry.uncertain = scope;
+      }
+    };
+    const write: MailRun = async (tool, args) => {
+      let data: unknown;
+      try {
+        data = await run(tool, args);
+      } catch (error) {
+        if (tool === "GMAIL_UPDATE_DRAFT") {
+          if (unknownOutcome(error)) await uncertain();
+          else if (key !== mail.key && kept && this.get(key)?.id === saving && (error instanceof DraftNotStarted || (error instanceof ComposioError && error.status !== 404))) this.set(key, kept);
+        }
+        throw error;
+      }
+      const made = draftMade(data);
+      if (tool === "GMAIL_UPDATE_DRAFT" && (!made || made.draft !== args.draft_id || made.message === mail.opened)) {
+        await uncertain();
+        return data;
+      }
+      const uploads = mail.thread && made && !mail.draft_files ? await this.uploadProof(mail, made.draft, made.message) : undefined;
+      const entry = this.get(key);
+      if (entry?.id === saving) entry.uploads = uploads;
+      return data;
+    };
+    const saving: Promise<string> = (async () => {
+      const draft = this.free(mail, await earlier?.catch(() => undefined) ?? mail.draft);
+      if (mail.draft_files && !draft) throw new Refusal(FILES_GONE);
+      return saveDraft(write, { ...mail, draft }).catch((error) => {
+        if (!draft || !(error instanceof ComposioError) || error.status !== 404) throw error;
+        if (mail.draft_files) throw new Refusal(FILES_GONE);
+        return saveDraft(write, { ...mail, draft: undefined });
+      });
+    })();
+    this.set(key, { id: saving, files, version, uploads: kept?.uploads, uncertain: kept?.uncertain });
+    if (this.size > 50) this.delete(this.keys().next().value!);
+    return saving;
+  }
+}
 
 const LABELS: Record<string, { add?: string[]; remove?: string[] }> = {
   archive: { remove: ["INBOX"] }, inbox: { add: ["INBOX"] }, read: { remove: ["UNREAD"] }, unread: { add: ["UNREAD"] }, star: { add: ["STARRED"] }, unstar: { remove: ["STARRED"] },

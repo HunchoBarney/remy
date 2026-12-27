@@ -127,7 +127,9 @@ export class MailDrafts {
   save(compose: MailCompose): Promise<string | undefined> {
     const held = this.saves.get(compose.key)
     if (held) {
-      held.next = compose
+      const current = this.desk.composers()[compose.key]
+      held.next = compose.thread && compose.draft && current?.draft === compose.draft && current.files?.length === 0
+        ? { ...compose, files: [] } : compose
       return held.running
     }
     const entry: Saving = { key: compose.key, account: compose.account, running: Promise.resolve(undefined) }
