@@ -697,7 +697,7 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose & { 
   if (mail.draft_files) {
     if (sent && mail.thread) {
       const kept = mail[inFlightDraft];
-      if (!kept || kept.opened !== id || current.labels.includes("DRAFT") || threadId(raw) !== mail.thread
+      if (!kept || flat || kept.opened !== id || current.labels.includes("DRAFT") || threadId(raw) !== mail.thread
         || !draftHeaders(raw, true) || !agreesWithDraft(raw, kept) || !agreesWithDraft(sent, kept)) return;
     } else if (mail.opened !== id || !current.files.length) return false;
   } else {

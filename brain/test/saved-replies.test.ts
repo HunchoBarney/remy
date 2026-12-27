@@ -3393,13 +3393,18 @@ for (const change of ["from", "subject", "conflict", "missing", "during"]) test(
   assert.deepEqual(["GMAIL_SEND_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT"].map((tool) => composio.of(tool).length), [0, 0, 0]);
 });
 
-for (const change of ["none", "words", "from", "subject", "file", "size", "recipient", "other copy", "other attempt", "missing"]) test("a lost Gmail draft receipt needs its exact, unique Sent copy in the same attempt: " + change, async (t) => {
+for (const change of ["none", "words", "from", "subject", "file", "size", "recipient", "other copy", "other attempt", "missing", "summary only"]) test("a lost Gmail draft receipt needs its exact, unique Sent copy in the same attempt: " + change, async (t) => {
   const { review, send, version, composio, out, mine, file, mail, wire, restart, inside } = await keptReply(t);
   const shown = await review();
   assert.deepEqual(shown.files, [file]);
   const run = mine.run.bind(mine);
   t.mock.method(mine, "run", (tool: string, args: any) => {
     const result = run(tool, args);
+    if (change === "summary only" && sent && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === version.id) {
+      const copy = result as any;
+      delete copy.attachmentList;
+      delete copy.payload.parts;
+    }
     if (tool === "GMAIL_SEND_DRAFT") {
       if (change === "words") version.text = OLD;
       if (change === "from") version.from = "alias@work.example";
