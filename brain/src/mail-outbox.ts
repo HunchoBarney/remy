@@ -228,13 +228,15 @@ export class MailOutbox {
   }
 
   /** The reply from Home a message he pressed Send on at `pressed` may be again: when it went, and by when an email it answers had come. That's when Home sent it for the same draft, or else when he first pressed this one. */
-  private homeSent(mail: MailCompose, pressed: number): { at: number; asked: number; unsure: boolean } | undefined {
+  private homeSent(mail: MailCompose, pressed: number, markers?: HomeApproval[]): { at: number; asked: number } | undefined {
     if (!mail.thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return undefined;
-    const row = this.sql.exec(`SELECT at, draft, asked, unsure, key FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND replace(text, char(13) || char(10), char(10)) = ? AND (at > ? OR unsure IS NOT NULL))
+    const row = this.sql.exec(`SELECT at, draft, asked, key FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND replace(text, char(13) || char(10), char(10)) = ? AND (at > ? OR unsure IS NOT NULL))
       ORDER BY key IS NULL, (draft IS NOT NULL AND draft IS ?) DESC, at DESC, rowid DESC LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), deliveryText(mail.text.trim()), pressed - SHOWN_MS, mail.draft ?? null).toArray()[0];
+    const marker = markers?.find((one) => one.state != null || one.at > pressed - SHOWN_MS);
+    if (marker && (!row || (row.key == null && marker.at > Number(row.at)))) return { at: marker.at, asked: pressed };
     if (!row) return undefined;
     const at = Number(row.at);
-    return { at, asked: row.asked != null ? Number(row.asked) : mail.draft && row.draft === mail.draft ? at : pressed, unsure: !!row.unsure || row.key != null };
+    return { at, asked: row.asked != null ? Number(row.asked) : mail.draft && row.draft === mail.draft ? at : pressed };
   }
 
   /** Whether another message he pressed Send on will take this draft with it. */
@@ -305,10 +307,10 @@ export class MailOutbox {
     return mail.to.some((to) => other.to.some((person) => person.toLowerCase() === to.toLowerCase()));
   }
 
-  private async markers(mail: MailCompose, thread: string) {
+  private async markers(mail: MailCompose, thread: string, scoped = false) {
     if (!this.courier.mailbox || !this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_unsure'").toArray().length) return () => [];
     const hashes = await approvalHashes(await this.courier.mailbox(mail.account), thread, mail.to[0], mail.text);
-    return () => approvalMarkers(this.sql, hashes);
+    return () => approvalMarkers(this.sql, scoped ? [hashes[0]] : hashes);
   }
 
   private couldBeHome(mail: MailCompose) {
@@ -332,7 +334,9 @@ export class MailOutbox {
     if (row?.error === AMBIGUOUS) return false;
     const home = row?.tried === undefined && this.homeSent(mail, row?.at ?? this.now());
     if (home && thread) {
-      const attempt = this.homeAttempt(mail, await this.markers(mail, thread), undefined, home.at);
+      const markers = await this.markers(mail, thread);
+      const attempt = this.homeAttempt(mail, markers, undefined, home.at);
+      if (!attempt && !this.homeRows(mail, markers).some((one) => one.at === home.at && one.state == null)) return false;
       if (attempt && (attempt.disputed(at && at % 1000 ? at : (at ?? 0) + 999) || (at ?? 0) < attempt.after)) return false;
     } else if (row?.tried && at && !await this.eligible(mail, row.tried, thread, at)) return false;
     const matches = id && this.pending(mail).length ? (await this.courier.evidence?.(mail.account, id).catch(() => undefined))?.matches : undefined;
@@ -429,21 +433,27 @@ export class MailOutbox {
   }
 
   private async send(mail: MailCompose, pressed: number): Promise<void> {
-    const home = this.homeSent(mail, pressed);
-    if (home) {
-      const found = await this.courier.sent(mail, home.at, home.asked).then((copy) => ({ copy }), () => undefined);
+    let markers: (() => HomeApproval[]) | undefined;
+    if (mail.thread && this.couldBeHome(mail)) {
+      try {
+        markers = await this.markers(mail, mail.thread, true);
+      } catch (error) {
+        return this.set(mail.key, "failed", this.courier.reason(error));
+      }
       if (this.row(mail.key)?.state !== "held") return;
-      if (!found || (home.unsure && !found.copy) || (found.copy && found.copy !== "earlier" && !await this.available(mail, found.copy).catch(() => false))) {
-        // Tried again, it's looked for as the same reply, however long after.
+    }
+    const home = this.homeSent(mail, pressed, markers?.());
+    if (home) {
+      const copy = await this.courier.sent(mail, home.at, home.asked).catch(() => undefined);
+      if (this.row(mail.key)?.state !== "held") return;
+      if (copy !== "earlier") {
         this.sql.exec(`INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked)
           SELECT ?, ?, ?, '', '', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mail_from_home WHERE key = ?)`,
           crypto.randomUUID(), mail.account, mail.thread!, home.at, mail.key, home.asked, mail.key);
-        return this.set(mail.key, "unsure", NO_ANSWER);
-      }
-      if (found.copy && found.copy !== "earlier") {
-        // Stopped before the rest is done, a restart only looks in Sent again.
-        this.sql.exec("UPDATE mail_outbox SET state = 'sending', tried = ? WHERE key = ?", home.at, mail.key);
-        return this.sent(mail, found.copy);
+        if (!copy || !await this.available(mail, copy).catch(() => false)) return this.set(mail.key, "unsure", NO_ANSWER);
+        if (this.row(mail.key)?.state !== "held") return;
+        this.sql.exec("UPDATE mail_outbox SET state = 'sending' WHERE key = ?", mail.key);
+        return this.sent(mail, copy);
       }
     }
     const started = this.now();
@@ -488,6 +498,7 @@ export class MailOutbox {
     }
     await this.courier.gone(mail);
     this.set(mail.key, "sent", independent && reply && !markers ? AMBIGUOUS : undefined, thread);
+    if (!independent) this.sql.exec("DELETE FROM mail_from_home WHERE key = ?", mail.key);
   }
 
   private set(key: string, state: MailOut["state"], error?: string, thread?: string): void {

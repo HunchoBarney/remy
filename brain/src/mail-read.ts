@@ -643,10 +643,16 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
   const flat = sent && raw && mail.thread && !hasParts(raw) && !raw.payload?.body && !raw.payload?.parts && typeof raw.messageText === "string" && !!raw.messageText.trim();
   const current = raw && message(raw, !!flat);
   if (!raw || !current || current.more || current.id !== id || !current.labels.includes(sent ? "SENT" : "DRAFT") || current.labels.includes("TRASH")
-    || (!flat && !hasParts(raw)) || current.clipped || current.html !== undefined || current.inline || !agrees(raw, current.files) || (sent && !agrees(sent, current.files))) return;
+    || (!flat && !hasParts(raw)) || current.clipped || !agrees(raw, current.files) || (sent && !agrees(sent, current.files))) return;
   if (sent && messageAt(raw) !== messageAt(sent)) return;
   if (sent && threadId(sent) && threadId(raw) && threadId(sent) !== threadId(raw)) return;
   if (sent && mail.thread && threadId(raw) && threadId(raw) !== mail.thread) return false;
+  if (current.html !== undefined || current.inline) {
+    if (!sent) return;
+    if (current.text !== undefined && deliveryText(current.text) !== deliveryText(mail.text)) return false;
+    if (matchingRecipients(raw, mail) === false) return current.text === undefined ? false : "other recipients";
+    return;
+  }
   if (flat && current.files.length) return;
   if (mail.draft_files) {
     if (mail.opened !== id || !current.files.length) return false;

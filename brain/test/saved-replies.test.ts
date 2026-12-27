@@ -1244,6 +1244,47 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
   });
 }
 
+for (const mode of ["competing", "new question", "other mailbox", "missing proof"]) {
+  test("the first Mail approval still needs the right Home evidence: " + mode, async (t) => {
+    let now = Math.floor(Date.now() / 1000) * 1000 + 100;
+    t.mock.method(Date, "now", () => now);
+    const { item, say, mine, composio, restart, replies, out, open, compose, desk, inside } = await both(t, false);
+    await open();
+    const thread = mine.thread.bind(mine);
+    const hidden = t.mock.method(mine, "thread", (id: string) => thread(id).filter((one) => !one.labels.includes("SENT")));
+    if (mode === "other mailbox") {
+      const hash = await sha256(JSON.stringify(["ca_other", "a", "dana@acme.example", NEW]));
+      inside.feed.unsure("approval:another", hash, now);
+    } else {
+      composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+      assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+      if (mode === "competing") {
+        composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+        assert.equal((await say(fromHome(item, NEW, { key: "compose-2" }))).failed[0].maybe_sent, true);
+      }
+    }
+    now += 2000;
+    if (mode === "new question") mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "And now?", at: now - 1 });
+    restart(true);
+    if (mode !== "missing proof") hidden.mock.restore();
+    composio.fault = undefined;
+    const mail = compose(NEW, { shown: mode === "new question" ? ["a1", "a2"] : ["a1"] });
+    const box = desk().outbox;
+    box.recheckMs = 0;
+    await say({ type: "mail.send", compose: mail, hold: 0 });
+    await box.run();
+    restart(true);
+    if (mode === "missing proof") {
+      hidden.mock.restore();
+      composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" ? { status: 503 } : undefined;
+    }
+    const checked = await say({ type: "mail.outbox", check: mail.key });
+    const held = mode === "competing" || mode === "missing proof";
+    assert.deepEqual([checked.items[0].state, replies(), out(), composio.of("GMAIL_DELETE_DRAFT").length],
+      [held ? "unsure" : "sent", ["competing", "new question"].includes(mode) ? [NEW, NEW] : [NEW], mode === "new question" ? [NEW, NEW] : [NEW], 0]);
+  });
+}
+
 for (const samePerson of [false, true]) for (const sameWords of [false, true]) {
   test("multipart Sent evidence cannot prove a Home reply: " + JSON.stringify({ samePerson, sameWords }), async (t) => {
     const { item, say, mine, composio, restart, replies, open } = await both(t);
