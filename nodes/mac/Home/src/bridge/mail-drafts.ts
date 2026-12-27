@@ -213,7 +213,9 @@ export class MailDrafts {
         if (entry.pending || (reply && request.draft && answer.draft !== request.draft)) {
           const replacing = key !== request.key || request.opened_files !== undefined && !request.files?.length
           const valid = base === undefined ? answer.version === undefined : answer.version !== undefined && answer.version > base
-          if (!valid || !answer.opened || answer.opened === request.opened || !answer.draft || (answer.draft !== request.draft) !== replacing) {
+          const handoff = key !== request.key && !entry.pending && base !== undefined && !request.opened_files && !request.draft_files && !request.files?.length
+          const confirmed = answer.opened ? answer.opened !== request.opened : handoff
+          if (!valid || !confirmed || !answer.draft || (answer.draft !== request.draft) !== replacing) {
             throw new Error("Check your draft in Gmail before continuing.")
           }
         }

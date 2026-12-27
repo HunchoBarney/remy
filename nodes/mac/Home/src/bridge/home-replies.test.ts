@@ -831,6 +831,21 @@ it("lets what he added go once he has rewritten and sent it in another window", 
   expect(t.count("mail.draft.save")).toBe(saves)
 })
 
+it.each([undefined, 1])("keeps later Home edits without adopting a non-advancing draft: %s", async (version) => {
+  const t = await addsWhileSending()
+  await vi.advanceTimersByTimeAsync(1_600)
+  const save = t.last("mail.draft.save")
+  await t.goes()
+  t.push({ type: "mail.draft", id: save.id, draft: "d2", version } as never)
+  await flush()
+  expect(t.composers()).toMatchObject([{ text: "Bring the contract too", base: 0, touched: true }])
+  expect(t.composers()[0].draft).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(1_600)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 0, compose: { key: t.composers()[0].key } })
+  expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+  expect(t.count("mail.draft.discard")).toBe(0)
+})
+
 it("goes on in the draft a save made of what he added, when Home's Send ends before that save", async () => {
   const t = await addsWhileSending()
   await vi.advanceTimersByTimeAsync(1_600)
