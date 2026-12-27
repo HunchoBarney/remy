@@ -319,6 +319,33 @@ test("a detached standalone save cannot claim the last acknowledged draft by loc
   assert.deepEqual([mine.drafts.size, mine.drafts.get(first.draft), mine.get(local.revision)?.text, composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [2, second.revision, "More locally", 1, 0]);
 });
 
+test("a delayed mailbox lookup cannot let the next edit reach Gmail first", async (t) => {
+  const { ask, mine, other, desk, composio } = setup();
+  const instance = desk() as any, route = instance.route.bind(instance);
+  const lookup = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const accounts: string[] = [];
+  t.mock.method(instance, "route", async (account: string) => {
+    accounts.push(account);
+    if (accounts.length === 1) {
+      lookup.resolve();
+      await release.promise;
+    }
+    return route(account);
+  });
+  const save = (text: string, account = work) => ask({ type: "mail.draft.save", compose: { key: "compose-1", account, subject: "Plan", to: [], text } });
+  const first = save("a");
+  await lookup.promise;
+  const next = save("ab");
+  const away = await save("Independent", home);
+  const before = [accounts.slice(), mine.drafts.size, other.get(away.revision)?.text];
+  release.resolve();
+  const [a, ab] = await Promise.all([first, next]);
+  assert.deepEqual(before, [[work, home], 0, "Independent"]);
+  assert.deepEqual([a.draft, mine.drafts.get(a.draft), mine.drafts.size, mine.get(ab.revision)?.text], [ab.draft, ab.revision, 1, "ab"]);
+  assert.deepEqual(composio.of("GMAIL_UPDATE_DRAFT").map(({ account }) => account), ["ca_work"]);
+  assert.equal(composio.of("GMAIL_DELETE_DRAFT").length, 0);
+});
+
 test("overlapping first saves follow typing order in their mailbox, then release the key", async () => {
   const { ask, mine, other, composio } = setup();
   const save = (text: string, account = work) => ask({ type: "mail.draft.save", compose: { key: "compose-1", account, subject: "Plan", to: [], text } });
