@@ -379,7 +379,7 @@ export function clearedHomePatch(state: RemyState): Partial<RemyState> {
     catchups: {}, errands: {}, travel: {}, link: null,
     turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
     feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], answers: {}, updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, newerMail: {}, unavailableFeedDetails: {},
-    deviceCode: null, deviceStates: {}, features: state.features.filter((type) => type !== "devices.link"), featuresCurrent: false,
+    deviceCode: null, deviceStates: {}, features: state.features.filter((type) => type !== "devices.link"),
     did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
     loaded: { ...state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
   }

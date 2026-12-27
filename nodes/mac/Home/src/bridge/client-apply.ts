@@ -7,6 +7,7 @@ import { toast } from "sonner"
 import { applyInventory, applySourceChecks, clearConnectionTracking, followFeedReading, scheduleConnectionCheck, updateConnectAttempt } from "./client-connections"
 import { beginConnectionWait } from "./client-lifecycle"
 import { billingUrl } from "./billing-url"
+import { isNative } from "./native"
 import { PHONE_FEATURE } from "./phone"
 import { setHomeKey } from "./snapshot"
 import { WHOOP_FEATURE } from "./whoop"
@@ -454,12 +455,13 @@ function applySimpleFrame(host: ClientHost, message: Inbound): boolean {
   switch (message.type) {
     case "snapshot.clear": return true
     case "home.key":
+      if (typeof window !== "undefined" && isNative() && client.words.key && client.words.key !== message.key) host.forgetSaved()
       setHomeKey(message.key)
       if (message.key === client.words.key) return true
       client.words.keep(message.key)
       client.files.keep(message.key)
       client.mail.again()
-      host.set(host.typed())
+      host.set({ ...host.typed(), featuresCurrent: s.featuresCurrent })
       return true
     case "contacts.mac":
     case "contacts.revoked":

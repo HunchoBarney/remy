@@ -71,11 +71,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function open(db: ReturnType<typeof database>, keyOf: () => string | null = () => "a", beforeWork: Inbound[] = []) {
+function open(db: ReturnType<typeof database> | null, keyOf: () => string | null = () => "a", beforeWork: Inbound[] = []) {
   const listeners = new Set<(message: Inbound) => void>()
   const push = (message: unknown) => listeners.forEach(listener => listener(message as Inbound))
   const changes: Change[] = []
   const owners: (string | null | undefined)[] = []
+  const openOwners: (string | null | undefined)[] = []
   const queries: string[] = []
   let issue: Issue = {
     id: "REM-1", revision: 1, title: "Original", state: "todo", priority: "none", ready: true,
@@ -98,6 +99,7 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
         mac.send(message)
       }
       if (message.type !== "core.get") return
+      if (message.query.op === "open") openOwners.push(owner)
       queries.push(message.query.op)
       const rows = message.query.op === "open" || message.query.op === "read" ? [{ kind: "issue", object: issue }] : []
       queueMicrotask(() => mac.reply({ type: "core", id: message.id, revision: issue.revision, changes: rows }))
@@ -106,7 +108,7 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
   const client = new RemyClient(bridge)
   client.start()
   beforeWork.forEach(push)
-  const cache = new WorkLocalCache({ storage: createIndexedDbStorage(db.factory), keyOf, debounceMs: 60_000 })
+  const cache = new WorkLocalCache({ storage: createIndexedDbStorage(db?.factory ?? null), keyOf, debounceMs: 60_000 })
   const source = new CoreSource(bridge, client, cache)
   const stop = source.start()
   const error = vi.fn()
@@ -131,7 +133,7 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
       { kind: "project", object: { ...row, id: "p", name: "Shop", prefix: "SHOP", folders: [], repos: [] } },
     ] })
   }
-  return { cache, mac, source, store, words, online, connect, drop, change, close, accept, push, error, changes, queries, shop, owners }
+  return { cache, mac, source, store, words, online, connect, drop, change, close, accept, push, error, changes, queries, shop, owners, openOwners }
 }
 
 describe("Work connection", () => {
@@ -170,6 +172,37 @@ describe("Work connection", () => {
     h.push(offer)
     await vi.advanceTimersByTimeAsync(0)
     expect(h.queries.filter(op => op === "open")).toHaveLength(1)
+  })
+
+  it.each([
+    { name: "a direct key rotation", cache: true, reset: null },
+    { name: "a rotation without storage", cache: false, reset: null },
+    { name: "a disconnect", cache: true, reset: { type: "connection", state: "offline" } },
+    { name: "sign-out", cache: true, reset: { type: "snapshot.clear" } },
+  ] satisfies { name: string; cache: boolean; reset: Inbound | null }[])("requires a current socket offer across $name", async ({ cache, reset }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    vi.stubGlobal("window", { remyHomeKey: "a", webkit: { messageHandlers: { remy: {} } } })
+    vi.stubGlobal("localStorage", { getItem: () => null, removeItem: vi.fn(), setItem: vi.fn() })
+    const h = open(cache ? database() : null, homeKey)
+    h.push(offer)
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    h.shop()
+    expect(h.store.read().threads).toMatchObject([{ title: "Shelves" }])
+    if (reset) h.push(reset)
+    h.push({ type: "home.key", key: "b" })
+    h.push({ type: "settings", settings: { hotkey: "", apps: [], epoch: "same", account_key: "account" } })
+    if (reset) {
+      h.push(online)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.openOwners).toEqual(["a"])
+      h.push(offer)
+    }
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.openOwners).toEqual(["a", "b"])
+    expect(h.store.read().threads).toEqual([])
+    expect(h.store.read().issues).toHaveLength(1)
+    expect(h.store.read().loading).toBeFalsy()
   })
 
   it("waits for fresh features after a drop and catches up just once", async () => {
