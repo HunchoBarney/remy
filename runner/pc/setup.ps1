@@ -110,6 +110,8 @@ function Join-Remy {
         Stop-Runner
         Invoke-Once setup node src/setup.ts retire
         if ($LASTEXITCODE -ne 0) { Quit "Remy couldn't confirm removal and clear this PC's old task file records. Run setup again." }
+    } elseif ($LASTEXITCODE -eq 4) {
+        Quit "Local task file records remain. Run Remove Remy from this PC again before setup."
     } elseif ($LASTEXITCODE -ne 1) {
         Quit "Remy couldn't check this PC's sign-in. Check the connection and run setup again."
     }
@@ -158,6 +160,10 @@ if ($Do -eq 'remove') {
     Invoke-Codex logout
     $codexLeft = $LASTEXITCODE -ne 0
     Invoke-Once setup node src/setup.ts forget
+    if ($LASTEXITCODE -eq 4) {
+        if ($codexLeft) { Quit "Remy signed out, but the Codex sign-in and some local task file records may remain. Run removal again." }
+        Quit "Remy signed out, but some local task file records couldn't be cleared. Run removal again."
+    }
     if ($LASTEXITCODE -ne 0) { Quit "The sign-ins couldn't be deleted. Run this again." }
     if ($codexLeft) { Quit "The Codex sign-in is still on this PC: it couldn't be deleted. Run this again." }
     Invoke-Compose down --remove-orphans

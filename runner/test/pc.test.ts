@@ -36,7 +36,7 @@ if (line.endsWith("check.ts apart")) end(state.apart ?? 0, state.apart ? "  NO  
 if (line.endsWith("setup.ts known")) end(state.known ?? (state.joined ? 0 : 1));
 if (line.endsWith("setup.ts retire")) end(state.retire ?? 0);
 if (line.includes("setup.ts join")) { if (!line.endsWith("GOOD-CODE-0001")) end(1, "That code isn't right."); state.joined = true; save(); end(0); }
-if (line.endsWith("setup.ts forget")) { state.joined = false; save(); end(0); }
+if (line.endsWith("setup.ts forget")) { state.joined = false; save(); end(state.cleanup ?? 0); }
 if (line.endsWith("login status")) end(state.codex ? 0 : 1);
 if (line.endsWith("login --device-auth")) { console.log("Open https://auth.example.invalid and enter ABCD"); state.codex = !state.refuse; save(); end(state.refuse ? 1 : 0); }
 if (line.endsWith("logout")) { if (state.stuck) end(1, "Error logging out"); state.codex = false; save(); }
@@ -281,6 +281,11 @@ test("on real Docker it builds, proves itself safe, joins, and says what is miss
     console.log([signedIn, existsSync(record), readFileSync(path + ".new", "utf8")].join(" "));
   `).stdout.trim();
   assert.equal(signedOut(), "false true new");
+  assert.equal(setup(`
+    process.argv = ["node", "setup", "known"];
+    await import("./src/setup.ts");
+  `).status, 4);
+  assert.equal(signedOut(), "false true new");
   const retried = setup(`
     process.argv = ["node", "setup", "forget"];
     await import("./src/setup.ts");
@@ -367,4 +372,26 @@ test("PC setup stops before retiring records and cannot join on uncertainty", { 
   assert.equal(added.code, 0, added.said);
   const at = (what: string) => added.calls.findIndex((line) => line.includes(what));
   assert.ok(at("stop runner") >= 0 && at("stop runner") < at("setup.ts retire") && at("setup.ts retire") < at("setup.ts join"));
+});
+
+test("incomplete local retirement asks for another removal, not another sign-in", { skip }, async (t) => {
+  const { run, set } = pc(t);
+  assert.equal((await run("GOOD-CODE-0001\n")).code, 0);
+  set({ cleanup: 4 });
+  const stopped = await run("REMOVE\n", ["-Do", "remove"]);
+  assert.equal(stopped.code, 1, stopped.said);
+  assert.match(stopped.said, /signed out.*task file records.*Run removal again/);
+  assert.doesNotMatch(stopped.said, /Done\./);
+  assert.ok(!stopped.calls.some((line) => line.includes("down --remove-orphans")));
+  set({ known: 4 });
+  const blocked = await run();
+  assert.equal(blocked.code, 1);
+  assert.match(blocked.said, /Run Remove Remy from this PC again/);
+  assert.ok(!blocked.calls.some((line) => line.includes("setup.ts join")));
+  set({});
+  const again = await run("REMOVE\n", ["-Do", "remove"]);
+  assert.equal(again.code, 0, again.said);
+  const at = (what: string) => again.calls.findIndex((line) => line.includes(what));
+  assert.ok(at("stop runner") >= 0 && at("stop runner") < at("setup.ts forget"));
+  assert.ok(at("setup.ts join") < 0);
 });

@@ -637,3 +637,62 @@ for (const state of ["same", "missing", "edited"]) {
     });
   }
 }
+
+for (const cut of ["short", "flushed"]) {
+  test(`interrupted sibling repair recovers again after a ${cut} write`, (t) => {
+    const { id, path, record, saved, restart, before, check } = siblings(t);
+    writeFileSync(record + ".next", "{");
+    const store = restart();
+    const rename = fs.renameSync;
+    let stops = 0;
+    const stop = t.mock.method(fs, "renameSync", (from: string, to: string) => {
+      if (to !== record) return rename(from, to);
+      stops++;
+      if (cut === "short") writeFileSync(from, readFileSync(from).subarray(0, 25));
+      throw new Error("interrupted");
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => store.forget([id]), /confirm/);
+      assert.equal(existsSync(path), false);
+      assert.deepEqual(saved(), before);
+      restart();
+      assert.equal(stops, 2);
+      assert.deepEqual(saved(), before);
+    } finally {
+      stop.mock.restore();
+      syncBuiltinESMExports();
+    }
+    restart();
+    check();
+    restart().forget([id]);
+    check();
+    assert.equal(existsSync(record + ".retry"), false);
+    assert.equal(readFileSync(record + ".next", "utf8"), "{");
+  });
+}
+
+test("a sibling repair never adopts a staged map or replaces unknown data", (t) => {
+  const { id, path, record, restart, saved, before, expected } = siblings(t);
+  writeFileSync(record + ".next", "{");
+  writeFileSync(record + ".retry", JSON.stringify(expected));
+  restart();
+  assert.deepEqual(saved(), before);
+  assert.equal(readFileSync(path, "utf8"), "first");
+  writeFileSync(record + ".retry", "unknown");
+  writeFileSync(path, "edited");
+  assert.throws(() => restart().forget([id]), /confirm/);
+  assert.equal(readFileSync(path, "utf8"), "edited");
+  assert.equal(readFileSync(record + ".retry", "utf8"), "unknown");
+  assert.equal(readFileSync(record + ".next", "utf8"), "{");
+});
+
+test("a truncated duplicate of verified entries leaves no retired fingerprint", (t) => {
+  const { root, id, before, record, check, restart } = siblings(t);
+  writeFileSync(record + ".next", JSON.stringify(before).slice(0, -1));
+  restart().forget([id]);
+  check();
+  assert.equal(existsSync(record + ".next"), false);
+  assert.equal(retireProofs(root), true);
+  assert.deepEqual(readdirSync(join(root, "local-copies")), []);
+});

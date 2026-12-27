@@ -4,7 +4,7 @@
 //   join <brain> <name> <code> [kind]  trades a code from Remy for a sign-in
 //   known                      succeeds when there is a sign-in that Remy hasn't taken back
 //   forget                     deletes the sign-ins
-import { chownSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { chownSync, existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { ownHome } from "./codex.ts";
 import { replace } from "./journal.ts";
 import { noProofs, retireProofs } from "./retire-proofs.ts";
@@ -58,7 +58,9 @@ if (step === "prepare") {
   try {
     const [runner, gateway] = SIGN_INS.map((file) => existsSync(file) ? readSignIn(file) : undefined);
     if (!runner || !gateway || runner.runner !== gateway.runner) {
-      process.exitCode = step === "known" && noProofs("/data/runner") ? 1 : 2;
+      if (step === "retire") process.exitCode = 2;
+      else if (noProofs("/data/runner")) process.exitCode = 1;
+      else process.exitCode = !runner && !gateway ? 4 : 2;
     } else if (runner.kind === "pc" && !intactPC(runner, gateway)) {
       process.exitCode = 2;
     } else {
@@ -71,10 +73,14 @@ if (step === "prepare") {
     }
   } catch { process.exitCode = 2; }
 } else if (step === "forget") {
+  let complete = false;
   try {
-    if (readSignIn(SIGN_INS[0]!).kind === "pc" && !retireProofs("/data/runner")) console.warn("Some local task file records couldn't be cleared.");
-  } catch { console.warn("Local task file cleanup couldn't be confirmed."); }
+    const signedOut = SIGN_INS.every((file) => !lstatSync(file, { throwIfNoEntry: false }));
+    const kind = signedOut ? "pc" : readSignIn(SIGN_INS[0]!).kind;
+    complete = kind === "cloud" || (kind === "pc" && retireProofs("/data/runner"));
+  } catch { complete = false; }
   forget("sign-in.json", "joining");
+  if (!complete) process.exitCode = 4;
 } else {
   console.error("prepare, join <brain> <name> <code> [kind], known, retire or forget");
   process.exitCode = 2;

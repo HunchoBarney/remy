@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { replace } from "./journal.ts";
 import type { LocalCopy } from "./pc-copy.ts";
@@ -26,11 +26,37 @@ export class Proofs {
 
   works(): string[] {
     if (!this.available()) return [];
-    return [...new Set(readdirSync(this.dir).map((name) => name.replace(/\.next$/, "")).filter((name) => workID.test(name)))];
+    return [...new Set(readdirSync(this.dir).map((name) => name.replace(/\.(next|retry)$/, "")).filter((name) => workID.test(name)))];
   }
 
   empty(): boolean {
     return !this.available() || !readdirSync(this.dir).length;
+  }
+
+  private torn(file: string, committed?: Record<string, LocalCopy>) {
+    try { this.parse(file); return false; } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      if (!committed) return true;
+      const prefix = readFileSync(file, "utf8");
+      return !prefix.includes("}") || !JSON.stringify(committed).startsWith(prefix);
+    }
+  }
+
+  discardRetry(work: string): string[] {
+    const retry = this.path(work) + ".retry";
+    if (!this.available() || !regular(retry)) return [];
+    const stage = this.path(work) + ".next";
+    if (!regular(stage)?.size || !this.torn(stage)) throw invalid();
+    const copies = this.read(work);
+    const text = readFileSync(retry, "utf8");
+    const interrupted = Object.keys(copies).filter((id) => {
+      const rest = { ...copies };
+      delete rest[id];
+      return JSON.stringify(rest).startsWith(text);
+    });
+    if (!interrupted.length) throw invalid();
+    unlinkSync(retry);
+    return interrupted;
   }
 
   discardStage(work: string, absentId?: string): string[] {
@@ -73,7 +99,7 @@ export class Proofs {
 
   finishEmpty(work: string, prune: () => void): void {
     const file = this.path(work);
-    if (!this.available() || !regular(file) || Object.keys(this.parse(file)).length || lstatSync(file + ".next", { throwIfNoEntry: false })) return;
+    if (!this.available() || !regular(file) || Object.keys(this.parse(file)).length) return;
     prune();
     unlinkSync(file);
   }
@@ -82,18 +108,20 @@ export class Proofs {
     const file = this.path(work);
     const copies = this.read(work);
     if (!fileID.test(id) || (proof && copies[id])) throw invalid();
+    if (!this.available()) mkdirSync(this.dir, { mode: 0o700 });
+    this.discardRetry(work);
+    const stage = regular(file + ".next");
+    const retry = stage && (stage.size > 0 || proof) && this.torn(file + ".next", proof ? undefined : copies);
+    if (retry && proof) throw invalid();
     if (proof) copies[id] = proof;
     else delete copies[id];
-    if (!this.available()) mkdirSync(this.dir, { mode: 0o700 });
-    if (regular(file + ".next")) {
-      try { this.parse(file + ".next"); } catch (error) {
-        if (proof || Object.keys(copies).length) throw error;
-        prune?.();
-        unlinkSync(file);
-        return;
-      }
+    try { prune?.(); } finally {
+      const text = JSON.stringify(copies);
+      if (retry) {
+        writeFileSync(file + ".retry", text, { flag: "wx", mode: 0o600, flush: true });
+        renameSync(file + ".retry", file);
+      } else replace(file, text, true);
     }
-    try { prune?.(); } finally { replace(file, JSON.stringify(copies), true); }
     if (!Object.keys(copies).length) unlinkSync(file);
   }
 
@@ -101,10 +129,11 @@ export class Proofs {
     let complete = true;
     try {
       if (!this.available()) return true;
-      const works = new Set(readdirSync(this.dir).map((name) => name.replace(/\.next$/, "")));
+      const works = new Set(readdirSync(this.dir).map((name) => name.replace(/\.(next|retry)$/, "")));
       for (const work of works) {
         try {
           const file = this.path(work);
+          this.discardRetry(work);
           const records = [file, file + ".next"].filter(regular);
           for (const record of records) this.parse(record);
           for (const record of records) unlinkSync(record);

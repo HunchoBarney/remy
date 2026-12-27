@@ -31,8 +31,9 @@ export class PcFiles extends FileStore {
     try { works = this.proofs.works(); } catch { return; }
     for (const work of works) {
       try {
-        for (const id of this.proofs.discardStage(work)) this.checkProof(work, id);
+        for (const id of this.proofs.discardRetry(work)) this.checkProof(work, id);
         this.proofs.finishEmpty(work, () => this.prune(work));
+        for (const id of this.proofs.discardStage(work)) this.checkProof(work, id);
       } catch { continue; }
     }
   }
@@ -131,8 +132,8 @@ export class PcFiles extends FileStore {
     const names = entries(folder);
     const parts = names.filter((name) => name.startsWith(id + ".") && /^\.\d+\.\d+$/.test(name.slice(id.length)));
     const found = names.includes(id) || parts.length > 0;
-    if (!proof && mode !== "retire") this.proofs.discardStage(work, found ? undefined : id);
     const paths = [...parts.map((name) => join(folder, name)), ...entries(dir).map((name) => join(dir, name))];
+    if (!proof && mode !== "retire") this.proofs.discardStage(work, paths.length ? undefined : id);
     let outstanding = false;
     for (const path of paths) {
       if (proof && inspect(path, proof) === "same") {
