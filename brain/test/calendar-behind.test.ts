@@ -303,6 +303,39 @@ test("a direct invite on a carried page keeps the start of its own read as its d
   assert.equal(current(), false);
 });
 
+test("pruning a carried invite does not retire the only direct copy or revive an outdated one", async () => {
+  for (const changed of [false, true]) {
+    const { calendar, at, row, route, apps, google, read, ask } = invitation();
+    await read(WEEK);
+    at.now += 10 * 60_000;
+    google.rows = [{ ...row, summary: "Updated" }];
+    await read(WEEK, true);
+    at.now = NOW + 40 * 60_000;
+    const direct = { ...row, id: "direct", summary: "Direct" };
+    google.rows = [direct];
+    google.cut = "events";
+    await read(WEEK, true);
+    const id = "googlecalendar:account:p:direct";
+    at.now = NOW + 59 * 60_000;
+    const carried = calendar.reviewed.get((await ask()).action)!;
+    const review = calendar.reviewed.get((await calendar.rsvp(apps, route.run, id, "no", "UTC", route, true)).action)!;
+    assert.equal(review.until, NOW + 100 * 60_000);
+    if (changed) {
+      google.rows = [{ ...direct, summary: "Changed" }];
+      google.cut = "";
+      await read(MONTH, true);
+    }
+    at.now = NOW + HOUR;
+    assert.equal(carried(), false);
+    assert.equal(review(), !changed);
+    at.now = NOW + 100 * 60_000 - 1;
+    assert.equal(review(), !changed);
+    at.now++;
+    assert.equal(review(), false);
+    if (!changed) assert.equal(calendar.inviteCheck(id), undefined);
+  }
+});
+
 test("clearing Calendar during a primary list read keeps its replacement in charge", async () => {
   const { calendar, id, row, route } = invitation();
   const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();

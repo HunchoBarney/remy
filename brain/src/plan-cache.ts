@@ -9,7 +9,7 @@ export class Refusal extends Error {
 
 const providerPage = /^cal:(?:outlook(?::~[^~]+~)?|googlecalendar(?::~[^~]+~)?(?::(?:view:)?([^:]+))?):events:/;
 type CachedRead = { checked_at?: number; started_at?: number; oldest_at?: number };
-type ProviderPage = { at: number; value: CachedRead & { rows: unknown[]; incomplete?: boolean; carried_at?: number[]; outdated?: true } };
+type ProviderPage = { at: number; value: CachedRead & { rows: unknown[]; incomplete?: boolean; carried_at?: number[]; pruned?: true; outdated?: true } };
 
 /** Each read is reused for an hour by default. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
 export class PlanCache {
@@ -44,7 +44,7 @@ export class PlanCache {
       if (at > cutoff) continue;
       const { checked_at, started_at = checked_at, rows, carried_at } = value;
       const fresh = started_at !== undefined && started_at > cutoff && carried_at?.length ? rows.slice(0, rows.length - carried_at.length) : [];
-      if (fresh.length && started_at !== undefined) this.root.providerPages.set(key, { at: started_at, value: { rows: fresh, checked_at, started_at, oldest_at: started_at, incomplete: true, outdated: true } });
+      if (fresh.length && started_at !== undefined) this.root.providerPages.set(key, { at: started_at, value: { rows: fresh, checked_at, started_at, oldest_at: started_at, incomplete: true, pruned: true, outdated: value.outdated } });
       else this.root.providerPages.delete(key);
     }
   }

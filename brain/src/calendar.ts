@@ -1,6 +1,6 @@
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { cachedCopies, type Check, inviteCheck, liveCheck, matchedCopy, readPage, rememberTitle } from "./calendar-behind.ts";
+import { cachedCopies, type Check, inviteCheck, liveCheck, matchedCopy, noGuests, readPage, rememberTitle } from "./calendar-behind.ts";
 import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
 import { endOfDay, type Execute, type Kept, googleCalendarPage, googleEventId, line, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
@@ -1042,6 +1042,7 @@ export class Calendar {
     const eventId = route ? gone.id.slice(scope.length).replace(/^(?:p:|c:[^:]+:)/, "") : native(gone.id);
     const action = { ...CALENDAR_APPS[app].remove(calendar, eventId), ...(route ? { account: route.account } : {}) };
     this.reviewed.set(action, current?.check ?? (() => false));
+    if (app === "outlook" && current && !guests) this.keepReview(action, noGuests(this.cache, this.now, gone.id, calendar));
     return {
       prompt: prompt(CALENDAR_APPS[app].name, guests ? " Outlook will tell its guests it's cancelled." : ""), app: CALENDAR_APPS[app].name,
       action,

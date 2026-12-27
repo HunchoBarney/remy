@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { type PlanCache, Refusal } from "./plan-cache.ts";
 import type { CalEvent, InviteAnswer } from "./calendar.ts";
-import type { Kept as Invite } from "./feed.ts";
+import type { Feed, Kept as Invite } from "./feed.ts";
 
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
-type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; started_at?: number; oldest_at?: number; rows_at?: number; carried_at?: number[]; matched_at?: number[]; moved?: number[]; outdated?: true };
+type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; started_at?: number; oldest_at?: number; rows_at?: number; carried_at?: number[]; matched_at?: number[]; moved?: number[]; pruned?: true; outdated?: true };
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
@@ -25,6 +25,24 @@ function evidence(row: object) {
 }
 
 const fingerprint = (source: string, event: Omit<CalEvent, "calendar">) => digest(JSON.stringify([source, evidence(event)]));
+
+const inviteStamp = (item: Invite) => digest(JSON.stringify([item.id, item.kind, item.title, item.due_at, item.end_at,
+  !!item.all_day, item.series, item.from?.id ?? item.from?.name, item.ref?.calendar, item.ref?.event]));
+
+export function feedCheck(feed: Feed, shown: Invite) {
+  const id = shown.id, expected = inviteStamp(shown);
+  let valid = true;
+  return () => {
+    if (!valid) return false;
+    const latest = feed.item(id, true);
+    valid = !!latest && inviteStamp(latest) === expected;
+    return valid;
+  };
+}
+
+export function noGuests(cache: PlanCache, now: () => number, id: string, calendar: string) {
+  return () => !cachedCopies(cache, now, id, "cal:outlook:events:", calendar).copies.some((copy) => copy.guests);
+}
 
 export function inviteCheck(cache: PlanCache, now: () => number, id: string, shown: Invite | undefined, midnight: (day: string) => number) {
   const [app, account] = id.split(":");
@@ -143,7 +161,7 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
   const saved = cache.saved<Kept<T>>(key);
   if (!saved || Array.isArray(saved) || timeOf(cut) - timeOf(saved) >= cache.keeps) return cut;
   const checked = cache.saved<Kept<T>>(checkOf(key));
-  if (!checked || Array.isArray(checked) || checked.outdated || timeOf(checked) < timeOf(saved)) return cut;
+  if (!checked || Array.isArray(checked) || checked.outdated || checked.pruned || timeOf(checked) < timeOf(saved)) return cut;
   const missed = new Map(saved.rows.map((row, index) => [row.id, index]));
   const present = new Set(cut.rows.map((row) => row.id));
   for (const id of present) missed.delete(id);
@@ -186,7 +204,7 @@ export async function readPage<T extends { id: string }>(cache: PlanCache, now: 
       return days ? { ...page, rows: within(page.rows, days.from, days.to) } : { rows: page.rows, checked_at: timeOf(page) };
     }
   }
-  const again = (page: Kept<T>) => !Array.isArray(page) && (page.outdated === true || (retry && page.incomplete === true));
+  const again = (page: Kept<T>) => !Array.isArray(page) && (page.outdated === true || page.pruned === true || (retry && page.incomplete === true));
   if (!check && last && !again(last) && now() - oldestOf(last) < cache.keeps) return last;
   let fresh: Timed<T> | undefined;
   const page = await cache.read<Kept<T>>(check ? checkOf(key) : key, async () => {
