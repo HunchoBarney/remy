@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 
 extension TaskFileCopies {
-    struct Proof: Decodable {
+    struct Proof: Decodable, Equatable {
         let volume: String
         let inode: String
         let createdNs: String

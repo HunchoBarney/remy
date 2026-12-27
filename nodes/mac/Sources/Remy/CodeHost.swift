@@ -16,14 +16,13 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     var taskCleanupIncomplete: () -> Void = {}
     var signedInOwner: () -> UUID? = { nil }
     private var warned = false
-    private enum CleanupRequest { case unmarked, marked }
-    private var cleanupRequests: [UUID: CleanupRequest] = [:]
+    private var cleanupRequests: [UUID: TaskFileCopies.Retry] = [:]
     private var cleanupRetry: Task<Void, Never>?
 
     func forgetTaskFiles(of owner: UUID) {
         warned = false
-        cleanupRequests[owner] = .unmarked
-        _ = finishTaskCleanup(owner)
+        cleanupRequests[owner] = nil
+        _ = finishTaskCleanup(owner, confirmed: true)
     }
 
     func resumeTaskCleanup() {
@@ -36,34 +35,45 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
 
-    private func finishTaskCleanup(_ owner: UUID) -> Bool {
+    private func finishTaskCleanup(_ owner: UUID, confirmed: Bool = false) -> Bool {
+        var canRejoin = false
         do {
             guard let copies = try TaskFileCopies(in: directory(), account: owner) else {
-                cleanupRequests[owner] = nil
+                if cleanupRequests.removeValue(forKey: owner) != nil { warnAboutTaskCleanup() }
                 return true
             }
-            if copies.files == nil {
-                guard cleanupRequests[owner] != nil else { return true }
-            } else if cleanupRequests[owner] == .unmarked {
-                try copies.mark()
-                cleanupRequests[owner] = .marked
-            } else if try copies.pending() == nil {
-                cleanupRequests[owner] = nil
-                return true
+            if confirmed, copies.files != nil {
+                do { try copies.mark() } catch { warnAboutTaskCleanup() }
+            }
+            let marked = try copies.pending() != nil
+            guard confirmed || marked || cleanupRequests[owner] != nil else { return true }
+            canRejoin = !confirmed && !marked && (signedInOwner() == owner || brain?.serving == owner)
+            if let request = cleanupRequests[owner] {
+                guard try copies.harness.sameDirectory(as: request.harness) else {
+                    cleanupRequests[owner] = nil
+                    warnAboutTaskCleanup()
+                    if marked { retryTaskCleanup() }
+                    return !marked
+                }
+            } else {
+                cleanupRequests[owner] = try copies.retryScope()
             }
             guard account != owner || sessions == nil else {
-                if copies.files == nil { warnAboutTaskCleanup() }
+                if !marked { warnAboutTaskCleanup() }
+                return canRejoin
+            }
+            if confirmed, !marked, copies.files != nil {
+                retryTaskCleanup()
                 return false
             }
-            if copies.files != nil { cleanupRequests[owner] = nil }
-            let preserved = try copies.finish(allowMissingCache: copies.files == nil)
+            let preserved = try copies.finish(retry: cleanupRequests[owner])
             cleanupRequests[owner] = nil
             if preserved { warnAboutTaskCleanup() }
             return true
         } catch {
             warnAboutTaskCleanup()
             retryTaskCleanup()
-            return false
+            return canRejoin
         }
     }
 

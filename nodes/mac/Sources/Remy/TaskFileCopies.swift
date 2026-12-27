@@ -62,6 +62,12 @@ struct TaskFileCopies {
 
         deinit { close(fd) }
 
+        func sameDirectory(as other: Folder) throws -> Bool {
+            var a = stat(), b = stat()
+            guard fstat(fd, &a) == 0, fstat(other.fd, &b) == 0 else { throw CocoaError(.fileReadUnknown) }
+            return a.st_dev == b.st_dev && a.st_ino == b.st_ino
+        }
+
         func child(_ name: String, entry: Bool = false) throws -> Folder? {
             if entry {
                 guard let info = try attributes(name), info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { return nil }

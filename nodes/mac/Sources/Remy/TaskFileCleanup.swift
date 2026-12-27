@@ -29,8 +29,8 @@ extension TaskFileCopies {
         return info
     }
 
-    func finish(allowMissingCache: Bool = false) throws -> Bool {
-        let lockFolder = files ?? harness
+    func finish(retry: Retry? = nil) throws -> Bool {
+        let lockFolder = try pending() == nil ? harness : (files ?? harness)
         guard flock(lockFolder.fd, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileWriteUnknown) }
         defer { flock(lockFolder.fd, LOCK_UN) }
         var database: OpaquePointer?
@@ -47,17 +47,20 @@ extension TaskFileCopies {
             }
         }
         let before = try pending()
-        if before == nil {
-            guard allowMissingCache, files == nil, try harness.attributes("files") == nil else { throw CocoaError(.fileWriteUnknown) }
+        guard before != nil || retry != nil else { throw CocoaError(.fileWriteUnknown) }
+        if let before, let retry {
+            guard let marker = retry.marker, before.st_dev == marker.st_dev, before.st_ino == marker.st_ino else {
+                throw CocoaError(.fileWriteUnknown)
+            }
         }
-        try retireRecordedCopies()
-        let preserved = try hasUnverifiedCopies()
+        let uncertain = try retireRecordedCopies(retry: retry)
+        let preserved = try uncertain || hasUnverifiedCopies()
         if let before, let files {
             guard let after = try pending(), before.st_dev == after.st_dev, before.st_ino == after.st_ino else {
                 throw CocoaError(.fileWriteUnknown)
             }
             try files.unlink(Self.marker)
-        } else if try harness.attributes("files") != nil {
+        } else if try pending() != nil {
             throw CocoaError(.fileWriteUnknown)
         }
         return preserved
