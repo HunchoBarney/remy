@@ -719,10 +719,11 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     kept(mac, dies);
   });
 
-  test("a run that waits to go on after its helper died stays stopped once Remy closes too", async () => {
+  test("a run that waits to go on after its helper died stays stopped once Remy closes too", async (t) => {
     const mac = await setUp();
     const { core } = mac;
-    const threads = [mac.thread(LONG), mac.thread(`${LONG} Too.`)];
+    const prompts = [LONG, `${LONG} Too.`];
+    const threads = prompts.map((prompt) => mac.thread(prompt));
     await core.wait("Codex works on both", () => mac.begun().length === 2);
     await mac.kill();
     await mac.start({ FAKE_CODEX_SCENARIOS: `turn_interrupt,${SCENARIOS}` }, ["--max-running", "1"]);
@@ -731,19 +732,32 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     await mac.quit();
     await mac.start();
     for (const thread of threads) {
-      const { state, cut } = await core.ended(mac.first(thread));
+      const { state, cut, reason } = await core.ended(mac.first(thread));
+      t.diagnostic("App exit while resuming: " + JSON.stringify({ state, cut, reason }));
       assert.deepEqual({ state, cut }, { state: "stopped", cut: true });
     }
-    await mac.tasks();
+    const tasks = await mac.tasks();
     await steady(() => mac.given().length, 4_000);
     assert.equal(mac.begun().length, 3);
-    for (const thread of threads) {
+    for (const [i, thread] of threads.entries()) {
+      const { queue } = tasks.find((task) => task.core === thread);
+      t.diagnostic("App exit unread before reply: " + JSON.stringify(queue?.map(({ text }) => text) ?? []));
+      if (queue) {
+        assert.deepEqual(queue.map(({ text }) => text), [prompts[i]]);
+        const before = mac.given();
+        const { removed } = await mac.helper.ok("turn.unqueue", { turnId: queue[0].turnId });
+        assert.equal(removed, true);
+        assert.deepEqual(mac.given(), before);
+      }
       assert.equal((await mac.tasks()).find((task) => task.core === thread).queue, undefined);
       mac.send(thread, SIMPLE);
       const { state, reason } = await core.ended(core.runs(thread)[1].id);
+      t.diagnostic("App exit new reply: " + JSON.stringify({ state, reason }));
       assert.deepEqual({ state, reason }, { state: "done", reason: undefined });
     }
     assert.equal(mac.begun().length, 5);
+    assert.equal(mac.times(SIMPLE), 2);
+    assert.ok(mac.begun().slice(3).every((text) => !text.includes(LONG)));
   });
 
   test("what he writes to a run while Remy is closed carries it on", async () => {
