@@ -816,9 +816,10 @@ export class MailDesk extends MailReader {
       clearTimeout(waiting)
       this.discarding.delete(key)
       const resume = composer.kind === "new" && composer.kept && saving
+      const unchanged = composer.kept && !saving && !composer.touched && composer.saved === "saved"
       const next = resume ? key : newKey()
       this.composer(next, { ...composer, key: next, draft: composer.kept || stays ? saved ?? draft : undefined,
-        ...(resume && { opened: resume.opened ?? composer.opened }), saved: undefined, touched: true, pressed: undefined })
+        ...(resume && { opened: resume.opened ?? composer.opened }), saved: unchanged ? "saved" : undefined, touched: !unchanged, pressed: undefined })
       for (const file of composer.files ?? []) if (!file.key) void this.upload(file.id)
       composer.thread && !composer.card ? openMail({ account: composer.account, thread: composer.thread }) : showMail()
     } } })

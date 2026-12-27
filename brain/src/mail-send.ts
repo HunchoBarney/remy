@@ -80,10 +80,10 @@ function receipt(result: unknown, mail: MailCompose) {
 }
 
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
-export async function deliver(run: MailRun, mail: MailCompose, timezone?: string) {
+export async function deliver(run: MailRun, mail: MailCompose, timezone?: string, reviewedReply = false) {
   if (mail.draft_files && mail.draft) {
     // Gmail keeps a draft's files when an update doesn't name any. Until the draft is sent, nothing has gone.
-    await saveDraft(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
+    if (!reviewedReply) await saveDraft(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
     return receipt(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }), mail);
   }
   const said = { is_html: false, include_signature: !mail.signed, ...attachment(mail.files) };

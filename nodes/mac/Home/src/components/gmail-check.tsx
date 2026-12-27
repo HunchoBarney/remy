@@ -65,7 +65,10 @@ export function useGmailReview<T>(requests: T[], session: string, prepare: (valu
 export function GmailCheck({ review, error, refresh, unsure }: { review?: GmailReview; error?: string; refresh: () => void; unsure?: boolean }) {
   if (!review) return <p role="status" className="my-2 text-small text-muted-foreground">{error ?? "Checking the conversation…"}{error && <button type="button" className="ml-2 underline" onClick={refresh}>Check again</button>}</p>
   return <section aria-label="Gmail reply review" className="my-2 space-y-1.5 text-small">
-    <p className="break-words text-muted-foreground">From {review.from} · To {review.to.join(", ")}</p>
+    <p className="break-words text-muted-foreground">From {review.from} · To {review.to.join(", ")}
+      {review.cc && <> · Cc {review.cc.join(", ")}</>}{review.bcc && <> · Bcc {review.bcc.join(", ")}</>}
+    </p>
+    {review.signature && <p className="max-h-16 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground">Gmail signature: {review.signature}</p>}
     <div className="max-h-40 space-y-2 overflow-y-auto rounded-lg bg-muted/60 p-2.5">
       {review.messages.slice().reverse().map((line) => <div key={line.id} className="break-words">
         <div className="text-muted-foreground">{line.sent ? "You" : line.from}</div>

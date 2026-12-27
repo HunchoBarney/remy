@@ -282,7 +282,7 @@ export class MailDesk {
   }
 
   /** One write to a mailbox, never tried again here: whoever asked decides what an unclear answer means. */
-  private writer(route: Route, agent = false, composing?: MailCompose): MailRun {
+  private writer(route: Route, agent = false, composing?: MailCompose, permit?: ReplyPermit): MailRun {
     return async (tool, args) => {
       const apps = await this.host.apps();
       if (!apps) throw new Refusal("Cloud apps aren't available");
@@ -298,6 +298,7 @@ export class MailDesk {
         if (!composing.opened || !composing.draft || args.draft_id !== composing.draft || (await draftIds(read)).get(composing.opened) !== composing.draft) throw new Refusal("Open the draft to check its files again.");
         this.outbox.sendingDraft(composing);
       }
+      await permit?.verify();
       const data = await apps.execute(tool, args, undefined, { app: route.app, id: route.id });
       const made = tool === "GMAIL_CREATE_EMAIL_DRAFT" || tool === "GMAIL_UPDATE_DRAFT" ? draftMade(data) : undefined;
       if (composing && (update || tool === "GMAIL_CREATE_EMAIL_DRAFT")) {
@@ -345,11 +346,8 @@ export class MailDesk {
       const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });
       if (unsent) throw new Refusal(unsent.why);
     }
-    const write = this.writer(route, false, !mail.thread ? mail : undefined);
-    return deliver(async (tool, args) => {
-      await permit?.verify();
-      return write(tool, args);
-    }, mail, timeZone).finally(() => this.sent.delete(mail.account));
+    const write = this.writer(route, false, !mail.thread ? mail : undefined, permit);
+    return deliver(write, mail, timeZone, !!permit).finally(() => this.sent.delete(mail.account));
   }
 
   private later(work: Promise<unknown>): void | Promise<void> {
@@ -785,7 +783,7 @@ export class MailDesk {
               : [saved?.version, saved?.draft, saved?.state, saved?.text];
           };
           const source = { account: route.id, thread, body: ["mail", mail],
-            read: () => reviewConversation(this.reader(route), thread, mail.to, revision, undefined, mail.draft) };
+            read: () => reviewConversation(this.reader(route), thread, mail.to, revision, undefined, mail) };
           if (message.type === "mail.review") return send({ type: "mail.review", id, review: await prepareReply(session, source) });
           permit = await takeReply(session, source, message.ticket);
         }

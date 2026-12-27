@@ -170,6 +170,10 @@ export type MailHelp =
 
 export type GmailReview = {
   checkOnly?: true;
+  cc?: string[];
+  bcc?: string[];
+  files?: MailFile[];
+  signature?: string;
   ticket: string;
   from: string;
   to: string[];

@@ -1974,6 +1974,7 @@ describe("files", () => {
     onClick()
     await vi.advanceTimersByTimeAsync(20_000)
     expect(t.count("mail.draft.discard")).toBe(0)
+    expect(t.count("mail.draft.save")).toBe(0)
     await t.submitReply(writer().key)
     expect(t.last("mail.submit").compose).toMatchObject({ draft: "d9", draft_files: true })
     expect(t.last("mail.submit").compose.files).toBeUndefined()

@@ -103,6 +103,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
     drafting.current = composer.drafting === true
   }, [composer.drafting, card])
 
+  const kept = check.reviews?.[0]?.files ?? composer.kept
   const send = () => {
     if (![to, cc, bcc].every((line) => line.current?.settle() ?? true)) return
     const now = desk.snapshot().composers[key]
@@ -149,9 +150,9 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
         </>
       )}
       <textarea ref={area} aria-label="Message" dir="auto" value={composer.text} onChange={(e) => edit({ text: e.target.value })} className="mt-2 w-full resize-none overflow-hidden bg-transparent text-lead leading-[1.5] tracking-normal outline-none" />
-      {from?.signature && <p className="mt-1 text-body whitespace-pre-wrap text-faint">{from.signature}</p>}
+      {!needsReview && from?.signature && <p className="mt-1 text-body whitespace-pre-wrap text-faint">{from.signature}</p>}
       {composer.forward && <p className="mt-3 flex items-center gap-2 text-small text-muted-foreground"><Forward className="size-3.5 shrink-0" /><span className="truncate">{composer.subject.replace(/^\s*fwd?\s*:\s*/i, "")}</span></p>}
-      {composer.kept && composer.kept.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{composer.kept.map((file) => { const Icon = fileIcon(file); return <li key={file.id} title={file.name} className="flex h-8 max-w-64 min-w-0 items-center gap-2 rounded-lg bg-foreground/[0.05] px-2 text-small"><Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} /><span className="truncate">{file.name}</span><span className="shrink-0 text-muted-foreground">{fileSize(file.size)}</span></li> })}</ul>}
+      {kept && kept.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{kept.map((file) => { const Icon = fileIcon(file); return <li key={file.id} title={file.name} className="flex h-8 max-w-64 min-w-0 items-center gap-2 rounded-lg bg-foreground/[0.05] px-2 text-small"><Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} /><span className="truncate">{file.name}</span><span className="shrink-0 text-muted-foreground">{fileSize(file.size)}</span></li> })}</ul>}
       {composer.files && composer.files.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{composer.files.map((file) => <Attached key={file.id} composer={composer} file={file} />)}</ul>}
       {composer.other && (
         <div role="status" className="mt-3 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">

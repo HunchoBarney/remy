@@ -58,9 +58,10 @@ async function both(t: TestContext, mail = true, firstAt = Date.now() - HOUR) {
   t.after(settle);
   let asked = 0;
   /** What answers a request, once everything it started is done. */
-  const wire = async (message: Record<string, unknown>) => {
+  const other = { ...ws, deserializeAttachment: () => ({ home: "owner", node: "mac", conn: "c2", kind: "mac" }) };
+  const wire = async (message: Record<string, unknown>, socket = ws) => {
     const id = String(message.id ?? ++asked);
-    await instance.webSocketMessage(ws as never, JSON.stringify({ id, ...message }));
+    await instance.webSocketMessage(socket as never, JSON.stringify({ id, ...message }));
     await settle();
     return sent.filter((answer) => answer.id === id).at(-1);
   };
@@ -72,6 +73,11 @@ async function both(t: TestContext, mail = true, firstAt = Date.now() - HOUR) {
   const compose = (text: string, more: Record<string, unknown> = {}) => ({ key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text, thread: "a", ...more });
   return {
     composio, mine, inside, item, sent, row, say, wire, settle, compose, desk: () => (instance as any).mailDeskFor("owner"),
+    replace: () => ws.serializeAttachment({ home: "owner", node: "mac", conn: "c3", kind: "mac" }),
+    second: (message: Record<string, unknown>) => {
+      if (!sockets.includes(other)) sockets.push(other);
+      return wire(message, other);
+    },
     restart: (enabled = mail) => { homes.push(instance = new Home(inside.ctx, { ...inside.env, MAIL_VIEW: enabled ? "on" : undefined })); },
     /** Another email from Dana in the same conversation, on Home. */
     asksAgain: async (at: number) => {
@@ -3258,4 +3264,49 @@ for (const reason of ["text", "recipient", "files", "cancel", "incoming", "resta
   assert.equal((await wire(frame)).type, "error");
   await desk().outbox.run();
   assert.deepEqual([replies(), composio.of("GMAIL_DELETE_DRAFT").length], [[], 0]);
+});
+
+for (const change of ["expiry", "replacement", "other socket", "competing send", "cancel"]) test("Gmail review stays with its original live session: " + change, async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { item, open, wire, second, replace, replies, out, composio } = await both(t);
+  await open();
+  const reply = { item, text: NEW, seen: ["a1"] };
+  const { review } = await wire({ type: "feed.review", reply });
+  assert.equal(review.from, "kay@work.example");
+  const frame = { type: "feed.submit", replies: [{ ...reply, ticket: review.ticket }] };
+  if (change === "expiry") now += 300_000;
+  if (change === "replacement") replace();
+  if (change === "other socket") {
+    assert.equal((await second(frame)).type, "error");
+    assert.deepEqual(replies(), []);
+    assert.deepEqual((await wire(frame)).sent, [item]);
+  }
+  if (change === "competing send") {
+    const next = await second({ type: "feed.review", reply });
+    assert.deepEqual((await second({ type: "feed.submit", replies: [{ ...reply, ticket: next.review.ticket }] })).sent, [item]);
+  }
+  if (change === "cancel") await wire({ type: "feed.review.cancel", ticket: review.ticket });
+  assert.equal((await wire(frame)).type, "error");
+  const sent = change === "competing send" || change === "other socket" ? [NEW] : [];
+  assert.deepEqual([replies(), out(), composio.of("GMAIL_DELETE_DRAFT").length], [sent, sent, 0]);
+});
+
+for (const changed of [false, true]) test("reviewing Gmail's attached draft never rewrites it; changed: " + changed, async (t) => {
+  const { compose, wire, mine, desk, out, composio } = await both(t);
+  const draft = "r-kept";
+  const file = { id: "f1", name: "Lease.pdf", mime: "application/pdf", size: 10 };
+  const version = mine.add({ id: "d1", thread: "a", subject: "Re: Contract", from: mine.address, to: "dana@acme.example", labels: ["DRAFT"], text: NEW, files: [file], at: Date.now() });
+  mine.drafts.set(draft, version.id);
+  const mail = compose(NEW, { draft, draft_files: true, shown: ["a1"] });
+  const { review } = await wire({ type: "mail.review", compose: mail });
+  assert.deepEqual(review.files, [file]);
+  assert.equal(composio.of("GMAIL_SEND_DRAFT").length, 0);
+  if (changed) version.files = [{ ...file, id: "f2" }];
+  const frame = { type: "mail.submit", ticket: review.ticket, compose: mail, hold: 0 };
+  await wire(frame);
+  await desk().outbox.run();
+  assert.equal((await wire(frame)).type, "error");
+  assert.deepEqual([out(), mine.drafts.has(draft)], [changed ? [] : [NEW], changed]);
+  assert.deepEqual(["GMAIL_SEND_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_REPLY_TO_THREAD"].map((tool) => composio.of(tool).length), [Number(!changed), 0, 0, 0]);
 });

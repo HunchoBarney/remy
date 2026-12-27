@@ -326,7 +326,7 @@ it("sends what he adds while Home's Send is on its way under a key of its own", 
   await sending
   await t.sendMail(key)
   await flush()
-  expect(t.last("mail.send").compose).toMatchObject({ key, text: "Bring the contract too" })
+  expect(t.last("mail.submit").compose).toMatchObject({ key, text: "Bring the contract too" })
 })
 
 it("keeps what he added when the connection drops during its own Send from Home", async () => {

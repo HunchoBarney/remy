@@ -114,11 +114,12 @@ it("brings a reply held for a newer message back held, whether the window closed
   const reply: Composer = { ...words, kind: "reply", thread: "a", shown: ["a-1"] }
   const compose = { key: "k1", account: "work", to: words.to, subject: words.subject, text: words.text, thread: "a", shown: ["a-1"] }
   const held = { key: "k1", state: "failed" as const, thread: "a", error: "Priya wrote after you opened this", compose }
-  const first = open()
-  first.desk.composer("k1", reply)
-  await first.submit("k1")
-  for (const _ of ["before he was told", "after"]) {
-    const next = open()
+  for (const scenario of ["before he was told", "after"]) {
+    const first = open(scenario)
+    first.desk.composer("k1", reply)
+    await first.submit("k1")
+    if (scenario === "after") await first.outbox([], held)
+    const next = open(scenario)
     await next.outbox([], held)
     await vi.advanceTimersByTimeAsync(60_000)
     expect(next.composers()).toEqual({})
