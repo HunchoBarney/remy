@@ -112,7 +112,7 @@ export class MailDrafts {
 
   private due(composer: Composer) {
     const { key, touched, drafting, other, pressed, shut } = composer
-    return this.desk.online(composer.account) && touched && !this.desk.checking(key) && !composer.files?.some((file) => file.error === missingFile) && !drafting && !other && pressed !== "same" && written(composer) && !(shut && uploading(composer))
+    return this.desk.online(composer.account) && touched && !this.desk.checking(key) && !composer.files?.some((file) => file.error === missingFile) && !drafting && !other && pressed !== "same" && written(composer) && !((shut || composer.kind === "reply" || composer.kind === "all") && uploading(composer))
   }
 
   /** The connection is back: what Gmail didn't get is saved now. */
@@ -195,7 +195,7 @@ export class MailDrafts {
         } else {
           if (draft) this.files.set(draft, { account: next.account, thread: next.thread, opened: answer.opened, files: next.files ?? [] })
           this.failed.delete(key)
-          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, ...((entry.pending || !entry.next) && { opened: answer.version === undefined ? answer.opened : undefined, sourceRecipients: entry.sourceRecipients, sourceFiles: entry.sourceFiles }) }) })
+          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, opened: answer.version === undefined ? answer.opened : undefined, sourceRecipients: entry.sourceRecipients, sourceFiles: entry.sourceFiles }) })
         }
       } catch (error) {
         if (this.saves.get(entry.key) !== entry) return

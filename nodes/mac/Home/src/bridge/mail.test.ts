@@ -2198,6 +2198,43 @@ describe("files", () => {
     expect(t.count("mail.send")).toBe(2)
   })
 
+  for (const pause of [false, true]) for (const slow of [false, true]) it(`keeps A's receipt while B replaces it during CREATE (slow: ${slow}, pause: ${pause})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.composer(t.key, { text: "Answer", shown: ["a-1"], touched: true })
+    const attach = async (name: string) => {
+      t.desk.attach(t.key, [file(name)])
+      await flush()
+      return async () => {
+        t.say({ type: "mail.attached", id: t.attaches().at(-1)!.id, key: name })
+        await flush()
+      }
+    }
+    await (await attach("A.pdf"))()
+    await vi.advanceTimersByTimeAsync(1_500)
+    const create = t.last("mail.draft.save")
+    const finish = await attach("B.pdf")
+    t.desk.unattach(t.key, t.writer().files![0].id)
+    if (!slow) await finish()
+    await vi.advanceTimersByTimeAsync(1_500)
+    t.say({ type: "mail.draft", id: create.id, draft: "d1", opened: "m1", version: 1 })
+    await flush()
+    const edit = { draft: "d1", shown: ["a-1"], opened: "m1", opened_files: 1, opened_uploads: create.compose.files, files: [{ key: "B.pdf", name: "B.pdf", mime: "application/pdf", size: 10 }] }
+    if (slow) {
+      expect(t.count("mail.draft.save")).toBe(1)
+      await finish()
+    }
+    if (pause || !slow) {
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(t.last("mail.draft.save").compose).toMatchObject(edit)
+      t.say({ type: "error", id: t.last("mail.draft.save").id, error: "Busy" })
+      await flush()
+    }
+    t.desk.submit(t.key)
+    expect(t.last("mail.send").compose).toMatchObject(edit)
+    expect(t.count("mail.draft.discard")).toBe(0)
+  })
+
   for (const undo of [false, true]) it(`hands off removal during the first CREATE (undo: ${undo})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

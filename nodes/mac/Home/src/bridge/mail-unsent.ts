@@ -85,7 +85,7 @@ function unsentOf({ reviewed, sourceRecipients: _source, sourceFiles: _files, dr
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {
-    ...composer, ...(!saved && { saved: undefined, touched: true, ...(reviewed && { opened: reviewed }) }), ...(pressed && { pressed: "same" }),
+    ...composer, ...(!saved && { saved: undefined, touched: true, ...((reviewed || _source?.id) && { opened: reviewed || _source?.id }) }), ...(pressed && { pressed: "same" }),
     ...(composer.files && { files: composer.files.map(({ id, name, mime, size, key, error }) => ({ id, name, mime, size, ...(key ? { key } : { error: error === missingFile ? error : "Remy closed before it was attached" }) })) }),
   }
 }
@@ -196,18 +196,27 @@ export class UnsentMail {
     for (const composer of [...this.changed]) {
       const read = await this.inGmail(composer).catch(() => undefined)
       if (session !== this.desk.session()) return
-      if (read) this.found(composer, read.now !== undefined)
+      if (read || composer.opened) this.found(composer, read)
       else this.unread.add(composer.key)
     }
     this.reading = undefined
     if (this.unread.size || Object.keys(this.desk.composers()).length) this.desk.show(this.desk.composers())
   }
 
-  private found(composer: Composer, there: boolean) {
+  private found(composer: Composer, read?: { now?: Partial<Composer> }) {
     this.changed = this.changed.filter((one) => one !== composer)
     const { key, draft, subject } = composer, composers = this.desk.composers()
-    if (there || this.desk.saving(key) || composers[key]?.draft !== draft) return
     const current = composers[key]
+    if (!current || this.desk.saving(key) || current.draft !== draft || current.account !== composer.account || current.thread !== composer.thread
+      || current.opened !== composer.opened || current.base !== composer.base || current.pressed || current.reviewed !== undefined) return
+    if (!read || read.now) {
+      if (!composer.opened || current.other) return
+      const source = read?.now
+      const verified = source?.reviewed === composer.opened && source.base === composer.base && source.sourceRecipients?.id === composer.opened
+      const proof = verified ? { sourceRecipients: source.sourceRecipients } : { other: { version: 0 }, shut: undefined }
+      this.desk.show({ ...composers, [key]: { ...current, ...proof } })
+      return
+    }
     const missing = current.kind === "reply" || current.kind === "all"
       ? { ...withoutKept(current), other: { version: 0 }, base: undefined, opened: undefined, reviewed: undefined, sourceRecipients: undefined, sourceFiles: undefined, discardRevision: undefined, shut: undefined }
       : {}
@@ -222,6 +231,7 @@ export class UnsentMail {
       if (last) await new Promise((resolve) => setTimeout(resolve, 3_000))
       for (const place of composer.thread ? [composer.thread] : await this.desk.places(composer)) {
         const thread = await this.desk.thread(composer.account, place, last)
+        if (thread && (thread.account !== composer.account || thread.id !== place)) throw new Error("Check the conversation")
         const message = thread?.messages.find((one) => one.draft === composer.draft)
         if (message) return { now: { ...await this.asSaved(composer, message, thread!.subject), ...(composer.thread && thread!.saved !== undefined && savedDraft(thread!) === composer.draft && { base: thread!.saved }) } }
         if (!thread || thread.messages.some((one) => one.draft === "")) throw new Error("Gmail didn't say")
@@ -237,7 +247,7 @@ export class UnsentMail {
     const files = whole.files
     const reply = composer.kind === "reply" || composer.kind === "all"
     const changed = reply && whole.id !== (composer.discardRevision ?? composer.opened)
-    const revision = whole.id === message.id ? shownRevision(whole) : undefined
+    const revision = whole.id === message.id && !message.hidden && (!whole.draft || whole.draft === composer.draft) ? shownRevision(whole) : undefined
     return {
       ...(reply && { opened: undefined, reviewed: whole.html ? null : revision ?? null, sourceFiles: undefined, sourceRecipients: revision && !whole.html ? sourceRecipients(whole) : undefined, discardRevision: revision, base: undefined }),
       text: !changed && plain(text) === plain(composer.text) ? composer.text : text, to: whole.to.map((one) => one.email), cc: whole.cc.map((one) => one.email),

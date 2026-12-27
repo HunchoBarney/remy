@@ -788,7 +788,7 @@ export class MailDesk extends MailReader {
       this.composer(key, null)
       return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.draft && this.discardDraft(composer.account, composer.draft))
     }
-    if (uploading(composer) || composer.files?.some((file) => file.error === missingFile)) return this.composer(key, { shut: true })
+    if (this.unsent.checking(key) || uploading(composer) || composer.files?.some((file) => file.error === missingFile)) return this.composer(key, { shut: true })
     const lost = composer.files?.filter((file) => !file.key) ?? []
     if (lost.length) toast.error(`${lost[0].name} isn’t in the draft`, { description: lost[0].error })
     if (!composer.touched && composer.saved === "saved") return this.composer(key, null)
@@ -853,7 +853,7 @@ export class MailDesk extends MailReader {
 
   submit(at: string) {
     const was = this.state.composers[at]
-    if (!was || was.other || !this.writable(was.account) || was.files?.some((file) => !file.key)) return
+    if (!was || was.other || this.unsent.checking(at) || !this.writable(was.account) || was.files?.some((file) => !file.key)) return
     if (was.reviewed === null) return this.composer(at, { other: { version: 0 } })
     const key = was.pressed === "changed" ? newKey() : at
     const composer = { ...was, key, pressed: undefined }
