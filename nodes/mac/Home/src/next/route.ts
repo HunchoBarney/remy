@@ -11,11 +11,13 @@ const same = (a: Place, b: Place) => a.area === b.area && a.page === b.page && a
 export class Route {
   private stack: Place[]
   private index = 0
+  private arrival = 0
   private kept = new Map<Area, Place>()
   private listeners = new Set<() => void>()
   constructor(first: Place = { area: "home" }) { this.stack = [first]; this.kept.set(first.area, first) }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   read = () => this.stack[this.index]
+  visit = () => this.arrival
   /** Where an area was left; its front page when it hasn't been opened. */
   last = (area: Area) => {
     const place = this.kept.get(area) ?? { area }
@@ -47,6 +49,7 @@ export class Route {
     else this.go(page)
   }
   private arrive(place: Place) {
+    this.arrival++
     this.kept.set(place.area, place)
     this.listeners.forEach((l) => l())
   }
