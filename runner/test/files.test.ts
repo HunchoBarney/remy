@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Codex } from "../src/codex.ts";
 import type { Engine, EngineRun } from "../src/engine.ts";
 import { FileStore, nameOnDisk } from "../src/files.ts";
+import { PcFiles } from "../src/pc-files.ts";
 import { coreBrain, hasCore } from "./core-brain.ts";
 import { env, git, setUp } from "./harness.ts";
 import { Model } from "./model.ts";
@@ -455,4 +456,39 @@ test("reopening unfinished work retires only the edited attachment's fingerprint
   assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), { [other]: before[other] });
   core.change({ op: "thread.send", thread, text: "stop now" });
   assert.equal((await core.ended(work)).state, "done");
+});
+
+test("removal and replay of an unfinished task leave no empty attachment directories", { skip }, async (t) => {
+  const { core, put, start, all, root } = await withFiles(t);
+  const { engine, given } = listener();
+  const before = start(engine);
+  await core.online();
+  const file = put("first.txt", Buffer.from("first"));
+  const thread = core.thread(core.project({ checks: [] }), "Look", { files: [file] });
+  await core.wait("an attachment", () => given.length === 1);
+  const work = core.runs(thread)[0]!.id;
+  const directories = () => readdirSync(all, { recursive: true });
+  assert.equal(readFileSync(paths(given[0]!)[0]!, "utf8"), "first");
+  core.change({ op: "file.delete", file });
+  const order = core.orders().find(({ command }) => command.op === "forget")!;
+  await core.wait("confirmed removal", () => !core.orders().some(({ n }) => n === order.n));
+  assert.ok(core.heard.some((m) => m.command === order.command.command && !m.error));
+  const removed = directories();
+  await before.close();
+  const after = start(engine);
+  await core.wait("work resumed without the attachment", () => given.length === 2);
+  assert.match(given[1]!, /removed again/);
+  const replayed = directories();
+  core.change({ op: "thread.send", thread, text: "stop now" });
+  assert.equal((await core.ended(work)).state, "done");
+  core.change({ op: "thread.delete", thread });
+  assert.deepEqual(core.orders().map(({ command }) => command.op), ["close"]);
+  await core.wait("closed", () => !core.orders().length);
+  assert.equal(existsSync(join(root, "runner", "runs", work)), false);
+  const closed = directories();
+  await after.close();
+  new PcFiles(all, () => assert.fail(), new Map()).clear();
+  assert.deepEqual({ removed, replayed, closed, retired: directories() }, {
+    removed: [], replayed: [], closed: [], retired: [],
+  });
 });

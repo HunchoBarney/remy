@@ -376,3 +376,43 @@ test("a successful read of a same-byte replacement does not renew the old proof"
   assert.throws(() => store.forget([id]), /confirm/);
   assert.equal(readFileSync(path, "utf8"), "first");
 });
+
+for (const retiring of [false, true]) {
+  test(`${retiring ? "retirement" : "close"} removes only known empty attachment directories`, (t) => {
+    const { root, work, run, id, restart } = fixture(t);
+    const files = join(root, "files");
+    const other = "fil_" + randomUUID(), unknown = "fil_" + randomUUID();
+    const another = "run_" + randomUUID();
+    const ref = (id: string) => ({ id, name: "task.txt", type: "text/plain", size: 5 });
+    run.saved.spec.files = [ref(id)];
+    run.update({ said: [{ key: "later", text: "Read", files: [ref(other)] }] });
+    mkdirSync(join(files, work, other));
+    mkdirSync(join(files, work, unknown));
+    mkdirSync(join(files, another));
+    restart().clear(retiring ? undefined : work);
+    assert.deepEqual(readdirSync(join(files, work)), [unknown]);
+    assert.deepEqual(readdirSync(join(files, another)), []);
+    rmSync(join(files, work, unknown), { recursive: true });
+    restart().clear(retiring ? undefined : work);
+    assert.deepEqual(readdirSync(files), [another]);
+  });
+}
+
+test("cleanup waits for an active PC fetch and prunes its empty path on rejection", async (t) => {
+  const { root, work, run, id } = fixture(t);
+  const files = join(root, "files");
+  const refs = [{ id, name: "task.txt", type: "text/plain", size: 5 }];
+  run.saved.spec.files = refs;
+  let pending = "";
+  const store = new PcFiles(files, ({ read }) => { pending = read; }, new Map([[work, run]]));
+  const fetch = store.bring({ work, runId: work, text: "Read", files: refs, signal: new AbortController().signal });
+  assert.ok(pending);
+  const active = readdirSync(join(files, work));
+  assert.ok(active.includes(id) && active.length === 2);
+  store.clear(work);
+  store.clear();
+  assert.deepEqual(readdirSync(join(files, work)), active);
+  store.got({ type: "file", read: pending, error: "gone" });
+  assert.match(await fetch, /removed again/);
+  assert.deepEqual(readdirSync(files), []);
+});
