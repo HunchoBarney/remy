@@ -3476,6 +3476,17 @@ for (const owner of [false, true]) for (const source of ["upgrade", "rollback", 
         counts(writes, 0);
         assert.deepEqual(again.feed.unsent(item), original);
         assert.equal(again.feed.hidden(item), false);
+        now += 5000;
+        const next = await asksAgain(now);
+        assert.notEqual(next.id, item);
+        now += 5000;
+        assert.deepEqual((await say(oldPress(next.id, 3))).sent, [next.id]);
+        const last = reopen();
+        held(await say(first));
+        assert.deepEqual(last.feed.unsent(item), original);
+        assert.equal(last.feed.hidden(item), false);
+        assert.equal(last.feed.hidden(next.id), true);
+        counts(writes + 1, 1);
         return;
       }
     } else {
@@ -3484,6 +3495,7 @@ for (const owner of [false, true]) for (const source of ["upgrade", "rollback", 
     }
     assert.equal(again.feed.unsent(item), undefined);
     assert.equal(again.feed.hidden(item), true);
+    if (current && owner) assert.deepEqual(sql.exec("SELECT id FROM mail_from_home WHERE unsure IS NOT NULL").toArray(), []);
     now += 5000;
     const next = await asksAgain(now);
     assert.notEqual(next.id, item);

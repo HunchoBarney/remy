@@ -5642,13 +5642,15 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             if (earlier) {
               const found = await checkSentReply(source.sent!(run, item, earlier.text, earlier.at, receipt));
               const replay = competing && (!approvals || approvals.length >= 8 || !approval || approvals.includes(approval));
-              const disputed = found?.conflict || unsent?.disputed || this.feed.unsent(item.id)?.disputed || mailRival(earlier.text) || (mailbox && thread && desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text)?.disputed);
+              const pending = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text) : undefined;
+              const disputed = found?.conflict || unsent?.disputed || this.feed.unsent(item.id)?.disputed || mailRival(earlier.text) || pending?.disputed;
               independent = !!(disputed && !competing && reply.key && approval && unsent?.approvals?.length && !unsent.approvals.includes(approval) && !before?.tried && !this.feed.hidden(item.id));
               if (!found || (!found.proof && replay) || ((found.proof || found.conflict) && disputed && !independent)) {
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }
               if (found.proof && !independent) {
+                if (unsent?.approvals?.length === 1 && pending?.at === unsent.at && pending.text === unsent.text) pending.settle(true);
                 const his = this.feed.savedFor(item);
                 answered(found.proof, earlier.text, this.feed.saved.wasTried(item.id, his) ? his : undefined, !unsent, earlier.text === reply.text);
                 if (earlier.text !== reply.text) {
@@ -5724,7 +5726,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             }
             const started = Date.now();
             const disputed = competing || !!unsure || mailRival(reply.text);
-            settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, item.title, disputed) : undefined;
+            settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, item.title, disputed, started) : undefined;
             work = source.reply(run, item, reply.text);
             let proof: Proof | undefined;
             try {
