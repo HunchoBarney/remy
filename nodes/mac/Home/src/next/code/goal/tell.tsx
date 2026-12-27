@@ -118,7 +118,7 @@ export function GroupMessages({ project }: { project: Project }) {
   const messages = work.told?.filter((one) => one.project === project.id)
   if (!messages?.length) return null
   return (
-    <Popover>
+    <Popover modal>
       <PopoverTrigger asChild>
         <Button type="button" variant="ghost" size="sm" className="w-full justify-start gap-2.5 px-2.5 font-normal text-sidebar-foreground/70"><Users />Group messages</Button>
       </PopoverTrigger>
