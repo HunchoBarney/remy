@@ -101,6 +101,27 @@ export const initial: MailState = { on: false, online: false, accounts: null, li
 
 const quietly = new Set<MailChange>(["read", "unread", "star", "unstar"])
 
+class KnownMail extends Map<string, MailRow> {
+  private rows?: MailRow[]
+
+  snapshot() { return this.rows ??= [...this.values()] }
+
+  override set(key: string, row: MailRow) {
+    if (this.get(key) !== row) this.rows = undefined
+    return super.set(key, row)
+  }
+
+  override delete(key: string) {
+    this.rows = undefined
+    return super.delete(key)
+  }
+
+  override clear() {
+    this.rows = undefined
+    super.clear()
+  }
+}
+
 export abstract class MailReader {
   protected state = initial
   protected session = crypto.getRandomValues(new Uint32Array(2)).join("-")
@@ -108,7 +129,7 @@ export abstract class MailReader {
   protected pending = new Map<string, Pending>()
   private lists = new Map<string, Cached>()
   private current = listKey(INBOX)
-  private known = new Map<string, MailRow>()
+  private known = new KnownMail()
   private ops: Op[] = []
   /** Changes Gmail has made, with when, for answers that were already on their way and still show the mail as it was. */
   private settled: { seq: number; keys: Set<string>; changes: MailChange[] }[] = []
@@ -576,6 +597,7 @@ export abstract class MailReader {
 
   /** Every conversation Home has read, for finding people and for search. */
   all() { return [...this.known.values()] }
+  get recipientRows(): readonly MailRow[] { return this.known.snapshot() }
 
   /** The inbox as far as it's been read, whichever list is on screen. */
   inbox() {
@@ -700,10 +722,12 @@ export abstract class MailReader {
       if (this.merge(rows).length >= limit || !Object.keys(next).length) break
       cursors = next
     }
+    const size = this.known.size
     const found = this.merge(rows).filter((row) => this.allows(row.account)).map((row) => {
       if (!this.known.has(mailKey(row))) this.known.set(mailKey(row), row)
       return this.project(row)
     })
+    if (this.known.size !== size) this.set({})
     return { rows: found.slice(0, limit), errors: [...new Set(errors)] }
   }
 
