@@ -14,6 +14,7 @@ export const REPLY_CHECK = "gmail.reply.once";
 export const ONE_DRAFT = "mail.one_draft";
 /** Why a reply that is over can't be sent or saved. */
 export const OVER_ERROR: Record<"refused" | "sent" | "discarded", string> = { refused: "You sent another reply instead of this one", sent: "You already sent this", discarded: "You discarded this draft" };
+export const CHECK_REPLY = "Read the latest email, then edit your reply to save it";
 export const CHECK_REPLACEMENT = "Open Drafts to check whether Gmail saved your reply without the files";
 
 export interface MailAddress { name: string; email: string }
@@ -98,6 +99,9 @@ export interface MailMessage {
   clipped?: true;
   /** A draft: its Gmail draft id, which mail.send and mail.draft.* take as `draft`; "" when Gmail didn't say. */
   draft?: string;
+  upload_key?: string;
+  plain_key?: string;
+  standalone_key?: string;
 }
 export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort; /** Every message there was when it was read, those left out here too. A reply sends them back as `shown`. */ seen?: string[]; /** The version of the reply he has begun here, when there is one: what he saves next builds on it. */ saved?: number; /** The Gmail draft that reply is in, among the others here. */ saved_draft?: string }
 

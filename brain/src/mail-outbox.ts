@@ -72,6 +72,8 @@ export class MailOutbox {
 
   private row(key: string) { return this.rows("key = ?", key)[0]; }
 
+  hasKey(key: string) { return this.row(key) !== undefined; }
+
   /** Which of these keys are used up: their message went or was dealt with, so there's nothing left to send. One he took back isn't: its words are still his. */
   spent(keys: unknown): string[] {
     return Array.isArray(keys) ? keys.slice(0, KEYS_MAX).filter((key) => {
