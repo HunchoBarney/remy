@@ -925,6 +925,17 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
   })
 
+  it("keeps the opened revision when sending a draft-only conversation without a thread", () => {
+    const t = setup(["work"])
+    const draft = { ...thread("a").messages[0], id: "a-2", draft: "d9", to: [{ name: "", email: "ana@example.com" }], text: "See attached", files: [{ id: "f", name: "Lease.pdf", mime: "application/pdf" }] }
+    t.desk.resume({ ...thread("a"), messages: [draft] }, draft)
+    const [writer] = Object.values(t.desk.snapshot().composers)
+    t.desk.submit(writer.key)
+    expect(t.last("mail.send").compose).toMatchObject({ draft: "d9", draft_files: true, opened: "a-2" })
+    expect(t.last("mail.send").compose.thread).toBeUndefined()
+  })
+
+
   it("sends a Gmail draft with the files it already has, adding none, and lets him take a discard back", async () => {
     const t = await reply()
     t.desk.close(t.key)

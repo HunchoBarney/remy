@@ -396,6 +396,31 @@ test("a file gets somewhere to go, and what's sent carries it", async () => {
   assert.equal((await ask(file)).error, "Gmail didn't answer");
 });
 
+for (const mode of ["unchanged", "replaced", "legacy", "unreadable"]) test(`Delayed file draft dispatch: ${mode}`, async () => {
+  const { mine, composio, send, rest, sql, restart } = setup();
+  const draft = "r-1";
+  const file = (id: string) => ({ id, name: "lease.pdf", mime: "application/pdf", size: 5 });
+  const opened = mine.add({ from: "Kay <kay@work.example>", to: "priya@acme.example", subject: "Lunch", labels: ["DRAFT"], text: "Noon?", files: [file("A")] }).id;
+  mine.drafts.set(draft, opened);
+  await send({ draft, draft_files: true, ...(mode === "legacy" ? {} : { opened }) }, 8_000);
+  const calls = () => ["GMAIL_UPDATE_DRAFT", "GMAIL_SEND_DRAFT", "GMAIL_DELETE_DRAFT"].map((tool) => composio.of(tool).length);
+  assert.deepEqual(calls(), [0, 0, 0]);
+  if (mode === "replaced") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: "Noon?", recipient_email: "priya@acme.example", attachment: { s3key: "B", name: "lease.pdf", mimetype: "application/pdf" } });
+  if (mode === "unreadable") composio.fault = (tool) => tool === "GMAIL_LIST_DRAFTS" ? { status: 500 } : undefined;
+  const current = mine.drafts.get(draft)!;
+  sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 1);
+  await restart().outbox.run();
+  const [result] = await rest();
+  const sent = mine.messages.filter((one) => one.labels.includes("SENT")).map((one) => one.files?.[0].id);
+  if (mode === "unchanged") assert.deepEqual([result.state, calls(), sent, mine.drafts.size], ["sent", [1, 1, 0], ["A"], 0]);
+  else {
+    assert.deepEqual([result.state, calls(), sent, [...mine.drafts]], ["failed", [0, 0, 0], [], [[draft, current]]]);
+    assert.match(result.error!, /Open it again/);
+    assert.equal(mine.get(current)?.files?.[0].id, mode === "replaced" ? "B" : "A");
+  }
+});
+
+
 test("a draft goes with the files it already has in Gmail and his latest words, and only once", async () => {
   const { composio, mine, ask, send, rest } = setup();
   const files = [{ id: "f", name: "lease.pdf", mime: "application/pdf" }];

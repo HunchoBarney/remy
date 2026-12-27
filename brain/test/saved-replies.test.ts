@@ -1398,6 +1398,29 @@ test("a reply he turned down doesn't go from a Home that hasn't heard", async (t
 
 const fromHome = (item: string, text: string, more: Record<string, unknown> = {}) => ({ type: "feed.send", replies: [{ item, text, key: "compose-1", seen: [], ...more }] });
 
+test("Mail answers a new question even when Home sent the same words on the previous revision of that draft", async (t) => {
+  const { say, compose, item, mine, composio, out, asksAgain, mailed, settle, replies } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose("Yes"), base: 0 });
+  const hold = Promise.withResolvers<void>();
+  composio.delay = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? hold.promise : undefined;
+  const sending = say(fromHome(item, "Yes", { saved: first.version }));
+  await until(() => replies().length === 1);
+  const key = "compose-2";
+  const second = await say({ type: "mail.draft.save", compose: compose("Yes", { key, draft: first.draft }), base: first.version });
+  assert.equal(second.draft, first.draft);
+  assert.notEqual(second.revision, first.revision);
+  hold.resolve();
+  assert.deepEqual((await sending).sent, [item]);
+  assert.deepEqual([...mine.drafts], [[second.draft, second.revision]]);
+  await new Promise((done) => setTimeout(done, 15));
+  await asksAgain(Date.now());
+  await say({ type: "mail.send", compose: compose("Yes", { draft: second.draft, key, base: second.version }), hold: 0 });
+  await mailed(key);
+  await settle();
+  assert.deepEqual([out(), replies(), mine.drafts.size], [["Yes", "Yes"], ["Yes", "Yes"], 0]);
+});
+
+
 test("Proof for a previous email does not retire a later reply with identical words", async (t) => {
   const { save, say, composio, asksAgain, replies, item, mine, said, row } = await both(t);
   composio.fault = unclear("lost");
