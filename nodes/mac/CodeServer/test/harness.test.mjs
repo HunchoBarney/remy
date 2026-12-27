@@ -683,16 +683,36 @@ test("losing the saved model holds a queued message until an explicit new choice
       auth: { status: "authenticated", type: "chatgpt", subscriptionSharing: true }, models: [{ slug: "b" }],
     });
     const launches = [];
-    adapter.launch = async (_, turn, choice) => { launches.push([turn.turnId, choice.model]); };
+    const client = {
+      rpc: {
+        "orchestration.getThreadProjection": () => ({ type: "read" }),
+        "server.refreshProviders": () => ({ type: "refresh" }),
+        "orchestration.dispatchCommand": (command) => command,
+      },
+      call: async ({ type, text, modelSelection }) => {
+        if (type === "read") return { thread: { projectId: "p", runtimeMode: "approval-required" }, runs: [] };
+        if (type === "refresh") return { providers: [await adapter.codex()] };
+        assert.equal(type, "message.dispatch");
+        assert.equal(text, "Use b");
+        launches.push([adapter.activeByThread.get("task").turnId, modelSelection.model]);
+      },
+    };
+    adapter.call = (go) => go(client);
+    adapter.connection = { client };
+    adapter.ensureProject = async () => "p";
+    adapter.follow = () => {};
     await assert.rejects(adapter.advanceOrFail(adapter.harness, "task"), /Choose a model/);
     assert.deepEqual(launches, []);
     assert.deepEqual(state.task("task").queue, queue);
     assert.equal(state.task("task").model, "a");
     adapter.greeted = true;
     const next = await adapter.turnStart({ threadId: "task", mode: "readOnly", prompt: "Use b", model: "b", commandId: "choice" });
+    const { settled } = adapter.activeByThread.get("task").preparing;
+    assert.deepEqual(state.task("task").queue, [{ turnId: next.result.turnId, text: "Use b" }, ...queue]);
     next.after();
-    await new Promise((resolve) => setImmediate(resolve));
+    await settled;
     assert.deepEqual(launches, [[next.result.turnId, "b"]]);
+    assert.deepEqual(state.task("task").sent.map(({ text }) => text), ["Use b"]);
     assert.equal(state.task("task").model, "b");
     assert.deepEqual(state.task("task").queue, queue);
   } finally {
