@@ -1695,7 +1695,7 @@ for (const later of ["unchanged", "same words", "evicted", "unknown", "different
   });
 }
 
-for (const secondary of [false, true]) for (const action of ["to", "bcc", "save to", "save bcc", "save remove to", "save remove bcc", "undo", "retry", "send refused", "changed after refusal", "lost", "500", "408", "claimed", "newer", "changed", "missing", "hidden", "wrong cc", "restart"]) {
+for (const secondary of [false, true]) for (const action of ["to", "bcc", "save to", "save bcc", "save remove to", "save remove bcc", "undo", "retry", "send refused", "changed after refusal", "lost", "500", "408", "claimed", "newer", "changed", "missing", "hidden", "wrong cc", "restart", "restart clean"]) {
   test(`replace the last upload: ${action} (secondary: ${secondary})`, async (t) => {
     const { say, compose, mine, inside, composio, settle, mailed, out, restart } = await both(t);
     const primary = secondary && await say({ type: "mail.draft.save", compose: compose("Primary", { key: "compose-2" }), base: 0 });
@@ -1748,20 +1748,26 @@ for (const secondary of [false, true]) for (const action of ["to", "bcc", "save 
     const bcc = removing || action.endsWith("to") ? undefined : [extra];
     const final = () => compose("Final", { to, bcc, key, shown, draft: saved.draft, opened: secondary || sending ? saved.opened : undefined, base: saved.version,
       ...(sending && { files: [], opened_files: 1 }), ...(action === "wrong cc" && { opened: saved.opened, opened_cc: [extra] }) });
-    const edit = () => say({ type: "mail.draft.save", compose: final(), base: saved.version });
+    const edit = () => say({ type: "mail.draft.save", compose: { ...final(), opened: saved.opened }, base: saved.version });
+    if (removing) {
+      const at = writes();
+      assert.ok((await say({ type: "mail.draft.save", compose: { ...final(), opened: undefined }, base: saved.version })).error);
+      assert.deepEqual(writes(), at);
+      assert.equal(mine.drafts.get(saved.draft), saved.opened);
+    }
     if (action.startsWith("save ")) {
       const next = await edit();
       assert.ok(next.opened && next.opened !== saved.opened && next.draft === saved.draft);
       saved = next;
     }
     const at = writes();
-    if (action === "restart") restart();
+    if (action.startsWith("restart")) restart();
     if (action === "hidden") mine.get(saved.opened)!.bcc = "other@acme.example";
     if (action === "changed") change(saved.draft);
     if (action === "missing") mine.run("GMAIL_DELETE_DRAFT", { draft_id: saved.draft });
     if (action === "newer") mine.add({ thread: "a", from: "dana@acme.example", subject: "Contract", text: "Wait", labels: ["INBOX"], at: Date.now() });
-    if (action === "restart") {
-      if (!secondary) mine.get(saved.opened)!.bcc = extra;
+    if (action.startsWith("restart")) {
+      if (!secondary && action === "restart") mine.get(saved.opened)!.bcc = extra;
       const blocked = await edit();
       assert.ok(blocked.error || blocked.changed);
       assert.deepEqual(writes(), at);

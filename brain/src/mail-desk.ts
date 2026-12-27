@@ -335,20 +335,25 @@ export class MailDesk {
     return sha256(JSON.stringify([mail.account, mail.thread, draft, revision]));
   }
 
-  private async uploadProof(mail: MailCompose, draft: string, revision: string) {
+  private async fileProof(mail: MailCompose, draft: string, revision: string) {
     const scope = await this.uploadScope(mail, draft, revision);
     const files = await Promise.all((mail.files ?? []).map((file) => sha256(JSON.stringify([scope, file]))));
-    return { scope, files, source: await savedContent(mail.text, mail) };
+    return { scope, files };
+  }
+
+  private async uploadProof(mail: MailCompose, draft: string, revision: string) {
+    const [proof, source] = await Promise.all([this.fileProof(mail, draft, revision), savedContent(mail.text, mail)]);
+    return { ...proof, source };
   }
 
   private async uploaded(mail: MailCompose, revision: string) {
     if (mail.draft_files || !mail.draft || (mail.opened && mail.opened !== revision)) return;
-    const { scope, files: next } = await this.uploadProof(mail, mail.draft, revision);
+    const { scope, files: next } = await this.fileProof(mail, mail.draft, revision);
     const distinct = new Set((mail.files ?? []).map((file) => file.key)).size === next.length;
     return [...this.drafts.values()].find(({ uploads }) => {
       if (uploads?.scope !== scope) return false;
       const saved = uploads.files;
-      if (!saved.length) return mail.opened_files === undefined;
+      if (!saved.length) return mail.opened === revision && mail.opened_files === undefined;
       if (mail.opened_files === undefined) return saved.length === next.length && saved.every((id, i) => next[i] === id);
       if (!distinct || mail.opened !== revision || mail.opened_files !== saved.length) return false;
       if (saved.length < next.length) return saved.every((id, i) => next[i] === id);
@@ -375,7 +380,7 @@ export class MailDesk {
     const row = this.replies.find(mailbox, thread);
     const uploaded = await this.uploaded(mail, opened);
     if (carries(raw) && !mail.draft_files && !uploaded) return true;
-    if (row?.draft === draft && (uploaded || mail.opened_cc !== undefined || mail.opened_files !== undefined) && !await editingDraft(raw, current.text, mail, uploaded)) return true;
+    if (row?.draft === draft && (uploaded || (mail.shown && !mail.draft_files) || mail.opened_cc !== undefined || mail.opened_files !== undefined) && !await editingDraft(raw, current.text, mail, uploaded)) return true;
     if (row?.draft === draft) return base !== row.version || row.state !== "saved" || !this.replies.tracked(row, current) || (!!row.to && current.plainTo !== row.to);
     return !!current.bodyIssue || !await editingDraft(raw, current.text, mail, uploaded);
   }
@@ -674,9 +679,8 @@ export class MailDesk {
     const inMail = new Refusal("Review your unsent reply in Mail before replacing it.");
     const uploaded = await this.uploaded(given, first.id);
     if (given.draft && carries(raw) && !given.draft_files && !uploaded) throw inMail;
-    if ((given.opened_cc !== undefined || given.opened_files !== undefined) && !opened) throw inMail;
-    if ((uploaded || given.opened_cc !== undefined || given.opened_files !== undefined) && !await editingDraft(raw, observed.text, given, uploaded)) throw inMail;
-    const acknowledged = uploaded && base === other.version;
+    if (((given.shown && given.opened) || given.opened_cc !== undefined || given.opened_files !== undefined) && !opened) throw inMail;
+    if ((uploaded || (opened && given.shown && !given.draft_files) || given.opened_cc !== undefined || given.opened_files !== undefined) && !await editingDraft(raw, observed.text, given, uploaded)) throw inMail;
     const retry = other.state === "failed";
     if (retry) {
       if (!first.savedVersion || first.savedVersion !== base || other.composer !== given.key || !given.draft || given.draft !== other.draft
@@ -685,12 +689,12 @@ export class MailDesk {
       if (!given.draft && current.some((one) => one.copied)) throw inMail;
     } else if (other.to) {
       if (observed.plainTo !== other.to) throw check;
-      if (!opened && !acknowledged && (base !== undefined || other.composer !== given.key) && (given.to.length !== 1 || given.to[0].toLowerCase() !== other.to)) throw inMail;
+      if (!opened && (base !== undefined || other.composer !== given.key) && (given.to.length !== 1 || given.to[0].toLowerCase() !== other.to)) throw inMail;
     } else if (!opened && (base !== undefined || given.draft)) {
       const kept = given.draft && (given.draft_files || given.cc?.length || given.bcc?.length || given.to.length > 1 || given.files?.length);
       const continuing = other.state === "saved" && other.composer === given.key && base === other.version
         && given.draft === other.draft && observed.plainTo && !other.text;
-      if ((!kept && !continuing && !acknowledged) || !await editingDraft(raw, other.copies[0], given, uploaded)) throw inMail;
+      if ((!kept && !continuing) || !await editingDraft(raw, other.copies[0], given, uploaded)) throw inMail;
     }
     if (other.state === "native" && !given.draft && (current.length !== 1 || given.to.length !== 1 || !onlyTo(raw, given.to[0].toLowerCase()))) return {};
     const ids = await draftIds(run).catch(() => { throw check; });

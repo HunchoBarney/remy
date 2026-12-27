@@ -159,7 +159,9 @@ export class MailDrafts {
           ? queued ? entry.opened : current.discardRevision
           : undefined
         const source = queued ? { opened: current?.base === undefined ? entry.opened : undefined, opened_cc: undefined, opened_files: undefined, ...ccEdit(entry.sourceCc, next.cc), ...fileEdit(entry.sourceFiles, next.files) } : {}
-        const request = { ...next, ...source, ...(shown && draft && { shown }), ...(old && { opened: undefined, opened_cc: undefined, opened_files: undefined }), draft: old ? undefined : draft }
+        const receipt = queued ? entry.opened : current?.draft === draft ? current?.sourceCc?.id : undefined
+        const request = { ...next, ...source, ...(shown && draft && { shown }),
+          ...(shown && receipt && !next.files?.length && !next.draft_files && (queued || !next.opened) && { opened: receipt }), ...(old && { opened: undefined, opened_cc: undefined, opened_files: undefined }), draft: old ? undefined : draft }
         const base = old ? undefined : current?.base
         entry.pending = shown && request.draft && request.thread ? { draft: request.draft, thread: request.thread, account: request.account, opened: request.opened, base } : undefined
         const answer = await this.desk.save(request, base)

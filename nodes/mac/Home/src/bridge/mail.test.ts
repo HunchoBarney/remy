@@ -2091,7 +2091,7 @@ describe("files", () => {
     expect(t.count("mail.send")).toBe(2)
   })
 
-  for (const secondary of [false, true]) for (const action of ["send", "undo", "held", "retry", "queued", "later", "missing", "stale", "removed", "expired", "changed"]) it(`hands off the saved replacement for ${action} (secondary: ${secondary})`, async () => {
+  for (const secondary of [false, true]) for (const action of ["send", "undo", "held", "retry", "queued", "later", "resave", "resave queued", "missing", "stale", "removed", "expired", "changed"]) it(`hands off the saved replacement for ${action} (secondary: ${secondary})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })
     t.desk.close(t.key)
@@ -2130,7 +2130,20 @@ describe("files", () => {
     }
     const edit = { text: "Final", bcc: ["pat@example.com"], cc: ["bo@example.com"] }
     const expected = { ...edit, draft: "d2", opened: "m3", opened_cc: [], shown: ["a-1"] }
-    if (action === "later") await receipt()
+    if (action === "later" || action === "resave") await receipt()
+    if (action.startsWith("resave")) {
+      t.desk.composer(key, { text: edit.text, bcc: edit.bcc, touched: true })
+      await vi.advanceTimersByTimeAsync(1_500)
+      if (action === "resave queued") await receipt()
+      expect(request().compose).toMatchObject({ text: edit.text, bcc: edit.bcc, draft: "d2", opened: "m3", shown: ["a-1"] })
+      expect(request().compose.opened_files).toBeUndefined()
+      expect(request().base).toBe(secondary ? undefined : 9)
+      t.say({ type: "mail.draft", id: request().id, draft: "d2", opened: "m4", ...(!secondary && { version: 10 }) })
+      await flush()
+      t.desk.submit(key)
+      expect(t.last("mail.send").compose).toMatchObject({ text: edit.text, bcc: edit.bcc, draft: "d2", ...(secondary ? { opened: "m4" } : { base: 10 }) })
+      return
+    }
     t.desk.composer(key, { ...edit, touched: true })
     if (action === "queued") await vi.advanceTimersByTimeAsync(1_500)
     const shown = writer().shown!
