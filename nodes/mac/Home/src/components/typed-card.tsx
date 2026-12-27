@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from "react"
 import { toast } from "sonner"
-import { BedDouble, CalendarCheck, CalendarClock, Car, Mail, Plane, Receipt, RefreshCw, Ticket, Undo2 } from "lucide-react"
+import { BedDouble, CalendarClock, Car, Mail, Plane, Receipt, RefreshCw, Ticket } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, cardRef, cardTargets, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { afterUndo, applyCard, cardRef, cardTargets, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, stepWrites, undoCard, type Applied } from "@/lib/card-apply"
 import { openDetail } from "@/lib/detail"
 import { isoDay } from "@/lib/format"
 import { useClient, useRemyState } from "@/state"
@@ -15,7 +15,7 @@ import { appName } from "./evidence"
 import { later } from "./later"
 import { PressRow, RowActions } from "./press-row"
 
-const CardResults = later(() => import("./card-results").then((m) => m.CardResults))
+const CardResults = later(() => import("./card-results").then((m) => m.CardResults), ({ summary }) => <p className="text-small">{summary}</p>)
 
 export const TYPES: Record<CardType, { label: string; Icon: typeof Plane }> = {
   trip: { label: "Trip", Icon: Plane }, flight: { label: "Flight", Icon: Plane }, car: { label: "Rental car", Icon: Car },
@@ -117,7 +117,6 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
   const notice = dateField && expired() ? "This offer expired"
     : unavailable && count ? "Waiting for a connected, writable calendar"
     : hold ?? [places.length ? "To " + places.join(" and ") : "", undoNotice].filter(Boolean).join(" · ")
-  const canUndo = applied && Date.now() - applied.at < UNDO_MS && (applied.account === undefined || applied.account === account) && applied.steps.some((step) => step.made.some((m) => m.undo))
   const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
   const add = async () => {
     if (waitingForDestination || unavailable) return
@@ -173,7 +172,7 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
         <RowActions className="mt-2.5 flex-col items-stretch gap-0 cursor-default">
           {!applied && dateField && <fieldset disabled={Boolean(busy)} className="mb-1.5 min-w-0">{dateField}</fieldset>}
           {applied ? (
-            <CardResults applied={applied} />
+            <CardResults applied={applied} account={account} summary={appliedLine(applied)} busy={busy === "undoing"} undo={() => void undo()} />
           ) : (
             <ul className="grid gap-1 group-data-[room~=640]/home:grid-cols-2" aria-label="What one yes adds">
               {card.steps.map((step) => (
@@ -204,20 +203,11 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
           {!applied && !hasExact(card, chosen) && places.length > 0 && (
             <p className="mt-1.5 text-small text-muted-foreground wrap-anywhere">Anyone who shares {places.join(" or ")} will see these entries</p>
           )}
-          {(applied || card.steps.length > 0) && <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            {applied ? (
-              <>
-                <p className="flex min-w-0 flex-1 items-center gap-1.5 text-small text-muted-foreground"><CalendarCheck className="size-3.5 shrink-0" aria-hidden />{appliedLine(applied)}</p>
-                {canUndo && <Button size="xs" variant="ghost" className="rounded-full" disabled={Boolean(busy)} onClick={() => void undo()}>{busy === "undoing" ? <Spinner /> : <Undo2 />}Undo</Button>}
-              </>
-            ) : (
-              <>
-                <Button key={waitingForDestination ? "saved" : key} size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy) || waitingForDestination || Boolean(unavailable)} onClick={() => void add()}>
-                  {busy === "adding" && <Spinner />}{busy === "adding" ? "Adding…" : count ? "Add " + plural(count, "item") : "Nothing checked"}
-                </Button>
-                <span className="min-w-0 text-small text-faint wrap-anywhere">{notice}</span>
-              </>
-            )}
+          {!applied && card.steps.length > 0 && <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <Button key={waitingForDestination ? "saved" : key} size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy) || waitingForDestination || Boolean(unavailable)} onClick={() => void add()}>
+              {busy === "adding" && <Spinner />}{busy === "adding" ? "Adding…" : count ? "Add " + plural(count, "item") : "Nothing checked"}
+            </Button>
+            <span className="min-w-0 text-small text-faint wrap-anywhere">{notice}</span>
           </div>}
         </RowActions>
       </div>

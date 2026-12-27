@@ -120,19 +120,16 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     done.error = "Stopped: your Remy account changed."
     return true
   }
-  if (hold) {
-    for (const step of selected) {
-      const error = step.kind === "event" && !calendar ? "No calendar Remy can add to."
-        : step.kind === "task" && !list ? "No reminders list Remy can add to." : hold
-      steps.push({ step: step.id, label: step.label, made: [], error })
-    }
-    return applied
-  }
   for (const step of selected) {
     if (!current()) break
     if (steps.some((one) => one.error === "Stopped: your Remy account changed.")) break
     const done: AppliedStep = { step: step.id, label: step.label, made: [] }
     steps.push(done)
+    if (hold) {
+      done.error = step.kind === "event" && !calendar ? "No calendar Remy can add to."
+        : step.kind === "task" && !list ? "No reminders list Remy can add to." : hold
+      continue
+    }
     scope.progress?.(applied)
     if (step.kind === "event") {
       if (!calendar) { done.error = "No calendar Remy can add to."; continue }
