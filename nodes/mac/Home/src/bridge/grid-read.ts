@@ -38,9 +38,16 @@ interface GridHome {
 }
 
 const occurrence = (e: CalEvent) => JSON.stringify([e.calendar, e.id, e.start, e.end])
-type Confirmation = { event: CalEvent; source: CalendarSource; home: boolean; homeAt?: number }
-type Move = { calendar: string; start: number; end: number; at: number; borrowed: boolean; account?: string; preview?: true; answer?: Confirmation | "missing"; checkedAt?: number }
+type Access = { source: CalendarSource; checkedAt?: number }
+type Confirmation = { event: CalEvent; home: boolean; homeAt?: number }
+type Move = { calendar: string; start: number; end: number; at: number; borrowed: boolean; account?: string; preview?: true; access?: Access; answer?: Confirmation | "missing"; checkedAt?: number }
 type Reply = Pick<Read, "from" | "to" | "events" | "calendars" | "checks" | "age" | "incomplete">
+
+function latest(known: Access | undefined, next: Access) {
+  if (!known) return next
+  const order = (next.checkedAt ?? 0) - (known.checkedAt ?? 0)
+  return order > 0 || order === 0 && !next.source.writable ? next : known
+}
 
 const sourceCheck = (source: CalendarSource, checks: Read["checks"]) =>
   checks?.find(c => c.slug === source.source && c.key === source.connection_key) ??
@@ -130,7 +137,7 @@ export class GridRead {
         brain: { calendars: calendars.filter(c => !onMac(c.id)), events: here.filter(e => !onMac(e.calendar)) } }
       shown = { calendars: calendars.length ? calendars : shown.calendars, events: here, unseen: reached < to, saved }
     }
-    this.home.set({ calendarGrid: { from, to, ...shown, ...this.project(shown), loading: true } })
+    this.home.set({ calendarGrid: { from, to, ...shown, ...this.project(shown, { from, to }), loading: true } })
     this.ask(from, to, uncached)
   }
 
@@ -184,22 +191,25 @@ export class GridRead {
     return !!move?.preview || saved?.includes(event.calendar.startsWith("mac:") ? "mac" : "brain") === true
   }
 
-  private project({ events, calendars }: Days): Days {
+  private project({ events, calendars }: Days, { from, to }: Pick<Read, "from" | "to">): Days {
     if (!this.moves.size) return { events, calendars }
-    const sources = new Map<string, Move>()
+    const access = new Map<CalendarSource, Access>()
     const rows: CalEvent[] = []
     for (const event of events) {
-      const move = this.move(event, calendars)
-      if (move?.answer === "missing") continue
-      if (move?.answer) {
-        const known = sources.get(event.calendar)
-        if (!known || (known.checkedAt ?? 0) < (move.checkedAt ?? 0)) sources.set(event.calendar, move)
-        rows.push(move.answer.event)
-      } else rows.push(event)
+      const answer = this.move(event, calendars)?.answer
+      if (answer !== "missing") rows.push(answer?.event ?? event)
+    }
+    for (const { calendar, account, answer, access: permission } of this.moves.values()) {
+      const source = calendars.find(c => c.id === calendar && c.connection_key === account)
+      if (!source) continue
+      if (permission) access.set(source, latest(access.get(source), permission))
+      if (!answer || answer === "missing" || !answer.home || !source.shown) continue
+      const { event } = answer
+      if (event.start < to && event.end > from && !rows.some(e => e.calendar === calendar && e.id === event.id)) rows.push(event)
     }
     return { events: rows, calendars: calendars.map(c => {
-      const answer = sources.get(c.id)?.answer
-      return answer && answer !== "missing" ? answer.source : c
+      const writable = access.get(c)?.source.writable ?? c.writable
+      return writable === c.writable ? c : { ...c, writable }
     }) }
   }
 
@@ -217,22 +227,23 @@ export class GridRead {
     const retired = new Set<string>()
     for (const [key, move] of this.moves) {
       const source = calendars.find(c => c.id === move.calendar && c.connection_key === move.account)
-      if (!source || move.start >= to || move.end <= from) continue
+      if (!source) continue
       const check = sourceCheck(source, checks)
       const checkedAt = check?.checked_at ?? (age === undefined ? undefined : clock() - age)
       const uncertain = check ? check.status !== "ok" : source.source !== "remy" && (incomplete?.length || checks?.some(c => c.slug === source.source))
+      if (!uncertain || check?.status === "partial" || !source.writable) move.access = latest(move.access, { source, checkedAt })
+      if (move.start >= to || move.end <= from) continue
       const older = move.checkedAt !== undefined && (checkedAt === undefined || checkedAt < move.checkedAt)
       const event = incoming.get(key)
       if (older || (uncertain && !(event && check?.status === "partial"))) {
         if (!move.answer) move.preview = true
-        else if (!older && move.answer !== "missing" && !source.writable) move.answer.source = source
         continue
       }
       if (move.borrowed || !event) retired.add(key)
       move.borrowed = false
       move.checkedAt = checkedAt
       move.at = clock()
-      move.answer = event ? { event, source, home } : "missing"
+      move.answer = event ? { event, home } : "missing"
     }
     if (retired.size) this.seen.events = this.seen.events.filter(e => !retired.has(occurrence(e)))
   }
@@ -274,11 +285,19 @@ export class GridRead {
     if (message.type !== "calendar" || grid.from !== message.from || grid.to !== message.to ||
         !Array.isArray(message.events) || !Array.isArray(message.calendars)) return
     if (!message.part) this.dropBorrowed("mac")
-    if (message.part !== "mac" && this.asksApp && message.incomplete?.length) this.dropBorrowed("brain")
     const part = message.part ?? "brain"
+    const cut = part === "brain" && this.asksApp && message.incomplete?.length
+    const partial = part === "brain" && this.moves.size && message.checks?.some(c => c.status === "partial")
+    if (cut || partial) this.dropBorrowed("brain")
     const to = Math.min(grid.to, grid.from + MOST_DAYS)
     this.reconcile({ ...message, to })
-    this.parts[part] = part === "brain" && this.asksApp && message.incomplete?.length ? together(message, this.parts.brain) : { calendars: message.calendars, events: message.events }
+    const shown = this.parts[part]
+    if (cut) this.parts[part] = together(message, shown)
+    else if (partial && shown) {
+      const events = shown.events.filter(e => this.move(e, shown.calendars))
+      const calendars = shown.calendars.filter(c => sourceCheck(c, message.checks)?.status === "partial" && events.some(e => e.calendar === c.id))
+      this.parts[part] = together(message, { calendars, events })
+    } else this.parts[part] = { calendars: message.calendars, events: message.events }
     this.arrived.add(part)
     this.borrowed.delete(part)
     if (part === "brain") this.readAt = this.asksApp ? clock() : readAt(message, this.seen.spans.find(span => span.from === grid.from && span.changes === this.changes)?.at)
@@ -307,8 +326,8 @@ export class GridRead {
     const { from, to, calendars, events } = days
     this.reconcile(days, true)
     const grid = this.home.state().calendarGrid
-    if (!grid || grid.to <= from || grid.from >= to) return
-    if (!this.borrowed.has(part)) {
+    if (!grid) return
+    if (!this.borrowed.has(part) || grid.to <= from || grid.from >= to) {
       if (this.moves.size) this.show({})
       return
     }
@@ -330,8 +349,8 @@ export class GridRead {
     const grid = this.home.state().calendarGrid
     if (!grid) return
     if (this.moves.size) {
-      if (this.parts.mac) this.parts.mac = this.project(this.parts.mac)
-      if (this.parts.brain) this.parts.brain = this.project(this.parts.brain)
+      if (this.parts.mac) this.parts.mac = this.project(this.parts.mac, grid)
+      if (this.parts.brain) this.parts.brain = this.project(this.parts.brain, grid)
     }
     const parts = [this.parts.mac, this.parts.brain].filter(p => p !== undefined)
     const now = { ...grid, calendars: same(grid.calendars, parts.flatMap(p => p.calendars)), events: same(grid.events, parts.flatMap(p => p.events)), ...patch }
@@ -426,10 +445,8 @@ export class GridRead {
     }
     if (this.parts.brain) this.parts.brain = left(this.parts.brain)
     for (const [key, move] of this.moves) {
-      const answer = move.answer
-      if (!answer || answer === "missing") continue
-      if (theirs(answer.source)) this.moves.delete(key)
-      else answer.event = clean(answer.event)
+      if (move.access && theirs(move.access.source)) this.moves.delete(key)
+      else if (move.answer && move.answer !== "missing") move.answer.event = clean(move.answer.event)
     }
     this.seen = left(this.seen)
     this.pruneMoves()
