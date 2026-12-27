@@ -11,7 +11,7 @@ import { RANK, type Rank } from "../line.ts";
 import { OVER_ERROR } from "../mail-contract.ts";
 import type { MailDesk } from "../mail-desk.ts";
 import { resolveApproval } from "../mail-outbox.ts";
-import { gmailId, messageAt, sentWords, unseen } from "../mail-read.ts";
+import { gmailId, messageAt, deliveryText, unseen } from "../mail-read.ts";
 import type { MailSource } from "../mail-source.ts";
 import type { MailTaught } from "../mail-taught.ts";
 import type { OpenMail, RecentMails } from "../recent-mail.ts";
@@ -244,7 +244,7 @@ type FeedSendFailure = { item: string; error: string; maybe_sent?: true; newer?:
 
 async function homeApprovals(feed: Feed, desk: MailDesk | undefined, item: Kept, account: string | undefined, text: string) {
   const person = item.from?.handle ?? "", thread = item.ref?.thread ?? item.id;
-  const words = sentWords(text);
+  const words = deliveryText(text);
   const scoped = (to: string) => JSON.stringify([item.gmailAccount, thread, to, words]);
   const hashes = await Promise.all([...new Set([scoped(person.toLowerCase()), scoped(person), text, words, words.replace(/\n/g, "\r\n")])].map(sha256));
   const markers = () => feed.approvalMarkers(hashes);
@@ -287,7 +287,7 @@ async function precheckFeedReply(
     const attempt = replay ?? (unsent ? earlierScope?.find(undefined, unsent.at) ?? earlierScope?.find() : undefined);
     const read = await within(source.sent!(run, sinceApproval(item, attempt), earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
     const found = unsent?.confirmed && unsent.at === earlier.at && unsent.text === earlier.text ? { proof: { verified: true } } : read;
-    const conflict = replay && !replay.confirmed && unsent && sentWords(unsent.text) !== sentWords(replay.text);
+    const conflict = replay && !replay.confirmed && unsent && deliveryText(unsent.text) !== deliveryText(replay.text);
     if (!found || (replay && !found.proof) || conflict || (found.proof && attempt?.disputed())) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };

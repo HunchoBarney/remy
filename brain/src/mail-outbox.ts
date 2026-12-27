@@ -1,6 +1,6 @@
 import { Refusal } from "./calendar.ts";
 import { type MailCompose, type MailOut, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "./mail-contract.ts";
-import { FRAME_BYTES, jsonBytes, sentWords } from "./mail-read.ts";
+import { FRAME_BYTES, jsonBytes, deliveryText } from "./mail-read.ts";
 import type { Sql } from "./memory.ts";
 
 /** A message that couldn't go out within this long of when it was due isn't sent later without him. */
@@ -151,7 +151,7 @@ export class MailOutbox {
   homeAttempt(mail: MailCompose, markers: () => HomeApproval[], id?: string, at?: number) {
     const read = (): HomeApproval[] => {
       const rows = this.sql.exec("SELECT id, at, text, unsure FROM mail_from_home WHERE key IS NULL AND account = ? AND thread = ? AND person = ? ORDER BY at DESC, rowid DESC", mail.account, mail.thread!, mail.to[0].toLowerCase()).toArray();
-      return [...markers(), ...rows.filter((row) => sentWords(String(row.text)) === sentWords(mail.text)).map(({ id, at, unsure }): HomeApproval => ({
+      return [...markers(), ...rows.filter((row) => deliveryText(String(row.text)) === deliveryText(mail.text)).map(({ id, at, unsure }): HomeApproval => ({
         id: String(id), at: Number(at), state: unsure == null ? null : Number(unsure),
         set: (state) => { this.sql.exec("UPDATE mail_from_home SET unsure = ? WHERE id = ? AND unsure IS NOT NULL", state, String(id)); },
       }))];
@@ -190,7 +190,7 @@ export class MailOutbox {
   private homeSent(mail: MailCompose, pressed: number): { at: number; asked: number; unsure: boolean } | undefined {
     if (!mail.thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return undefined;
     const row = this.sql.exec(`SELECT at, draft, asked, unsure, key FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND replace(text, char(13) || char(10), char(10)) = ? AND (at > ? OR unsure IS NOT NULL))
-      ORDER BY key IS NULL, (draft IS NOT NULL AND draft IS ?) DESC, at DESC, rowid DESC LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), sentWords(mail.text.trim()), pressed - SHOWN_MS, mail.draft ?? null).toArray()[0];
+      ORDER BY key IS NULL, (draft IS NOT NULL AND draft IS ?) DESC, at DESC, rowid DESC LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), deliveryText(mail.text.trim()), pressed - SHOWN_MS, mail.draft ?? null).toArray()[0];
     if (!row) return undefined;
     const at = Number(row.at);
     return { at, asked: row.asked != null ? Number(row.asked) : mail.draft && row.draft === mail.draft ? at : pressed, unsure: !!row.unsure || row.key != null };
@@ -259,7 +259,7 @@ export class MailOutbox {
   private possible(mail: MailCompose, other: MailCompose) {
     if (mail.forward || other.forward) return true;
     if (mail.thread && other.thread && mail.thread !== other.thread) return false;
-    if (sentWords(mail.text) !== sentWords(other.text)) return false;
+    if (deliveryText(mail.text) !== deliveryText(other.text)) return false;
     if (!!(mail.draft_files || mail.files?.length) !== !!(other.draft_files || other.files?.length)) return false;
     return mail.to.some((to) => other.to.some((person) => person.toLowerCase() === to.toLowerCase()));
   }
