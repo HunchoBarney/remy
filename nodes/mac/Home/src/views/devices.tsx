@@ -374,12 +374,10 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   const show = (id: string) => { setAdding(false); setChosen(id) }
   return (
     <div data-above-notices className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,clamp(40%,7.25rem,65%))_minmax(0,1fr)] group-data-[room~=580]/view:grid-rows-1 group-data-[room~=580]/view:grid-cols-[232px_minmax(0,1fr)] group-data-[room~=760]/view:grid-cols-[292px_minmax(0,1fr)]">
-      <aside className="flex min-h-0 flex-col px-3 pt-1 pb-2 group-data-[room~=580]/view:pb-4">
-        <div className="mb-2 flex shrink-0 items-center justify-between gap-2 group-data-[room~=580]/view:flex-col group-data-[room~=580]/view:items-stretch group-data-[room~=580]/view:gap-3">
-          {links && <NewButton label="Add a device" className="w-auto group-data-[room~=580]/view:w-full" disabled={adding || connection !== "online"} aria-pressed={adding} onClick={() => setAdding(true)} />}
-          <p className="h-5 truncate px-2 text-small text-muted-foreground tabular">{connection !== "online" || !seen || listError || stale.devices !== undefined || (computers && !computers.ready) ? "" : onlineWords(seen, coders)}</p>
-        </div>
-        <nav aria-label="Your devices" className="-m-1 min-h-0 flex-1 p-1 space-y-0.5 overflow-y-auto">
+      <aside className="grid min-h-0 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] items-center gap-x-2 px-3 pt-1 pb-2 group-data-[room~=580]/view:grid-cols-1 group-data-[room~=580]/view:grid-rows-[auto_auto_minmax(0,1fr)] group-data-[room~=580]/view:pb-4">
+        {links && <NewButton label="Add a device" className="mb-2 w-auto group-data-[room~=580]/view:mb-3 group-data-[room~=580]/view:w-full" disabled={adding || connection !== "online"} aria-pressed={adding} onClick={() => setAdding(true)} />}
+        <p className={cn("mb-2 h-5 truncate px-2 text-small text-muted-foreground tabular", links && "text-right group-data-[room~=580]/view:text-left")}>{connection !== "online" || !seen || listError || stale.devices !== undefined || (computers && !computers.ready) ? "" : onlineWords(seen, coders)}</p>
+        <nav aria-label="Your devices" className="-m-1 col-span-full row-start-2 min-h-0 self-stretch p-1 space-y-0.5 overflow-y-auto group-data-[room~=580]/view:row-start-3">
           {!offline && listError && <div className="mb-2 rounded-lg bg-card wrap-anywhere"><InlineError message={listError} onRetry={() => client.loadDevices()} /></div>}
           {!seen && [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />)}
           {entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => show(e.id)} />)}

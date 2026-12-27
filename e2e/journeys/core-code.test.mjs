@@ -502,6 +502,7 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
   const pc = await addPc(rig, name)
   pc.folders = [{ folder: "layout-fixture", name: folder }]
   pc.hello()
+  const alternate = await addPc(rig, "Design PC")
   const who = await person(rig, { width: 1263, height: 686, dark: true })
   try {
     const page = who.page
@@ -605,7 +606,7 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
       assert.equal(before.notices, stack)
       assert.ok(before.listHeight >= before.rowHeight, "Your devices must have room for a complete device row while notices are up.")
       assert.ok(before.visible >= before.rowHeight - 1, "the focused or selected device remains visible when notices arrive")
-      const other = list.getByRole("button").filter({ has: page.getByText("This Mac", { exact: true }) })
+      const other = list.getByRole("button").filter({ has: page.getByText(alternate.name, { exact: true }) })
       for (const row of [other, device]) {
         await row.click()
         await row.and(page.locator('[aria-current="true"]')).waitFor()
@@ -649,6 +650,7 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     await recent(third).click()
     await conversation().getByText("Archive checked.", { exact: true }).waitFor()
   } finally {
+    alternate.close()
     pc.close()
     await who.close()
   }
