@@ -244,6 +244,12 @@ export function loadConfig(env: Record<string, unknown>): Config {
   const globalDailyCents = number("GLOBAL_DAILY_CENTS", 500);
   const anonymousDailyCents = number("ANONYMOUS_DAILY_CENTS", globalDailyCents);
   if (anonymousDailyCents > globalDailyCents) throw new Error("ANONYMOUS_DAILY_CENTS must be at most GLOBAL_DAILY_CENTS.");
+  const jevCallCents = number("JEV_CALL_CENTS", 0.5);
+  const admission = env.OWNER_MONTHLY_ADMISSION_CENTS;
+  const monthlyCents = Number(text("OWNER_MONTHLY_ADMISSION_CENTS"));
+  if (admission !== undefined && (!/^\d+$/.test(text("OWNER_MONTHLY_ADMISSION_CENTS")) || !Number.isSafeInteger(monthlyCents * 2))) {
+    throw new Error("OWNER_MONTHLY_ADMISSION_CENTS must be a non-negative whole number of cents.");
+  }
   const noPlan = { dailyCents: number("MEMBER_DAILY_CENTS", 300), monthlyCents: number("MEMBER_MONTHLY_CENTS", 4_000) };
   const capsBad = new Error("MEMBER_PLAN_CAPS must be a JSON object of standard, pro, max and trial, each { dailyCents, monthlyCents }.");
   let planCaps: unknown = {};
@@ -288,6 +294,9 @@ export function loadConfig(env: Record<string, unknown>): Config {
         ...(text("OWNER_RESPONSES_PER_MINUTE") ? { responsesPerMinute: number("OWNER_RESPONSES_PER_MINUTE", 0) } : {}),
         ...(text("OWNER_RESPONSES_IN_FLIGHT") ? { inFlight: number("OWNER_RESPONSES_IN_FLIGHT", 0) } : {}),
         ...(text("OWNER_MONTHLY_CENTS") ? { monthlyCents: number("OWNER_MONTHLY_CENTS", 0) } : {}),
+        ...(admission === undefined ? {} : {
+          admission: { monthlyCents, jevCallCents: text("JEV_CALL_CENTS") ? jevCallCents : undefined },
+        }),
       },
       installDailyCents: number("INSTALL_DAILY_CENTS", 100),
       memberCaps,
@@ -304,7 +313,7 @@ export function loadConfig(env: Record<string, unknown>): Config {
       responsesReserveCents: number("RESPONSES_RESERVE_CENTS", 5),
       responses: loadResponsesPrices(text("RESPONSES_CENTS_PER_MTOK"), responsesModels),
       webSearchCallCents: number("WEB_SEARCH_CALL_CENTS", 1),
-      jevCallCents: number("JEV_CALL_CENTS", 0.5),
+      jevCallCents,
     },
     crashReports: {
       bundles: list("CRASH_BUNDLES", ["com.karanvirkang.jarvis"]),

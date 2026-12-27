@@ -3,7 +3,7 @@ import type { Issue, Thread } from "@/work/model"
 
 export type Area = "home" | "mail" | "code" | "bots" | "calendar" | "contacts" | "notes" | "devices" | "settings"
 /** Where the window is: an area, the page open in it, and what that page shows. */
-export interface Place { area: Area; page?: string; id?: string }
+export interface Place { area: Area; page?: string; id?: string; resumeNotes?: true }
 
 const same = (a: Place, b: Place) => a.area === b.area && a.page === b.page && a.id === b.id
 
@@ -12,12 +12,17 @@ export class Route {
   private stack: Place[]
   private index = 0
   private arrival = 0
+  private displayedNote?: () => string | undefined
   private kept = new Map<Area, Place>()
   private listeners = new Set<() => void>()
   constructor(first: Place = { area: "home" }) { this.stack = [first]; this.kept.set(first.area, first) }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   read = () => this.stack[this.index]
   visit = () => this.arrival
+  showingNote = (read: () => string | undefined) => {
+    this.displayedNote = read
+    return () => { this.displayedNote = undefined }
+  }
   /** Where an area was left; its front page when it hasn't been opened. */
   last = (area: Area) => {
     const place = this.kept.get(area) ?? { area }
@@ -25,7 +30,10 @@ export class Route {
     return place
   }
   go = (place: Place) => {
-    if (same(place, this.read())) return
+    const resume = place.area === "notes" && place === this.kept.get("notes")
+    const requestNote = place.area === "notes" && place.page === "note" && !resume
+    if (requestNote ? this.read().area === "notes" && place.id === this.displayedNote?.() : same(place, this.read())) return
+    if (resume) place = { ...place, resumeNotes: true }
     this.stack = [...this.stack.slice(0, this.index + 1), place].slice(-50)
     this.index = this.stack.length - 1
     this.arrive(place)

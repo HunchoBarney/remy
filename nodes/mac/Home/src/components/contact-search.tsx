@@ -45,7 +45,7 @@ export function ContactSearch({ query, heading = "Contacts", openContacts, fallb
   return (<>
     <PaletteGroup heading={heading} items={matches}>
       {(person, index) => (
-        <CommandItem key={person.id} value={`contact ${index} ${query}`} keywords={[person.name]} onSelect={() => openContacts(person.id)}>
+        <CommandItem key={person.id} value={`contact ${index} ${query}`} keywords={[person.name]} onSelect={() => openContacts(person.mac ? person.ids[0] : person.id)}>
           <UserRound aria-hidden />
           <span className="truncate">{person.name}</span>
           <CommandShortcut className="truncate pl-3 tracking-normal">{person.subtitle}</CommandShortcut>

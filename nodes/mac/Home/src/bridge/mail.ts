@@ -120,7 +120,8 @@ export class MailDesk extends MailReader {
     const on = !this.held && home.features.includes(MAIL_CAPABILITY)
     const online = home.connection === "online"
     this.one = home.features.includes(ONE_DRAFT)
-    if (home.loaded.apps && home.stale?.apps === undefined) this.follow(home.apps, this.unsent)
+    this.freshInventory = !!home.loaded.apps && home.stale?.apps === undefined
+    if (this.freshInventory) this.follow(home.apps, this.unsent)
     if (online !== this.state.online || on !== this.state.on) {
       const dropped = this.state.online && !online
       this.set({ on, online })
