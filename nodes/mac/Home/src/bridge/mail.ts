@@ -332,7 +332,11 @@ export class MailDesk extends MailReader {
     const saving = this.writing.saving(compose.key)
     if (saving) {
       saving.next = undefined
-      void saving.running.then((draft) => { if (draft && draft !== compose.draft) void this.discardDraft(compose.account, draft) })
+      void saving.running.then((draft) => {
+        if (!draft || draft === compose.draft) return
+        if (compose.thread) void this.discardDraft(compose.account, draft)
+        else if (saving.opened) void this.discardDraft(compose.account, { id: draft, opened: saving.opened })
+      })
     }
     const session = this.session
     try {
@@ -410,6 +414,7 @@ export class MailDesk extends MailReader {
     this.sentFrom.delete(compose.key)
     const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, opened: compose.opened ?? from.opened, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
     if (composer.thread && !composer.card) for (const other of Object.values(this.state.composers)) if (!other.card && other.thread === composer.thread && other.account === composer.account) this.close(other.key)
+    if (composer.kind === "new" && compose.draft && compose.files?.length && !this.writing.files.get(compose.draft)?.files.length) this.writing.files.set(compose.draft, { files: compose.files })
     this.composer(key, composer)
     if (composer.thread && !composer.card) openMail({ account: composer.account, thread: composer.thread })
     else showMail()
@@ -509,7 +514,7 @@ export class MailDesk extends MailReader {
     const saving = this.writing.saving(key)
     if (saving) Object.assign(saving, { account, next: undefined })
     else if (composer.draft && !theirs(composer)) void this.discardWritten(composer, composer.draft, composer.opened)
-    this.composer(key, { account, draft: undefined, base: undefined, saved: undefined, touched: true, ...(theirs(composer) && { other: undefined }) })
+    this.composer(key, { account, draft: undefined, opened: undefined, base: undefined, saved: undefined, touched: true, ...(theirs(composer) && { other: undefined }) })
   }
 
   // Writing

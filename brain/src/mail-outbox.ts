@@ -20,11 +20,14 @@ const UNDONE = "undone";
 const AMBIGUOUS = "Another send could match this copy. Check Sent in Gmail.";
 const NO_ANSWER = "Gmail didn't say whether it sent";
 
+type Receipt = { thread?: string; id?: string };
+
 export interface MailCourier {
   /** Sends it, once. */
-  deliver(mail: MailCompose): Promise<string | undefined>;
+  deliver(mail: MailCompose): Promise<Receipt | string | undefined>;
+  evidence?(account: string, id: string): Promise<((mail: MailCompose) => boolean) | undefined>;
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
-  sent(mail: MailCompose, since: number, asked?: number): Promise<{ thread?: string } | "earlier" | undefined>;
+  sent(mail: MailCompose, since: number, asked?: number): Promise<Receipt | "earlier" | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
   gone(mail: MailCompose): Promise<void>;
   /** Whether a send that failed may have gone through all the same. */
@@ -191,24 +194,28 @@ export class MailOutbox {
     return this.items().find((item) => item.key === mail.key);
   }
 
-  private competing(mail: MailCompose) {
-    if (mail.thread || mail.forward) return [];
-    const recipients = (list: string[] = []) => [...new Set(list.map((address) => address.toLowerCase()))].sort();
-    const signature = (one: MailCompose) => JSON.stringify([one.subject, one.text.replace(/\r\n/g, "\n"),
-      recipients(one.to), recipients(one.cc), recipients(one.bcc), one.draft_files ? one.opened : one.files?.map((file) => file.key)]);
-    const wanted = signature(mail);
-    return this.rows("account = ? AND key != ? AND state IN ('sending', 'unsure')", mail.account, mail.key)
-      .filter(({ mail: other }) => other && !other.thread && !other.forward && signature(other) === wanted);
+  private pending(mail: MailCompose) {
+    return this.rows("account = ? AND key != ? AND state IN ('sending', 'unsure')", mail.account, mail.key);
   }
 
-  private markCompeting(mail: MailCompose): void {
-    for (const { key } of this.competing(mail)) this.sql.exec("UPDATE mail_outbox SET error = ? WHERE key = ?", AMBIGUOUS, key);
+  private markCompeting(mail: MailCompose, matches?: (other: MailCompose) => boolean): void {
+    for (const { key, mail: other } of this.pending(mail)) {
+      if (!other || other.thread || other.forward || !(matches ? matches(other) : this.possible(mail, other))) continue;
+      this.sql.exec("UPDATE mail_outbox SET error = ? WHERE key = ?", AMBIGUOUS, key);
+    }
   }
 
-  private available(mail: MailCompose, thread?: string): boolean {
+  private possible(mail: MailCompose, other: MailCompose) {
+    return Boolean(mail.forward || other.forward || unchanged(mail.text, other.text) || unchanged(other.text, mail.text));
+  }
+
+  private async available(mail: MailCompose, { thread, id }: Receipt): Promise<boolean> {
     if (mail.thread || mail.forward) return true;
-    if (this.row(mail.key)?.error === AMBIGUOUS || this.competing(mail).length) return false;
-    return !thread || !this.sql.exec("SELECT 1 FROM mail_outbox WHERE account = ? AND key != ? AND state = 'sent' AND thread = ?", mail.account, mail.key, thread).toArray().length;
+    if (this.row(mail.key)?.error === AMBIGUOUS) return false;
+    if (thread && this.sql.exec("SELECT text FROM mail_from_home WHERE account = ? AND thread = ?", mail.account, thread).toArray().some((row) => unchanged(row.text, mail.text))) return false;
+    const matches = id && this.pending(mail).length ? await this.courier.evidence?.(mail.account, id).catch(() => undefined) : undefined;
+    if (this.row(mail.key)?.error === AMBIGUOUS) return false;
+    return !this.pending(mail).some(({ state, mail: other }) => state === "sending" || (other && (!matches || matches(other))));
   }
 
   async check(key: string): Promise<boolean> {
@@ -218,7 +225,7 @@ export class MailOutbox {
     const home = row.tried === undefined ? this.homeSent(mail, row.at) : undefined;
     await this.hands(key, async () => {
       const copy = await this.courier.sent(mail, row.tried ?? home?.at ?? row.at, home?.asked);
-      if (copy && copy !== "earlier" && this.row(key)?.state === "unsure" && this.available(mail, copy.thread)) await this.sent(mail, copy.thread);
+      if (copy && copy !== "earlier" && await this.available(mail, copy) && this.row(key)?.state === "unsure") await this.sent(mail, copy);
     });
     return true;
   }
@@ -306,19 +313,19 @@ export class MailOutbox {
       if (found.copy && found.copy !== "earlier") {
         // Stopped before the rest is done, a restart only looks in Sent again.
         this.sql.exec("UPDATE mail_outbox SET state = 'sending', tried = ? WHERE key = ?", home.at, mail.key);
-        return this.sent(mail, found.copy.thread);
+        return this.sent(mail, found.copy);
       }
     }
     const started = this.now();
     this.sql.exec("UPDATE mail_outbox SET state = 'sending', tried = ? WHERE key = ?", started, mail.key);
     this.courier.changed();
-    let thread: string | undefined;
+    let receipt: Receipt | string | undefined;
     try {
-      thread = await this.courier.deliver(mail);
+      receipt = await this.courier.deliver(mail);
     } catch (error) {
       return this.courier.unclear(error) ? this.settle(mail, started) : this.set(mail.key, "failed", this.courier.reason(error));
     }
-    await this.sent(mail, thread);
+    await this.sent(mail, typeof receipt === "string" ? { thread: receipt } : receipt);
   }
 
   /** Nobody confirmed it: look in Sent, twice, since Gmail can still be filing it. Only finding it proves it went. */
@@ -326,14 +333,16 @@ export class MailOutbox {
     for (let i = 0; i < 2; i++) {
       if (i) await new Promise((resolve) => setTimeout(resolve, this.recheckMs));
       const copy = await this.courier.sent(mail, since, asked).catch(() => undefined);
-      if (copy && copy !== "earlier" && this.available(mail, copy.thread)) return this.sent(mail, copy.thread);
+      if (copy && copy !== "earlier" && await this.available(mail, copy)) return this.sent(mail, copy);
     }
     this.set(mail.key, "unsure", this.row(mail.key)?.error === AMBIGUOUS ? AMBIGUOUS : NO_ANSWER);
   }
 
-  private async sent(mail: MailCompose, thread?: string): Promise<void> {
+  private async sent(mail: MailCompose, { thread, id }: Receipt = {}): Promise<void> {
     await this.courier.gone(mail);
-    this.markCompeting(mail);
+    const disputed = this.pending(mail).some(({ mail: other }) => other && !other.thread && !other.forward);
+    const matches = disputed && id ? await this.courier.evidence?.(mail.account, id).catch(() => undefined) : undefined;
+    this.markCompeting(mail, matches ?? (() => true));
     this.set(mail.key, "sent", undefined, thread);
   }
 

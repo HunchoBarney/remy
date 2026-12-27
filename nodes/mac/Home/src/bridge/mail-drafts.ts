@@ -18,7 +18,7 @@ interface Desk {
   /** He has pressed Send on this one here. */
   sent(key: string): boolean
   save(compose: MailCompose, base?: number, replaces?: { draft: string; opened: string }): Promise<Saved>
-  discard(account: string, draft: string): void
+  discard(account: string, draft: string | { id: string; opened: string }): void
   held(account: string, thread: string): MailThread | undefined
   reread(account: string, thread: string): void
   /** Gmail has a message he closed. */
@@ -132,7 +132,7 @@ export class MailDrafts {
   }
 
   private async run(compose: MailCompose, entry: Saving) {
-    let draft = compose.draft, opened = compose.opened
+    let draft = compose.thread || compose.opened || compose.draft_files ? compose.draft : undefined, opened = compose.opened
     let next: MailCompose | undefined = compose
     while (next && !this.desk.sent(entry.key)) {
       entry.next = undefined
@@ -152,8 +152,9 @@ export class MailDrafts {
         draft = answer.draft || (old ? undefined : draft)
         if (next.thread && old && old !== draft) this.desk.discard(next.account, old)
         if (next.account !== entry.account) {
-          if (draft) this.desk.discard(next.account, draft)
-          draft = undefined
+          if (draft && next.thread) this.desk.discard(next.account, draft)
+          else if (answer.draft && answer.opened) this.desk.discard(next.account, { id: answer.draft, opened: answer.opened })
+          draft = opened = entry.opened = undefined
         } else {
           entry.opened = opened = answer.opened
           if (draft) this.files.set(draft, { opened, files: next.files ?? [] })
@@ -161,6 +162,11 @@ export class MailDrafts {
           this.desk.composer(key, { draft, ...(!next.thread && { opened }), saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
         }
       } catch (error) {
+        if (next.account !== entry.account && !next.thread) {
+          draft = opened = entry.opened = undefined
+          next = entry.next
+          continue
+        }
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft)
         this.saves.delete(entry.key)
         this.missed(entry.key, next.text, error as Error & { kind?: string })

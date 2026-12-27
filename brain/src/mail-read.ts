@@ -1,4 +1,5 @@
 import { Refusal } from "./calendar-store.ts";
+import { same } from "./feed-core.ts";
 import { gmailLabels, type GmailRow, isGmailRow } from "./gmail-metadata.ts";
 import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailCompose, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailSort, type MailThread, type MailView } from "./mail-contract.ts";
 import { gmailMailKind } from "./mail-kind.ts";
@@ -526,9 +527,23 @@ const agrees = (raw: Raw, files: MailFile[]) => {
 
 async function exactMessage(run: MailRun, id: string, mail: MailCompose, sent?: Raw): Promise<boolean> {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+  return matchesMessage(raw, id, mail, sent) === true;
+}
+
+export async function sentEvidence(run: MailRun, id: string) {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+  if (!raw || messageId(raw) !== id || !gmailLabels(raw).has("SENT")) return;
+  return (mail: MailCompose) => {
+    if (mail.forward) return true;
+    if (mail.thread) return (!threadId(raw) || threadId(raw) === mail.thread) && (!mail.text.trim() || same(raw.messageText ?? raw.preview?.body, mail.text));
+    return matchesMessage(raw, id, mail, raw) !== false;
+  };
+}
+
+function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sent?: Raw): boolean | undefined {
   const current = raw && message(raw, true);
   if (!raw || !current || current.id !== id || !current.labels.includes(sent ? "SENT" : "DRAFT") || current.labels.includes("TRASH")
-    || !hasParts(raw) || current.clipped || current.html !== undefined || current.inline || !agrees(raw, current.files) || (sent && !agrees(sent, current.files))) return false;
+    || !hasParts(raw) || current.clipped || current.html !== undefined || current.inline || !agrees(raw, current.files) || (sent && !agrees(sent, current.files))) return;
   if (sent && messageAt(raw) !== messageAt(sent)) return false;
   if (mail.draft_files) {
     if (mail.opened !== id || !current.files.length) return false;

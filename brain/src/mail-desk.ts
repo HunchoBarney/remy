@@ -7,7 +7,7 @@ import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type Ma
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sameDraft, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
+import { carries, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sameDraft, sentEvidence, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -114,7 +114,7 @@ export class MailDesk {
   private routes?: Promise<Route[]>;
   private revision = 0;
   /** The Gmail draft each message he's writing was last saved as, and whether with files, so saves of one message follow each other. */
-  private readonly drafts = new Map<string, { id: Promise<string>; files: boolean }>();
+  private readonly drafts = new Map<string, { saved: Promise<{ draft: string; opened?: string }>; files: boolean; account: string }>();
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */
   private readonly retired = new Set<string>();
   /** Whom he has written to lately and when, by mailbox. Never stored. */
@@ -128,6 +128,7 @@ export class MailDesk {
     this.replies = new SavedReplies(host.sql);
     this.outbox = new MailOutbox(host.sql, {
       deliver: (mail) => this.deliver(mail),
+      evidence: async (account, id) => sentEvidence(this.reader(await this.route(account)), id),
       sent: async (mail, since, pressed) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed),
       gone: async (mail) => {
         const { account, thread = "" } = mail;
@@ -223,7 +224,7 @@ export class MailDesk {
       const update = composing && tool === "GMAIL_UPDATE_DRAFT" && typeof args.draft_id === "string" ? args.draft_id : undefined;
       const read = this.reader(route);
       const files = update && composing?.draft_files ? await draftFiles(read, update, composing.opened) : undefined;
-      if (update && composing && (composing.draft_files ? !files : composing.opened && (await draftIds(read)).get(composing.opened) !== update)) throw new Refusal("This draft changed. Open it again to check it.");
+      if (update && composing && (composing.draft_files ? !files : !composing.opened || (await draftIds(read)).get(composing.opened) !== update)) throw new Refusal("This draft changed. Open it again to check it.");
       if (tool === "GMAIL_SEND_DRAFT" && composing?.draft_files) {
         if (!composing.opened || !composing.draft || args.draft_id !== composing.draft || (await draftIds(read)).get(composing.opened) !== composing.draft) throw new Refusal("Open the draft to check its files again.");
         this.outbox.sendingDraft(composing);
@@ -257,7 +258,7 @@ export class MailDesk {
     return (messages) => mailSort(messages, { sent, judged, timeZone }, whole);
   }
 
-  private async deliver(mail: MailCompose): Promise<string | undefined> {
+  private async deliver(mail: MailCompose) {
     const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
     const { thread, seen, shown } = mail;
     if (mail.draft_files && await this.rewritten(route, mail)) throw new Refusal("You changed this draft somewhere else. Open it again to check it, then send");
@@ -281,7 +282,7 @@ export class MailDesk {
   private async draftOf(mail: MailCompose): Promise<string | undefined> {
     const saved = this.drafts.get(mail.key);
     this.drafts.delete(mail.key);
-    return await saved?.id.catch(() => undefined) ?? mail.draft;
+    return saved?.account === mail.account ? await saved.saved.then((one) => one.draft, () => mail.draft) : mail.draft;
   }
 
   /** Deletes a message's draft once the message itself is in Sent, but not the one that has `his` newer words, or others in Gmail than were saved in `over`. Answers with whether Gmail has it no more. */
@@ -335,19 +336,23 @@ export class MailDesk {
     const files = Boolean(mail.files?.length || mail.draft_files);
     const kept = this.drafts.get(mail.key);
     // Gmail keeps a draft's files when it's saved without any, so once he has removed them all Mail asks for a new one.
-    const earlier = kept?.files && !files && !mail.draft ? undefined : kept?.id;
+    const earlier = kept?.account === mail.account && !(kept.files && !files && !mail.draft) ? kept.saved : undefined;
     const saving = (async () => {
-      const draft = this.free(mail, await earlier?.catch(() => undefined) ?? mail.draft);
+      const prior = await earlier?.catch(() => undefined);
+      if (!mail.thread && !mail.draft && prior?.opened) mail.opened = prior.opened;
+      const target = mail.thread ? prior?.draft ?? mail.draft : mail.opened ? mail.draft ?? prior?.draft : undefined;
+      const draft = target && this.free(mail, target);
       if (mail.draft_files && !draft) throw new Refusal(FILES_GONE);
-      return saveDraft(run, { ...mail, draft }).catch((error) => {
+      const id = await saveDraft(run, { ...mail, draft }).catch((error) => {
         if (!draft || !(error instanceof ComposioError) || error.status !== 404) throw error;
         if (mail.draft_files) throw new Refusal(FILES_GONE);
         return saveDraft(run, { ...mail, draft: undefined });
       });
+      return { draft: id, opened: mail.opened };
     })();
-    this.drafts.set(mail.key, { id: saving, files });
+    this.drafts.set(mail.key, { saved: saving, files, account: mail.account });
     if (this.drafts.size > 50) this.drafts.delete(this.drafts.keys().next().value!);
-    return saving;
+    return saving.then(({ draft }) => draft);
   }
 
   /** The draft to save this message in, or none when that one is going: with another message he sent, or deleted. */

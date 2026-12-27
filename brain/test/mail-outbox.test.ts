@@ -345,7 +345,7 @@ for (const delayed of [false, true]) test(`a new message keeps a different Remy 
     const { draft, opened } = await ask({ type: "mail.draft.save", compose });
     const original = mine.drafts.get(draft);
     const during = when.includes("Undo"), same = when === "same upload during Undo";
-    const replacement = { ...compose, draft, key: when === "same composer" || same ? compose.key : "compose-2", files: [{ ...file, key: same ? file.key : "upload-B" }] };
+    const replacement = { ...compose, draft, opened, key: when === "same composer" || same ? compose.key : "compose-2", files: [{ ...file, key: same ? file.key : "upload-B" }] };
     let release = () => {}, entered = () => {};
     const updating = new Promise<void>((resolve) => { entered = resolve; });
     const waiting = new Promise<void>((resolve) => { release = resolve; });
@@ -404,7 +404,7 @@ for (const delayed of [false, true]) test(`a new message can change keys before 
     }
     const changed = when === "undo with replacement";
     if (changed) {
-      const replacement = { ...original, draft, key: "compose-3", files: [{ ...file, key: "upload-B" }] };
+      const replacement = { ...original, draft, opened, key: "compose-3", files: [{ ...file, key: "upload-B" }] };
       assert.equal((await ask({ type: "mail.draft.save", compose: replacement })).draft, draft);
     }
     const revision = mine.drafts.get(draft);
