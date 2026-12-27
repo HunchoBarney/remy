@@ -694,6 +694,34 @@ describe("an event he moves or stretches", () => {
     expect(updates(view).map(m => m.event.id)).toEqual([meeting.id])
   })
 
+  it.each([false, true])("keeps only the moved preview when the Month source is cut short (expired: %s)", expired => {
+    const view = open()
+    const { client, reads, push } = view
+    act(() => client.browseCalendar(at(0), at(168)))
+    push({ type: "error", id: reads().at(-1)!.id, error: "Not available" })
+    act(() => { client.edits.saved(review, { start: at(180), end: at(181) }); client.refreshCalendar() })
+    const today = reads().at(-2)!
+    act(() => client.browseCalendar(at(0), at(336), false, true))
+    const month = reads().at(-1)!
+    const brief = { ...review, id: "brief", title: "Brief", start: at(32), end: at(33) }
+    push({ ...today, type: "calendar", calendars: [{ ...work }], events: [brief] })
+    expect(provider.props.events.map(e => e.title)).toEqual(["Review", "Brief"])
+    if (expired) {
+      act(() => client.grid.expireBorrowed("brain"))
+      expect(provider.props.events.map(e => e.title)).toEqual(["Review"])
+    }
+    push({ ...month, type: "calendar", calendars: [], events: [], incomplete: ["Google Calendar"],
+      checks: [{ slug: work.source, status: "partial", checked_at: Date.now() }] })
+    expect(provider.props.events.map(e => e.title)).toEqual(["Review"])
+    const [row] = provider.props.events
+    act(() => provider.props.onEventUpdate({ ...row, start: new Date(at(182)), end: new Date(at(183)) }))
+    expect(updates(view)).toEqual([])
+    act(() => provider.details.requestDelete(row.id))
+    expect(toast).toHaveBeenLastCalledWith("Remy is still refreshing this. Try again in a moment.", { id: "stale-held" })
+    act(() => client.browseCalendar(at(168), at(336)))
+    expect(provider.props.events.map(e => e.title)).toEqual(["Review"])
+  })
+
   it("goes back to both of its old times on ⌘Z, with everything else it had", async () => {
     const view = grid()
     await move(view, at(16), at(18))

@@ -159,8 +159,8 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
   /** Its row from the saved Home lacks its notes, guests and repeats, so nothing can be changed by it until the real one comes. */
   const refreshing = useCallback((id: string) => {
     const event = byId.get(id)
-    return !!event && (client.grid.preview(event) || saved?.includes(event.calendar.startsWith("mac:") ? "mac" : "brain") === true)
-  }, [byId, client, saved])
+    return !!event && (client.grid.preview(event, calendars) || saved?.includes(event.calendar.startsWith("mac:") ? "mac" : "brain") === true)
+  }, [byId, calendars, client, saved])
   const infos: CalendarInfo[] = useMemo(() => calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account })), [calendars])
   const mapped: DetailedCalendarEvent[] = useMemo(() => {
     const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))

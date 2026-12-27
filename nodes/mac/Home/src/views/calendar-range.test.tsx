@@ -385,6 +385,24 @@ it.each(["pending", "confirmed", "local only"])("doesn't borrow an in-range move
   expect(titles()).toEqual([])
 })
 
+it.each([-1, 1])("orders a late Home confirmation against the grid check (%i)", delta => {
+  const { client, go, asked, push, titles } = home()
+  go(MONTH)
+  push({ type: "error", id: asked()[0].id, error: "Not available" })
+  const moved = { ...standup, start: at(23, 15), end: at(23, 16) }
+  act(() => { client.edits.saved(standup, moved); client.refreshCalendar() })
+  const [today, month] = asked().slice(-2)
+  const check = { slug: work.source, status: "ok" as const, checked_at: Date.now() - MIN }
+  push({ ...month, type: "calendar", part: "brain", calendars: [work], events: [], checks: [check] })
+  go(THIS)
+  const week = asked().at(-1)!
+  push({ ...today, type: "calendar", calendars: [{ ...work }], events: [moved], checks: [{ ...check, checked_at: check.checked_at + delta }] })
+  push({ type: "error", id: week.id, error: "Not available" })
+  expect(titles()).toEqual(delta > 0 ? ["Standup"] : [])
+  go(THIS)
+  expect(titles()).toEqual(delta > 0 ? ["Standup"] : [])
+})
+
 it("doesn't borrow an old move or unrelated events from an invalidated range", () => {
   const { client, go, answer, pass, titles } = home()
   go(NEXT)
