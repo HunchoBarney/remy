@@ -58,10 +58,13 @@ export interface Spent {
 export interface Attempt {
   at: number
   state: RunState
+  stopping?: boolean
+  lost?: boolean
+  cents?: number
   source?: "Remy server" | "Computer"
   helper: boolean
   unscoped: boolean
-  report?: { input: number; output: number; cached?: number; cents?: number; conversation?: number; counted: boolean }
+  report?: { input: number; output: number; cached?: number; conversation?: number; counted: boolean }
 }
 export type Effort = "low" | "medium" | "high"
 export interface Thread {

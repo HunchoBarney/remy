@@ -12,7 +12,7 @@ const coverage = ({ runs, reported }: Spent) => `${number(reported)} of ${number
 function Report({ attempt, only }: { attempt: Attempt; only: boolean }) {
   const { report } = attempt
   if (!report) return <p className="text-muted-foreground">{attempt.unscoped ? "Unavailable · Conversation unknown" : "Not reported"}</p>
-  const { input, output, cached, cents, conversation, counted } = report
+  const { input, output, cached, conversation, counted } = report
   const tokens = input + output
   return <>
     {only ? <p>{conversation ? "Conversation total, not per attempt" : "This attempt only"}</p> : <>
@@ -20,8 +20,12 @@ function Report({ attempt, only }: { attempt: Attempt; only: boolean }) {
       <p className="text-muted-foreground">{number(input)} in · {number(output)} out · {cached != null && cached <= input ? `${number(cached)} cached` : "Cache unknown"}</p>
       {conversation && <p className="text-muted-foreground">{counted ? "Counted once" : "Not added again"}</p>}
     </>}
-    {cents != null && cents > 0 && <p>Estimated cost: {cents < 0.001 ? "<0.001" : number(cents)}¢</p>}
   </>
+}
+
+function status({ stopping, lost, state, source }: Attempt) {
+  const action = stopping ? "Stopping" : lost ? "Offline" : stateWords[state]
+  return [action, stopping && lost ? "Computer offline" : source].filter(Boolean).join(" · ")
 }
 
 function Attempts({ attempts }: { attempts: Attempt[] }) {
@@ -31,8 +35,9 @@ function Attempts({ attempts }: { attempts: Attempt[] }) {
     <ol className="divide-y divide-border" aria-label="Attempts">
       {rows.slice(0, limit).map((attempt, i) => (
         <li key={rows.length - i} className="py-1.5">
-          <p className="font-medium">{attempt.helper ? "Helper · " : ""}Attempt {number(rows.length - i)} · {stateWords[attempt.state]}{attempt.source && ` · ${attempt.source}`}</p>
+          <p className="font-medium">{attempt.helper ? "Helper · " : ""}Attempt {number(rows.length - i)} · {status(attempt)}</p>
           <Report attempt={attempt} only={rows.length === 1} />
+          {attempt.cents != null && attempt.cents > 0 && <p>Estimated cost: {attempt.cents < 0.001 ? "<0.001" : number(attempt.cents)}¢</p>}
         </li>
       ))}
     </ol>

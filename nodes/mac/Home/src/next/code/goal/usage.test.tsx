@@ -133,3 +133,32 @@ it("waits for history and shows unavailable measurements without prices or guess
   expect(dialog.textContent).toContain("Unavailable · Conversation unknown")
   expect(dialog.textContent).not.toMatch(/Estimated cost|free|350 tokens/i)
 })
+
+it("shows a search estimate independently of missing token counters", async () => {
+  const search = { ...run("search", { input: 0, output: 0, cached: 0, cents: 1 }), runner: "brain" }
+  const { trigger, dialog } = await open([projected("Compare options", [search])])
+  expect(trigger.textContent).toBe("Usage")
+  expect(dialog.textContent).toContain("0 of 1 run reported")
+  expect(dialog.textContent).toContain("No token count reported")
+  expect(dialog.querySelector("li")?.textContent).toContain("Estimated cost: 1¢")
+  expect(dialog.textContent).not.toMatch(/0 tokens|free/i)
+  expect(dialog.textContent).toContain("Estimates aren’t bills")
+})
+
+it("does not ask for a canceled approval while waiting for a helper to stop", async () => {
+  const helper: Run = { ...run("helper"), parent: "lead", depth: 1, state: "needs_you", sent: true }
+  const { dialog } = await open([projected("Check labels", [helper])])
+  const status = () => dialog.querySelector("li")?.textContent
+  expect(status()).toContain("Helper · Attempt 1 · Needs you")
+  await show([projected("Check labels", [{ ...helper, lost: true }])])
+  expect(status()).toContain("Offline")
+  expect(status()).not.toContain("Needs you")
+  await show([projected("Check labels", [{ ...helper, stopping: true, lost: true }])])
+  expect(status()).toContain("Stopping · Computer offline")
+  expect(status()).not.toContain("Needs you")
+  await show([projected("Check labels", [{ ...helper, stopping: true }])])
+  expect(status()).toContain("Stopping · Computer")
+  expect(status()).not.toContain("Needs you")
+  await show([projected("Check labels", [{ ...helper, state: "stopped" }])])
+  expect(status()).toContain("Stopped")
+})

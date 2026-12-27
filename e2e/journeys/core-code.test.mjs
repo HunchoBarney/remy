@@ -166,6 +166,21 @@ test("Create makes a project, messages one helper and stops the group without st
   await receipt.waitFor({ state: "hidden" })
   await main.getByRole("complementary").getByRole("button", { name: /Read the checklist/ }).click()
   const beside = main.getByRole("region", { name: "Read the checklist" }).getByRole("textbox", { name: "Reply" })
+  const viewport = me.page.viewportSize()
+  try {
+    await me.page.setViewportSize({ width: 392, height: 686 })
+    await main.getByRole("region", { name: "Read the checklist" }).getByRole("button", { name: "Token usage: 70 tokens" }).click()
+    await receipt.getByText("Conversation total, not per attempt").waitFor()
+    await receipt.getByText(/^Helper · Attempt 1/).waitFor()
+    await until("the helper receipt did not fit the narrow window", () => receipt.evaluate((el) => {
+      const rect = el.getBoundingClientRect()
+      return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight && el.scrollWidth <= el.clientWidth
+    }))
+    await me.page.keyboard.press("Escape")
+    await receipt.waitFor({ state: "hidden" })
+  } finally {
+    await me.page.setViewportSize(viewport)
+  }
   await beside.fill("Compare it with last week")
   await beside.press("Enter")
   await until("the helper never got it", async () => (await thread(child.thread)).said.includes("me: Compare it with last week"))

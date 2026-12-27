@@ -96,12 +96,13 @@ export function changesOf(t: CoreThread, results: Result[], from: Lookup): Resul
 export function spent(runs: Run[], attempts?: Attempt[]): Spent {
   const totals = new Map<string, NonNullable<Attempt["report"]>>()
   let started = 0, reported = 0, conversations = 0
-  for (const { id, usage, runner, started_at, created_at, state, parent } of runs) {
+  for (const { id, usage, runner, started_at, created_at, state, parent, stopping, lost } of runs) {
     const session = usage?.session
     if (started_at == null && !session && !usage?.input && !usage?.output) continue
     started++
     const attempt: Attempt = {
-      at: started_at ?? created_at, state, helper: !!parent,
+      at: started_at ?? created_at, state, stopping, lost, helper: !!parent,
+      cents: session || runner === "brain" ? usage?.cents : undefined,
       source: runner === "brain" ? "Remy server" : runner ? "Computer" : undefined,
       unscoped: !!usage && !session && runner !== "brain",
     }
@@ -114,9 +115,9 @@ export function spent(runs: Run[], attempts?: Attempt[]): Spent {
     reported++
     const key = session ? "session:" + session : "run:" + id
     const best = totals.get(key)
-    const { input, output, cached, cents } = usage
+    const { input, output, cached } = usage
     const conversation = session ? best?.conversation ?? ++conversations : undefined
-    const report: NonNullable<Attempt["report"]> = { input, output, cached, cents, conversation, counted: false }
+    const report: NonNullable<Attempt["report"]> = { input, output, cached, conversation, counted: false }
     attempt.report = report
     if (!best || tokens > best.input + best.output ||
       (input === best.input && output === best.output && best.cached == null && cached != null)) {
