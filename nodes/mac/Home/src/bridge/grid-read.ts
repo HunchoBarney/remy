@@ -40,7 +40,8 @@ interface GridHome {
 
 const occurrence = (e: CalEvent) => JSON.stringify([e.calendar, e.id, e.start, e.end])
 const eventKey = (e: CalEvent) => JSON.stringify([e.calendar, e.id])
-type Access = { source: CalendarSource; checkedAt?: number; checkedBy?: number }
+type SourceAccess = Pick<CalendarSource, "id" | "source" | "connection_key" | "writable">
+type Access = { source: SourceAccess; checkedAt?: number; checkedBy?: number }
 type Placement = { earliest: number; latest: number }
 type Observation = { source: CalendarSource; at: number; placement?: Placement }
 type Confirmation = { event: CalEvent; home: boolean; homeAt?: number }
@@ -52,7 +53,7 @@ type Reply = Pick<Read, "from" | "to" | "events" | "calendars" | "checks" | "age
 const sameOwner = (a: CalendarSource, b: CalendarSource) =>
   a.id === b.id && a.source === b.source && a.connection_key === b.connection_key
 
-const owner = (source: CalendarSource) => JSON.stringify([source.id, source.source, source.connection_key])
+const owner = (source: SourceAccess) => JSON.stringify([source.id, source.source, source.connection_key])
 const overlaps = (event: Destination, from: number, to: number) => event.start < to && event.end > from
 const sameDestination = (a: Destination, b: Destination) => a.start === b.start && a.end === b.end
 
@@ -294,9 +295,18 @@ export class GridRead {
     }
     return { events: rows, calendars: calendars.map(c => {
       const evidence = c.source === "googlecalendar" ? this.access.get(owner(c)) : access.get(c)
-      const writable = evidence?.source.writable ?? c.writable
-      return writable === c.writable ? c : { ...c, writable }
+      return this.withAccess(c, evidence)
     }) }
+  }
+
+  private withAccess(calendar: CalendarSource, evidence = this.access.get(owner(calendar))) {
+    const writable = evidence?.source.writable ?? calendar.writable
+    return writable === calendar.writable ? calendar : { ...calendar, writable }
+  }
+
+  private rememberAccess(source: SourceAccess, checkedAt?: number, checkedBy?: number) {
+    const key = owner(source)
+    this.access.set(key, latest(this.access.get(key), { source, checkedAt, checkedBy }))
   }
 
   private pruneMoves() {
@@ -394,8 +404,7 @@ export class GridRead {
       const listed = reply.calendar_evidence?.[source.id]?.list_at !== undefined
       if (source.writable && !listed && (check ? check.status === "failed" : incomplete?.length || checks?.some(c => c.slug === source.source))) continue
       const { checkedAt, checkedBy } = evidenceFor(source, reply, check)
-      const key = owner(source)
-      this.access.set(key, latest(this.access.get(key), { source, checkedAt, checkedBy }))
+      this.rememberAccess(source, checkedAt, checkedBy)
     }
     const placements = new Map(events.filter(e => e.start < to && e.end > from).map(e => [eventKey(e), e]))
     if (placements.size) this.observePlacements(placements, reply, home)
@@ -501,6 +510,15 @@ export class GridRead {
     const grid = this.home.state().calendarGrid
     if (!grid || !this.home.reading(id)) return
     if (message.type === "error") {
+      if (message.calendar_permissions?.length) {
+        for (const source of message.calendar_permissions) {
+          if (source.source === "googlecalendar" && source.connection_key && typeof source.writable === "boolean" && Number.isFinite(source.list_at)) {
+            this.rememberAccess(source, source.list_at)
+          }
+        }
+        const calendars = same(grid.calendars, grid.calendars.map(c => this.withAccess(c)))
+        if (calendars !== grid.calendars) this.home.set({ calendarGrid: { ...grid, calendars } })
+      }
       this.home.answered(id)
       return this.home.fail(message.error)
     }

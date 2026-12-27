@@ -536,6 +536,44 @@ it.each([false, true].flatMap(writable => ["Home", "Calendar before Mac", "Calen
   },
 )
 
+it("strict Grid failures update only the matching display permission without renewing a saved week", () => {
+  const { client, go, asked, push, pass } = home()
+  const grid = () => client.shown.calendarGrid!
+  const source = { ...work, connection_key: "primary" }
+  go(NEXT)
+  const request = asked().at(-1)!, before = Date.now() - 4 * MIN
+  push({ ...request, type: "calendar", calendars: [source], events: [kickoff], age: 4 * MIN,
+    calendar_evidence: { [source.id]: { list_at: before, events_from: before, events_at: before } } })
+  const cached = grid()
+  const freshness = client.state.stale.calendar
+  pass(2 * MIN)
+  const error = (proposed: boolean, at: number, account = source.connection_key, id = asked().at(-1)!.id) =>
+    push({ type: "error", id, error: "Events unavailable",
+      calendar_permissions: [{ id: source.id, source: "googlecalendar", connection_key: account, writable: proposed, list_at: at }] })
+  act(() => client.grid.again())
+  const strict = asked().at(-1)!
+  expect(strict.check_today).toBe(true)
+  error(false, Date.now(), source.connection_key, request.id)
+  expect(grid().calendars[0].writable).toBe(true)
+  error(false, Date.now(), "different")
+  expect(grid().calendars[0].writable).toBe(true)
+  act(() => client.grid.again())
+  expect(asked().at(-1)!.id).not.toBe(strict.id)
+  const revoked = Date.now()
+  error(false, revoked)
+  expect(grid().calendars[0].writable).toBe(false)
+  for (const at of [revoked - 1, revoked]) {
+    act(() => client.grid.again())
+    error(true, at)
+    expect(grid().calendars[0].writable).toBe(false)
+  }
+  expect(grid()).toMatchObject({ saved: cached.saved, unseen: cached.unseen, loading: false })
+  expect(grid().events).toBe(cached.events)
+  expect(client.grid.held(grid().events[0], grid().calendars, grid().saved)).toBe(false)
+  expect(client.state.errors["load-grid"]).toBe("Events unavailable")
+  expect(client.state.stale.calendar).toBe(freshness)
+})
+
 const authorityCases = [false, true].flatMap(evidence => [false, true].map(revokedInHome => ({ evidence, revokedInHome })))
 
 it.each(authorityCases)(

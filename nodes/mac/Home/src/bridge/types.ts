@@ -95,6 +95,7 @@ export interface Errand { facts: ErrandFact[]; options: ErrandOption[]; next?: {
 /** A task as its buttons send it: the brain reads its words as data from his list, never as his request. */
 export type TaskRef = Pick<Task, "id" | "title" | "notes" | "due" | "due_all_day">
 export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Record<SuggestionKind, boolean>; muted: { id: string; label: string }[] }
+export type CalendarPermission = { id: string; source: "googlecalendar"; connection_key: string; writable: boolean; list_at: number }
 export interface CalendarSource { connection_key?: string; id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean; default?: boolean; manual?: boolean }
 /** Where an event's own calendar puts its place. */
 export interface Pin { lat: number; lon: number }
@@ -190,7 +191,7 @@ export type BrainIn =
   | { type: "confirm.cleared"; id: string; outcome: "yes" | "no" | "expired" }
   | ({ type: "run" } & Run)
   | { type: "reply.partial"; id: string; text: string }
-  | { type: "error"; checks?: SourceCheck[]; id: string; error: string }
+  | { type: "error"; checks?: SourceCheck[]; id: string; error: string; calendar_permissions?: CalendarPermission[] }
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[]; removed?: { slug: string; key: string }; removals?: { slug: string; key: string }[]; signin?: SignIn }
   | { type: "apps"; id?: string; apps?: undefined; removed: { slug: string; mailKey?: string } }

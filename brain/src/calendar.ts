@@ -1,10 +1,10 @@
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { type Check, googleCalendarEvidence, readPage } from "./calendar-behind.ts";
+import { calendarReadFailure, type Check, googleCalendarEvidence, readPage } from "./calendar-behind.ts";
 import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
 import { type CardMadeItem, PlanCache, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, Undos } from "./calendar-store.ts";
-import { DAY, endOfDay, type Execute, type Kept, googleCalendarPage, type GoogleEvent, googleEventId, line, list, type ReadCheck, ReadFailure, type Related, time } from "./feed-core.ts";
+import { DAY, endOfDay, type Execute, type Kept, googleCalendarPage, type GoogleEvent, googleEventId, line, list, type ReadCheck, type Related, time } from "./feed-core.ts";
 import type { Sql } from "./memory.ts";
 
 export { CARD_UNDO_MS, type CardMadeItem, type CardReceipt, PlanCache, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, Undos } from "./calendar-store.ts";
@@ -525,7 +525,7 @@ export class Calendar {
         ...(status === "ok" ? { last_success: checked_at } : {}) });
     }
     const failure = [...lists.values(), ...results.map(({ check }) => check)].find((check) => "error" in check && (strict || check.error instanceof Refusal));
-    if (failure) throw new ReadFailure(failure.error, checks);
+    if (failure) throw calendarReadFailure(failure.error, checks, key, lists.get("googlecalendar"), calendars, results);
     const own = calendars.find((calendar) => calendar.id === REMY)?.shown ? this.own(from, end) : [];
     const all = [...own, ...results.flatMap(({ events }) => events)].filter((event) => Number.isFinite(event.start) && event.end > from && event.start < end).sort((a, b) => a.start - b.start);
     console.log(JSON.stringify({ event: "calendar_read", calendars: calendars.length, events: all.length, apps: [...new Set(read.map((calendar) => calendar.source))] }));

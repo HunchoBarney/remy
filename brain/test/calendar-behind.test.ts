@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Calendar, type GoogleCalendarRoute, Undos } from "../src/calendar.ts";
 import { deletePressed } from "../src/calendar-delete.ts";
-import type { Check } from "../src/calendar-behind.ts";
+import { CalendarReadFailure, calendarReadFailure, type Check } from "../src/calendar-behind.ts";
+import { Refusal } from "../src/calendar-store.ts";
 import { memorySql } from "./sqlite.ts";
 
 const PACIFIC = "America/Los_Angeles";
@@ -37,6 +38,27 @@ function open(rows: Row[], extra: object = {}) {
   };
   return { sql, google, at, calendar, run, patches, move, get, week: () => get(...WEEK, false), month: () => get(...MONTH, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
 }
+
+test("a strict failure only carries scoped, complete, dated list permissions after ordinary event failures", () => {
+  const key = "account", source = "googlecalendar";
+  const calendars = [{ id: "googlecalendar:account:primary", source, writable: false, name: "Test", shown: true, color: "" }];
+  const checks = [{ slug: source, key, status: "failed" as const, checked_at: NOW + 1 }];
+  const list = { checked_at: NOW };
+  const cause = new Error("Events unavailable");
+  const events = [{ check: { error: cause, checked_at: NOW + 1 } }];
+  const failure = calendarReadFailure(cause, checks, key, list, calendars, events);
+  assert.ok(failure instanceof CalendarReadFailure);
+  assert.equal(failure.cause, cause);
+  assert.equal(failure.checks, checks);
+  assert.deepEqual(failure.permissions, [{ id: calendars[0].id, source, connection_key: key, writable: false, list_at: NOW }]);
+
+  for (const bad of [undefined, {}, { checked_at: NaN }, { ...list, incomplete: true }, { ...list, error: cause }]) {
+    assert.ok(!(calendarReadFailure(cause, checks, key, bad, calendars, events) instanceof CalendarReadFailure));
+  }
+  assert.ok(!(calendarReadFailure(cause, checks, undefined, list, calendars, events) instanceof CalendarReadFailure));
+  const refusal = new Refusal("Your apps changed. Refresh and try again.");
+  assert.ok(!(calendarReadFailure(cause, checks, key, list, calendars, [...events, { check: { error: refusal, checked_at: NOW + 1 } }]) instanceof CalendarReadFailure));
+});
 
 function invitation() {
   const row = (title: string) => ({ ...event("invite", NOW + 3 * HOUR, title), attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }] });
