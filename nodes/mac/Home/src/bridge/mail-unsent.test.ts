@@ -289,6 +289,41 @@ for (const files of [false, true]) it(`submits the reviewed phone revision from 
   expect(next.of("mail.send").at(-1)).toMatchObject({ compose: { text: "Saturday", draft: "d1", opened: "m2", base: 2, ...(files && { draft_files: true }) } })
 })
 
+for (const primary of [true, false]) it(`waits for the submitted reply's own save, primary: ${primary}`, async () => {
+  const { desk, say, of, composers } = open("home-a", ["work"], false, true)
+  const files = [{ id: "local", key: "upload", name: "terms.pdf", mime: "application/pdf", size: 5 }]
+  desk.composer("k1", { ...saved, opened: "m2", shown: ["m1"], files, ...(primary && { base: 1 }) })
+  desk.composer("k1", { text: "First", touched: true })
+  await vi.advanceTimersByTimeAsync(2_000)
+  await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m3", ...(primary && { version: 2 }) })
+  desk.composer("k1", { text: "Second", touched: true })
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(of("mail.draft.save")[1].compose).toMatchObject({ draft: "d1", opened: "m3" })
+  desk.composer("k1", { text: "Approved", cc: ["lee@example.com"], touched: true })
+  desk.submit("k1")
+  expect(of("mail.send")).toEqual([])
+  expect(composers()).toEqual({})
+  await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m4", ...(primary && { version: 3 }) })
+  expect(of("mail.send")).toHaveLength(1)
+  const { compose } = of("mail.send")[0]
+  expect(compose).toMatchObject({ draft: "d1", opened: "m4", shown: ["m1"], text: "Approved", cc: ["lee@example.com"], files: [{ key: "upload" }] })
+  expect(compose.base).toBe(primary ? 3 : undefined)
+  expect(of("mail.draft.discard")).toEqual([])
+})
+
+it("removing the final upload from a secondary discards only the revision he saved", async () => {
+  const { desk, of, say, composers } = open("home-a", ["work"], false, true)
+  desk.composer("k1", { ...saved, opened: "m2", touched: true, files: [{ id: "local", key: "upload", name: "terms.pdf", mime: "application/pdf", size: 5 }] })
+  await vi.advanceTimersByTimeAsync(2_000)
+  await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m3" })
+  desk.unattach("k1", composers().k1.files![0].id)
+  await vi.advanceTimersByTimeAsync(2_000)
+  const replacement = of("mail.draft.save")[1]
+  expect([replacement.compose.draft, replacement.compose.files, replacement.compose.text]).toEqual([undefined, undefined, "Friday"])
+  await say("mail.draft.save", { type: "mail.draft", draft: "d2", revision: "m5" })
+  expect(of("mail.draft.discard")).toMatchObject([{ draft: "d1", opened: "m3" }])
+})
+
 for (const primary of [true, false]) it(`keeps an attached upload on its acknowledged reply through another save and Send, primary: ${primary}`, async () => {
   const { desk, of, say, composers } = open("home-a", ["work"], false, true)
   const { thread } = inGmail({ text: "Friday" })
