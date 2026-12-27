@@ -1962,6 +1962,71 @@ for (const enabled of [false, true]) for (const via of ["Mail", "Home to Mail", 
   });
 }
 
+for (const via of ["Home", "Mail"]) for (const deferred of [false, true]) for (const body of ["Yes. Call me.", "Yes.\nCall me."]) {
+  test("recovering an unsaved reply leaves a later save alone: " + JSON.stringify({ via, deferred, body }), async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const { say, compose, item, desk, mine, composio, replies, out, restart, open } = await both(t);
+    const text = "Yes. Call me.";
+    const press = () => say(fromHome(item, text));
+    composio.fault = unclear("lost");
+    if (via === "Home") {
+      await open();
+      assert.equal((await press()).failed[0].maybe_sent, true);
+    } else {
+      const box = desk().outbox;
+      box.recheckMs = 0;
+      await say({ type: "mail.send", compose: compose(text, { shown: ["a1"] }), hold: 0 });
+      await box.run();
+      assert.equal(box.items()[0].state, "unsure");
+    }
+    composio.fault = undefined;
+    now += 1000;
+    const saved = await say({ type: "mail.draft.save", compose: compose(body, { key: "compose-2" }) });
+    const id = mine.drafts.get(saved.draft);
+    assert.ok(id && saved.version);
+    restart();
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") for (const one of data.messages) if (one.labelIds.includes("SENT")) {
+        delete one.messageText;
+        delete one.preview.body;
+      }
+      return data;
+    });
+    composio.fault = (tool) => deferred && tool === "GMAIL_LIST_DRAFTS" ? { status: 503 } : undefined;
+    if (via === "Home") assert.deepEqual((await press()).sent, [item]);
+    else assert.equal((await say({ type: "mail.outbox", check: "compose-1" })).items[0].state, "sent");
+    composio.fault = undefined;
+    restart();
+    await say({ type: "mail.thread", thread: "a", account: work });
+    const current = desk().replies.find(await sha256("ca_work"), "a");
+    assert.deepEqual([replies(), out(), current?.version, current?.composer, current?.text, mine.drafts.get(saved.draft), composio.of("GMAIL_DELETE_DRAFT").length],
+      [[text], [text], saved.version, "compose-2", body, id, 0]);
+  });
+}
+
+for (const enabled of [false, true]) test("Home recovery only hides the question answered, Mail: " + enabled, async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { say, item, inside, asksAgain, open, replies, out, composio, restart } = await both(t, enabled);
+  await open();
+  composio.fault = unclear("lost");
+  assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  now += 5000;
+  const next = await asksAgain(now - 1000);
+  assert.notEqual(next.id, item);
+  const card = inside.feed.item(next.id, true);
+  assert.ok(card);
+  inside.feed.keepDraft(card, OLD);
+  restart();
+  const result = await say(fromHome(item, NEW, { seen: ["a1", "a2"] }));
+  assert.deepEqual([result.sent, replies(), out(), inside.feed.hidden(item), inside.feed.hidden(next.id), inside.feed.draft(card)],
+    [[item], [NEW], [NEW], true, false, OLD]);
+});
+
 test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {
   const { say, mine, composio, replies, out, compose, item, inside } = await both(t);
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW) });
