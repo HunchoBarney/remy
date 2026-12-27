@@ -380,6 +380,22 @@ it("expires just the earlier reply in an open window, including after visiting a
   } finally { clock.mockRestore() }
 })
 
+it("prunes expired copies without renewing either draft when another box writes", () => {
+  vi.useFakeTimers()
+  const start = Date.now()
+  const words = new Words("home-a")
+  const sent = { type: "thread.say", thread: "one", text: "Which train?", key: "old-press", at: start }
+  words.set("ask:thread:one", { text: sent.text, sent })
+  vi.setSystemTime(start + 60 * 86_400_000)
+  words.set("ask:thread:two", { text: "And the fare?", earlier: { ...sent, thread: "two" } })
+  vi.setSystemTime(start + WORDS_MAX_AGE_MS)
+  words.set("ask:home", { text: "Other draft" })
+  expect(localStorage.getItem(WORDS_KEY)).not.toContain("old-press")
+  expect(new Words("home-a").get("ask:thread:two")).toEqual({ text: "And the fare?" })
+  vi.setSystemTime(start + 60 * 86_400_000 + WORDS_MAX_AGE_MS)
+  expect(new Words("home-a").get("ask:thread:two")).toBeUndefined()
+})
+
 it("unlocks the next draft when the earlier reply expires on screen", async () => {
   vi.useFakeTimers()
   const earlier = { type: "thread.say", thread: "one", text: "Which train?", key: "old-press", at: Date.now() - 90 * 86_400_000 + 1_000 }

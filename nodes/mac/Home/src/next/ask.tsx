@@ -5,7 +5,7 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { useGrow } from "@/hooks/use-grow"
 import { cn } from "@/lib/utils"
 import type { RemyClient } from "@/bridge/client"
-import { WORDS_MAX_AGE_MS } from "@/bridge/words"
+import { Words, WORDS_MAX_AGE_MS } from "@/bridge/words"
 import { chatReceipts } from "@/work/chat-replies"
 import { useClient, useRemyState } from "@/state"
 import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
@@ -40,6 +40,18 @@ function reopened({ pressed: _, going, ...now }: Kept): Kept | undefined {
   return restore(back, now, personal)
 }
 const expired = (reply?: Sent) => reply?.at !== undefined && reply.at <= Date.now() - WORDS_MAX_AGE_MS
+Words.beforeWrite = (entries) => {
+  for (const [place, entry] of entries) {
+    if (!place.startsWith("ask:thread:")) continue
+    const draft = entry.value as Kept
+    if (expired(draft.sent)) entries.delete(place)
+    else if (expired(draft.earlier)) {
+      if (written(draft)) entry.value = { ...draft, earlier: undefined }
+      else entries.delete(place)
+    }
+  }
+}
+
 function currentDraft(words: RemyClient["words"], place: string): Kept {
   const entry = words.entry("ask:" + place)
   if (!entry) return EMPTY
