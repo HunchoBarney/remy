@@ -290,6 +290,38 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Standup")
   })
 
+  it.each(["equivalent", "account", "nested", "order"])("compares a cached native page by value after keys move: %s", change => {
+    const from = today(), to = from + 3 * 86_400_000, checked = from + 10 * 3_600_000
+    vi.setSystemTime(checked)
+    const { client, push, sent } = open()
+    push({ type: "connection", state: "online" })
+    const reads = () => sent.filter(m => m.type === "calendar.get")
+    const answer = { type: "calendar", from, to, checks: [{ slug: "googlecalendar", status: "ok", checked_at: checked }] }
+    const calendar = { id: "c", connection_key: "a", source: "googlecalendar", shown: true }
+    const attendees = [{ name: "Ana Ruiz", email: "ana@example.com" }, { name: "Ben Cole", email: "ben@example.com" }]
+    const meeting = { id: "e", calendar: "c", title: "Standup", start: checked, end: to, attendees }
+    push({ ...answer, id: reads()[0].id, calendars: [calendar], events: [meeting], age: 0 })
+    vi.setSystemTime(checked + 45 * 60_000)
+    client.browseCalendar(from, to)
+    const count = reads().length
+    const guests = attendees.map(({ name, email }) => ({ email, name }))
+    if (change === "order") guests.reverse()
+    if (change === "nested") guests[0].email = "other@example.com"
+    push({ ...answer, age: 45 * 60_000, calendars: [{ shown: true, id: "c", source: "googlecalendar", connection_key: change === "account" ? "b" : "a" }],
+      events: [{ title: "Standup", id: "e", calendar: "c", start: checked, end: to, attendees: guests }] })
+    const refresh = reads().slice(count)
+    expect(refresh).toHaveLength(2)
+    for (const { id } of refresh) push({ type: "error", id, error: "Unavailable" })
+    if (change === "equivalent") {
+      vi.advanceTimersByTime(15 * 60_000 - 1)
+      expect(client.state.calendar?.events).toEqual([meeting])
+      expect(client.state.calendarGrid?.events).toEqual([meeting])
+      vi.advanceTimersByTime(1)
+    }
+    expect(client.state.calendar?.events ?? []).toEqual([])
+    expect(client.state.calendarGrid?.events).toEqual([])
+  })
+
   it("does not give a different delayed event the previous page's check", () => {
     const from = today(), to = from + 3 * 86_400_000, checked = from + 10 * 3_600_000
     vi.setSystemTime(checked)

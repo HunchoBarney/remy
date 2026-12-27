@@ -6,7 +6,11 @@ import type { Inbound, Part } from "./types"
 
 type Saved = NonNullable<Snapshot["calendar"]>
 
-const cloud = (rows: NonNullable<Saved["parts"]["brain"]>) => JSON.stringify([rows.calendars, rows.events.filter(e => e.calendar !== "remy")])
+const cloud = (rows: NonNullable<Saved["parts"]["brain"]>) =>
+  JSON.stringify([rows.calendars, rows.events.filter(e => e.calendar !== "remy")], (_, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+      : value)
 
 interface Home {
   state: RemyState
