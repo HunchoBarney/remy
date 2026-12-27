@@ -7026,7 +7026,7 @@ for (const late of [false, true]) test(`refreshing Today during invite lookup pr
 
 const outlookOverlaps: {
   move: boolean; reviewed: boolean; later: string[]; changed: boolean; prior?: "keep" | "replace";
-  earlier?: string[]; first?: "older" | "newer"; tied?: boolean;
+  earlier?: string[]; first?: "older" | "newer"; tied?: boolean; partial?: "missing" | "direct"; carried?: boolean;
 }[] = [
   ...[false, true].flatMap((move) => [true, false].map((guest) => ({ move, reviewed: false, later: guest ? ["guest"] : [], changed: guest }))),
   { move: false, reviewed: true, later: ["a", "b"], changed: true },
@@ -7047,8 +7047,17 @@ for (const move of [false, true]) for (const first of ["older", "newer"] as cons
     { ...pair, earlier: extra, later: original, changed: false },
     { ...pair, earlier: original, later: extra, changed: true, tied: true },
   );
+  for (const carried of [false, true]) {
+    outlookOverlaps.push(
+      { ...pair, earlier: extra, later: original, changed: true, partial: "missing", carried },
+      { ...pair, earlier: original, later: original, changed: false, partial: "missing", carried },
+      { ...pair, earlier: extra, later: original, changed: false, partial: "direct", carried },
+    );
+  }
 }
-for (const { move, reviewed, earlier, later, changed, prior, first, tied } of outlookOverlaps) test(first
+for (const { move, reviewed, earlier, later, changed, prior, first, tied, partial, carried } of outlookOverlaps) test(partial
+  ? `partial Outlook week on ${move ? "Move" : "Delete"}: ${earlier!.join() || "none"} then ${partial}, ${first} finishes first, prior week=${carried}`
+  : first
   ? `same Outlook week on ${move ? "Move" : "Delete"}: ${earlier!.join() || "none"} then ${later.join() || "none"}, ${first} finishes first${tied ? " at equal starts" : ""}`
   : reviewed ? `an Outlook cancellation rechecks the reviewed addresses before dispatch: a → ${later.join() || "none"} → a${prior ? ` (${prior} earlier a,b)` : ""}`
   : `an overlapping Outlook read cannot hide a guest before dispatch: guest=${changed}${move ? " on Move" : ""}`, async (t) => {
@@ -7068,19 +7077,30 @@ for (const { move, reviewed, earlier, later, changed, prior, first, tied } of ou
     start: { dateTime: new Date(NOW + HOUR).toISOString() }, end: { dateTime: new Date(NOW + 2 * HOUR).toISOString() } };
   const calendars = { value: [{ id: "work", canEdit: true }] };
   const read = async (tool: string) => tool === "OUTLOOK_LIST_CALENDARS" ? calendars : { value: [row] };
-  const start = async (days: number, attendees?: string[]) => {
+  const start = async (days: number, attendees?: string[], cut?: "missing" | "direct") => {
     const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const run = async (tool: string) => {
       if (tool === "OUTLOOK_LIST_CALENDARS") return calendars;
       assert.equal(tool, "OUTLOOK_GET_CALENDAR_VIEW");
       ready.resolve();
       await release.promise;
-      return { value: [attendees ? { ...row, attendees: attendees.map(guest) } : row] };
+      const other = { ...row, id: "other", start: { dateTime: new Date(NOW + 2 * DAY).toISOString() },
+        end: { dateTime: new Date(NOW + 2 * DAY + HOUR).toISOString() } };
+      const meeting = attendees ? { ...row, attendees: attendees.map(guest) } : row;
+      return { value: [cut === "missing" ? other : meeting], ...(cut && { "@odata.nextLink": "more" }) };
     };
     const pending = calendar.get(["outlook"], run, NOW, NOW + days * DAY, "UTC", true, undefined, undefined, true);
     await ready.promise;
     return async () => { release.resolve(); return pending; };
   };
+  if (carried) {
+    const seed = async (tool: string) => tool === "OUTLOOK_LIST_CALENDARS" ? calendars : { value: [{ ...row, subject: "Earlier" }] };
+    await calendar.get(["outlook"], seed, NOW, NOW + 7 * DAY, "UTC", true);
+    t.mock.timers.tick(1000);
+    const refresh = await start(7);
+    await refresh();
+    t.mock.timers.tick(1000);
+  }
   if (prior) {
     const earlier = await start(14, ["a", "b"]);
     await earlier();
@@ -7094,7 +7114,7 @@ for (const { move, reviewed, earlier, later, changed, prior, first, tied } of ou
   const older = await start(7, earlier);
   if (!tied) t.mock.timers.tick(1000);
   const newerStart = Date.now();
-  const newer = await start(first ? 7 : 30, later);
+  const newer = await start(first ? 7 : 30, later, partial);
   const tool = move ? "OUTLOOK_UPDATE_CALENDAR_EVENT" : "OUTLOOK_DELETE_CALENDAR_EVENT";
   inside.cloudReads = async (_home: string, _selected: boolean, current?: () => boolean) => {
     if (!current) return { apps: ["outlook"], run: read };
@@ -7118,11 +7138,17 @@ for (const { move, reviewed, earlier, later, changed, prior, first, tied } of ou
   t.mock.timers.tick(1000);
   const last = await finishLast();
   if (first) {
-    const addresses = last.events[0].attendees?.filter((one: any) => !one.organizer).map((one: any) => one.email) ?? [];
-    assert.deepEqual(addresses, later.map((name) => guest(name).emailAddress.address));
     const kept = calendar.cache.saved(`cal:outlook:events:work:today:${NOW}-${NOW + 7 * DAY}`);
     assert.equal(kept.started_at, newerStart);
     assert.ok(!kept.outdated);
+    if (partial) assert.ok(kept.incomplete);
+    if (partial === "missing") {
+      assert.equal(kept.rows[0].id, "outlook:other");
+      assert.equal(kept.carried_at?.length ?? 0, carried ? 1 : 0);
+    } else {
+      const addresses = last.events[0].attendees?.filter((one: any) => !one.organizer).map((one: any) => one.email) ?? [];
+      assert.deepEqual(addresses, later.map((name) => guest(name).emailAddress.address));
+    }
   }
   if (prior === "replace" && changed) assert.ok(staleWithB(newerStart));
   if (!first && !reviewed && changed) assert.throws(() => calendar.remove(event, "UTC", undefined, true), /Refresh/);

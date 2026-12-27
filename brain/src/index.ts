@@ -92,7 +92,7 @@ import { draftTool, planGuide } from "./tools/plan.ts";
 import { copied, copyBots, ranHere } from "./core/old-bots.ts";
 import { REMY_AGENT, type Work } from "./core/work.ts";
 import { messagingNote } from "./tools/messages.ts";
-import { deletePressed, outlookPressCheck, type PressedDelete } from "./calendar-delete.ts";
+import { deletePressed, editPress, outlookPressCheck, type PressedDelete } from "./calendar-delete.ts";
 import { type EventEdit, REMY_EVENT } from "./tools/events.ts";
 import { type Plans, planReads, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
@@ -257,7 +257,7 @@ type ClarificationPrompt = ClarificationSelection & {
   scope: ClarificationScope; run: string; at: number; address: string; question: string; recipient?: RecipientQuestion;
 };
 type RequestContext = {
-  calendarPress?: (() => boolean) & { until?: number };
+  calendarPress?: (() => boolean) & { until?: number; finish?: () => void };
   botLive?: () => boolean;
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
@@ -3934,7 +3934,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       for (const heard of this.hearing.values()) if (heard.waits) this.unhear(heard);
     }
     const ingress: RequestContext = {
-      calendarPress: message.type === "calendar.update" || message.type === "calendar.delete" ? this.calendar.pressCheck(message.event?.id)
+      calendarPress: message.type === "calendar.update" || message.type === "calendar.delete" ? editPress(this.calendar, message)
         : message.type === "feed.act" && message.action === "rsvp" && !(message.shown && message.answer === "yes") ? this.calendar.pressCheck(message.item)
         : message.type === "event.rsvp" && message.shown === undefined ? this.calendar.pressCheck(message.event) : undefined,
       heard: message.type === "request" && message.via === "voice" && node && !this.wiped && typeof message.id === "string" && isRequestId(message.id) && typeof message.text === "string" && message.text.trim() && this.speaks(ws)
@@ -3970,8 +3970,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     const handle = () => {
       const handled = this.handleMessage(ws, message, ingress);
-      return ingress.admission || ingress.withdrawal || ingress.heard ? handled.finally(() => {
+      return ingress.admission || ingress.withdrawal || ingress.heard || ingress.calendarPress?.finish ? handled.finally(() => {
         if (!ingress.started) {
+          ingress.calendarPress?.finish?.();
           if (ingress.heard && ingress.heard.run === undefined) {
             const { key, turn, next } = ingress.heard;
             this.hearing.delete(key);
@@ -4566,7 +4567,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         });
         if (ingress.withdrawal) return handled;
         ingress.started = true;
-        this.ctx.waitUntil(ingress.admission ? handled.finally(ingress.admission.finish) : handled);
+        this.ctx.waitUntil(ingress.admission || ingress.calendarPress?.finish ? handled.finally(() => {
+          ingress.admission?.finish();
+          ingress.calendarPress?.finish?.();
+        }) : handled);
         break;
     }
   }

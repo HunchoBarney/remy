@@ -13,6 +13,36 @@ const people = (list: (string | undefined)[]) => createHash("sha256")
 const recipients = (row: Omit<CalEvent, "calendar">) => row.guests_incomplete || (row.guests && !row.attendees?.length)
   ? undefined : people((row.attendees ?? []).map(({ email }) => email));
 
+export function editPress(calendar: Calendar, message: { type: string; event?: Record<string, unknown>; seen?: string[] }) {
+  const id = message.event?.id, source = message.event?.calendar;
+  const current: ((() => boolean) & { until?: number }) | undefined = calendar.pressCheck(id);
+  if (!current || typeof id !== "string" || !id.startsWith("outlook:") || typeof source !== "string" || !source.startsWith("outlook:")) return current;
+  const move = message.type === "calendar.update";
+  const seen = move ? [] : message.seen;
+  if (!Array.isArray(seen)) return current;
+  if (!seen.every((one) => typeof one === "string")) return () => false;
+  const expected = move ? undefined : people(seen);
+  const prefix = "cal:outlook:events:" + source.slice("outlook:".length) + ":";
+  const latest = new Map<string, { order: number; matches: boolean }>();
+  const unwatch = calendar.cache.observeProvider((key, order, page) => {
+    if (!key.startsWith(prefix) || !Array.isArray(page.rows)) return;
+    const range = key.slice(prefix.length);
+    if (!/^(?:today:\d+-\d+|\d+:\d+)$/.test(range) || (latest.get(range)?.order ?? 0) >= order) return;
+    const direct = page.rows.length - (page.carried_at?.length ?? 0);
+    for (let i = 0; i < direct; i++) {
+      const row = page.rows[i] as CalEvent;
+      if (row.id !== id) continue;
+      const matches = move ? !row.guests : recipients(row) === expected;
+      latest.set(range, { order, matches });
+      if (!matches) break;
+    }
+  });
+  return Object.assign(() => current() && [...latest.values()].every((read) => read.matches), {
+    until: current.until,
+    finish() { unwatch(); latest.clear(); },
+  });
+}
+
 type PressCheck = (() => boolean) & { read?: (row: Omit<CalEvent, "calendar">) => void };
 
 export function outlookPressCheck(calendar: Calendar, ask: Ask, { event, seen }: PressedDelete): PressCheck {

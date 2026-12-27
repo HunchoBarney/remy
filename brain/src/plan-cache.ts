@@ -19,6 +19,7 @@ export class PlanCache {
   private apps = 0;
   private readonly refreshing = new Map<string, Promise<unknown>>();
   private providerOrder = 0;
+  private readonly observers = new Set<(name: string, order: number, page: ProviderPage["value"]) => void>();
   private readonly providerPages = new Map<string, ProviderPage>();
   private readonly providerTokens = new Map<string, symbol>();
   private readonly root: PlanCache;
@@ -91,6 +92,11 @@ export class PlanCache {
     return this.scope ? key.replace(/^\w+:\w+/, `$&:~${this.scope}~`) : key;
   }
 
+  observeProvider(observe: (name: string, order: number, page: ProviderPage["value"]) => void) {
+    this.observers.add(observe);
+    return () => this.observers.delete(observe);
+  }
+
   async read<T>(name: string, find: () => Promise<T>, ttl = PLAN_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
     const key = this.own(name), provider = providerPage.test(key);
     const pending = this.root.refreshing.get(key);
@@ -121,6 +127,10 @@ export class PlanCache {
       this.pruneProviderPages(now);
       if (now - at >= this.keeps) return value;
       const later = this.root.providerPages.get(key);
+      for (const observe of this.observers) {
+        if (later) observe(name, later.order, later.value);
+        observe(name, order, value as ProviderPage["value"]);
+      }
       if (later && later.order > order) return later.value as T;
       this.root.providerPages.set(key, { at, order, value: value as ProviderPage["value"] });
     } else {
