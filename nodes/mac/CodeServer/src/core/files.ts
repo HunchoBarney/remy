@@ -24,7 +24,7 @@ export class SentFiles extends FileStore {
     this.startCopy = (runId, id, coming, path) => {
       const run = journal(runId);
       if (!run) throw new Error("The task is no longer available.");
-      const copy = download(run, id, coming, path);
+      const copy = download(run, id, coming, path, this.checkAccess);
       return { ...copy, publish: () => { this.checked.set(path, { proof: copy.publish(), run }); } };
     };
   }

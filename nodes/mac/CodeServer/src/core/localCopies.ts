@@ -40,7 +40,7 @@ export function inspectCopy(path: string, proof: LocalCopy): "missing" | "differ
   }
 }
 
-export function download(journal: Journal, id: string, coming: string, path: string) {
+export function download(journal: Journal, id: string, coming: string, path: string, checkAccess: () => void) {
   const fd = openSync(coming, "wx", 0o600);
   const original = fstatSync(fd, { bigint: true });
   const hash = createHash("sha256");
@@ -57,8 +57,10 @@ export function download(journal: Journal, id: string, coming: string, path: str
       const saved = proof();
       if (inspectCopy(coming, saved) !== "same") throw new Error("The downloaded file changed.");
       if (journal.saved.localCopies?.[id]) throw new Error("There is already a copy of this file.");
+      checkAccess();
       journal.setCopy(id, saved);
       recorded = true;
+      checkAccess();
       linkSync(coming, path);
       published = true;
       return saved;
