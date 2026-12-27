@@ -1,4 +1,4 @@
-import { type ActivityItem, type AppAction, ComposioApps, ComposioError, connectionKey, UnconfirmedWrite, unknownOutcome } from "../apps.ts";
+import { type ActivityItem, ComposioApps, ComposioError, connectionKey, UnconfirmedWrite, unknownOutcome } from "../apps.ts";
 import { type Ask, type Calendar, type GoogleCalendarRoute, Refusal, type Undos } from "../calendar.ts";
 import * as rows from "../did.ts";
 import { REMY_FAULT } from "../failure.ts";
@@ -32,7 +32,6 @@ interface WindowMailHost {
   readonly undos: Undos;
   readonly mailTaught: MailTaught;
   readonly recentMail: RecentMails;
-  readonly invites: WeakMap<AppAction, string>;
   sending: Set<string>;
   gmailInventory?: { read: number; keys: Set<string> };
   lookForMail(home: string | undefined, sent?: boolean): Promise<void>;
@@ -49,7 +48,7 @@ interface WindowMailHost {
   inviteAnswered(home: string | undefined, answered: string | string[], hideMs?: number): Promise<void>;
   changed(ws: WebSocket, home: string | undefined, timeZone: string, item: ActivityItem | undefined, what: ("calendar" | "tasks")[]): Promise<void>;
   waiting(ws: WebSocket): boolean;
-  inviteRoute(home: string | undefined, id: string, timeZone: string): Promise<{ apps: string[]; run?: Execute; google?: GoogleCalendarRoute }>;
+  inviteRoute(home: string | undefined, id: string, timeZone: string): Promise<{ apps: string[]; run?: Execute; google?: GoogleCalendarRoute; current: ReturnType<Calendar["inviteCheck"]> }>;
   ask(ws: WebSocket, ask: Omit<Ask, "kind" | "receipt"> & { kind?: "send" | "other"; receipt?: Ask["receipt"] }, before?: PendingConfirm, run?: SavedCleanup["run"]): void;
   answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed"): Promise<unknown>;
   answerable(id: string): Kept | undefined;
@@ -158,12 +157,12 @@ async function handleFeedAct(host: WindowMailHost, ctx: WindowContext, message: 
       return;
     }
     if (host.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
-    const { apps: calApps, run, google } = await host.inviteRoute(home, item.id, timeZone);
+    const { apps: calApps, run, google, current } = await host.inviteRoute(home, item.id, timeZone);
     const ask = await host.calendar.rsvp(calApps, run, item.id, message.answer ?? "yes", timeZone, google, true);
     if (ws.readyState >= 2) return;
     if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
     if (host.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
-    host.invites.set(ask.action, item.id);
+    if (!current(item, timeZone)) throw new Refusal("Refresh the calendar first.");
     host.ask(ws, ask);
     return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
   }

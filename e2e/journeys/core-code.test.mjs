@@ -443,3 +443,104 @@ test("Create keeps the selected helper and its draft while sizing the panes, inc
     assert.ok(await reachable(button("Send")))
   } finally { runner.write = write; await who.close() }
 })
+
+test("Devices shows why work waits or fails and keeps keyboard focus as tasks finish in a wide and narrow window", async () => {
+  const name = "開発室" + "NorthwestBuildHost".repeat(3)
+  const folder = "長い名前" + "UnbrokenWorkspace".repeat(8)
+  const first = "確認" + "UnbrokenTaskTitle".repeat(9)
+  const second = "点検" + "AnotherUnbrokenTaskTitle".repeat(7)
+  const third = "Check the archive"
+  const reason = "The test fixture is missing."
+  const deviceMac = rig.makeMac("layout")
+  await deviceMac.signIn((await rig.invite()).code)
+  const write = deviceMac.write.bind(deviceMac)
+  deviceMac.write = (message) => write(message.type === "hello" ? { ...message, device: { kind: "mac", name: "Mac", computer: name } } : message)
+  const helper = deviceMac.runner = Object.assign(new Runner(deviceMac), { name, folders: [{ folder: "layout-fixture", name: folder }] })
+  await deviceMac.start()
+  await until("layout Mac never joined", () => deviceMac.features?.includes("runner.v1"))
+  helper.hello()
+  const id = await until("no managed route", async () => (await get({ op: "list", kind: "runner" })).changes.find(({ object }) => object.name === name && object.codex === "managed")?.object.id)
+  const project = await until("no layout project", async () => (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.folders.some((f) => f.runner === id && f.folder === "layout-fixture"))?.object.id)
+  const who = await person(rig, { width: 1263, height: 686, dark: true })
+  try {
+    const page = who.page
+    await who.go("Devices")
+    const device = page.getByRole("navigation", { name: "Your devices" }).getByRole("button").filter({ hasText: name })
+    await device.click()
+    const group = (label) => page.getByRole("region", { name: label, exact: true })
+    const active = (title) => group("Active tasks").getByRole("button").filter({ hasText: title })
+    const recent = (title) => group("Recent tasks").getByRole("button").filter({ hasText: title })
+    const focused = (row) => row.and(page.locator(":focus"))
+    const heading = page.getByRole("heading", { name: "Mac (" + name + ")", exact: true })
+    const folderLabel = group("Folders").getByText(folder, { exact: true })
+    await folderLabel.waitFor()
+    assert.ok(await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches))
+
+    const begin = async (title) => {
+      const { made, error } = await change({ op: "thread.create", runner: id, project, title, text: title })
+      assert.ok(made, error)
+      return made
+    }
+    const started = (id) => until("the Mac never started " + id, () => helper.started.find((run) => run.thread === id))
+    const one = await started(await begin(first))
+    const two = await started(await begin(second))
+    const three = await begin(third)
+    const waiting = active(third).getByText("Waiting for other work on " + name + " to finish.", { exact: true })
+    await waiting.waitFor()
+
+    const fits = async (label, width) => {
+      await label.waitFor()
+      const measure = () => label.evaluate((el) => {
+        const { left, right } = el.getBoundingClientRect()
+        const { left: paneLeft, right: paneRight } = el.closest('[data-shell="devices"]').getBoundingClientRect()
+        const text = document.createRange()
+        text.selectNodeContents(el)
+        const lines = [...text.getClientRects()].map(({ left, right }) => [left, right])
+        return { left, right, paneLeft, paneRight, viewport: innerWidth, client: el.clientWidth, scroll: el.scrollWidth, lines }
+      })
+      const settled = (m) => m.viewport === width && m.left >= m.paneLeft - 1 && m.right <= Math.min(m.paneRight, width) + 1 &&
+        m.scroll <= m.client + 1 && (width !== 392 || m.lines.length > 1) &&
+        m.lines.every(([left, right]) => left >= m.left - 1 && right <= m.right + 1)
+      const end = Date.now() + 2_000
+      let m = await measure()
+      while (!settled(m) && Date.now() < end) {
+        await label.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+        m = await measure()
+      }
+      assert.ok(settled(m), "name or title did not fit at " + width + "px: " + await label.textContent() + " " + JSON.stringify(m))
+    }
+    await fits(heading, 1263)
+    await fits(folderLabel, 1263)
+    await fits(active(first).getByText(first, { exact: true }), 1263)
+    await active(first).focus()
+    await focused(active(first)).waitFor()
+    helper.report(one.run, { type: "state", state: "failed", reason })
+    const outcome = "Failed · " + reason
+    const failed = group("Recent tasks").getByRole("button", { name: first + " " + outcome, exact: true })
+    await failed.getByText(outcome, { exact: true }).waitFor()
+    await focused(failed).waitFor()
+
+    const last = await started(three)
+    await page.setViewportSize({ width: 392, height: 686 })
+    await fits(heading, 392)
+    await fits(folderLabel, 392)
+    await fits(active(second).getByText(second, { exact: true }), 392)
+    await fits(failed.getByText(first, { exact: true }), 392)
+    await failed.getByText(outcome, { exact: true }).waitFor()
+    await active(second).focus()
+    await focused(active(second)).waitFor()
+    helper.report(two.run, { type: "state", state: "done" })
+    await recent(second).getByText("Done", { exact: true }).waitFor()
+    await focused(recent(second)).waitFor()
+
+    await device.focus()
+    await focused(device).waitFor()
+    helper.report(last.run, { type: "state", state: "done" })
+    await recent(third).waitFor()
+    await focused(device).waitFor()
+    await group("Active tasks").waitFor({ state: "hidden" })
+  } finally {
+    await deviceMac.stop()
+    await who.close()
+  }
+})

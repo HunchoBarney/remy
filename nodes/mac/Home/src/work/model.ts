@@ -238,6 +238,14 @@ export interface Computer {
   seen_at?: number
   added_at: number
 }
+export interface CodingDevice {
+  kind: "mac" | "pc" | "cloud"
+  online: boolean
+  engines: string[]
+  parallel: number
+  seen_at?: number
+  folders?: { folder: string; name: string }[]
+}
 /** A computer that can code, his own Mac and PC included. */
 export interface Coder { offered?: { folder: string; repo?: string }[]; id: string; name: string; kind: "mac" | "pc" | "cloud"; online: boolean; /** Its agents can be given files. */ files?: true }
 /** What he types on a computer to add it, until `until`. */
@@ -302,6 +310,7 @@ export interface Work {
   computers: Computer[]
   /** Every computer that can code, the newest first. */
   coders: Coder[]
+  codingDevices?: Record<string, CodingDevice>
   subscription?: { macs: string[]; problem?: string; offers?: Record<string, NonNullable<Coder["offered"]>> }
   /** Whether he can add and remove computers here: `soon` until the list is current. Left out where the brain doesn't offer it. */
   adds?: "soon" | "now"

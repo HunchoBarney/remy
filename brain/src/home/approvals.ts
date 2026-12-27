@@ -1,6 +1,6 @@
 import { type NodeResult, REMY_MAC } from "../agent.ts";
 import type { AppAction } from "../apps.ts";
-import type { Ask } from "../calendar.ts";
+import { type Ask, type Calendar, Refusal } from "../calendar.ts";
 import { remoteSendEffect, tapEffect } from "../remote-approval.ts";
 import { REMY_CORE } from "../tools/work.ts";
 import { isReceiptRun } from "../request-receipts.ts";
@@ -23,6 +23,7 @@ interface ApprovalHost extends Pick<AnswerHost,
   | "pendingSend" | "pendingToken" | "reaches" | "receipted" | "receiptOpen" | "runs" | "runStopped"
   | "sendDestinations" | "stayAwake" | "steeringRuns" | "stopIdentity" | "undos" | "waiting" | "wiped"
 > {
+  readonly calendar: Calendar;
   readonly receipts: WeakMap<AppAction, Ask["receipt"]>;
   remoteHolds: Map<string, RemoteHold>;
   remoteLive(hold: RemoteHold): boolean;
@@ -234,6 +235,8 @@ export function approvalTier(host: ApprovalHost, action: AppAction | undefined, 
 }
 
 export function ask(host: ApprovalHost, ws: WebSocket, ask: Omit<Ask, "kind" | "receipt"> & { kind?: "send" | "other"; receipt?: Ask["receipt"] }, before?: PendingConfirm, run?: SavedCleanup["run"]): void {
+  const review = host.calendar.reviews.get(ask.action);
+  if (review && !review.current()) throw new Refusal("Refresh the calendar first.");
   ask.action.from ??= host.reaches(ask.action);
   const { recipient, continued, following, group, stopAction, editSpan } = before ?? {};
   const confirm: NonNullable<typeof host.pendingConfirm> = { id: crypto.randomUUID(), at: Date.now(), recipient, continued, following, group, stopAction, editSpan };
@@ -250,6 +253,6 @@ export function ask(host: ApprovalHost, ws: WebSocket, ask: Omit<Ask, "kind" | "
   host.pendingConfirm = confirm;
   if (run?.asked && host.pendingNode) host.openChats.put({ run: run.id, node: host.pendingNode, ...run.asked, state: "card", at: confirm.at, card: confirm.id });
   host.stayAwake();
-  host.pendingConfirm.sent = { type: "confirm", id: host.pendingConfirm.id, prompt: ask.prompt, ...(run && isReceiptRun(run.id) ? { run: run.id } : {}), app: ask.app, kind: ask.kind ?? "delete", expires_at: host.pendingConfirm.at + CONFIRM_TTL_MS };
+  host.pendingConfirm.sent = { type: "confirm", id: host.pendingConfirm.id, prompt: ask.prompt, ...(run && isReceiptRun(run.id) ? { run: run.id } : {}), app: ask.app, kind: ask.kind ?? "delete", expires_at: Math.min(host.pendingConfirm.at + CONFIRM_TTL_MS, review?.until ?? Infinity) };
   ws.send(JSON.stringify(host.pendingConfirm.sent));
 }

@@ -443,6 +443,8 @@ export function projectWork({ copy, state, syncing, ended, lives, shown, unread,
     computers: computers(copy.all("runner")),
     coders: coders(copy.all("runner"), state.devices ?? []),
     subscription: subscription(copy.all("runner"), !syncing && state.connection === "online"),
+    codingDevices: Object.fromEntries(copy.all("runner").flatMap(({ id, kind, online, engines, parallel, seen_at, folders }) =>
+      kind === "brain" ? [] : [[id, { kind, online, engines, parallel, seen_at, folders: folders?.map(({ folder, name }) => ({ folder, name })) }]])),
     adds,
     invite,
     joined,
