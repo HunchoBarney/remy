@@ -22,7 +22,9 @@ import { WHOOP_FEATURE, WhoopLink } from "./whoop"
 import { toast } from "sonner"
 import type { KeptBase, NewerMail, SourceCheck, TaughtSender } from "./types"
 import { active, added, appName, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
-import { clearSnapshot, freshParts, homeKey, readSnapshot, setHomeKey, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
+import { isNative } from "./native"
+import { savedCalendar } from "./saved-calendar"
+import { calendarRows, taskRows, homeChanged, wholeMacPart, clearSnapshot, freshParts, homeKey, readSnapshot, setHomeKey, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
@@ -261,19 +263,6 @@ const FEED_LATE_MS = 45_000
 const FEED_RETRIES_MS = [35_000, 2 * 60_000, 10 * 60_000]
 const SEND_UNCONFIRMED = "Sending wasn't confirmed. Check the app before sending again."
 
-function homeChanged(previous: Settings | null, next: Settings) {
-  if (!previous) return false
-  if (previous.epoch && previous.epoch !== next.epoch) return true
-  if (previous.account_key) return previous.account_key !== next.account_key
-  return !next.account_key && !previous.epoch && Boolean(previous.account?.home) && previous.account?.home !== next.account?.home
-}
-
-function wholeMacPart(message: Inbound, calendar: RemyState["calendar"]) {
-  if (message.type === "tasks" && message.part === "mac" && Array.isArray(message.tasks) && Array.isArray(message.lists)) return "tasks"
-  if (message.type === "calendar" && message.part === "mac" && Array.isArray(message.events) && Array.isArray(message.calendars)
-      && (!calendar || (calendar.from === message.from && calendar.to === message.to))) return "calendar"
-}
-
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
   readonly mail = new MailLoader((message) => this.bridge.send(message), () => this.words)
@@ -375,6 +364,10 @@ export class RemyClient {
   private linking?: string
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
+  private savedCalendar = savedCalendar(
+    () => [this.grid, this.freshAt, this.waitingForMac, this.state, this.calParts, this.todayRead],
+    patch => { this.set(patch); this.save() },
+  )
   private todayRead?: TodayRead
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
   private unsubscribe = () => {}
@@ -436,8 +429,6 @@ export class RemyClient {
       const at = snap[part]?.at
       if (at !== undefined && !(part === "calendar" && snap.earlier)) stale[part] = this.freshAt[part] = at
     }
-    const merged = <T, K extends keyof T>(halves: Partial<Record<Part, T>>, keys: K[]) =>
-      Object.fromEntries(keys.map((key) => [key, [halves.mac, halves.brain].flatMap((half) => (half?.[key] as unknown[]) ?? [])])) as { [P in K]: T[P] }
     if (snap.tasks) this.taskParts = snap.tasks.parts
     if (snap.calendar) this.calParts = snap.calendar.parts
     return {
@@ -445,8 +436,8 @@ export class RemyClient {
       loaded: { ...initial.loaded, feed: Boolean(snap.feed), tasks: Boolean(snap.tasks), apps: Boolean(snap.apps) },
       ...(snap.feed ? { feed: snap.feed.items, mail: snap.feed.mail ?? null, mailMore: snap.feed.more === true, partial: snap.feed.partial, checks: snap.feed.checks ?? [] } : {}),
       ...(snap.suggestions ? { suggestions: snap.suggestions.items, suggestionsUsed: snap.suggestions.used } : {}),
-      ...(snap.tasks ? { tasks: merged(snap.tasks.parts, ["lists", "tasks"]) } : {}),
-      ...(snap.calendar ? { calendar: { from: snap.calendar.from, to: snap.calendar.to, ...merged(snap.calendar.parts, ["calendars", "events"]), loading: false } } : {}),
+      ...(snap.tasks ? { tasks: taskRows(snap.tasks.parts) } : {}),
+      ...(snap.calendar ? { calendar: { from: snap.calendar.from, to: snap.calendar.to, ...calendarRows(snap.calendar.parts), loading: false } } : {}),
       ...(snap.apps ? { apps: snap.apps.items } : {}),
       ...(snap.devices ? { devices: snap.devices.items } : {}),
     }
@@ -460,7 +451,7 @@ export class RemyClient {
     if (now.every((value, i) => value === this.saved[i])) return
     this.saved = now
     const at = this.freshAt
-    const snap: Snapshot = { v: 2, key: this.key }
+    const snap: Snapshot = { v: 3, key: this.key }
     if (at.feed) snap.feed = { at: at.feed, items: s.feed, ...(s.mail ? { mail: s.mail } : {}), ...(s.mailMore ? { more: true as const } : {}), partial: s.partial, checks: s.checks }
     if (at.suggestions) snap.suggestions = { at: at.suggestions, items: s.suggestions, used: s.suggestionsUsed }
     if (at.tasks) snap.tasks = { at: at.tasks, parts: this.taskParts }
@@ -477,7 +468,7 @@ export class RemyClient {
       this.set({ macFresh: { ...this.state.macFresh, [mac]: true } })
       if (this.waitingForMac.delete(mac)) parts.push(mac)
     }
-    if (!parts.length) return
+    if (!parts.length) return !!mac
     const stale = { ...this.state.stale }
     for (const part of parts) {
       if ((part === "tasks" || part === "calendar") && stale[part] !== undefined && !this.state.macFresh[part] &&
@@ -490,6 +481,7 @@ export class RemyClient {
     }
     if (Object.keys(stale).length !== Object.keys(this.state.stale).length) this.set({ stale })
     if (parts.includes("feed")) this.onFreshFeed.splice(0).forEach((run) => run(true))
+    return true
   }
 
   /**
@@ -555,6 +547,7 @@ export class RemyClient {
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
     clearTimeout(this.feedTimer)
+    this.savedCalendar.clear()
     this.freshAt = {}
     this.waitingForMac.clear()
     this.taskParts = {}
@@ -610,6 +603,7 @@ export class RemyClient {
     this.unsubscribe()
     this.unsubscribe = this.bridge.subscribe((message) => this.receive(message))
     this.awaitingHello = true
+    this.savedCalendar.watch()
     if (this.state.connection === "connecting") this.waitForConnection()
     this.send({ type: "hello" })
   }
@@ -989,7 +983,7 @@ export class RemyClient {
       this.feedDetailPreviews.delete(id)
     }
     for (const [id, detail] of Object.entries(s.unavailableFeedDetails)) if (belongsTo(detail.item, removal)) ids.add(id)
-    const { brain: cal, mac } = this.calParts
+    const { brain: cal } = this.calParts
     if (cal) {
       const gone = new Set(cal.calendars.filter(c => c.connection_key ? c.connection_key === key : c.source === slug).map(c => c.id))
       const events = cal.events.filter(e => !gone.has(e.calendar)).map(event => withoutPrep(event, slug))
@@ -999,13 +993,11 @@ export class RemyClient {
     this.year.remove(c => c.connection_key ? c.connection_key === key : c.source === slug)
     const shownGrid = s.calendarGrid
     const gridGone = new Set((shownGrid?.calendars ?? []).filter(c => c.connection_key ? c.connection_key === key : c.source === slug).map(c => c.id))
-    const { brain: tasks, mac: local } = this.taskParts
+    const { brain: tasks } = this.taskParts
     if (tasks) {
       const gone = new Set(tasks.lists.filter(l => l.connection_key ? l.connection_key === key : l.source === slug).map(l => l.id))
       this.taskParts.brain = { lists: tasks.lists.filter(l => !gone.has(l.id)), tasks: tasks.tasks.filter(t => !gone.has(t.list)) }
     }
-    const calendars = [mac, this.calParts.brain]
-    const lists = [local, this.taskParts.brain]
     this.set({
       feed, mail, foundMail, mailSearch: null, suggestions,
       foundEvents: s.foundEvents.filter(event => event.connection_key !== key),
@@ -1018,10 +1010,10 @@ export class RemyClient {
       unavailableFeedDetails: Object.fromEntries(Object.entries(s.unavailableFeedDetails).filter(([id]) => !ids.has(id))),
       catchups: Object.fromEntries(Object.entries(s.catchups).filter(([id]) => suggestions.some(item => item.id === id))),
       scan: (s.scan?.connection_key ? s.scan.connection_key === key : s.scan?.source === slug) ? null : s.scan,
-      calendar: s.calendar && { ...s.calendar, calendars: calendars.flatMap(c => c?.calendars ?? []), events: calendars.flatMap(c => c?.events ?? []) },
+      calendar: s.calendar && { ...s.calendar, ...calendarRows(this.calParts) },
       calendarGrid: shownGrid && { ...shownGrid, calendars: shownGrid.calendars.filter(c => !gridGone.has(c.id)),
         events: shownGrid.events.filter(e => !gridGone.has(e.calendar)).map(event => withoutPrep(event, slug)) },
-      tasks: s.tasks && { lists: lists.flatMap(l => l?.lists ?? []), tasks: lists.flatMap(l => l?.tasks ?? []) },
+      tasks: s.tasks && taskRows(this.taskParts),
     })
   }
 
@@ -1072,6 +1064,7 @@ export class RemyClient {
     this.whoop.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
+    this.savedCalendar.stop()
   }
 
   subscribe = (listener: () => void) => {
@@ -1616,9 +1609,9 @@ export class RemyClient {
     const changed = !c || c.from !== from || c.to !== to
     if (changed) {
       this.calParts = {}
-      this.waitingForMac.delete("calendar")
+      this.savedCalendar.clear()
     }
-    if (!quiet) this.set({ calendar: { from, to, calendars: c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
+    if (!quiet || changed) this.set({ calendar: { from, to, calendars: changed ? [] : c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
     this.cancelReads("load-calendar")
     const id = "calendar-load-" + nextId()
     this.todayRead = new TodayRead(id, !!quiet, this.todayRead?.gap)
@@ -1803,7 +1796,8 @@ export class RemyClient {
     if (message.type === "calendar" && !id && message.part === "mac") this.grid.fromMac(message)
     const refresh = message.type === "calendar" && !id && this.state.connection === "online" &&
       (this.state.calendarGrid || this.state.calendarYear || this.state.calendar?.checkedAt || (this.state.calendar && (message.from !== this.state.calendar.from || message.to !== this.state.calendar.to)))
-    if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings))) {
+    if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings)) ||
+        (message.type === "home.key" && typeof window !== "undefined" && isNative() && this.words.key && this.words.key !== message.key)) {
       this.forgetSaved()
     }
     if (message.type === "apps" && !listed(message)) {
@@ -1880,9 +1874,10 @@ export class RemyClient {
         return
       }
     }
+    const before = this.calParts.brain
     this.apply(message)
     if (message.type === "error" && id) this.retireAttempt(id)
-    this.markFresh(message)
+    if (this.markFresh(message) && message.type === "calendar") this.savedCalendar.watch(message, before)
     // The Mac answers for its own calendars each time, so its changes leave the days read of the others as they are
     if (refresh) this.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")
     if (this.refreshOnSignIn && message.type === "settings" && (message.settings.account_key || message.settings.account?.home)) {
@@ -2074,9 +2069,8 @@ export class RemyClient {
         if (message.id && ((target !== "load-tasks" && target !== "tasks-add") || confirmed)) this.pending.delete(message.id)
         const was = this.taskParts[message.part ?? "brain"]
         this.taskParts[message.part ?? "brain"] = { lists: list(message.lists, was?.lists ?? []), tasks: list(message.tasks, was?.tasks ?? []) }
-        const parts = [this.taskParts.mac, this.taskParts.brain].filter((p) => p !== undefined)
         this.set({
-          tasks: { lists: parts.flatMap((p) => p.lists), tasks: parts.flatMap((p) => p.tasks) },
+          tasks: taskRows(this.taskParts),
           loaded: { ...s.loaded, tasks: s.loaded.tasks || confirmed },
           ...(confirmed && target === "tasks-add" ? { sent: { ...s.sent, "tasks-add": Date.now() } } : {}),
         })
@@ -2096,8 +2090,7 @@ export class RemyClient {
         if (message.id && (target !== "load-calendar" || checked)) this.pending.delete(message.id)
         const was = this.calParts[message.part ?? "brain"]
         this.calParts[message.part ?? "brain"] = { calendars: list(message.calendars, was?.calendars ?? []), events: list(message.events, was?.events ?? []) }
-        const parts = [this.calParts.mac, this.calParts.brain].filter((p) => p !== undefined)
-        const merged = { calendars: parts.flatMap((p) => p.calendars), events: parts.flatMap((p) => p.events) }
+        const merged = calendarRows(this.calParts)
         const reload = checked && read?.outdates(s.calendarGrid, { from: message.from, to: message.to, ...merged }) ? s.calendarGrid : null
         this.set({ calendar: { from: message.from, to: message.to, ...merged, ...read?.says(s.calendar, merged, checked, !!reload), loading: !confirmed && (s.calendar?.loading ?? true) } })
         if (valid) this.grid.lend(message.part ?? "brain", message)
