@@ -118,7 +118,7 @@ export class UnsentMail {
         this.parked.set(key, composer)
         continue
       }
-      const compare = draft !== undefined && !composer.other && composer.files?.length !== 0
+      const compare = draft !== undefined && !composer.other && (composer.thread || composer.files?.length !== 0)
       back[key] = composer.kept && !draft ? { ...composer, other: { review: null, missing: true } } : compare ? { ...composer, other: { review: null } } : composer
       if (compare) this.changed.push(composer)
     }
@@ -193,12 +193,12 @@ export class UnsentMail {
     if (this.desk.saving(key) || !current || current.account !== composer.account || current.draft !== draft || current.other?.review !== null) return
     if (now) {
       const sameReply = current.other.version === undefined && current.thread && now.base && now.base === current.base && now.opened && current.to.length === 1 && now.to?.length === 1 && current.to[0] === now.to[0] &&
-        !current.cc.length && !current.bcc.length && !now.cc?.length && !now.bcc?.length && !current.kept && !now.kept && !current.files?.length
+        !current.cc.length && !current.bcc.length && !now.cc?.length && !now.bcc?.length && !current.kept && !now.kept && !current.files
       const change = sameReply ? { opened: now.opened, other: undefined } : { other: { text: now.text, review: now } }
       this.desk.show({ ...composers, [key]: { ...current, ...change } })
       return
     }
-    if (current.kept) return this.desk.show({ ...composers, [key]: { ...current, other: { review: null, missing: true } } })
+    if (current.kept || (current.thread && current.files?.length === 0)) return this.desk.show({ ...composers, [key]: { ...current, other: { review: null, missing: true } } })
     if (!composer.thread) return
     this.desk.show({ ...composers, [key]: { ...current, draft: undefined, other: undefined, saved: undefined } })
     toast("Gmail no longer has this draft", { id: "mail-draft-" + key, description: `“${subject}” may have been sent from somewhere else`, duration: 12_000 })

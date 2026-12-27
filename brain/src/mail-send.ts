@@ -2,7 +2,7 @@ import { Refusal } from "./calendar.ts";
 import { same } from "./feed.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import type { MailChange, MailCompose, MailFile, MailMessage, MailUpload } from "./mail-contract.ts";
-import { addresses, draftIndex, draftMade, gmailId, jsonBytes, mailBody, forwardSource, type MailRun, messageAt, messageId, sentMessage, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, draftIndex, draftMade, gmailId, jsonBytes, mailBody, forwardSource, type MailRun, messageAt, messageId, replyPeriod, sentMessage, threadId, threadMessages, unseen } from "./mail-read.ts";
 import { unchanged } from "./saved-replies.ts";
 
 const RECIPIENTS_MAX = 100;
@@ -102,6 +102,10 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
     const updated = await saveDraftCopy(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
     const revision = updated.draft === mail.draft ? updated.revision : undefined;
     const body = await checkDraft(read, mail.draft, revision);
+    if (mail.thread && (mail.seen || mail.shown)) {
+      const held = await unseen(read, mail.thread, mail.seen ?? mail.shown, undefined, mail.seen ? undefined : { after: "you opened this", replacing: true }, undefined, revision);
+      if (held) throw new Refusal(held.why);
+    }
     if (body) written?.({ revision: body.id, files: fileEvidence(body, "DRAFT") });
     const thread = threadId(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }) as Raw ?? {}) ?? mail.thread;
     return gmailId(thread) ? thread : undefined;
@@ -136,10 +140,10 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
   if (mail.thread && !mail.forward) {
     const all = await threadMessages(run, mail.thread, undefined, true);
     if (all.some((raw) => !Array.isArray(raw.labelIds))) throw new Error("Gmail didn't identify every message");
-    const asked = pressed === undefined ? 0 : Math.max(0, ...all.filter((raw) => !gmailLabels(raw).has("SENT") && !gmailLabels(raw).has("DRAFT")).map(messageAt).filter((at) => at <= pressed));
+    const { after: asked, before } = pressed === undefined ? { after: 0, before: undefined } : replyPeriod(all, pressed);
     const later = (at: number) => !at || at >= (at % 1000 ? asked : Math.floor(asked / 1000) * 1000);
     const copies = all.filter((raw) => later(messageAt(raw)) && gmailLabels(raw).has("SENT"));
-    const found = await sentMessage(run, possible, copies, { ...mail, revision: written?.revision }, since);
+    const found = await sentMessage(run, possible, copies, { ...mail, before, revision: written?.revision }, since);
     if (pressed !== undefined && !found && asked <= since) throw new Error("The earlier reply remains unconfirmed");
     await verifyFiles(run, mail, found, written);
     return found ? { thread: mail.thread } : undefined;

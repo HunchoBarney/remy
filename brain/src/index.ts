@@ -5751,7 +5751,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
                 continue;
               }
               // He may have sent or changed it in Mail while Sent was read.
-              const latest = await review(receipt.page);
+              const latest = await review(receipt.page) || await review();
               const since = outdated() ?? latest?.text;
               if (since) {
                 refused = true;

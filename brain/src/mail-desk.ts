@@ -390,7 +390,8 @@ export class MailDesk {
 
   private saveDraft(run: MailRun, mail: MailCompose, checked = false, read?: MailRun) {
     const files = Boolean(mail.files?.length || mail.draft_files);
-    const kept = checked ? undefined : this.drafts.get(mail.key);
+    const prior = this.drafts.get(mail.key);
+    const kept = checked ? undefined : prior;
     // Gmail keeps a draft's files when it's saved without any, so once he has removed them all Mail asks for a new one.
     const earlier = kept?.account === mail.account && kept.thread === mail.thread && !(kept.files && !files && !mail.draft) ? kept.saving : undefined;
     const saving = (async () => {
@@ -411,7 +412,11 @@ export class MailDesk {
     void saving.then(({ draft, revision }) => {
       const entry = this.drafts.get(mail.key);
       if (entry?.saving === saving && revision) entry.saved = { draft, revision };
-    }, () => {});
+    }, (error) => {
+      if (error instanceof ComposioError && error.status === 429 && mail.draft && mail.opened && prior?.account === mail.account &&
+          prior.thread === mail.thread && prior.saved?.draft === mail.draft && prior.saved.revision === mail.opened &&
+          this.drafts.get(mail.key)?.saving === saving) this.drafts.set(mail.key, prior);
+    });
     if (this.drafts.size > 50) this.drafts.delete(this.drafts.keys().next().value!);
     return saving;
   }
@@ -611,12 +616,16 @@ export class MailDesk {
       if (!current || !readableDraft(current) || ids.get(revision) !== mail.draft ||
           this.replies.find(mailbox, thread)?.version !== his.version || this.replies.messageIn(mail.draft) !== revision) throw new Refusal(unverified);
     }
-    const row = (other || hidden) && this.replies.row(mailbox, thread);
+    const previousRow = mail.draft && his?.draft === mail.draft && his.state === "saved" && this.replies.row(mailbox, thread);
+    let row = (other || hidden) && this.replies.row(mailbox, thread);
     const version = this.replies.saving(mailbox, thread, { ...mail, draft: this.free(mail) });
     let draft: string | undefined, revision: string | undefined;
     try {
       const save = replace ?? (() => this.saveDraft(this.writer(route, mail.key.startsWith(AGENT_DRAFT)), mail, hidden || !!mail.draft || base !== undefined || his?.state === "native"));
       ({ draft, revision } = await save());
+    } catch (error) {
+      if (previousRow && error instanceof ComposioError && error.status === 429) row = previousRow;
+      throw error;
     } finally {
       // Until Gmail has this one, the other is still his, so trying again takes its place then.
       if (row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other?.draft ? mail.text : undefined);
@@ -815,8 +824,11 @@ export class MailDesk {
       case "mail.draft.save": {
         const mail = composeOf(message.compose, true);
         if (mail.forward) throw new Refusal("A forward can't be saved as a draft yet");
-        const key = !mail.thread && !mail.draft ? `${mail.account}:${mail.key}` : undefined;
+        const source = mail.draft ?? (mail.thread && message.opened && !mail.files?.length ? [...this.drafts.values()].find((entry) =>
+          entry.account === mail.account && entry.thread === mail.thread && entry.saved?.revision === message.opened)?.saved?.draft : undefined);
+        const key = source ? JSON.stringify([mail.account, source]) : !mail.thread ? `${mail.account}:${mail.key}` : undefined;
         const earlier = key ? this.creating.get(key) : undefined;
+        if (source && earlier) throw new Refusal("Mail is still saving this draft. Try again in a moment.");
         const files = Boolean(mail.files?.length || mail.draft_files);
         const saving = (async () => {
           const previous = earlier && (!earlier.files || files) ? await earlier.saving.catch(() => undefined) : undefined;

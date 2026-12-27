@@ -138,11 +138,24 @@ function nearSent(copies: Raw[], since: number, stamp: (one: Raw) => number) {
 
 const sameBody = (mail: Partial<MailCompose>, copy: unknown, text: string) => mail.thread && !mail.forward ? unchanged(copy, text) : sameWords(copy, text);
 
+export function replyPeriod(messages: Raw[], pressed: number) {
+  let after = 0, before = Infinity;
+  for (const one of messages) {
+    const labels = gmailLabels(one);
+    if (labels.has("SENT") || labels.has("DRAFT")) continue;
+    const at = messageAt(one);
+    if (!at) throw new Error("Gmail didn't date the conversation");
+    if (at <= pressed) after = Math.max(after, at);
+    else before = Math.min(before, at);
+  }
+  return { after, before };
+}
+
 /**
  * The one of `copies`, his mail in Sent with the same words, that proves an email handed to Gmail at `since` went: no older than that
  * or than the email it answers (`after`), and to nobody else as far as Gmail shows. Throws when a copy may be it and nothing proves that.
  */
-export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial<MailCompose> & { revision?: string; forwarded?: string }, since: number, after = 0, stamp = messageAt): Raw | undefined {
+export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial<MailCompose> & { revision?: string; forwarded?: string; before?: number }, since: number, after = 0, stamp = messageAt): Raw | undefined {
   /** When Gmail says it went, or 0: a time that hasn't come yet is one that was misread. */
   const time = (raw: Raw) => stamp(raw) < Date.now() + 86_400_000 ? stamp(raw) : 0;
   const near = nearSent(copies, since, stamp);
@@ -212,7 +225,9 @@ export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean,
     const summary = mail.thread || typeof row.messageText === "string" ? { ...row, messageText: full.messageText } : row;
     if ((row.subject !== undefined && full.subject !== row.subject) || !sentProof([summary], mail, lower, after, stamp) ||
         !sentProof([full], mail, lower, after, stamp)) throw new Error("Gmail didn't confirm the sent message");
-    if (at < since) unmatched = true;
+    const later = (date: number) => mail.before !== undefined && date >= (date % 1000 ? mail.before : Math.floor(mail.before / 1000) * 1000);
+    if (later(at) !== later(time)) throw new Error("Gmail didn't confirm which question that answered");
+    if (at < since || later(at)) unmatched = true;
     else {
       if (match && messageId(match) !== id) conflict = true;
       match = full;
@@ -235,7 +250,8 @@ export async function sentReply(
   const messages = list(data.messages);
   if (messages.length !== data.messages.length || messages.some((one) => !Array.isArray(one.labelIds))) throw new Error("Gmail didn't identify the thread's messages.");
   const copies = messages.filter((one) => one.labelIds.includes("SENT"));
-  return !!(await sentMessage(run, (one) => unchanged(one.messageText, mail.text) || same(one.messageText, mail.text), copies, mail, since, after, stamp));
+  const { before } = replyPeriod(messages, Math.max(since, after));
+  return !!(await sentMessage(run, (one) => unchanged(one.messageText, mail.text) || same(one.messageText, mail.text), copies, { ...mail, before }, since, after, stamp));
 }
 
 function snippet(raw: Raw): string {
@@ -314,11 +330,16 @@ function message(raw: Raw, whole: boolean): MailMessage | undefined {
     body[HTML.test(said) ? "html" : "text"] = said;
   }
   const clipped = [body.html, body.text].some((value) => (value?.length ?? 0) > BODY_CHARS);
-  const bcc = recipients(raw, "bcc");
+  const people = { to: recipients(raw, "to"), cc: recipients(raw, "cc"), bcc: recipients(raw, "bcc") };
+  const { to, cc, bcc } = people;
+  const hidden = labels.includes("DRAFT") && (["to", "cc", "bcc"] as const).reduce((count, field) => {
+    const known = new Set(people[field].map((one) => one.email.toLowerCase()));
+    return count + new Set(shown(raw, field).map((email) => email.toLowerCase()).filter((email) => !known.has(email))).size;
+  }, 0);
   const reply = recipients(raw, "reply-to");
   const from = sender(raw);
   return {
-    id, from: { ...from, ...(labels.includes("SENT") || labels.includes("DRAFT") ? { you: true as const } : {}) }, to: recipients(raw, "to"), cc: recipients(raw, "cc"),
+    id, from: { ...from, ...(labels.includes("SENT") || labels.includes("DRAFT") ? { you: true as const } : {}) }, to, cc, ...(hidden ? { hidden } : {}),
     ...(bcc.length ? { bcc } : {}), ...(reply.length && reply.some(({ email }) => email.toLowerCase() !== from.email.toLowerCase()) ? { reply_to: reply } : {}),
     at: messageAt(raw), labels, snippet: snippet(raw), files: body.files,
     ...(body.html !== undefined ? { html: body.html.slice(0, BODY_CHARS) } : {}), ...(body.text !== undefined ? { text: body.text.slice(0, BODY_CHARS) } : {}),
@@ -336,18 +357,18 @@ export function carries(raw: Raw): boolean {
 
 export function readableDraft(raw: Raw) {
   const body = message(raw, false);
-  return body?.labels.includes("DRAFT") && !body.labels.includes("TRASH") && !body.more && !body.clipped;
+  return body?.labels.includes("DRAFT") && !body.labels.includes("TRASH") && !body.hidden && !body.more && !body.clipped;
 }
 
 export function plainDraft(raw: Raw, words: string): boolean {
   const body = message(raw, false);
-  return raw.messageText === words && body?.text === words && !body.clipped && !body.html && !carries(raw);
+  return raw.messageText === words && body?.text === words && !body.hidden && !body.clipped && !body.html && !carries(raw);
 }
 
 /** Whether a message goes to this one address, with no copies, files or pictures. */
 export function onlyTo(raw: Raw, email: string | null): boolean {
-  const { to, cc, bcc = [], files, inline } = message(raw, true) ?? { to: [], cc: [], files: [] };
-  return to.length === 1 && (email === null || to[0].email.toLowerCase() === email) && !cc.length && !bcc.length && !files.length && !inline && !attached(raw).length;
+  const { to, cc, bcc = [], files, inline, hidden } = message(raw, true) ?? { to: [], cc: [], files: [] };
+  return !hidden && to.length === 1 && (email === null || to[0].email.toLowerCase() === email) && !cc.length && !bcc.length && !files.length && !inline && !attached(raw).length;
 }
 
 const bare = ({ html: _html, text: _text, inline: _inline, clipped: _clipped, ...rest }: MailMessage): MailMessage => ({ ...rest, more: true });
