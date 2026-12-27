@@ -274,3 +274,60 @@ test("checking an older uncertain reply settles its original key without another
   assert.equal(rig.services.outbox.length, writes)
   assert.ok(!rig.mac.pageFrames.slice(start).some((f) => ["mail.outbox.clear", "mail.unsend"].includes(f.message.type)))
 })
+
+test("a failed reply needs current words before another press can reach a Mail hold", async () => {
+  const reader = await openInMail("Dinner")
+  const earlier = rig.services.outbox.find((one) => one.body === "We are in, book it.")
+  await reader.getByText(earlier.body).first().waitFor()
+  const mac = rig.mac, send = mac.send
+  const dinner = mac.pageFrames.findLast((f) => f.to === "page" && f.message.type === "mail.thread" && f.message.thread.id === earlier.threadId).message.thread
+  const to = dinner.messages.find((m) => !m.labels.includes("SENT") && !m.labels.includes("DRAFT")).from.email
+  const mail = { key: "failed-dinner", account: dinner.account, thread: dinner.id, to: [to], subject: earlier.subject, text: "Please book a table for three.", shown: dinner.seen }
+  const changed = { ...mail, text: "Please book a table for five." }
+  const start = mac.pageFrames.length, calls = rig.services.calls.length
+  const frames = (type, to = "mac") => mac.pageFrames.slice(start).filter((f) => f.to === to && f.message.type === type).map((f) => f.message)
+  const check = async () => (await mac.ask({ type: "mail.outbox.item", key: mail.key })).item
+  const retry = reader.getByRole("button", { name: "Send again", exact: true })
+  let paused
+  try {
+    await rig.cloud.failedReply(rig.account, mail)
+    await reader.getByText(mail.text).waitFor()
+    mac.send = function (frame) {
+      if (frame.type === "mail.ready" && !paused) { paused = frame; return }
+      send.call(this, frame)
+    }
+    await retry.click()
+    await until(() => paused)
+    assert.ok(paused?.permit)
+    await rig.cloud.failedReply(rig.account, changed, true)
+    await until(() => frames("mail.outbox", "page").some((frame) => frame.items.some((row) => row.key === mail.key && row.more)))
+    mac.send = send
+    mac.send(paused)
+    await retry.waitFor()
+    assert.equal(frames("mail.commit").length, 0)
+    assert.equal(frames("mail.outbox.item").length, 1)
+    assert.equal(frames("mail.outbox.item", "page")[0].item.compose.text, changed.text)
+    const pushed = () => frames("mail.outbox", "page").filter((frame) => !frame.id).length
+    const before = pushed()
+    await retry.click()
+    await until(() => frames("mail.outbox.item", "page").length >= 2 || frames("mail.outbox", "page").some((frame) => frame.items.some((row) => row.key === mail.key && row.state === "held")))
+    const after = await check()
+    assert.deepEqual([after.state, after.compose.text, frames("mail.commit").length], ["failed", changed.text, 0])
+    assert.equal(pushed(), before)
+    await reader.getByText(changed.text).waitFor()
+    assert.equal(await reader.getByText(mail.text).count(), 0)
+    await retry.click()
+    await until(() => frames("mail.outbox", "page").some((frame) => frame.items.some((row) => row.key === mail.key && row.state === "held")))
+    const held = await check()
+    assert.deepEqual([held.key, held.state, held.compose.text], [mail.key, "held", changed.text])
+    const commits = frames("mail.commit")
+    assert.equal(commits.length, 1)
+    assert.notEqual(commits[0].permit, paused.permit)
+    assert.equal(commits[0].compose.text, changed.text)
+    assert.equal(frames("mail.outbox.clear").length, 0)
+  } finally {
+    mac.send = send
+    if ((await check())?.state === "held") await mac.ask({ type: "mail.unsend", key: mail.key })
+  }
+  assert.equal(rig.services.calls.slice(calls).some((c) => /GMAIL_(SEND|REPLY|DELETE|UPDATE_DRAFT|CREATE_EMAIL_DRAFT)/.test(c.tool)), false)
+})

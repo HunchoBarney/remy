@@ -1967,6 +1967,40 @@ it.each(["same", "again", "changed", "Undo", "sent", "missing"])("a retry checks
   const item = t.desk.snapshot().outbox.find((one) => one.key === old.key)
   expect(item?.state).toBe(unchanged ? "held" : change === "Undo" ? undefined : change === "sent" ? "sent" : "failed")
   if (change === "changed" || change === "missing") expect(item?.error).toMatch(/review|check/i)
+  if (change === "changed" || change === "missing") {
+    const next = change === "changed" ? { ...full, compose: { ...compose, text: "z".repeat(360_000) } } : full
+    const answer = async () => {
+      await flush()
+      t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+      await flush()
+      t.say({ type: "mail.ready", id: t.last("mail.prepare").id, permit: "another" })
+      await flush()
+    }
+    void t.desk.sendAgain(old.key)
+    await answer()
+    expect(t.count("mail.commit")).toBe(0)
+    expect(t.count("mail.outbox.item")).toBe(3)
+    if (change === "missing") {
+      t.say({ type: "error", id: t.last("mail.outbox.item").id, error: "Still unavailable" })
+      await flush()
+      expect(t.desk.snapshot().outbox.find((one) => one.key === old.key)).toMatchObject({ state: "failed", more: true })
+      void t.desk.sendAgain(old.key)
+      await answer()
+      expect(t.count("mail.commit")).toBe(0)
+      expect(t.count("mail.outbox.item")).toBe(4)
+    }
+    t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: next })
+    await flush()
+    if (change === "changed") {
+      expect(t.count("mail.prepare")).toBe(1)
+      expect(t.desk.snapshot().outbox.find((one) => one.key === old.key)).toEqual(next)
+      void t.desk.sendAgain(old.key)
+    }
+    await answer()
+    expect(t.count("mail.commit")).toBe(1)
+    expect(t.last("mail.commit")).toMatchObject({ compose: next.compose, permit: "another" })
+    expect(t.count("mail.unsend") + t.count("mail.outbox.clear")).toBe(0)
+  }
 })
 
 it.each(["Undo", "back", "compact", "other body", "other receipt", "other hydration", "other state"])("keeps the failed server reply through another review: %s", async (change) => {

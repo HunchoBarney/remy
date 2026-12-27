@@ -47,6 +47,12 @@ export const clocked = (Class: any) => class extends Class {
     this.ctx.storage.sql.exec("INSERT INTO mail_outbox (key, account, state, at, tried, mail, error) VALUES (?, ?, 'unsure', ?, ?, ?, ?)", mail.key, mail.account, Date.now(), tried, JSON.stringify(mail), "Gmail didn't say whether it sent");
     desk.host.push(desk.outbox.items());
   }
+  async failedReply(mail: any, compact: boolean) {
+    const desk = await this.homeMailDesk();
+    if (compact) this.ctx.storage.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ? AND state = 'failed'", JSON.stringify(mail), mail.key);
+    else this.ctx.storage.sql.exec("INSERT INTO mail_outbox (key, account, state, at, mail, error) VALUES (?, ?, 'failed', ?, ?, ?)", mail.key, mail.account, Date.now(), JSON.stringify(mail), "Refused");
+    desk.host.push(desk.outbox.items().map((row: any) => compact && row.key === mail.key ? { ...row, more: true, compose: undefined } : row));
+  }
   async aged(ms: number) {
     for (const page of this.calendar?.cache.providerPages?.values() ?? []) {
       page.at -= ms;
