@@ -482,7 +482,7 @@ export type CoreCommand =
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
   | { op: "issue.create"; issue: IssueDraft }
-  | { op: "issue.update"; issue: string; expect?: number; set: Patch<IssueDraft> }
+  | { op: "issue.update"; issue: string; expect?: number; was?: number; set: Patch<IssueDraft> }
   | { op: "issue.comment"; issue: string; text: string; post?: { discussion: number; id: string } }
   | { op: "issue.comment.update"; issue: string; seq: number; comment: string; was: string; text: string | null }
   /** Reminds him at `at`, or not at all with null. `was` is the reminder he answered: if it has another time by now, nothing changes. Bots can't. */

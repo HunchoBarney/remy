@@ -7,14 +7,51 @@ import { isPlan, LIGHT_MODEL, type Plan, TASK_STEPS } from "../plans.ts";
 import { WithdrawnRecipient } from "../bulk.ts";
 import { REMY_UNSUBSCRIBE } from "../cleanup.ts";
 import { CALL_BLOCK, CALLS_REFUSED, LIVE_MS, RATES } from "./constants.ts";
-import { checkRecipients, connectorTool, readsOnly } from "./helpers.ts";
+import { checkRecipients, connectorTool, readsOnly, trySend } from "./helpers.ts";
 import type { Env } from "./env.ts";
-import type { Attachment, RunBudget, SendApproval } from "./types.ts";
+import type { Attachment, RunBudget, SendApproval, WindowMessage } from "./types.ts";
 
 interface UsageHost {
   readonly homeCtx: DurableObjectState;
   readonly homeEnv: Env;
   live(install: string | undefined): Promise<{ seconds: number; limit: number } | undefined>;
+}
+
+type Hosted = { paused: boolean; revision: number };
+const HOSTED = "hostedAI";
+
+export function hostedState(storage: DurableObjectStorage): Hosted {
+  return storage.kv.get<Hosted>(HOSTED) ?? { paused: false, revision: 0 };
+}
+
+export function hostedPaused(storage: DurableObjectStorage) {
+  if (!storage.kv) return storage.get<Hosted>(HOSTED).then((value) => value?.paused === true);
+  return hostedState(storage).paused;
+}
+
+export async function hostedSettings(host: {
+  homeCtx: DurableObjectState;
+  hostedMac(ws: WebSocket): boolean;
+  admitted(ws: WebSocket, fresh: boolean): Promise<boolean>;
+}, ws: WebSocket, message: Extract<WindowMessage, { type: "hosted.settings" }>) {
+  const { type, id, paused, expect } = message;
+  const changing = paused !== undefined || expect !== undefined;
+  if (!host.hostedMac(ws) || (changing && (!(await host.admitted(ws, true)) || !host.hostedMac(ws)))) {
+    return trySend(ws, { type: "error", id, error: "Reconnect the owner’s Mac to check hosted AI." });
+  }
+  const { storage } = host.homeCtx;
+  let state = hostedState(storage);
+  if (changing) {
+    if (typeof paused !== "boolean" || expect !== state.revision) return trySend(ws, { type, id, ...state, conflict: true });
+    if (paused !== state.paused) {
+      state = { paused, revision: state.revision + 1 };
+      storage.kv.put(HOSTED, state);
+      for (const peer of host.homeCtx.getWebSockets()) {
+        if (peer !== ws && host.hostedMac(peer)) trySend(peer, { type, ...state });
+      }
+    }
+  }
+  trySend(ws, { type, id, ...state });
 }
 
 export type Allowances = Map<Service, { day: string; left: number }>;

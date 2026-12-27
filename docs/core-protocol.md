@@ -62,7 +62,7 @@ The brain also sends, with no `id`:
 
 - The brain has no alarm. The device rings each at `at`, a fixed moment in any time zone, and keeps those to come itself, so they reach him with the app closed or offline.
 - An `id` changes with its time, so tell him once for each, and take away those that leave the list. One that is past and wasn't told is told at once.
-- Done is `issue.update` with `state: "done"`. Snooze is `issue.remind` with a new `at`, and `was` the time he answered.
+- Done is `issue.update` with `state: "done"`. Snooze is `issue.remind` with a new `at`. On a notification both send `was`, the time he answered. An `issue.update` with `was` requires an open issue still reminding him at that time, or it returns `conflict`.
 - `text` is the issue's title, which he will see on a locked screen.
 
 ## Keeping a copy
