@@ -1576,6 +1576,54 @@ test("a reply he begins while the last one is on its way is saved beside it, and
   assert.deepEqual([out(), draftsOf(mine)], [[NEW], ["And one more thing"]]);
 });
 
+for (const kind of ["native", "secondary", "tracked"]) test(`only a complete Gmail body authorizes a ${kind} edit or discard`, async (t) => {
+  const { say, compose, mine, composio } = await both(t);
+  const cc = ["sam@acme.example"], bcc = ["bo@acme.example"];
+  if (kind === "secondary") await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+  const initial = kind === "tracked" ? OLD : "";
+  const draft = kind === "tracked" ? (await say({ type: "mail.draft.save", compose: compose(initial, { cc, bcc }), base: 0 })).draft
+    : (mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: initial, cc, bcc }) as { id: string }).id;
+  const opened = mine.drafts.get(draft);
+  assert.ok(opened);
+  const read = async () => {
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    const message = thread.messages.find((one: { draft?: string }) => one.draft === draft);
+    assert.equal(message.id, opened);
+    return { message, base: kind === "secondary" ? undefined : thread.saved };
+  };
+  const save = (base?: number) => say({ type: "mail.draft.save", compose: compose(NEW, { key: "compose-2", draft, opened, cc, bcc }), base });
+  const calls = () => ["GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT"].map((tool) => composio.of(tool).length);
+  const before = calls();
+  const seen = await read();
+  assert.equal(seen.message.text, initial);
+  const run = mine.run.bind(mine);
+  const plain = (data: string) => ({ mimeType: "text/plain", body: { data } });
+  for (const payload of [{}, plain("!"), plain("_w"), { mimeType: "text/plain", body: {} },
+    { mimeType: "multipart/alternative", parts: [plain(""), { mimeType: "text/html", body: { data: "!" } }] }]) {
+    const broken = (one: { messageId: string }) => one.messageId === opened ? { ...one, cc: cc[0], bcc: bcc[0], payload } : one;
+    mine.run = (tool, args) => {
+      const result = run(tool, args);
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return broken(result as { messageId: string });
+      if (tool !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return result;
+      return { messages: (result as { messages: { messageId: string }[] }).messages.map(broken) };
+    };
+    const { message, base } = await read();
+    assert.deepEqual([message.more, message.text, message.html], [true, undefined, undefined]);
+    assert.equal((await say({ type: "mail.body", account: work, message: opened })).type, "error");
+    assert.equal((await save(base)).type, "error");
+    assert.equal((await say({ type: "mail.draft.discard", account: work, draft, opened })).type, "error");
+    assert.deepEqual([calls(), mine.drafts.get(draft)], [before, opened]);
+  }
+  mine.run = run;
+  const whole = await read();
+  assert.equal(whole.message.text, initial);
+  const saved = await save(whole.base);
+  assert.ok(saved.opened && saved.opened !== opened);
+  assert.deepEqual([saved.draft, saved.opened, calls()], [draft, mine.drafts.get(draft), [before[0], 1, 0]]);
+  const next = mine.get(saved.opened)!;
+  assert.deepEqual([next.text, next.cc, next.bcc], [NEW, cc[0], bcc[0]]);
+});
+
 test("a second reply needs its own reviewed revision on every save, even with identical words", async (t) => {
   const { say, compose, mine, composio, row } = await both(t);
   const mail = { thread_id: "a", recipient_email: "lawyer@law.example", body: "To the lawyer" };

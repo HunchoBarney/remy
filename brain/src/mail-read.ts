@@ -170,13 +170,17 @@ interface Body { html?: string; text?: string; files: MailFile[]; inline: Record
 
 /** The parts a mail app shows: the richest body, the files beside it, and the pictures its HTML points at. */
 function parts(raw: Raw): Body {
+  const draft = gmailLabels(raw).has("DRAFT");
+  let incomplete = false;
   const found: Body = { files: [], inline: {} };
   const walk = (part: Raw, depth: number, path: string) => {
-    if (depth > 12) return;
+    if (depth > 12) { incomplete = true; return; }
     const mime = text(part.mimeType).toLowerCase();
     const of = (name: string) => text(list(part.headers).find((one) => text(one.name).toLowerCase() === name)?.value);
     const name = headerText(part.filename);
     const attachment = text(part.body?.attachmentId);
+    const words = mime === "text/plain" || mime === "text/html";
+    if (words && !name && attachment) incomplete = true;
     if ((name || attachment) && !mime.startsWith("multipart/")) {
       const size = Number(part.body?.size);
       const file = { id: attachment || `part:${path}`, name: name.slice(0, 255) || "Attachment", mime: mime || "application/octet-stream", ...(size > 0 ? { size } : {}) };
@@ -185,15 +189,30 @@ function parts(raw: Raw): Body {
       else found.files.push(file);
       return;
     }
-    const data = text(part.body?.data);
-    if ((mime === "text/html" || mime === "text/plain") && data) {
+    const data = part.body?.data;
+    if (words && (draft || text(data))) {
       const key = mime === "text/html" ? "html" : "text";
-      const body = decode(bytes(data), /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1]);
+      const charset = /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1];
+      const decoded = typeof data === "string" ? bytes(data) : undefined;
+      let body: string;
+      if (draft) {
+        if (!decoded || (part.body?.size !== undefined && part.body.size !== decoded.length)) { incomplete = true; return; }
+        try {
+          body = new TextDecoder(charset || "utf-8", { fatal: true }).decode(decoded);
+        } catch {
+          incomplete = true;
+          return;
+        }
+        if (!body && data !== "") { incomplete = true; return; }
+      } else body = decode(decoded, charset);
       found[key] = found[key] === undefined ? body : `${found[key]}${key === "html" ? "<br>" : "\n\n"}${body}`;
     }
-    list(part.parts).forEach((inner, n) => walk(inner, depth + 1, `${path}.${n}`));
+    const children = list(part.parts);
+    if (draft && !words && (!mime.startsWith("multipart/") || !children.length || !Array.isArray(part.parts) || children.length !== part.parts.length)) incomplete = true;
+    children.forEach((inner, n) => walk(inner, depth + 1, `${path}.${n}`));
   };
   if (raw.payload && typeof raw.payload === "object") walk(raw.payload, 0, "0");
+  if (draft && (incomplete || (!found.text && !found.html && (raw.messageText || raw.preview?.body)))) return { files: found.files, inline: {} };
   const html = found.html;
   if (html !== undefined) {
     for (const [cid, file] of Object.entries(found.inline)) {
@@ -208,14 +227,14 @@ function parts(raw: Raw): Body {
   return found;
 }
 
-const hasParts = (raw: Raw) => Boolean(raw.payload && (text(raw.payload.body?.data) || list(raw.payload.parts).length || (raw.payload.body?.data === "" && raw.messageText === "" && gmailLabels(raw).has("DRAFT"))));
+const hasParts = (raw: Raw) => Boolean(raw.payload && (text(raw.payload.body?.data) || list(raw.payload.parts).length || (raw.payload.body?.data === "" && gmailLabels(raw).has("DRAFT"))));
 
 function message(raw: Raw, whole: boolean): MailMessage | undefined {
   const id = messageId(raw);
   if (!id) return;
   const labels = [...gmailLabels(raw)];
   const body: Body = hasParts(raw) ? parts(raw) : { files: attached(raw), inline: {} };
-  if (whole && body.html === undefined && body.text === undefined && typeof raw.messageText === "string") {
+  if (whole && !labels.includes("DRAFT") && body.html === undefined && body.text === undefined && typeof raw.messageText === "string") {
     const said = text(raw.messageText);
     body[HTML.test(said) ? "html" : "text"] = said;
   }
@@ -422,7 +441,9 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
   const drafts = raws.some((raw) => gmailLabels(raw).has("DRAFT")) ? draftIds(run, signal).catch(() => new Map<string, string>()) : undefined;
   const open = new Set(raws.filter((raw, i) => !hasParts(raw) && (i === raws.length - 1 || gmailLabels(raw).has("UNREAD"))).slice(-FULL_READS).map(messageId));
   const messages = await Promise.all(raws.map(async (raw) => {
-    if (open.has(messageId(raw))) return mailBody(run, messageId(raw)!, signal).catch((error) => {
+    if (open.has(messageId(raw))) return mailBody(run, messageId(raw)!, signal).then((whole) =>
+      gmailLabels(raw).has("DRAFT") && whole.draft === undefined ? message(raw, false) : whole
+    ).catch((error) => {
       if (error instanceof Refusal) throw error;
       return message(raw, !gmailLabels(raw).has("DRAFT"));
     });
@@ -462,21 +483,24 @@ export interface HisReply {
   asked?: number;
 }
 /** An unsent draft in a conversation. Gmail gives it a new `id` whenever its words change. */
-export interface UnsentDraft { id: string; text: string; draft?: string; plainTo?: string; signature?: string; copied?: true }
+export interface UnsentDraft { id: string; text: string; draft?: string; plainTo?: string; signature?: string; copied?: true; unread?: true }
 export function unsentDraft(raw: Raw): UnsentDraft {
   const id = messageId(raw) ?? "", copy = text(raw.messageText ?? raw.preview?.body);
   const body = message(raw, false), to = body?.to[0]?.email.toLowerCase();
   const plain = to && body?.text === copy && !body.html && !body.clipped && onlyTo(raw, to);
   const signature = plain && /\r?\n-- ?\r?\n([^\r\n]+)$/.exec(copy);
   const copied = shown(raw, "cc").length || shown(raw, "bcc").length || (body?.to.length ?? 0) > 1;
-  return { id, text: copy, ...(copied ? { copied: true } : {}), ...(plain ? { plainTo: to } : {}), ...(signature && signature[1] === body?.from.name ? { signature: signature[0] } : {}) };
+  const unread = !body || body.more || body.clipped || body.text !== copy;
+  return { id, text: copy, ...(unread ? { unread: true } : {}), ...(copied ? { copied: true } : {}), ...(plain ? { plainTo: to } : {}), ...(signature && signature[1] === body?.from.name ? { signature: signature[0] } : {}) };
 }
 /** Which of a conversation's unsent drafts he wrote himself, so that a reply waits for them. */
 export type HisDrafts = (drafts: UnsentDraft[]) => UnsentDraft[] | Promise<UnsentDraft[]>;
 /** Whether he took everything out of a draft, going by all Gmail gives of it. */
 const emptied = (raw: Raw) => {
   if (shown(raw, "cc").length || shown(raw, "bcc").length) return false;
-  const { text: plain, html = "" } = message(raw, true) ?? {};
+  const body = message(raw, false);
+  if (!body || body.more || body.clipped) return false;
+  const { text: plain, html = "" } = body;
   return [raw.messageText, raw.preview?.body].every((said) => typeof said === "string" && !said.trim()) && !plain?.trim() && !htmlText(html).trim() && !carries(raw);
 };
 /** Why a reply can't go: `why` alone, or as a sentence in `text`. `seen` is every message there is now and `newer` the ones he wasn't shown, oldest first. `drafts` is every unsent one, when it waits for his. */

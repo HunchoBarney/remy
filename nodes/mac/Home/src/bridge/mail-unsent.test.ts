@@ -300,6 +300,18 @@ for (const result of ["ok", "error", "timeout", "clipped"]) it(`discards only th
   expect(next.of("mail.send")).toEqual([])
 })
 
+it("does not take a message without draft evidence for an empty saved reply", async () => {
+  open().desk.composer("k1", saved)
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", inGmail({ more: true }))
+  expect(next.of("mail.body")).toMatchObject([{ message: "m2" }])
+  await next.say("mail.body", { type: "mail.body", message: { ...inGmail().thread.messages[0], id: "m2", text: "" } })
+  expect(next.composers()).toEqual({})
+  expect(next.of("mail.draft.discard")).toEqual([])
+  expect(next.of("mail.draft.save")).toEqual([])
+})
+
 it("keeps an unread Gmail edit parked when a preview is all the thread has", async () => {
   open().desk.composer("k1", saved)
   const next = open()

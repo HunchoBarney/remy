@@ -740,7 +740,7 @@ export abstract class MailReader {
     const asked = this.ask({ type: "mail.thread", account, thread: id }, "mail.thread").then(({ thread }) => {
       for (const entry of this.settled) if (entry.seq > at && entry.keys.has(key)) thread = entry.changes.reduce(changeThread, thread)
       const bodies = new Map(held?.thread?.messages.map((message) => [message.id, message]))
-      thread = { ...thread, messages: thread.messages.map((message) => message.more && bodies.get(message.id) && !bodies.get(message.id)!.more ? bodies.get(message.id)! : message) }
+      thread = { ...thread, messages: thread.messages.map((message) => message.more && message.draft === undefined && bodies.get(message.id) && !bodies.get(message.id)!.more ? bodies.get(message.id)! : message) }
       if (session === this.session && this.allows(account) && !this.known.has(key)) this.known.set(key, rowOf(thread))
       put({ thread, loading: false })
       return thread
@@ -763,8 +763,11 @@ export abstract class MailReader {
   async body(account: string, message: string): Promise<MailMessage> {
     const { message: whole } = await this.ask({ type: "mail.body", account, message }, "mail.body")
     for (const [key, held] of this.threads) {
-      if (!held.thread || held.thread.account !== account || !held.thread.messages.some((entry) => entry.id === message)) continue
-      this.threads.set(key, { ...held, thread: { ...held.thread, messages: held.thread.messages.map((entry) => entry.id === message ? { ...whole, labels: entry.labels } : entry) } })
+      if (!held.thread || held.thread.account !== account) continue
+      const entry = held.thread.messages.find((one) => one.id === message)
+      if (!entry) continue
+      if (entry.draft !== undefined && (whole.draft === undefined || whole.more || whole.id !== message)) throw new MailError("Open the conversation again and check your draft", "answer")
+      this.threads.set(key, { ...held, thread: { ...held.thread, messages: held.thread.messages.map((one) => one === entry ? { ...whole, labels: entry.labels, draft: entry.draft } : one) } })
       this.set({})
     }
     return whole

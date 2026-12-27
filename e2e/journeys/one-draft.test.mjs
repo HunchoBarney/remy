@@ -203,6 +203,24 @@ test("an email he closed offline is in Drafts once the connection is back", asyn
   assert.deepEqual(rig.services.outbox.filter(({ subject }) => !/Dinner|Contract/.test(subject)), [], "only the two replies he sent went")
 })
 
+test("Typing the first line of a recipient-only Gmail reply autosaves with its Cc", async () => {
+  const subject = "First line"
+  const { threadId } = rig.services.deliver({ from: "Ana <ana@example.com>", subject, body: "Can you copy Sam?" })
+  rig.services.begins({ to: "ana@example.com", body: "", thread: threadId })
+  const saved = () => rig.services.world.gmail.all.filter((one) => one.threadId === threadId && one.labelIds.includes("DRAFT"))
+  saved()[0].cc = "sam@example.com"
+  const revision = saved()[0].messageId
+  await me.reopen()
+  const { reader, box } = await inMail(subject, me, "Drafts")
+  await reader.getByLabel("Cc", { exact: true }).waitFor()
+  assert.equal(await box.inputValue(), "")
+  await box.fill("Copying Sam now.")
+  await until("Gmail saved the first line", () => saved()[0]?.body === "Copying Sam now.")
+  assert.deepEqual(saved().map(({ to, cc }) => [to, cc]), [["ana@example.com", "sam@example.com"]])
+  assert.notEqual(saved()[0].messageId, revision)
+  assert.deepEqual(sent(subject), [])
+})
+
 test("Escape keeps a recipient-only Gmail reply; only Discard removes it", async () => {
   const subject = "Copy only"
   const { threadId } = rig.services.deliver({ from: "Ana <ana@example.com>", subject, body: "Can you copy Sam?" })

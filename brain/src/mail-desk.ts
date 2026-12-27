@@ -282,7 +282,7 @@ export class MailDesk {
         const raw = messages.find((one) => messageId(one) === mail.opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
         if (!raw || ids.get(mail.opened) !== draft || this.replies.messageIn(draft) !== mail.opened) return false;
         const current = unsentDraft(raw);
-        if (over && (!this.replies.tracked(over, current) || (over.to && current.plainTo !== over.to))) return false;
+        if (current.unread || (over && (!this.replies.tracked(over, current) || (over.to && current.plainTo !== over.to)))) return false;
       }
       await this.deleteDraft(route, draft);
       return true;
@@ -366,13 +366,14 @@ export class MailDesk {
         const his = this.replies.find(mailbox, thread)?.draft;
         const drafts = messages.flatMap((raw) => {
           const id = gmailLabels(raw).has("DRAFT") ? ids.get(messageId(raw) ?? "") : undefined;
-          return id && id !== his ? [{ id, raw, text: raw.messageText ?? raw.preview?.body }] : [];
+          return id && id !== his ? [{ id, raw }] : [];
         });
         for (const one of this.replies.over(mailbox, thread)) {
           const its = drafts.filter(({ id }) => id === one.draft);
           let how: "gone" | "changed" | "filed" = "gone";
-          for (const { id, raw, text } of its) {
-            const same = typeof text === "string" && this.replies.tracked(one, { id: messageId(raw) ?? "", draft: id, text }) && (!one.to || unsentDraft(raw).plainTo === one.to);
+          for (const { id, raw } of its) {
+            const current = unsentDraft(raw);
+            const same = this.replies.tracked(one, { ...current, draft: id }) && (!one.to || current.plainTo === one.to);
             if (same && !carries(raw)) await this.deleteDraft(route, id);
             else kept.set(id, how = same ? "filed" : "changed");
           }
@@ -501,6 +502,7 @@ export class MailDesk {
     const raw = drafts.find((one) => messageId(one) === first?.id);
     if (!first?.id || !raw) return { changedDrafts: current };
     const observed = unsentDraft(raw);
+    if (observed.unread) throw check;
     if (other.state === "native" ? !sameNative(other, current) : !this.replies.tracked(other, observed)) return { changedDrafts: current };
     const opened = given.draft && given.opened === first.id;
     const inMail = new Refusal("Review your unsent reply in Mail before replacing it.");
@@ -764,7 +766,9 @@ export class MailDesk {
           const revision = [...ids].find(([, id]) => id === draft)?.[0];
           if (!revision && this.replies.ended(draft)) return send({ type: "ok", id });
           if (!revision || (message.opened !== undefined && message.opened !== revision)) throw check;
-          text = (await mailBody(run, revision).catch(() => { throw check; })).text;
+          const body = await mailBody(run, revision).catch(() => { throw check; });
+          if (body.draft === undefined || body.clipped || body.labels.includes("TRASH")) throw check;
+          text = body.text;
           const linked = this.replies.revisionThread(mailbox, draft, revision);
           const made = this.replies.messageIn(draft);
           if (this.replies.threadOf(mailbox, draft) || (!message.opened && (linked || (made && made !== revision)))
