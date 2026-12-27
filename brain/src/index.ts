@@ -5561,63 +5561,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const { rows, failed } = query ? await this.recentMail.find(gmail, query) : { rows: [], failed: false };
         return send({ type: "feed.found", id: message.id, items: rows, ...(failed ? { failed: true } : {}) });
       }
-      case "feed.detail": {
-        const current = this.feed.current();
-        const found = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? "")) ?? this.feed.wasAnswering(String(message.item ?? ""));
-        if (!found) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
-        if (found.app === "gmail" && !this.gmailInventory) await this.cloudReads(home, false);
-        const item = this.scopedMail(found);
-        const outlook = item.app === "outlook";
-        let stillLinked: (() => boolean) | undefined;
-        let run: Execute;
-        if (outlook) {
-          const reader = home && item.outlookAccount ? await this.outlookReader(home, item.outlookAccount) : undefined;
-          if (!reader || !await reader.verify().catch(() => false)) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
-          run = reader.run;
-          stillLinked = reader.allowed;
-        } else {
-          const apps = await this.apps(home);
-          if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
-          const route = item.gmailAccount ? { app: item.app, id: item.gmailAccount } : undefined;
-          if (item.app === "gmail") {
-            if (!route) throw new Refusal("That Gmail card is out of date. Refresh Inbox and choose an email again.");
-            const active = await apps.activeAccount(route).catch((error) => {
-              console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "account", ...feedFailure(error) }));
-              throw error instanceof Refusal ? error : new Refusal("Couldn't check the Gmail connection. Try again.");
-            });
-            if (!active) {
-              const key = await sha256(route.id);
-              const known = this.gmailInventory?.keys.has(key);
-              if (known) await this.cloudReads(home, false).catch((error) => console.warn(JSON.stringify({ event: "apps_check_failed", ...feedFailure(error) })));
-              if (!known || this.gmailInventory?.keys.has(key)) this.feed.retireMailbox("gmail", key);
-              console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
-              throw new Refusal(GMAIL_GONE);
-            }
-            const mailbox = item.id.split(":")[1];
-            stillLinked = () => !this.gmailInventory || this.gmailInventory.keys.has(mailbox);
-          }
-          run = async (tool, args) => {
-            const found = await apps.execute(tool, args, undefined, item.gmailAccount);
-            if (stillLinked?.() === false) throw new Refusal(GMAIL_GONE);
-            return found;
-          };
-        }
-        if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
-        const detail = await this.feed.detail(item, run, timeZone, message.fresh === true).catch((error) => {
-          console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "read", ...feedFailure(error) }));
-          throw error instanceof Refusal ? error : new Refusal(`Couldn't open this ${APP_NAMES[item.app] ?? "app"} item. Try again.`);
-        });
-        if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
-        if (stillLinked?.() === false) throw new Refusal(outlook ? "That Outlook mailbox or link isn't connected. Refresh Inbox." : GMAIL_GONE);
-        if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
-        console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
-        // His reply as it is now, so what a window is told of it only ever moves forward.
-        const read = { ...detail, draft: undefined, saved_reply: undefined, ...this.feed.reply(item) };
-        if (read.saved_reply && read.saved_reply.version === detail.saved_reply?.version && detail.saved_reply.alternative) read.saved_reply.alternative = detail.saved_reply.alternative;
-        const shown = mailActions ? this.withMailReply(read) : read;
-        // "" takes the place of a draft the window already has.
-        return send({ type: "feed.detail", id: message.id, item: shown.saved_reply ? { ...shown, draft: shown.draft ?? "" } : shown });
-      }
+      case "feed.detail": return this.feedDetail(home, timeZone, mailActions, message, send);
       case "feed.send": {
         const batch = Array.isArray(message.replies) ? message.replies : [];
         if (batch.length > DRAFTS_AT_ONCE) throw new Refusal(`Send up to ${DRAFTS_AT_ONCE} replies at a time.`);
@@ -7532,6 +7476,65 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (row.needed && row.reply_expected !== true) return { ...item, reply_expected: null, why: row.why, rank: -1 };
       return row.reply_expected ? { ...asks(row), ...item, reply_expected: true, why: row.why, ...(row.ask ? { ask: row.ask } : {}), due_at: item.due_at ?? row.due_at, rank: asks(row).rank } : { ...item, reply_expected: false, draft: undefined };
     }), ...rows.filter((row) => (row.reply_expected || row.needed) && row.matters && !row.answered && !have.has(row.id) && (row.needed === "said" || row.at > Date.now() - 14 * 86_400_000)).map(asks)];
+  }
+
+  private async feedDetail(home: string | undefined, timeZone: string, mailActions: boolean,
+    message: Inbound & { type: "feed.detail" }, send: (reply: Record<string, unknown>) => void): Promise<void> {
+    const current = this.feed.current();
+    const found = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? "")) ?? this.feed.wasAnswering(String(message.item ?? ""));
+    if (!found) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
+    if (found.app === "gmail" && !this.gmailInventory) await this.cloudReads(home, false);
+    const item = this.scopedMail(found);
+    const outlook = item.app === "outlook";
+    let stillLinked: (() => boolean) | undefined;
+    let run: Execute;
+    if (outlook) {
+      const reader = home && item.outlookAccount ? await this.outlookReader(home, item.outlookAccount) : undefined;
+      if (!reader || !await reader.verify().catch(() => false)) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
+      run = reader.run;
+      stillLinked = reader.allowed;
+    } else {
+      const apps = await this.apps(home);
+      if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
+      const route = item.gmailAccount ? { app: item.app, id: item.gmailAccount } : undefined;
+      if (item.app === "gmail") {
+        if (!route) throw new Refusal("That Gmail card is out of date. Refresh Inbox and choose an email again.");
+        const active = await apps.activeAccount(route).catch((error) => {
+          console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "account", ...feedFailure(error) }));
+          throw error instanceof Refusal ? error : new Refusal("Couldn't check the Gmail connection. Try again.");
+        });
+        if (!active) {
+          const key = await sha256(route.id);
+          const known = this.gmailInventory?.keys.has(key);
+          if (known) await this.cloudReads(home, false).catch((error) => console.warn(JSON.stringify({ event: "apps_check_failed", ...feedFailure(error) })));
+          if (!known || this.gmailInventory?.keys.has(key)) this.feed.retireMailbox("gmail", key);
+          console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
+          throw new Refusal(GMAIL_GONE);
+        }
+        const mailbox = item.id.split(":")[1];
+        stillLinked = () => !this.gmailInventory || this.gmailInventory.keys.has(mailbox);
+      }
+      run = async (tool, args) => {
+        const found = await apps.execute(tool, args, undefined, item.gmailAccount);
+        if (stillLinked?.() === false) throw new Refusal(GMAIL_GONE);
+        return found;
+      };
+    }
+    if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
+    const detail = await this.feed.detail(item, run, timeZone, message.fresh === true).catch((error) => {
+      console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "read", ...feedFailure(error) }));
+      throw error instanceof Refusal ? error : new Refusal(`Couldn't open this ${APP_NAMES[item.app] ?? "app"} item. Try again.`);
+    });
+    if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
+    if (stillLinked?.() === false) throw new Refusal(outlook ? "That Outlook mailbox or link isn't connected. Refresh Inbox." : GMAIL_GONE);
+    if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
+    console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
+    // His reply as it is now, so what a window is told of it only ever moves forward.
+    const read = { ...detail, draft: undefined, saved_reply: undefined, ...this.feed.reply(item) };
+    if (read.saved_reply && read.saved_reply.version === detail.saved_reply?.version && detail.saved_reply.alternative) read.saved_reply.alternative = detail.saved_reply.alternative;
+    const shown = mailActions ? this.withMailReply(read) : read;
+    // "" takes the place of a draft the window already has.
+    return send({ type: "feed.detail", id: message.id, item: shown.saved_reply ? { ...shown, draft: shown.draft ?? "" } : shown });
   }
 
   /** The item behind an id he answers from: a card, or any email in his list that a person wrote. */

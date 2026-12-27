@@ -1,5 +1,5 @@
 import { written, composeOf, newKey, filesOf, replySubject, sameAddress, savedDraft, theirs, uploading } from "@/lib/mail-compose"
-import { OVER_ERROR, type MailAnswer, type MailCompose, type MailMessage, type MailThread, type MailUpload } from "@/lib/mail"
+import { CHECK_REPLACEMENT, OVER_ERROR, type MailAnswer, type MailCompose, type MailMessage, type MailThread, type MailUpload } from "@/lib/mail"
 import type { Composer } from "./mail-unsent"
 import type { ConnectionAccount, FeedItem, KeptBase } from "./types"
 import type { RemyState } from "./client"
@@ -273,6 +273,7 @@ export class MailDrafts {
           this.desk.composer(key, { other, saved: undefined, touched: true, shut: undefined })
           return
         }
+        if (old && next.thread && this.desk.one() && (!answer.draft || answer.draft === old || !answer.revision || answer.revision === opened)) throw new Error(CHECK_REPLACEMENT)
         draft = answer.draft || (old ? undefined : draft)
         if (old && draft && old !== draft) this.desk.discard(next.account, old, opened)
         entry.saved = answer
@@ -287,6 +288,11 @@ export class MailDrafts {
           this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...((answer.version !== undefined || (old && draft && opened && old !== draft)) && { base: answer.version }) })
         }
       } catch (error) {
+        if ((error as Error).message === CHECK_REPLACEMENT) {
+          this.saves.delete(entry.key)
+          this.desk.composer(entry.key, { other: { review: null }, saved: undefined, touched: true, shut: undefined })
+          return
+        }
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft, opened)
         if (entry.key !== next.key && this.desk.composers()[entry.key] && Object.values(OVER_ERROR).includes((error as Error).message)) {
           draft = opened = undefined

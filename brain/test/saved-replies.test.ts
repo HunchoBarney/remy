@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import { connectionKey } from "../src/apps.ts";
+import { CHECK_REPLACEMENT } from "../src/mail-contract.ts";
 import { FakeComposio, FakeMailbox, type Fault } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -2273,6 +2274,59 @@ test("Mail answers a new question even when Home sent the same words on the prev
 });
 
 
+for (const stage of ["before", "after", "after restart", "next question", "next question after restart"]) test(`the saved revision identifies a Home delivery: ${stage}`, async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+  t.mock.method(Date, "now", () => now);
+  const { inside, item, say, compose, composio, restart, mine, out, replies, asksAgain, said } = await both(t);
+  const before = stage === "before", next = stage.startsWith("next");
+  const first = await say({ type: "mail.draft.save", compose: compose(before ? OLD : NEW), base: 0 });
+  const { draft } = first;
+  const replace = (key: string) => say({ type: "mail.draft.save", compose: compose(NEW, { key, draft, opened: first.revision }), base: first.version, opened: first.revision });
+  const original = before ? await replace("compose-1") : first;
+  if (before) assert.ok(original.version > now);
+  else now += 5_000;
+  const press = () => say(fromHome(item, NEW, { saved: original.version, seen: ["a1"] }));
+  composio.fault = unclear("lost");
+  assert.equal((await press()).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  assert.deepEqual([out(), replies(), [...mine.drafts]], [[NEW], [NEW], [[draft, original.revision]]]);
+  if (before) {
+    assert.deepEqual([(await press()).sent, out(), replies(), [...mine.drafts]], [[item], [NEW], [NEW], []]);
+    return;
+  }
+  if (next) {
+    now += 5_000;
+    await asksAgain(now);
+  }
+  const key = "compose-next", second = await replace(key);
+  assert.equal(second.draft, draft);
+  assert.ok(second.revision && second.revision !== original.revision);
+  assert.equal(second.version, now);
+  const current = stage.endsWith("restart") ? restart() : inside;
+  if (next) {
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    assert.ok(thread.seen.includes("a2"));
+    assert.equal(thread.messages.find((one: any) => one.draft === draft)?.id, second.revision);
+    assert.deepEqual(out(), [NEW]);
+    await say({ type: "mail.send", compose: compose(NEW, { key, draft, opened: second.revision, base: second.version, shown: thread.seen }), hold: 10_000 });
+    current.feed.sql.exec("UPDATE mail_outbox SET due = ?", now);
+    const box = current.mailDesk.desk.outbox;
+    await box.run();
+    assert.deepEqual([box.item(key)?.state, replies(), out()], ["sent", [NEW, NEW], [NEW, NEW]]);
+    return;
+  }
+  assert.deepEqual((await press()).sent, [item]);
+  const check = () => {
+    assert.deepEqual(inside.feed.sql.exec("SELECT draft, version, composer FROM feed_saved").toArray().map((one: any) => [one.draft, one.version, one.composer]), [[draft, second.version, key]]);
+    assert.deepEqual([out(), replies(), [...mine.drafts], composio.of("GMAIL_DELETE_DRAFT"), said("mail.replied")], [[NEW], [NEW], [[draft, second.revision]], [], []]);
+  };
+  check();
+  restart();
+  await say({ type: "mail.thread", account: work, thread: "a" });
+  await say({ type: "feed.get", mail: true });
+  check();
+});
+
 for (const cold of [false, true]) test(`an earlier Home send without a saved version leaves a later newline draft alone, restart ${cold}`, async (t) => {
   const { inside, item, say, compose, composio, restart, replies, out, mine, said, open } = await both(t);
   assert.equal((await open()).id, item);
@@ -2667,6 +2721,7 @@ for (const action of ["add", "replace", "remove", "id only"]) test(`a Home uploa
   assert.deepEqual([composio.of("GMAIL_DELETE_DRAFT"), out()], [[], []]);
   if (action === "id only") {
     assert.equal(changed.type, "error");
+    assert.equal(changed.error, CHECK_REPLACEMENT);
     assert.equal((await save()).type, "error");
     assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT"), out()], [a.revision, 2, [], []]);
     return;

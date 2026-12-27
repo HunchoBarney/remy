@@ -3,7 +3,7 @@ import { type AccountRoute, ComposioError, connectionKey, unknownOutcome } from 
 import { Refusal } from "./calendar.ts";
 import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
-import { type MailAnswer, type MailCompose, type MailFile, type MailMessage, type MailOut, type MailRequest, type MailView, OVER_ERROR } from "./mail-contract.ts";
+import { type MailAnswer, type MailCompose, type MailFile, type MailMessage, type MailOut, type MailRequest, type MailView, CHECK_REPLACEMENT, OVER_ERROR } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { type ApprovedDraft, MailOutbox, topic } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
@@ -571,7 +571,9 @@ export class MailDesk {
         if (key !== given.key) this.drafts.set(key, pending);
         const saving = this.saveDraft(this.writer(route), given, true);
         try {
-          return await saving;
+          const copy = await saving;
+          if (!copy.revision || copy.revision === opened || copy.draft === source.draft) throw new Refusal(CHECK_REPLACEMENT);
+          return copy;
         } catch (error) {
           if (error instanceof ComposioError && error.status === 429 && this.drafts.get(given.key)?.saving === saving &&
               (key === given.key || this.drafts.get(key) === pending)) this.drafts.set(key, entry);

@@ -13,6 +13,7 @@ export const MAIL_CAPABILITY = "mail.v1";
 export const ONE_DRAFT = "mail.one_draft";
 /** Why a reply that is over can't be sent or saved. */
 export const OVER_ERROR: Record<"refused" | "sent" | "discarded", string> = { refused: "You sent another reply instead of this one", sent: "You already sent this", discarded: "You discarded this draft" };
+export const CHECK_REPLACEMENT = "Open Drafts to check whether Gmail saved your reply without the files";
 
 export interface MailAddress { name: string; email: string }
 /** `id` is Gmail's: INBOX, SENT, STARRED, DRAFT, SPAM, TRASH, or Label_12 for one he made. */

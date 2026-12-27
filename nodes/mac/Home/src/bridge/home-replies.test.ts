@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { MAIL_CAPABILITY, ONE_DRAFT, OVER_ERROR } from "@/lib/mail"
+import { CHECK_REPLACEMENT, MAIL_CAPABILITY, ONE_DRAFT, OVER_ERROR } from "@/lib/mail"
 import { RemyClient } from "./client"
 import { MailDesk } from "./mail"
 import type { FeedItem, Inbound, Outbound } from "./types"
@@ -248,7 +248,7 @@ for (const commit of ["before", "after"]) it(`uses the queued body revision when
   expect([t.count("mail.draft.save"), t.count("feed.send"), t.count("mail.send")]).toEqual([4, 0, 0])
 })
 
-for (const action of ["add", "replace", "remove", "id only"]) it(`edits a Home upload before detail: ${action}`, async () => {
+for (const action of ["add", "replace", "remove", "id only", "unconfirmed"]) it(`edits a Home upload before detail: ${action}`, async () => {
   const t = open()
   await flush()
   t.client.setReplyDraft(ana.id, "Noon works")
@@ -273,7 +273,7 @@ for (const action of ["add", "replace", "remove", "id only"]) it(`edits a Home u
   await t.saved({ draft: "d1", revision: "m2", version: 2 })
   expect(t.last("mail.draft.save").compose.files).toMatchObject([{ key: "A" }])
   if (action !== "add") desk.unattach(key, t.composers()[0].files![0].id)
-  const removing = action === "remove" || action === "id only"
+  const removing = action === "remove" || action === "id only" || action === "unconfirmed"
   if (!removing) await attach("B", 2)
   await vi.advanceTimersByTimeAsync(2_000)
   const save = t.last("mail.draft.save")
@@ -281,14 +281,16 @@ for (const action of ["add", "replace", "remove", "id only"]) it(`edits a Home u
   expect([save.opened, save.compose.draft, save.base, save.compose.shown ?? save.compose.seen]).toEqual(["m2", removing ? undefined : "d1", removing ? undefined : 2, undefined])
   expect((save.compose.files ?? []).map((one: { key: string }) => one.key)).toEqual(expected)
   const draft = removing ? "d2" : "d1"
-  t.push({ type: "mail.draft", id: save.id, draft, version: 3, ...(action !== "id only" && { revision: "m3" }) } as never)
+  if (action === "unconfirmed") t.push({ type: "error", id: save.id, error: CHECK_REPLACEMENT } as never)
+  else t.push({ type: "mail.draft", id: save.id, draft, version: 3, ...(action !== "id only" && { revision: "m3" }) } as never)
   await flush()
   expect([t.count("mail.send"), t.count("feed.send"), t.count("mail.draft.discard")]).toEqual([0, 0, Number(action === "remove")])
-  if (action === "id only") {
+  if (action === "id only" || action === "unconfirmed") {
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(t.composers()).toMatchObject([{ key, text: "Noon works", files: [] }])
+    expect(t.composers()).toMatchObject([{ key, text: "Noon works", files: [], draft: "d1", opened: "m2", other: { review: null } }])
     expect(t.composers()[0].saved).not.toBe("saved")
     expect(t.count("mail.draft.save")).toBe(3)
+    expect([t.count("mail.draft.discard"), t.count("mail.send"), t.count("feed.send")]).toEqual([0, 0, 0])
     return
   }
   if (removing) {
