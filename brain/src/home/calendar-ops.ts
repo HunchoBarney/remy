@@ -34,6 +34,7 @@ export async function cloudReads(host: CalendarHost, home: string | undefined, c
   apps: string[]; feedApps: string[]; run?: Execute; gmail: MailSource[]; gmailCurrent?: () => boolean; outlook?: MailSource[]; google?: GoogleCalendarRoute; calendarUnavailable?: boolean;
 }> {
   const current = host.feed.current();
+  const outlookInventory = checkCalendar ? host.calendar.cache.outlookInventory() : undefined;
   const unchanged = () => current();
   const check = host.mailboxCheck(home);
   const read = host.gmailInventoryRead;
@@ -68,6 +69,10 @@ export async function cloudReads(host: CalendarHost, home: string | undefined, c
   const calendarUnavailable = checkCalendar && calendars.length > 0 && !route;
   const googleKey = route && await sha256(route.id);
   if (!unchanged()) throw new Refusal("A connection changed. Refresh and try again.");
+  if (outlookInventory) {
+    const outlookAccounts = active.filter(({ app }) => app === "outlook");
+    outlookInventory(outlookAccounts.length === 1 ? outlookAccounts[0].id : false);
+  }
   const apps = [...new Set(active.map(({ app }) => app))].filter((app) => app !== "googlecalendar" || route);
   return {
     apps, gmail, gmailCurrent, outlook, calendarUnavailable,
@@ -115,13 +120,16 @@ export function calendarNow(host: CalendarHost, home: string | undefined, timeZo
 }); }
 
 export async function inviteRoute(host: CalendarHost, home: string | undefined, id: string, timeZone: string) {
-  const { apps, run, google } = await host.cloudReads(home);
+  let current: ReturnType<CalendarHost["calendar"]["inviteCheck"]> | undefined, refilled: Kept | undefined;
+  const { apps, run, google } = await host.cloudReads(home, true, () => current?.(refilled, timeZone) ?? true);
   const invite = host.feed.item(id, true);
   if (google && invite?.ref?.calendar === "primary" && invite.due_at !== undefined && !host.calendar.cached(id, google)) {
+    refilled = invite;
     const day = localDay(invite.due_at, timeZone);
     await host.calendar.cachePrimaryInvite(google, id, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
   }
-  return { apps, run, google };
+  current = host.calendar.inviteCheck(id, google);
+  return { apps, run, google, current };
 }
 
 /**

@@ -53,7 +53,8 @@ export class FileStore {
   protected readonly reading?: Set<{ id: string }>;
   protected readonly currentFiles?: {
     prepare(runId: string, id: string, path: string): void;
-    checked(path: string, info: BigIntStats, sha256: string): void;
+    recheck(runId: string, id: string): void;
+    checked(runId: string, path: string, info: BigIntStats, sha256: string): void;
     has(path: string, bytes?: Buffer): boolean;
   };
   protected startCopy?: (runId: string, id: string, coming: string, path: string) => {
@@ -87,7 +88,10 @@ export class FileStore {
       try {
         this.currentFiles?.prepare(runId, file.id, path);
         if (!existsSync(path)) await this.fetch(runId, file, path, as, signal, current);
-        else if (this.currentFiles && !(await this.available(runId, file, path, signal, current))) missed.add(file);
+        else if (this.currentFiles && !(await this.available(runId, file, path, signal, current))) {
+          this.currentFiles.recheck(runId, file.id);
+          missed.add(file);
+        }
       } catch (error) {
         if (!late || signal.aborted) throw error;
         this.checkAccess?.();
@@ -98,7 +102,7 @@ export class FileStore {
     }
     this.checkAccess?.();
     // One that came first can be removed while a later one is still on its way.
-    const lines = files.map((file) => (existsSync(at(file)) && (!this.currentFiles || this.currentFiles.has(at(file))) ? `- ${JSON.stringify(at(file))} (${/^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "file"}, ${sized(file.size)})`
+    const lines = files.map((file) => ((this.currentFiles ? this.currentFiles.has(at(file)) : existsSync(at(file))) ? `- ${JSON.stringify(at(file))} (${/^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "file"}, ${sized(file.size)})`
       : missed.has(file) ? `- A file that this computer couldn't store. Tell him, so he can make room and send it again: ${JSON.stringify(nameOnDisk(file.name))}` : "- A file that he removed again."));
     this.checkAccess?.();
     return [...(text ? [text] : []), [LEAD, ...lines].join("\n")].join("\n\n");
@@ -167,9 +171,9 @@ export class FileStore {
         if (part.next === undefined) break;
         if (!bytes.length || part.next !== offset) return false;
       }
-      const now = statSync(path, { bigint: true });
-      if (offset !== file.size || stored.dev !== now.dev || stored.ino !== now.ino || stored.ctimeNs !== now.ctimeNs) return false;
-      this.currentFiles?.checked(path, stored, hash.digest("hex"));
+      const now = statSync(path, { bigint: true, throwIfNoEntry: false });
+      if (!now || offset !== file.size || stored.dev !== now.dev || stored.ino !== now.ino || stored.ctimeNs !== now.ctimeNs) return false;
+      this.currentFiles?.checked(runId, path, stored, hash.digest("hex"));
       return true;
     } finally {
       closeSync(fd);

@@ -6,6 +6,7 @@ import { ProtocolError } from "../protocol.ts";
 import { Diffs } from "./diffs.ts";
 import type { Begun, Host, Standing } from "./host.ts";
 import { Journal, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
+import { StaleJournal } from "./journalWrite.ts";
 import { readAll, readOne } from "./printed.ts";
 import { Run, messageOf, type Found } from "./run.ts";
 import { RunLink } from "./runLink.ts";
@@ -125,7 +126,13 @@ export class CoreRuns {
       run.brought.stop();
       if (run.journal.ended || !run.journal.saved.started) continue;
       const at = this.look(run);
-      if ((at?.active && at.sent) || at?.agents) run.journal.save({ cut: true });
+      if ((at?.active && at.sent) || at?.agents) {
+        try {
+          run.journal.save({ cut: true });
+        } catch (error) {
+          if (!(error instanceof StaleJournal)) throw error;
+        }
+      }
     }
   }
 

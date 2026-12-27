@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, linkSync, mkdirSync, symlinkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { bundle } from "../build.mjs";
 import { Brought, SentFiles } from "../src/core/files.ts";
 import { Journal } from "../src/core/journal.ts";
 import { download, inspectCopy } from "../src/core/localCopies.ts";
-import { own } from "../src/owner.ts";
+import { checkTaskFiles, own } from "../src/owner.ts";
 
 test("retirement fences a late part, old pictures and a replacement helper", async (t) => {
   const base = mkdtempSync(join(tmpdir(), "remy-cleanup-"));
@@ -195,6 +197,157 @@ test("an access hold still interrupts a late message", async (t) => {
   await assert.rejects(bring([a, b]), /not available/);
 });
 
+for (const kind of ["edit", "present", "replaced", "missing", "other-link", "unreadable", "unreadable-folder"]) {
+  test("a newly downloaded file keeps its record only while a copy could remain: " + kind, async (t) => {
+    const { base, a, b, path, shown, open, journal } = returning(t);
+    unlinkSync(path);
+    const record = () => Journal.all(join(base, "runs"))[0].saved.localCopies?.[a.id];
+    const change = () => {
+      assert.ok(record());
+      if (kind === "other-link") {
+        mkdirSync(shown, { recursive: true });
+        linkSync(path, join(shown, "thread-" + a.id.slice(4) + ".gif"));
+      }
+      if (kind === "unreadable") return chmodSync(path, 0);
+      if (kind === "missing") return unlinkSync(path);
+      if (kind === "unreadable-folder") {
+        mkdirSync(shown, { recursive: true });
+        chmodSync(shown, 0);
+      }
+      if (kind === "replaced" || kind === "other-link") unlinkSync(path);
+      writeFileSync(path, "GIF87a");
+    };
+    const { store, bring } = open(kind === "present" ? undefined : change);
+    const text = await bring([a, b]);
+    assert.ok(text.includes("b.txt"));
+    if (kind === "present") {
+      assert.ok(text.includes(path));
+      change();
+      assert.deepEqual(store.attach("thread", text), []);
+    } else {
+      assert.ok(!text.includes(path));
+    }
+    if (kind === "unreadable-folder") chmodSync(shown, 0o700);
+    const keep = kind === "other-link" || kind === "unreadable" || kind === "unreadable-folder";
+    assert.equal(Boolean(record()), keep);
+    assert.equal(Boolean(journal.saved.localCopies?.[a.id]), keep);
+    assert.ok(journal.saved.localCopies?.[b.id]);
+    if (kind !== "unreadable" && kind !== "missing") assert.equal(readFileSync(path, "utf8"), "GIF87a");
+  });
+}
+
+test("a changed task record is not replaced by an older helper snapshot", (t) => {
+  const { base, journal } = returning(t);
+  const record = join(base, "runs", journal.runId, "run.json");
+  const next = record + ".next";
+  const newer = Journal.all(join(base, "runs"))[0];
+  newer.save({ seen: 8 });
+  assert.throws(() => journal.save({ seen: 1 }));
+  assert.equal(JSON.parse(readFileSync(record, "utf8")).seen, 8);
+  assert.equal(existsSync(next), false);
+});
+
+for (const kind of ["edit", "denied", "changed-reply", "remaining-link", "unreadable", "missing", "replaced"]) {
+  test("cached file changes during its own read: " + kind, async (t) => {
+    const { base, a, path, shown, open, journal } = returning(t);
+    unlinkSync(path);
+    await open().bring([a]);
+    const record = () => Journal.all(join(base, "runs"))[0].saved.localCopies?.[a.id];
+    const saved = record();
+    assert.ok(saved);
+    const store = new SentFiles({ root: join(base, "files"), shown, journal: () => journal, ask: (part) => queueMicrotask(() => {
+      if (kind === "remaining-link") {
+        mkdirSync(shown, { recursive: true });
+        linkSync(path, join(shown, "thread-" + a.id.slice(4) + ".gif"));
+      }
+      if (["replaced", "remaining-link", "missing"].includes(kind)) unlinkSync(path);
+      if (["edit", "replaced", "remaining-link", "unreadable"].includes(kind)) writeFileSync(path, "GIF87a");
+      if (kind === "unreadable") chmodSync(path, 0);
+      store.got({ ...part, ...(kind === "denied" ? { error: "removed" } : { data: kind === "changed-reply" ? "R0lGODdh" : "R0lGODlh" }) });
+    }) });
+    const text = await new Brought(store, journal.runId, journal.runId).bring({ files: [a], text: "hello" });
+    assert.ok(!text.includes(path));
+    assert.deepEqual(store.attach("thread", text), []);
+    if (kind === "unreadable") chmodSync(path, 0o600);
+    const expected = ["edit", "missing", "replaced"].includes(kind) ? undefined : saved;
+    assert.deepEqual(record(), expected);
+    assert.deepEqual(journal.saved.localCopies?.[a.id], expected);
+    if (kind !== "missing") assert.equal(readFileSync(path, "utf8"), ["denied", "changed-reply"].includes(kind) ? "GIF89a" : "GIF87a");
+  });
+}
+
+test("removal during attachment preparation stops the message before handoff", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remy-handoff-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const module = join(dir, "engine.mjs");
+  await bundle("src/turnEngine.ts", module);
+  const { TurnEngine } = await import(module);
+  for (const picture of [false, true]) {
+    for (const launch of [false, true]) {
+      await t.test((launch ? "first" : "later") + " message with " + (picture ? "a cached picture" : "a document"), async (t) => {
+        const { base, a, b, path, shown, open, journal } = returning(t);
+        const { store, bring } = open();
+        const text = await bring([picture ? a : b]);
+        const source = picture ? path : join(base, "files", journal.runId, b.id, b.name);
+        assert.ok(text.includes(source));
+        const data = readFileSync(source);
+        const record = join(base, "runs", journal.runId, "run.json");
+        const before = readFileSync(record);
+        const sent = [];
+        const client = {
+          rpc: {
+            "orchestration.getThreadProjection": () => ({ thread: { projectId: "p", runtimeMode: "approval-required" }, runs: [] }),
+            "orchestration.launchThread": ({ initialMessage }) => sent.push(initialMessage),
+            "orchestration.dispatchCommand": (message) => sent.push(message),
+          },
+          call: async (result) => result,
+        };
+        const engine = new TurnEngine({ maxRunning: 1 }, { log: assert.fail });
+        engine.core = { files: store };
+        const send = async (threadId) => {
+          const turn = { threadId, messageId: "message" };
+          if (launch) return engine.launchThread(client, turn, "p", {}, text, "test");
+          return engine.continueThread(client, turn, "p", {}, text);
+        };
+        await send("normal");
+        assert.equal(sent.length, 1);
+        assert.equal(sent[0].text, text);
+        assert.equal(sent[0].attachments.length, picture ? 1 : 0);
+        const links = () => existsSync(shown) ? readdirSync(shown) : [];
+        const existing = links();
+        assert.equal(existing.length, picture ? 1 : 0);
+        const marker = join(base, "files", ".cleanup-pending");
+        const info = fs.statSync(source);
+        const read = fs.readSync;
+        let checks = 0;
+        const hook = t.mock.method(fs, "readSync", (fd, buffer, ...rest) => {
+          const count = read(fd, buffer, ...rest);
+          if (count && buffer.length === 64 * 1024 && fs.fstatSync(fd).ino === info.ino && ++checks === (picture ? 2 : 1)) {
+            writeFileSync(marker, "", { mode: 0o600, flag: "wx" });
+          }
+          return count;
+        });
+        syncBuiltinESMExports();
+        let failure;
+        try {
+          await send("held").catch((error) => { failure = error; });
+        } finally {
+          hook.mock.restore();
+          syncBuiltinESMExports();
+        }
+        assert.ok(existsSync(marker));
+        assert.equal(sent.length, 1);
+        assert.deepEqual(links(), existing);
+        assert.match(failure?.message ?? "", /not available/);
+        assert.deepEqual(readFileSync(source), data);
+        assert.deepEqual(readFileSync(record), before);
+        assert.ok(!journal.saved.localCopies?.[a.id]);
+        if (picture) assert.deepEqual(readFileSync(join(shown, existing[0])), data);
+      });
+    }
+  }
+});
+
 test("every publication and removal cut can restart without adopting a replacement", async (t) => {
   const base = mkdtempSync(join(tmpdir(), "remy-replay-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
@@ -211,7 +364,7 @@ test("every publication and removal cut can restart without adopting a replaceme
     let journal = Journal.create(runs, work, { runId: work, files: [file] });
     const store = () => new SentFiles({ root, shown, journal: () => journal, ask: assert.fail });
     mkdirSync(join(root, work, file.id), { recursive: true });
-    const copy = download(journal, file.id, part, path);
+    const copy = download(journal, file.id, part, path, () => checkTaskFiles(root));
     copy.append(bytes);
     copy.publish();
     copy.close();
@@ -290,4 +443,21 @@ test("ordinary removal cancels a cached check without blocking the next file", a
   assert.deepEqual(store.attach("thread", prior), []);
   assert.equal(readFileSync(path, "utf8"), "GIF89a");
   assert.ok(!journal.saved.localCopies?.[a.id]);
+});
+
+test("ordinary removal waits for a readable, single-link record outside live runs", async (t) => {
+  const { base, a, path, shown, open, journal } = returning(t);
+  unlinkSync(path);
+  await open().bring([a]);
+  const runs = join(base, "runs");
+  const record = join(runs, journal.runId, "run.json");
+  const store = new SentFiles({ root: join(base, "files"), shown, journal: () => undefined, ask: assert.fail });
+  const other = join(base, "other");
+  linkSync(record, other);
+  assert.throws(() => store.forget([a.id]));
+  assert.equal(readFileSync(path, "utf8"), "GIF89a");
+  assert.ok(JSON.parse(readFileSync(record, "utf8")).localCopies[a.id]);
+  unlinkSync(other);
+  store.forget([a.id]);
+  assert.ok(!existsSync(path) && !Journal.all(runs)[0].saved.localCopies);
 });

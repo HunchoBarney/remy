@@ -963,6 +963,15 @@ export class ComposioApps implements Apps {
     ].filter(Boolean).join("\n");
   }
 
+  async gmailLabelFields(tool: string, signal: AbortSignal): Promise<string[]> {
+    if (!/^GMAIL_(CREATE|PATCH|DELETE)_LABEL$/.test(tool)) return [];
+    const reply = await this.request("GET", `/tools/${tool}`, undefined, signal);
+    if (!reply.ok) return [];
+    const schema = await reply.json() as { slug?: string; toolkit?: { slug?: string }; input_parameters?: { properties?: Record<string, unknown> } };
+    if (schema.slug !== tool || schema.toolkit?.slug !== "gmail") return [];
+    return Object.keys(schema.input_parameters?.properties ?? {});
+  }
+
   async appOf(tool: string): Promise<App | undefined> {
     if (EXCLUDED.test(tool) || !/^[A-Z0-9_]+$/.test(tool)) return undefined;
     const reply = await this.request("GET", `/tools/${tool}`);

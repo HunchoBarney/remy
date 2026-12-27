@@ -14,46 +14,83 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
     var taskCleanupIncomplete: () -> Void = {}
+    var taskRunNames: (TaskFileCopies.Folder) throws -> [String] = { try $0.names() }
     var signedInOwner: () -> UUID? = { nil }
     private var warned = false
-    private var unmarked = Set<UUID>()
+    private var cleanupRequests: [UUID: TaskFileCopies.Retry] = [:]
     private var cleanupRetry: Task<Void, Never>?
 
     func forgetTaskFiles(of owner: UUID) {
         warned = false
-        unmarked.insert(owner)
-        _ = finishTaskCleanup(owner)
+        cleanupRequests[owner] = nil
+        _ = finishTaskCleanup(owner, confirmed: true)
     }
 
     func resumeTaskCleanup() {
         do {
             let owners = try TaskFileCopies.accounts(in: directory())
-            for owner in unmarked.union(owners) { _ = finishTaskCleanup(owner) }
-        } catch { retryTaskCleanup() }
+            for owner in Set(cleanupRequests.keys).union(owners) { _ = finishTaskCleanup(owner) }
+        } catch {
+            if !cleanupRequests.isEmpty { warnAboutTaskCleanup() }
+            retryTaskCleanup()
+        }
     }
 
-    private func finishTaskCleanup(_ owner: UUID) -> Bool {
+    private func finishTaskCleanup(_ owner: UUID, confirmed: Bool = false) -> Bool {
+        var canRejoin = false
         do {
-            let copies = try TaskFileCopies(in: directory(), account: owner)
-            if unmarked.contains(owner) {
-                try copies?.mark()
-                unmarked.remove(owner)
+            guard let copies = try TaskFileCopies(in: directory(), account: owner) else {
+                if cleanupRequests.removeValue(forKey: owner) != nil { warnAboutTaskCleanup() }
+                return true
             }
-            guard let copies, try copies.pending() != nil else { return true }
-            guard account != owner || sessions == nil else { return false }
-            if try copies.finish(), !warned {
-                warned = true
-                taskCleanupIncomplete()
+            let creating = confirmed && copies.files != nil
+            let marker: TaskFileCopies.Marker?
+            if confirmed {
+                let request = try copies.confirmedScope(list: taskRunNames)
+                cleanupRequests[owner] = request
+                marker = request.marker
+            } else {
+                marker = try copies.pending()
             }
+            let marked = marker != nil
+            if creating && !marked { warnAboutTaskCleanup() }
+            guard confirmed || marked || cleanupRequests[owner] != nil else { return true }
+            canRejoin = !confirmed && !marked && (signedInOwner() == owner || brain?.serving == owner)
+            if let request = cleanupRequests[owner] {
+                guard try copies.harness.sameDirectory(as: request.harness) else {
+                    cleanupRequests[owner] = nil
+                    warnAboutTaskCleanup()
+                    if marked { retryTaskCleanup() }
+                    return !marked
+                }
+            }
+            if let marker, cleanupRequests[owner]?.marker != marker {
+                cleanupRequests[owner] = nil
+                cleanupRequests[owner] = try copies.retryScope(marker: marker, list: taskRunNames)
+            }
+            guard account != owner || sessions == nil else {
+                if !marked { warnAboutTaskCleanup() }
+                return canRejoin
+            }
+            if creating && !marked {
+                retryTaskCleanup()
+                return false
+            }
+            let preserved = try copies.finish(retry: cleanupRequests[owner])
+            cleanupRequests[owner] = nil
+            if preserved { warnAboutTaskCleanup() }
             return true
         } catch {
-            if unmarked.contains(owner), !warned {
-                warned = true
-                taskCleanupIncomplete()
-            }
+            warnAboutTaskCleanup()
             retryTaskCleanup()
-            return false
+            return canRejoin
         }
+    }
+
+    private func warnAboutTaskCleanup() {
+        guard !warned else { return }
+        warned = true
+        taskCleanupIncomplete()
     }
 
     private func retryTaskCleanup() {

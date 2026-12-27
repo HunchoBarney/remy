@@ -65,7 +65,7 @@ interface AgentState {
 function plansFor(host: AgentHost, state: AgentState, { connections }: CoreAgent): { calendar: Calendar; tasks: Tasks } {
   if (connections === "all") return { calendar: host.calendar, tasks: host.tasks };
   const scope = connections.map(({ app, key = "" }) => `${app}=${key}`).sort().join(",") || "none";
-  const found = state.scopedPlans.get(scope) ?? { calendar: new Calendar(host.homeCtx.storage.sql, Date.now, scope), tasks: new Tasks(host.homeCtx.storage.sql, Date.now, scope) };
+  const found = state.scopedPlans.get(scope) ?? { calendar: new Calendar(host.homeCtx.storage.sql, Date.now, scope, host.calendar.cache), tasks: new Tasks(host.homeCtx.storage.sql, Date.now, scope) };
   state.scopedPlans.set(scope, found);
   return found;
 }

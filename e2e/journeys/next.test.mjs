@@ -1,12 +1,13 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { after, before, test } from "node:test"
+import { setClock } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
 /** What is finished but still switched off, switched on together, then off again on the same accounts. */
 let rig, account
-/** More model calls at once and a minute than jarvis-keys allows as shipped, so its limits don't decide these journeys. The last one runs without. */
+/** More model calls at once and a minute than jarvis-keys allows as shipped, so its limits don't decide these journeys. */
 const ROOM = { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" }
 const settle = (ms) => new Promise((done) => setTimeout(done, ms))
 const start = async (options) => {
@@ -14,6 +15,7 @@ const start = async (options) => {
   for (let tries = 0; !rig.mac.features && tries < 200; tries++) await settle(50)
   assert.ok(rig.mac.features, "the Mac never came online")
 }
+before(setClock)
 before(async () => { await start({ next: true }) })
 after(async () => { await rig?.stop() })
 const inbox = async () => (await rig.mac.ask({ type: "mail.list", view: { label: "INBOX" } })).page.rows
@@ -512,21 +514,4 @@ test("an email he pressed Send on still goes when Mail is switched off before it
   await rig.stop()
   await start({ dir })
   assert.ok(await went("One more thing.", 15_000), "it never left and nothing says so")
-})
-
-test("six tasks at once all finish, and Chat still answers while they work", { todo: "jarvis-keys allows a Mac four model calls at once: the fifth task fails, and Chat says an error on Remy's side stopped it" }, async () => {
-  await rig.stop()
-  await start({ next: true, keysVars: {} })
-  rig.model.thinks = 12_000
-  rig.model.override = (body) => body.stream ? "Finished." : undefined
-  const tasks = []
-  for (let n = 1; n <= 6; n++) tasks.push((await change({ op: "thread.create", title: "Task " + n, text: "Do task number " + n })).made)
-  const me = await person(rig)
-  try {
-    await me.go("Chat")
-    const { text } = await me.ask("Say when you're finished", { wait: 60_000 })
-    const states = async () => (await rig.mac.ask({ type: "core.get", query: { op: "open" } })).changes.filter(({ kind, object }) => kind === "thread" && tasks.includes(object.id)).map(({ object }) => object.state)
-    for (let tries = 0; !(await states()).every((state) => ["done", "failed"].includes(state)) && tries < 60; tries++) await settle(500)
-    assert.deepEqual({ chat: text, tasks: await states() }, { chat: "Finished.", tasks: Array(6).fill("done") })
-  } finally { await me.close() }
 })

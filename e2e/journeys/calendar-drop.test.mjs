@@ -207,6 +207,7 @@ test("⌘Z takes back each move at once while Google is still saving", async () 
   }
   assert.equal(stored(), was + 2 * HOUR, "Google hasn't answered yet")
   await until("Google has it where it was", () => stored() === was)
+  assert.equal(Date.parse(google.rows.get("gym").end.dateTime), was + HOUR)
   assert.deepEqual(await lies(), [])
   await drag(was + HOUR)
   await page.keyboard.press("Meta+z")
@@ -227,6 +228,7 @@ test("a move Google refuses goes back, and Remy says so", async () => {
   assert.equal((await seen()).length, 2)
   assert.equal(await said(), 0)
   await me.page.getByRole("alert").filter({ hasText: "Couldn't change your calendar" }).waitFor()
+  assert.deepEqual([stored(), Date.parse(google.rows.get("gym").end.dateTime)], [was, was + HOUR])
 })
 
 test("a move Google takes too long to answer goes back, and shows once it lands", async () => {

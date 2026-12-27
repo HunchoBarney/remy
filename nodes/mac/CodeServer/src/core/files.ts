@@ -31,8 +31,8 @@ export class SentFiles extends FileStore {
     this.startCopy = (runId, id, coming, path) => {
       const run = journal(runId);
       if (!run) throw new Error("The task is no longer available.");
-      const copy = download(run, id, coming, path);
-      return { ...copy, publish: () => { this.checked.set(path, copy.publish()); } };
+      const copy = download(run, id, coming, path, this.checkAccess);
+      return { ...copy, publish: () => { this.checked.set(path, { proof: copy.publish(), run }); } };
     };
   }
 
@@ -41,23 +41,30 @@ export class SentFiles extends FileStore {
   }
 
   protected override readonly reading = new Set<{ id: string }>();
-  private readonly checked = new Map<string, LocalCopy>();
+  private readonly checked = new Map<string, { proof: LocalCopy; run: Journal | undefined }>();
   protected override readonly currentFiles = {
     prepare: (runId: string, id: string, path: string) => {
       this.checked.delete(path);
+      this.currentFiles.recheck(runId, id);
+    },
+    recheck: (runId: string, id: string) => {
       const run = this.journal(runId);
       if (run?.saved.localCopies?.[id]) this.reconcile(run, [id]);
     },
-    checked: (path: string, info: BigIntStats, sha256: string) => {
-      this.checked.set(path, identity(info, sha256));
+    checked: (runId: string, path: string, info: BigIntStats, sha256: string) => {
+      this.checked.set(path, { proof: identity(info, sha256), run: this.journal(runId) });
     },
     has: (path: string, bytes?: Buffer) => {
-      const proof = this.checked.get(path);
-      if (!proof) return false;
+      const checked = this.checked.get(path);
+      if (!checked) return false;
+      const { proof, run } = checked;
       let same = false;
       try {
         same = bytes ? createHash("sha256").update(bytes).digest("hex") === proof.sha256 : inspectCopy(path, proof) === "same";
-        return same;
+        if (same) return true;
+        const id = basename(dirname(path));
+        if (run?.saved.localCopies?.[id]) this.reconcile(run, [id]);
+        return false;
       } catch {
         return false;
       } finally {
@@ -69,15 +76,16 @@ export class SentFiles extends FileStore {
 
   /** The pictures that came with these words, for T3 to show the model. The agent opens every other file by its path. */
   attach(threadId: string, text: string): ChatAttachment[] {
-    return this.pictures(text).flatMap(({ path, id, type, bytes }) => {
+    const attachments = this.pictures(text).flatMap<ChatAttachment>(({ path, id, type, bytes }) => {
       const uuid = uuidOf(id);
       if (!uuid) return [];
       const name = `${threadId}-${uuid}`;
       this.checkAccess();
       mkdirSync(this.shown, { recursive: true });
       const link = join(this.shown, name + ENDS[type]);
-      const proof = this.checked.get(path);
+      const proof = this.checked.get(path)?.proof;
       if (!proof || !this.currentFiles.has(path)) return [];
+      this.checkAccess();
       try {
         linkSync(path, link);
       } catch (error) {
@@ -87,6 +95,8 @@ export class SentFiles extends FileStore {
       this.checkAccess();
       return [{ type: "image", id: name as ChatAttachmentId, name: basename(path), mimeType: type, sizeBytes: bytes.length }];
     });
+    this.checkAccess();
+    return attachments;
   }
 
   override clear(work = ""): void {

@@ -26,19 +26,19 @@ extension HomeLink {
 struct TaskFileCopies {
     let helper: Folder
     let harness: Folder
-    let files: Folder
+    let files: Folder?
 
     init?(in directory: URL, account: UUID) throws {
         guard let root = try Folder(directory.path),
               let helper = try root.child(account.uuidString)?.child("Helper"),
-              let harness = try helper.child("harness"),
-              let files = try harness.child("files") else { return nil }
+              let harness = try helper.child("harness") else { return nil }
         self.helper = helper
         self.harness = harness
-        self.files = files
+        self.files = try harness.child("files")
     }
 
     func hasUnverifiedCopies() throws -> Bool {
+        guard let files else { return try hasRemainingPictures() }
         for name in try files.names() where name.hasPrefix("run_") && UUID(uuidString: String(name.dropFirst(4))) != nil {
             guard let work = try files.child(name, entry: true) else { continue }
             for entry in try work.names() where entry.hasPrefix("fil_") {
@@ -61,6 +61,12 @@ struct TaskFileCopies {
         }
 
         deinit { close(fd) }
+
+        func sameDirectory(as other: Folder) throws -> Bool {
+            var a = stat(), b = stat()
+            guard fstat(fd, &a) == 0, fstat(other.fd, &b) == 0 else { throw CocoaError(.fileReadUnknown) }
+            return a.st_dev == b.st_dev && a.st_ino == b.st_ino
+        }
 
         func child(_ name: String, entry: Bool = false) throws -> Folder? {
             if entry {

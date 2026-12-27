@@ -127,26 +127,53 @@ test("a question about an app that isn't connected offers to connect it, then go
   await me.sees(/Lunch with Jordan/, 20_000)
 })
 
-test("with receipts on, a dropped connection costs neither the answer nor a second question", async () => {
+for (const receipts of [false, true]) test("a dropped connection costs neither the answer nor a second question " + (receipts ? "with receipts on" : "as it ships"), async (t) => {
   await me.close()
   await rig.stop()
-  rig = await startRig({ connected: ["gmail", "googlecalendar"], brainVars: { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" } })
+  rig = await startRig({ connected: ["gmail", "googlecalendar"], brainVars: receipts ? { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" } : {} })
   me = await person(rig)
   await me.go("Chat")
-  assert.ok(rig.mac.features.includes("request.receipts.v1"))
-  rig.model.override = () => "Board call at four."
-  rig.model.thinks = 1_500
-  const answer = me.ask("When is the board call?", { wait: 60_000 })
-  await settle(700)
-  rig.mac.setOnline(false)
-  await settle(4_000)
-  rig.mac.setOnline(true)
-  assert.equal((await answer).text, "Board call at four.")
-  await me.sees("Board call at four.")
+  const { mac } = rig
+  assert.equal(mac.features.includes("request.receipts.v1"), receipts)
+  const question = "When is the board call?"
+  const reply = "Board call at four."
+  rig.model.override = () => reply
+  const cut = Promise.withResolvers()
+  const handle = mac.handle
+  let droppedSocket
+  t.mock.method(mac, "handle", function (message) {
+    const finalAnswer = message.type === "turn" && message.turn.who === "remy" && message.turn.text === reply
+      || message.type === "reply" && message.text === reply
+    if (!finalAnswer || droppedSocket && this.socket !== droppedSocket) return handle.call(this, message)
+    if (droppedSocket) return
+    droppedSocket = this.socket
+    droppedSocket.once("close", cut.resolve)
+    this.setOnline(false)
+  })
+
+  const from = mac.frames.length, fromPage = mac.pageFrames.length
+  const answer = me.ask(question, { wait: 60_000 })
+  try {
+    await Promise.race([cut.promise, answer.then(() => assert.fail("Chat finished before the simulated drop"))])
+  } finally {
+    mac.setOnline(true)
+  }
+  assert.equal((await answer).text, reply)
+  await me.sees(reply)
   const said = await conversation()
-  assert.equal(said.split("When is the board call?").length, 2, "the question is there once")
-  assert.equal(said.split("Board call at four.").length, 2, "the answer is there once")
+  assert.equal(said.split(question).length, 2, "the question is there once")
+  assert.equal(said.split(reply).length, 2, "the answer is there once")
   assert.doesNotMatch(said, /I stopped|lost its connection/)
+
+  const sent = (message) => message.type === "request" && message.text === question
+  assert.equal(mac.pageFrames.slice(fromPage).filter(({ to, message }) => to === "mac" && sent(message)).length, 1, "Chat submitted once")
+  const frames = mac.frames.slice(from).filter(({ to }) => to === "brain")
+  const requests = frames.filter(({ message }) => sent(message))
+  assert.equal(requests.length, 1, "the Mac sent the question once")
+  const id = requests[0].message.id
+  assert.ok(frames.some(({ message }) => receipts
+    ? message.type === "request.status" && message.request === id
+    : message.type === "request.resume" && message.id === id), "the Mac asked for the same answer")
 })
 
 for (const receipts of [false, true]) test("the Brain dying in the middle of a question " + (receipts ? "with request receipts on" : "as it ships") + " is said in Chat, and one press asks it again", async () => {

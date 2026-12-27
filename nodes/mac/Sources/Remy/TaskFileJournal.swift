@@ -42,6 +42,7 @@ extension TaskFileCopies {
         }
 
         let spec: Spec
+        let at: Int64?
         let said: [Message]
         var inputs: [Input] { (spec.files ?? []) + said.flatMap { $0.files ?? [] } }
     }
@@ -64,33 +65,122 @@ extension TaskFileCopies {
         return false
     }
 
-    func retireRecordedCopies() throws {
-        guard let runs = try harness.child("runs") else { return }
-        for run in try runs.names() where run.hasPrefix("run_") && UUID(uuidString: String(run.dropFirst(4))) != nil {
-            guard let folder = try runs.child(run, entry: true), let data = try folder.journalData(),
+    struct Retry {
+        let harness: Folder
+        let files: Folder?
+        let marker: Marker?
+        var runs: [String: (workspace: String, proofs: [String: Proof])] = [:]
+    }
+
+    private struct Record {
+        let folder: Folder
+        let data: Data
+        let journal: Journal
+        let workspace: String
+        var saved: [String: Any]
+        var copies: [String: Any]
+
+        init?(_ run: String, in runs: Folder) throws {
+            guard run.hasPrefix("run_"), UUID(uuidString: String(run.dropFirst(4))) != nil,
+                  let folder = try runs.child(run, entry: true), let data = try folder.journalData(),
                   let journal = try? JSONDecoder().decode(Journal.self, from: data), journal.spec.runId == run,
-                  var saved = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  var copies = saved["localCopies"] as? [String: Any] else { continue }
+                  let saved = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let copies = saved["localCopies"] as? [String: Any] else { return nil }
             let workspace = journal.spec.workspace ?? run
             guard workspace.utf8.count == 40, workspace.hasPrefix("run_"),
-                  UUID(uuidString: String(workspace.dropFirst(4))) != nil else { continue }
-            let work = try files.child(workspace, entry: true)
-            let count = copies.count
-            for input in journal.inputs {
-                guard let value = copies[input.id] as? [String: String],
-                      let proof = try? JSONDecoder().decode(Proof.self, from: JSONSerialization.data(withJSONObject: value)) else { continue }
-                if try retire(input, work: work, proof: proof) { copies.removeValue(forKey: input.id) }
-            }
-            if copies.count != count {
-                if copies.isEmpty { saved.removeValue(forKey: "localCopies") } else { saved["localCopies"] = copies }
-                try folder.saveJournal(JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys]), replacing: data)
+                  UUID(uuidString: String(workspace.dropFirst(4))) != nil else { return nil }
+            self.folder = folder
+            self.data = data
+            self.journal = journal
+            self.workspace = workspace
+            self.saved = saved
+            self.copies = copies
+        }
+
+        func proof(_ id: String) -> Proof? {
+            guard let value = copies[id] as? [String: String] else { return nil }
+            return try? JSONDecoder().decode(Proof.self, from: JSONSerialization.data(withJSONObject: value))
+        }
+
+        mutating func save() throws {
+            if copies.isEmpty { saved.removeValue(forKey: "localCopies") } else { saved["localCopies"] = copies }
+            try folder.saveJournal(JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys]),
+                                   replacing: data, run: journal.spec.runId, at: journal.at)
+        }
+    }
+
+    func retryScope(marker: Marker?, list: (Folder) throws -> [String]) throws -> Retry {
+        var retry = Retry(harness: harness, files: files, marker: marker)
+        if let runs = try harness.child("runs") {
+            for run in try list(runs) {
+                guard let record = try Record(run, in: runs) else { continue }
+                var proofs: [String: Proof] = [:]
+                for input in record.journal.inputs { proofs[input.id] = record.proof(input.id) }
+                if !proofs.isEmpty { retry.runs[run] = (record.workspace, proofs) }
             }
         }
+        let current = try harness.child("files")
+        if let files {
+            guard let current, try files.sameDirectory(as: current) else { throw CocoaError(.fileReadUnknown) }
+        } else if current != nil {
+            throw CocoaError(.fileReadUnknown)
+        }
+        guard try pending() == marker else { throw CocoaError(.fileReadUnknown) }
+        return retry
+    }
+
+    func retireRecordedCopies(retry: Retry?) throws -> Bool {
+        guard let runs = try harness.child("runs") else { return retry?.runs.isEmpty == false }
+        var cache = files
+        if let retry, let files, try retry.files?.sameDirectory(as: files) != true { cache = nil }
+        let names = try retry.map { Array($0.runs.keys) } ?? runs.names()
+        var uncertain = false
+        for run in names {
+            guard var record = try Record(run, in: runs) else {
+                if retry != nil { uncertain = true }
+                continue
+            }
+            let allowed = retry?.runs[run]
+            if let allowed, allowed.workspace != record.workspace {
+                uncertain = true
+                continue
+            }
+            let work = try cache?.child(record.workspace, entry: true)
+            let foreign = cache == nil ? try files?.child(record.workspace, entry: true)?.names() : nil
+            let count = record.copies.count
+            for input in record.journal.inputs {
+                guard let proof = record.proof(input.id) else { continue }
+                if let allowed {
+                    guard let original = allowed.proofs[input.id] else { continue }
+                    guard original == proof else { uncertain = true; continue }
+                }
+                if let foreign, foreign.contains(where: { $0 == input.id || $0.hasPrefix(input.id + ".") }) {
+                    uncertain = true
+                    continue
+                }
+                if try retire(input, work: work, proof: proof) { record.copies.removeValue(forKey: input.id) }
+            }
+            if record.copies.count != count { try record.save() }
+        }
+        return uncertain
     }
 }
 
 extension TaskFileCopies.Folder {
-    func saveJournal(_ data: Data, replacing original: Data) throws {
+    private func retiredSubset(_ stage: Data, of original: Data) throws -> Bool {
+        guard let staged = try? JSONSerialization.jsonObject(with: stage) as? [String: Any],
+              var saved = try JSONSerialization.jsonObject(with: original) as? [String: Any],
+              let copies = saved["localCopies"] as? [String: Any] else { return false }
+        if let remaining = staged["localCopies"] as? [String: Any] {
+            guard !remaining.isEmpty, remaining.count < copies.count else { return false }
+            saved["localCopies"] = copies.filter { remaining[$0.key] != nil }
+        } else {
+            saved.removeValue(forKey: "localCopies")
+        }
+        return try JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys]) == stage
+    }
+
+    func saveJournal(_ data: Data, replacing original: Data, run: String, at: Int64?) throws {
         let next = "run.json.next"
         let flags = O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_APPEND
         var handle = openat(fd, next, flags | O_CREAT | O_EXCL, 0o600)
@@ -103,16 +193,36 @@ extension TaskFileCopies.Folder {
         var opened = stat()
         guard fstat(handle, &opened) == 0, opened.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
               opened.st_uid == geteuid(), opened.st_mode & 0o7777 == 0o600, opened.st_nlink == 1,
-              opened.st_size >= 0, opened.st_size <= data.count else { throw CocoaError(.fileWriteUnknown) }
+              opened.st_size >= 0 else { throw CocoaError(.fileWriteUnknown) }
         func sameFile() throws -> Bool {
             guard let pending = try self.file(next) else { return false }
             return pending.st_nlink == 1 && pending.st_ino == opened.st_ino && pending.st_dev == opened.st_dev
         }
         try file.seek(toOffset: 0)
-        let prefix = try file.readToEnd() ?? Data()
-        guard prefix.count == opened.st_size, data.starts(with: prefix),
-              try journalData() == original, try sameFile() else { throw CocoaError(.fileWriteUnknown) }
-        try file.write(contentsOf: data.dropFirst(prefix.count))
+        var limit = max(data.count, original.count) + 1
+        if opened.st_size > limit {
+            let saved = try JSONSerialization.jsonObject(with: original)
+            limit = max(limit, try JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys]).count)
+        }
+        let prefix = try file.read(upToCount: limit) ?? Data()
+        guard prefix.count == min(Int(opened.st_size), limit) else { throw CocoaError(.fileReadUnknown) }
+        let continuing = prefix.count == opened.st_size && data.starts(with: prefix)
+        let retired = try !continuing && prefix.count == opened.st_size && retiredSubset(prefix, of: original)
+        if !continuing && !retired {
+            guard let at else { throw CocoaError(.fileWriteUnknown) }
+            let start = Data("{\"at\":\(at),\"spec\":{\"runId\":\"\(run)\"".utf8)
+            let boundary = prefix.dropFirst(start.count).first
+            let helper = prefix.starts(with: start) && (boundary == UInt8(ascii: ",") || boundary == UInt8(ascii: "}"))
+            guard helper || start.starts(with: prefix) || (prefix.count >= start.count && prefix.count == opened.st_size && original.starts(with: prefix)) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        var current = stat()
+        guard try journalData() == original, try sameFile(), fstat(handle, &current) == 0,
+              current.st_ctimespec.tv_sec == opened.st_ctimespec.tv_sec,
+              current.st_ctimespec.tv_nsec == opened.st_ctimespec.tv_nsec else { throw CocoaError(.fileWriteUnknown) }
+        if !continuing { try file.truncate(atOffset: 0) }
+        try file.write(contentsOf: data.dropFirst(continuing ? prefix.count : 0))
         try file.synchronize()
         guard try sameFile(), try journalData(next) == data, try journalData() == original,
               renameat(fd, next, fd, "run.json") == 0 else { throw CocoaError(.fileWriteUnknown) }

@@ -372,10 +372,12 @@ export class Home extends ConnectedHome implements HomeRPC {
   }
 
   signOut(): Promise<boolean> {
+    this.calendar.cache.clearCalendarEvents();
     return access.signOut(this);
   }
 
   installSignedOut(node: string): Promise<void> {
+    this.calendar.cache.clearCalendarEvents();
     return access.installSignedOut(this, node);
   }
 
@@ -773,9 +775,14 @@ export class Home extends ConnectedHome implements HomeRPC {
     return deviceOps.online(this, ws, node);
   }
 
+  private reviewUntil(): number {
+    return (this.pendingAction && this.calendar.reviews.get(this.pendingAction)?.until) ?? Infinity;
+  }
+
   /** Whether a question asked of this install is still waiting for its yes. */
   waiting(ws: WebSocket): boolean {
-    return this.pending !== undefined && this.pendingNode === attached(ws).node && this.pendingConfirm !== undefined && Date.now() - this.pendingConfirm.at <= CONFIRM_TTL_MS;
+    return this.pending !== undefined && this.pendingNode === attached(ws).node && this.pendingConfirm !== undefined
+      && Date.now() - this.pendingConfirm.at <= CONFIRM_TTL_MS && Date.now() < this.reviewUntil();
   }
 
   sendDestinations(action?: AppAction) {
@@ -809,7 +816,7 @@ export class Home extends ConnectedHome implements HomeRPC {
   }
 
   cleanupLive(): boolean {
-    return this.pendingConfirm !== undefined && Date.now() < this.pendingConfirm.at + CONFIRM_TTL_MS;
+    return this.pendingConfirm !== undefined && Date.now() < Math.min(this.pendingConfirm.at + CONFIRM_TTL_MS, this.reviewUntil());
   }
 
   private forgetCleanup(): void {
@@ -830,7 +837,7 @@ export class Home extends ConnectedHome implements HomeRPC {
   /** Keeps the home in memory until the waiting card is answered or runs out; called whenever that card changes. */
   stayAwake(): void {
     clearTimeout(this.cardAwake);
-    this.cardAwake = this.pendingConfirm && setTimeout(() => {}, this.pendingConfirm.at + CONFIRM_TTL_MS - Date.now());
+    this.cardAwake = this.pendingConfirm && setTimeout(() => {}, Math.min(this.pendingConfirm.at + CONFIRM_TTL_MS, this.reviewUntil()) - Date.now());
     // Does nothing on Cloudflare; under Node it lets a test end with a card still up.
     this.cardAwake?.unref();
   }
