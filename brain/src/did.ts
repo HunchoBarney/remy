@@ -573,10 +573,22 @@ export class DidLog {
     return row && JSON.parse(String(row.by));
   }
 
-  priorReply(id: string, item: string, words: string): "same" | "other" | undefined {
+  priorReply(id: string, item: string, words: string, since?: number): "same" | "other" | undefined {
     const key = hashed(replyKey(item, words));
     const rows = this.sql.exec("SELECT key FROM did WHERE (id = ? OR key = ?) AND json_extract(data, '$.state') = 'done'", `${id}:${item}`, key).toArray();
-    return rows.some((row) => row.key === key) ? "same" : rows.length ? "other" : undefined;
+    if (rows.some((row) => row.key === key)) return "same";
+    if (rows.length || (since !== undefined && (since < this.now - DID_DAYS * DAY ||
+      this.sql.exec("SELECT 1 FROM did WHERE at >= ? LIMIT 1 OFFSET ?", since, DID_ROWS - 1).toArray().length))) return "other";
+    return undefined;
+  }
+
+  confirmReply(id: string, item: Source, words: string, url: string | undefined, gone: ReadonlySet<string>): boolean {
+    try {
+      this.record({ ...replied(`${id}:${item.id}`, item, words, "done", url), gone });
+      return this.priorReply(id, item.id, words) === "same";
+    } catch {
+      return false;
+    }
   }
 
   /** An account that came or went. Hearing the same again updates its row, and one that changed back gets a new row. */

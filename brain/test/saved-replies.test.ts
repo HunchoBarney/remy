@@ -3682,7 +3682,8 @@ for (const gap of ["write", "prune"]) test(`old Home won't release a replay afte
     assert.equal(inside.feed.unsent(item)?.text, NEW);
   }
   restart();
-  await say(first);
+  const answer = await say(first);
+  assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], gap === "write" ? [[item], undefined] : [[], true]);
   assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
 });
 

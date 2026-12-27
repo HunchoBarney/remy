@@ -5603,10 +5603,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             continue;
           }
           const name = APP_NAMES[item.app] ?? item.app;
-          if (this.feed.legacyUnsent(item.id)) {
-            failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
-            continue;
-          }
+          const uncertain = () => failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
+          if (this.feed.legacyUnsent(item.id)) { uncertain(); continue; }
           const run: Execute = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
           const receipt: Recheck = {};
           let independent = false;
@@ -5639,7 +5637,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const approvals = competing ? unsent?.approvals : undefined;
             const mailRival = (text: string) => !!(mailbox && thread && desk?.outbox.rivals({ account: mailbox, thread, to: [item.from?.handle ?? ""], text, subject: item.title }).length);
             const legacy = !!mailbox && !reply.key;
-            const prior = legacy && this.record.priorReply(message.id, item.id, reply.text);
+            const prior = legacy && this.record.priorReply(message.id, item.id, reply.text, unsent ? undefined : item.at);
             const earlier = unsent ?? (prior || this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
               const recheck = prior || (legacy && this.feed.hidden(item.id, Number.MAX_SAFE_INTEGER));
@@ -5651,14 +5649,16 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               independent = !!(disputed && !competing && reply.key && approval && unsent?.approvals?.length && !unsent.approvals.includes(approval) && !before?.tried && !this.feed.hidden(item.id));
               if (!found || (prior && unsent) || (!found.proof && replay) || (found.proof && receipt.replay && prior !== "same")
                 || ((found.proof || found.conflict) && disputed && !independent)) {
-                failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
+                uncertain();
                 continue;
               }
               if (found.proof && !independent) {
                 if (receipt.replay) { sent.push(item.id); continue; }
+                const revised = legacy && earlier.text !== reply.text;
+                if (revised && (this.wiped || !this.record.confirmReply(message.id, item, earlier.text, found.proof.proof?.url, gone))) { uncertain(); continue; }
                 if (legacy && unsent?.approvals?.length === 1 && pending?.at === unsent.at && pending.text === unsent.text) pending.settle(true);
                 const his = this.feed.savedFor(item);
-                answered(found.proof, earlier.text, this.feed.saved.wasTried(item.id, his) ? his : undefined, !unsent, earlier.text === reply.text);
+                answered(found.proof, earlier.text, this.feed.saved.wasTried(item.id, his) ? his : undefined, !unsent || revised, earlier.text === reply.text);
                 if (earlier.text !== reply.text) {
                   refused = true;
                   failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
@@ -5710,13 +5710,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               // Sent for an earlier email here, so it counts whatever has come in since.
               const found = await checkSentReply(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at, receipt));
               if (!found || found.conflict || (found.proof && (doubt.disputed || mailRival(doubt.text)))) {
-                failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
+                uncertain();
                 continue;
               }
               if (found.proof) unsure?.settle(true);
               if (used?.tried && (found.proof || used.tried !== item.id)) this.feed.sure(used.tried);
               if (found.proof) {
-                answered(found.proof, doubt.text, undefined, false, false);
+                if (!legacy) answered(found.proof, doubt.text, undefined, false, false);
                 refused = true;
                 failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
                 continue;
