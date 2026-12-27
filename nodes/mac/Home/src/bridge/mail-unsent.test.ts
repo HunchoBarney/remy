@@ -388,6 +388,7 @@ for (const when of ["open", "close", "saving", "saved"]) for (const action of ["
   first.desk.composer(key, { text: "Friday", touched: true })
   const close = () => { first.desk.close(key); first.desk.go() }
   if (when !== "close") await vi.advanceTimersByTimeAsync(1_500)
+  if (when === "saving") void first.desk.thread(place.account, place.id, true)
   if (when === "close" || when === "saving") close()
   const ack = (revision: string) => first.say("mail.draft.save", { type: "mail.draft", draft: "d1", revision })
   await ack("m2")
@@ -397,8 +398,13 @@ for (const when of ["open", "close", "saving", "saved"]) for (const action of ["
   const thread = draft(opened, key)
   if (when !== "open") {
     expect(first.composers()).toEqual({})
-    expect(first.of("mail.thread")).toHaveLength(2)
+    expect(first.of("mail.thread")).toHaveLength(when === "saving" ? 3 : 2)
+    expect(first.desk.threadOf(place).thread).toBeUndefined()
     await first.say("mail.thread", { type: "mail.thread", thread })
+    if (when === "saving") {
+      first.desk.receive({ type: "mail.thread", id: first.of("mail.thread")[1].id, thread: draft("m0") } as MailAnswer as Inbound)
+      await flush()
+    }
     first.desk.go(place)
   }
   const writer = when === "open" ? key : resume()
@@ -435,6 +441,45 @@ for (const when of ["open", "close", "saving", "saved"]) for (const action of ["
   expect([compose.files?.[0].key, compose.thread, compose.shown]).toEqual([cancel ? undefined : "A", undefined, undefined])
   if (!send) await next.say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m6" })
   expect(next.of("mail.draft.discard")).toEqual([])
+})
+
+for (const source of ["spent", "busy", "other key", "reply", "cold", "no cache", "draft", "revision", "account", "inline", "delivered"]) it(`rejects an unrelated standalone resume key: ${source}`, async () => {
+  const first = open("home-a", ["work", "home"], false, true)
+  const { desk, say, composers } = first
+  const draft = (extra: object) => {
+    const { thread } = inGmail({ text: "Friday", ...extra })
+    return { ...thread, messages: thread.messages.slice(1), seen: [] } as MailThread
+  }
+  const original = draft({ id: "m0", text: "Thursday" })
+  desk.resume(original, original.messages[0])
+  const [key] = Object.keys(composers())
+  desk.composer(key, { text: "Friday", touched: true })
+  desk.close(key)
+  await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m2" })
+  const thread = draft({
+    ...(source === "cold" ? {} : source === "reply" ? { plain_key: key } : { standalone_key: source === "other key" ? "different" : key }),
+    ...(source === "revision" && { id: "m3" }),
+    ...(source === "draft" && { draft: "d2" }),
+    ...(source === "inline" && { inline: true }),
+  })
+  if (source === "account") thread.account = "home"
+  if (source === "delivered") thread.seen = ["m1"]
+  await say("mail.thread", { type: "mail.thread", thread })
+  if (source === "busy") desk.composer(key, { ...words, key, text: "Separate message" })
+  if (source === "spent") {
+    desk.resume(thread, thread.messages[0])
+    expect(composers()[key]).toBeDefined()
+    desk.submit(key)
+    await say("mail.send", { type: "mail.outbox", items: [], spent: [key] })
+  }
+  const view = source === "no cache" ? open() : first
+  view.desk.resume(thread, thread.messages[0])
+  const writer = Object.values(view.composers()).find((one) => one.draft)!
+  expect(writer).toMatchObject({ text: "Friday", kind: "new" })
+  expect([key, "different"]).not.toContain(writer.key)
+  if (source === "busy") expect(composers()[key].text).toBe("Separate message")
+  expect(first.of("mail.draft.discard")).toEqual([])
+  expect(first.of("mail.draft.save")).toHaveLength(1)
 })
 
 for (const mode of ["first", "cancel", "replace", "remove", "phone", "cold", "other", "reply", "account", "thread", "subject", "to", "cc", "bcc", "missing", "incomplete"]) it(`restarts a file edit from a standalone Drafts item: ${mode}`, async () => {

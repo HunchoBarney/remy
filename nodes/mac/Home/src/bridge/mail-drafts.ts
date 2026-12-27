@@ -138,6 +138,12 @@ export class MailDrafts {
     return { ...compose, draft, opened: saved.revision, base: saved.version }
   }
 
+  closeSaved(composer: Composer) {
+    const { key, kind, thread, account, draft, opened } = composer
+    if (kind === "new" && thread && draft && this.uploads(account, draft, opened)) this.desk.closed(composer)
+    else this.desk.composer(key, null)
+  }
+
   resume(thread: MailThread, message: MailMessage, text: string) {
     if (!message.draft) return
     const alone = thread.messages.every((one) => one.draft !== undefined)
@@ -146,8 +152,9 @@ export class MailDrafts {
     const files = this.uploads(thread.account, message.draft, message.id)
     const cached = this.files.get(message.draft)
     const source = thread.messages.find((one) => one.draft === message.draft && one.id === message.id)
-    const resume = !alone && files?.length === message.files.length && cached?.thread === thread.id &&
-      cached.key === sourceKey(source, message.files.length) && !this.desk.sent(cached.key) && !this.saves.has(cached.key) && !this.desk.composers()[cached.key]
+    const receipt = alone ? thread.seen?.length === 0 && !message.files.length && !message.inline && source?.standalone_key : sourceKey(source, message.files.length)
+    const resume = cached && files?.length === message.files.length && cached.thread === (alone ? undefined : thread.id) &&
+      cached.key === receipt && !this.desk.sent(cached.key) && !this.saves.has(cached.key) && !this.desk.composers()[cached.key]
     const key = resume ? cached.key : newKey()
     this.desk.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),

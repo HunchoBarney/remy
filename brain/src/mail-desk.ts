@@ -766,7 +766,7 @@ export class MailDesk {
           if (entry.files !== false) source.upload_key = key;
           else if (!source.more && !source.inline && !source.files.length && !source.hidden && !source.clipped && source.text !== undefined && !source.labels.includes("TRASH")) {
             if (entry.thread) source.plain_key = key;
-            else source.standalone_key = key;
+            else if (!this.outbox.hasKey(key)) source.standalone_key = key;
           }
         }
         return send({ type: "mail.thread", id, thread });
