@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
@@ -1377,6 +1377,75 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.ok(core.heard.some((frame) => frame.type === "runner.accept" && frame.command === key && !frame.error));
     assert.ok(!existsSync(copy) && !existsSync(join(shown, link)));
     assert.equal(readFileSync(sidecar, "utf8"), "keep");
+  });
+
+  test("a renamed picture is still the one linked to its task", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const bytes = picture();
+    const file = mac.put("shot.png", bytes);
+    const thread = mac.thread(SIMPLE, { files: [file] });
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    const [copy] = pathsIn(mac.given()[0]);
+    const moved = join(copy, "..", "renamed.png");
+    const sidecar = join(copy, "..", ".DS_Store");
+    const other = join(copy, "..", "other.png");
+    const shown = join(mac.base, "userdata", "attachments", mac.copies()[1][0]);
+    assert.deepEqual(readFileSync(shown), bytes);
+    renameSync(copy, moved);
+    writeFileSync(sidecar, "keep");
+    writeFileSync(other, bytes);
+
+    core.change({ op: "file.delete", file });
+    await core.wait("the removal to be confirmed", () => !core.orders().some(({ command }) => command.op === "forget"));
+    assert.ok(!existsSync(moved) && !existsSync(shown));
+    assert.equal(readFileSync(sidecar, "utf8"), "keep");
+    assert.deepEqual(readFileSync(other), bytes);
+  });
+
+  test("a broken event log does not hide the copies, but missing proof waits for reconnect", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const pdf = Buffer.from("%PDF-1.7");
+    const files = [mac.put("plan.pdf", pdf), mac.put("shot.png", picture()), mac.put("later.pdf", pdf), mac.put("gone.pdf", pdf)];
+    const thread = mac.thread(SIMPLE, { files });
+    const run = mac.first(thread);
+    assert.equal((await core.ended(run)).state, "done");
+    const [plan, photo, later, gone] = pathsIn(mac.given()[0]);
+    const folder = join(mac.base, "harness", "runs", run);
+    const log = join(folder, "events.jsonl");
+    const record = join(folder, "run.json");
+    await mac.kill();
+    renameSync(log, log + ".away");
+    mkdirSync(log);
+    assert.deepEqual(readFileSync(plan), pdf);
+    assert.ok(existsSync(photo));
+    rmSync(join(mac.base, "userdata", "attachments", mac.copies()[1][0]));
+    await mac.start();
+    await core.wait("the new helper to connect", () => mac.swift.down.some(({ type }) => type === "runner.ready"));
+
+    const remove = (file) => {
+      core.change({ op: "file.delete", file });
+      return core.orders().find(({ command }) => command.op === "forget" && command.files.includes(file)).command.command;
+    };
+    const reply = (key) => core.wait("the removal reply", () => core.heard.find((frame) => frame.type === "runner.accept" && frame.command === key));
+    assert.equal((await reply(remove(files[0]))).error, undefined);
+    assert.equal((await reply(remove(files[1]))).error, undefined);
+    assert.ok(!existsSync(plan) && !existsSync(photo));
+
+    renameSync(record, record + ".away");
+    rmSync(gone);
+    assert.equal((await reply(remove(files[3]))).error, undefined);
+    const key = remove(files[2]);
+    assert.ok((await reply(key)).error);
+    assert.deepEqual(readFileSync(later), pdf);
+    assert.ok(core.orders().some(({ command }) => command.command === key));
+    await core.down();
+    renameSync(record + ".away", record);
+    await core.listen();
+    await core.wait("the restored record to allow removal", () => core.heard.some((frame) => frame.type === "runner.accept" && frame.command === key && !frame.error));
+    assert.ok(!existsSync(later));
+    assert.ok(!core.orders().some(({ command }) => command.op === "forget"));
   });
 
   test("a run waits for a file through a lost link and a killed helper, and his Stop doesn't wait for it", async () => {

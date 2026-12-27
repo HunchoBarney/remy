@@ -171,7 +171,7 @@ export class CoreRuns {
       case "run.close":
         return this.clear(command.params.runId);
       case "files.forget": {
-        this.files.forget(command.params.files, this.runs.values());
+        this.files.forget(command.params.files, this.runs, this.root);
         for (const run of this.runs.values()) run.brought.removed();
         return { forgotten: true };
       }

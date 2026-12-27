@@ -1,8 +1,9 @@
-import { linkSync, lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import type { ChatAttachment, ChatAttachmentId } from "@t3tools/contracts";
 import { FileStore, nameOnDisk } from "../../../../../runner/src/files.ts";
 import type { FileRef } from "../../../../../runner/src/protocol.ts";
+import type { Saved } from "./journal.ts";
 import type { Run } from "./run.ts";
 
 const ENDS: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" };
@@ -14,6 +15,36 @@ function entries(path: string) {
   if (!info) return [];
   if (!info.isDirectory()) throw new Error("The task files folder isn't available.");
   return readdirSync(path, { withFileTypes: true });
+}
+
+function recordedFile(work: string, id: string, runs: ReadonlyMap<string, Run>, root?: string) {
+  const find = (saved: Saved) => {
+    for (const message of [saved.spec, ...saved.said]) {
+      const file = message?.files?.find((item) => item.id === id);
+      if (file) return file;
+    }
+    return undefined;
+  };
+  for (const run of runs.values()) {
+    if (run.work !== work) continue;
+    const file = find(run.journal.saved);
+    if (file) return file;
+  }
+  if (!root) return undefined;
+  for (const run of entries(root)) {
+    if (!run.isDirectory() || !/^run_[0-9a-f-]{36}$/.test(run.name) || runs.has(run.name)) continue;
+    try {
+      const path = join(root, run.name, "run.json");
+      if (!lstatSync(path).isFile()) continue;
+      const saved = JSON.parse(readFileSync(path, "utf8")) as Saved;
+      if ((saved.merge?.work ?? saved.spec?.workspace ?? run.name) !== work) continue;
+      const file = find(saved);
+      if (file) return file;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
 }
 
 /** The files he sent to this computer's tasks. T3 shows a model only pictures in a folder of its own, so each is there too, under a name that leads back to it. */
@@ -43,15 +74,7 @@ export class SentFiles extends FileStore {
     });
   }
 
-  override forget(ids: readonly string[], runs: Iterable<Run> = []): void {
-    const expected = new Map<string, string>();
-    for (const { work, journal: { saved } } of runs) {
-      for (const message of [saved.spec, ...saved.said]) {
-        for (const file of message?.files ?? []) {
-          if (ids.includes(file.id)) expected.set(join(this.copies, work, file.id), nameOnDisk(file.name));
-        }
-      }
-    }
+  override forget(ids: readonly string[], runs: ReadonlyMap<string, Run> = new Map(), root?: string): void {
     for (const work of entries(this.copies)) {
       if (!work.isDirectory() || !/^run_[0-9a-f-]{36}$/.test(work.name)) continue;
       const folder = join(this.copies, work.name);
@@ -63,18 +86,30 @@ export class SentFiles extends FileStore {
       for (const entry of files) {
         if (!entry.isDirectory() || !ids.includes(entry.name)) continue;
         const path = join(folder, entry.name);
-        const known = expected.get(path);
-        const names = known ? [known] : entries(path).filter((item) => item.isFile()).map((item) => item.name);
-        for (const name of names) this.removeCopy(join(path, name), entry.name, name === known);
+        const copies = entries(path).filter((item) => item.isFile());
+        if (copies.length) {
+          const file = recordedFile(work.name, entry.name, runs, root);
+          const copy = file && join(path, nameOnDisk(file.name));
+          const linked = (copy && this.removeLinkedCopy(copy, entry.name)) ||
+            copies.some(({ name }) => join(path, name) !== copy && this.removeLinkedCopy(join(path, name), entry.name));
+          if (!linked) {
+            if (!file || !copy) throw new Error("Couldn't confirm which task file to remove.");
+            const source = lstatSync(copy, { throwIfNoEntry: false });
+            if (source?.isFile()) {
+              if (source.size !== file.size) throw new Error("The task file no longer matches its record.");
+              unlinkSync(copy);
+            }
+          }
+        }
         if (!readdirSync(path).length) rmdirSync(path);
       }
       if (files.length && !readdirSync(folder).length) rmdirSync(folder);
     }
   }
 
-  private removeCopy(copy: string, id: string, known: boolean) {
+  private removeLinkedCopy(copy: string, id: string) {
     const source = lstatSync(copy, { bigint: true, throwIfNoEntry: false });
-    if (!source?.isFile()) return;
+    if (!source?.isFile()) return false;
     const uuid = uuidOf(id);
     let linked = false;
     if (uuid && source.nlink > 1n) {
@@ -88,7 +123,9 @@ export class SentFiles extends FileStore {
         }
       }
     }
-    if (known || linked) unlinkSync(copy);
+    if (!linked) return false;
+    unlinkSync(copy);
+    return true;
   }
 }
 
