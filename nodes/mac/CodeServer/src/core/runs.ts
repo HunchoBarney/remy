@@ -432,6 +432,10 @@ export class CoreRuns {
         this.link.report(run);
         continue;
       }
+      if (at.held && !at.sent && (waiting(run) || saved.cut || at.outcome === undefined)) {
+        if (at.active) return;
+        throw new ProtocolError("stale", "These messages are waiting. Check your ChatGPT plan and model in Create, then send a new message to continue.", { reason: "heldQueue" });
+      }
       if (this.closedOn(run, at)) return this.leave(run, at.threadId);
       if (!at.active) {
         if (run.fresh) {

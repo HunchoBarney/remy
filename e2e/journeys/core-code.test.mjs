@@ -4,10 +4,10 @@ import { globSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { person } from "../lib/person.mjs"
-import { addPc, Runner } from "../lib/runner.mjs"
+import { addPc, connectMac, Runner } from "../lib/runner.mjs"
 import { startRig } from "../rig.mjs"
 
-let rig, me, runner
+let rig, me, runner, get, change
 const until = async (what, look) => { for (let tries = 0; tries < 200; tries++) { const found = await look(); if (found) return found; await new Promise((done) => setTimeout(done, 50)) } assert.fail(what) }
 /** The Mac reconnects as one that also takes coding runs. */
 const codes = async () => {
@@ -20,11 +20,15 @@ const codes = async () => {
   await until("the Mac never came online", () => rig.mac.features?.includes("runner.v1"))
   runner.hello()
 }
-const get = (query) => rig.mac.ask({ type: "core.get", query })
-const change = (command, key = randomUUID()) => rig.mac.ask({ type: "core.change", key, command })
+const codeRig = async () => {
+  const rig = await startRig({ core: true, owner: true, connected: ["linear"], brainVars: { RUNNERS: "on" } })
+  const get = (query) => rig.mac.ask({ type: "core.get", query })
+  const change = (command, key = randomUUID()) => rig.mac.ask({ type: "core.change", key, command })
+  return { rig, get, change }
+}
 const thread = async (id) => { const { changes, events } = await get({ op: "read", kind: "thread", id }); return { ...changes.find((one) => one.kind === "thread").object, said: events.flatMap(({ body }) => body.type === "message" ? [body.from + ": " + body.text] : []) } }
 
-before(async () => { rig = await startRig({ core: true, owner: true, connected: ["linear"], brainVars: { RUNNERS: "on" } }); await codes(); me = await person(rig) })
+before(async () => { ({ rig, get, change } = await codeRig()); await codes(); me = await person(rig) })
 after(async () => { await me?.close(); await rig?.stop() })
 
 const addRepository = async (typed, repo) => {
@@ -567,7 +571,10 @@ test("Create keeps the selected helper and its draft while sizing the panes, inc
   } finally { runner.write = write; await who.close() }
 })
 
-test("Devices shows queued, working and failed tasks, Chat answers mid-run, and focus follows tasks in both window sizes", async () => {
+test("Devices shows queued, working and failed tasks, Chat answers mid-run, and focus follows tasks in both window sizes", async (t) => {
+  const { rig, get, change } = await codeRig()
+  t.after(() => rig.stop())
+  await connectMac(rig.mac)
   const name = "開発室" + "NorthwestBuildHost".repeat(3)
   const folder = "長い名前" + "UnbrokenWorkspace".repeat(8)
   const first = "確認" + "UnbrokenTaskTitle".repeat(9)

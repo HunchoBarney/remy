@@ -1209,6 +1209,8 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
           assert.ok((await later.ask("turn.start", retry)).result);
           await until(() => !later.adapter.activeByThread.size && !later.adapter.asks.size);
           assert.deepEqual(replay.actual, ["Retry.", ...words].map((word) => [word, "m", base]));
+          assert.equal(await later.waits(), undefined);
+          assert.ok(!down.some((one) => one.command?.op === "stop" || one.commands?.some(({ op }) => op === "stop")));
           return;
         }
         if (order === "before launch" || order === "missing model") {
@@ -1383,14 +1385,14 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
     }));
 }
 
-for (const why of ["model", "provider"]) for (const action of ["retry", "moved", "withdraw", "Stop", "replace", "Brain"]) {
+for (const why of ["model", "provider", "other limit"]) for (const action of ["retry", "moved", "withdraw", "Stop", "replace", "Brain"]) {
   test("two accepted instructions across final " + why + " refusal: " + action, () =>
     trial({}, async (mac, again) => {
       const { h, base, plan, projectId } = await makePinned(mac);
       h.sending("task", word("Words.", "swift-1", "remy-one"), true);
       mac.ready();
       await until(() => mac.saved().state === "stopped");
-      const { actual, gate, reconnect } = checkedMac(mac);
+      const { actual, gate, reconnect, otherLimit } = checkedMac(mac);
       mac.adapter.offered.add(projectId);
       let release;
       gate.pending = new Promise((done) => { release = done; });
@@ -1414,9 +1416,10 @@ for (const why of ["model", "provider"]) for (const action of ["retry", "moved",
           return held;
         };
       }
+      if (why === "other limit") await otherLimit();
       const stopping = action === "Stop" && mac.core.perform({ method: "run.stop", key: "stop", params: { runId: "run_y" } });
       gate.pending = undefined;
-      release({ providers: why === "model" ? [{ ...PROVIDER, models: [{ slug: "other" }] }] : [] });
+      release({ providers: why === "model" ? [{ ...PROVIDER, models: [{ slug: "other" }] }] : why === "provider" ? [] : [PROVIDER] });
       if (stopping) assert.ok((await stopping).stopped);
       if (action !== "replace") await until(() => ["done", "failed", "stopped"].includes(mac.saved("run_y").state));
       await mac.rests();
@@ -1429,7 +1432,7 @@ for (const why of ["model", "provider"]) for (const action of ["retry", "moved",
       if (action !== "replace") {
         assert.equal(mac.saved("run_y").state, "failed");
         assert.ok(first(mac).accepted && second(mac).accepted);
-        if (why === "provider") await reconnect();
+        if (why !== "model") await reconnect();
         mac.adapter.connected();
         mac.core.kickAll();
         await mac.rests();
@@ -1445,7 +1448,8 @@ for (const why of ["model", "provider"]) for (const action of ["retry", "moved",
       await later.rests();
       assert.deepEqual(replay.actual, []);
       assert.equal(later.saved("run_y").state, "failed");
-      if (action === "replace" && why === "provider") await replay.reconnect();
+      if (action === "replace" && why === "other limit") assert.equal(later.state.codexBlock, "limited");
+      if (action === "replace" && why !== "model") await replay.reconnect();
       const words = ["Words.", "Go on.", "Also.", "And this."];
       assert.deepEqual(await later.waits(), words);
       const receipt = later.state.command("core:two-more");

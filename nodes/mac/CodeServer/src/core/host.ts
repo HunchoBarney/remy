@@ -26,6 +26,7 @@ export interface Standing {
   readonly active: boolean;
   /** A message waits for its turn, which can begin. */
   readonly queued: boolean;
+  readonly held: boolean;
   /** The engine was given a message, and what became of it isn't settled. */
   readonly sent: boolean;
   /** Agents it started still work. */

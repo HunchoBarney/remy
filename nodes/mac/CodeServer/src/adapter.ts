@@ -347,6 +347,7 @@ export class Adapter extends TurnEngine {
           ...(task.pinned && { firstPinnedTurn: task.firstTurnId }),
           active: this.activeByThread.has(threadId),
           queued: !this.plan.needsSignOut && !this.plan.needsSignIn && nextQueued(task) !== undefined,
+          held: task.turnId === undefined,
           sent: sent !== undefined,
           agents: (this.children?.active(threadId).length ?? 0) > 0,
           lost: this.children?.lost(threadId) === true,
@@ -380,9 +381,9 @@ export class Adapter extends TurnEngine {
         });
       },
       steer: (threadId, commandId, text) =>
-        this.ask(threadId, async (_, still) => {
+        this.ask(threadId, async (task, still) => {
           const turn = this.activeByThread.get(threadId);
-          if (!turn?.running || turn.stopRequested) return fail("stale", "This turn is over.");
+          if (!turn?.running || turn.stopRequested || (turn.preparing && task.turnId === undefined)) return fail("stale", "This turn is over.");
           try {
             (await this.steer(harness, turn, text, still, commandId)).after?.();
           } catch (error) {
