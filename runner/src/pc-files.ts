@@ -109,17 +109,20 @@ export class PcFiles extends FileStore {
 
   override clear(work = ""): void {
     for (const path of this.checked.keys()) if (!work || basename(dirname(dirname(path))) === work) this.checked.delete(path);
+    let works: string[] = [];
     try {
-      try { entries(this.root); } catch { return; }
-      for (const place of work ? [work] : this.proofs.works()) {
-        let ids: string[];
-        try { ids = Object.keys(this.proofs.read(place)); } catch { continue; }
-        for (const id of ids) {
-          try { this.reconcile(place, id, true); } catch { continue; }
-        }
-      }
-    } finally {
-      if (!work && !this.proofs.retire()) throw unconfirmed();
+      entries(this.root);
+      works = work ? [work] : this.proofs.works();
+    } catch {
+      if (work) return;
     }
+    for (const place of works) {
+      let ids: string[];
+      try { ids = Object.keys(this.proofs.read(place)); } catch { continue; }
+      for (const id of ids) {
+        try { this.reconcile(place, id, true); } catch { continue; }
+      }
+    }
+    if (!work && !this.proofs.retire()) throw unconfirmed();
   }
 }
