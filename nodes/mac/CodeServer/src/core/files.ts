@@ -68,7 +68,7 @@ export class SentFiles extends FileStore {
 
   /** The pictures that came with these words, for T3 to show the model. The agent opens every other file by its path. */
   attach(threadId: string, text: string): ChatAttachment[] {
-    return this.pictures(text).flatMap(({ path, id, type, bytes }) => {
+    const attachments = this.pictures(text).flatMap<ChatAttachment>(({ path, id, type, bytes }) => {
       const uuid = uuidOf(id);
       if (!uuid) return [];
       const name = `${threadId}-${uuid}`;
@@ -77,6 +77,7 @@ export class SentFiles extends FileStore {
       const link = join(this.shown, name + ENDS[type]);
       const proof = this.checked.get(path)?.proof;
       if (!proof || !this.currentFiles.has(path)) return [];
+      this.checkAccess();
       try {
         linkSync(path, link);
       } catch (error) {
@@ -86,6 +87,8 @@ export class SentFiles extends FileStore {
       this.checkAccess();
       return [{ type: "image", id: name as ChatAttachmentId, name: basename(path), mimeType: type, sizeBytes: bytes.length }];
     });
+    this.checkAccess();
+    return attachments;
   }
 
   override clear(work = ""): void {
