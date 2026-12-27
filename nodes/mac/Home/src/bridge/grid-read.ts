@@ -41,6 +41,7 @@ interface GridHome {
 const occurrence = (e: CalEvent) => JSON.stringify([e.calendar, e.id, e.start, e.end])
 const eventKey = (e: CalEvent) => JSON.stringify([e.calendar, e.id])
 type Access = { source: CalendarSource; checkedAt?: number }
+type Observation = Access & { at: number }
 type Confirmation = { event: CalEvent; home: boolean; homeAt?: number }
 type Move = { calendar: string; provider: string; start: number; end: number; at: number; borrowed: boolean; account?: string; preview?: true; access?: Access; answer?: Confirmation | "missing"; checkedAt?: number }
 type Reply = Pick<Read, "from" | "to" | "events" | "calendars" | "checks" | "age" | "incomplete">
@@ -85,7 +86,7 @@ export class GridRead {
   /** The days he has seen, kept while the app runs so they show at once, and stay readable offline. */
   private seen = { spans: [] as Span[], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
   private moves = new Map<string, Move>()
-  private observed = new WeakMap<CalEvent, Access & { at: number }>()
+  private observed = new WeakMap<CalEvent, Observation>()
   /** How often he, Remy or another window changed an event since Home opened. */
   private changes = 0
   private readAt?: number
@@ -242,9 +243,15 @@ export class GridRead {
     }
   }
 
+  private observe(event: CalEvent, read: Observation) {
+    const known = this.observed.get(event)
+    if (!known || known.source.connection_key !== read.source.connection_key) this.observed.set(event, read)
+    else if (latest(known, read) === read) this.observed.set(event, { ...read, at: known.at })
+  }
+
   private observePlacements(placements: Map<string, CalEvent>, { from, to, calendars, checks, age, incomplete }: Reply) {
     const at = clock()
-    const reads = new Map<string, Access & { at: number }>()
+    const reads = new Map<string, Observation>()
     for (const source of calendars) {
       if (source.source !== "googlecalendar") continue
       const check = sourceCheck(source, checks)
@@ -253,7 +260,7 @@ export class GridRead {
     }
     for (const event of placements.values()) {
       const read = reads.get(event.calendar)
-      if (read) this.observed.set(event, read)
+      if (read) this.observe(event, read)
     }
     for (const event of this.seen.events) {
       if (event.start < to && event.end > from) continue
@@ -411,7 +418,12 @@ export class GridRead {
       if (this.parts.brain) this.parts.brain = this.project(this.parts.brain, grid)
     }
     const parts = [this.parts.mac, this.parts.brain].filter(p => p !== undefined)
-    const now = { ...grid, calendars: same(grid.calendars, parts.flatMap(p => p.calendars)), events: same(grid.events, parts.flatMap(p => p.events)), ...patch }
+    const events = parts.flatMap(p => p.events)
+    const now = { ...grid, calendars: same(grid.calendars, parts.flatMap(p => p.calendars)), events: same(grid.events, events), ...patch }
+    if (now.events !== events) events.forEach((event, index) => {
+      const read = this.observed.get(event)
+      if (read && event !== now.events[index]) this.observe(now.events[index], read)
+    })
     this.home.set({ calendarGrid: now })
     return now
   }

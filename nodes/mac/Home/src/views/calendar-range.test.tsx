@@ -328,6 +328,47 @@ it.each([
   expect(client.shown.calendarGrid).toMatchObject({ events: [moved], unseen: split })
 })
 
+it.each([
+  { borrowed: false, split: true }, { borrowed: false, split: false },
+  { borrowed: true, split: true }, { borrowed: true, split: false },
+])("keeps the newest check on unchanged rows (borrowed: $borrowed, split: $split)", ({ borrowed, split }) => {
+  const { client, go, asked, push, pass } = home()
+  const first = borrowed ? THIS : NEXT, later = [at(34), at(41)] as const
+  const day = borrowed ? 22 : 27
+  const old = { ...instance, start: at(day, 15), end: at(day, 16) }
+  const sibling = { ...instance, id: "googlecalendar:studio:p:standup_20261223T230000Z", start: at(day + 1, 15), end: at(day + 1, 16) }
+  const moved = { ...instance, start: at(35, 15), end: at(35, 16) }
+  const rows = [old, sibling]
+  const read = (events: CalEvent[], checked_at: number, writable: boolean, complete: boolean) => {
+    const days = asked().at(-1)!
+    push({ ...days, type: "calendar", part: "brain", calendars: [{ ...work, writable }], events: structuredClone(events),
+      checks: [{ slug: work.source, status: "ok", checked_at }] })
+    if (complete) push({ ...days, type: "calendar", part: "mac", calendars: [], events: [] })
+  }
+  const reopen = (range: readonly [number, number]) => {
+    go(range)
+    push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+    return client.shown.calendarGrid!
+  }
+  if (borrowed) act(() => client.refreshCalendar())
+  else go(first)
+  read(rows, Date.now() - 2 * MIN, true, true)
+  go(first)
+  const retained = client.shown.calendarGrid!.events
+  expect(retained).toEqual(rows)
+  read(rows, Date.now(), false, true)
+  expect(client.shown.calendarGrid!.events).toBe(retained)
+  go(later)
+  read([moved], Date.now() - MIN, true, !split)
+  expect(reopen(first)).toMatchObject({ events: rows, calendars: [{ writable: false }] })
+  expect(reopen(later).events).toEqual([])
+  pass(1)
+  act(() => client.browseCalendar(...later, true))
+  read([moved], Date.now(), true, !split)
+  expect(reopen(first).events).toEqual([sibling])
+  expect(reopen(later)).toMatchObject({ events: [moved], calendars: [{ writable: true }] })
+})
+
 it.each(["newer", "first half", "omitted", "older", "failed", "calendar", "account", "provider", "repeats", "series"])(
   "only retires a confirmed move for a newer placement of that event (%s)", reply => {
     const { client, go, answer, asked, push } = home()
