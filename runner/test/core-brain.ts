@@ -17,7 +17,7 @@ const core = join(brain, "src", "core", "core.ts");
 export const hasCore = existsSync(join(brain, "src", "core", "runners.ts")) && existsSync(join(brain, "node_modules", "zod"));
 
 /** The Brain's real core (brain/src/core) with SQLite in memory, and a WebSocket where a device would connect. `from` is a bundle of it, for a Node that can't run its TypeScript. */
-export async function coreBrain(from = core, kind: "pc" | "mac" = "pc", subscription = false) {
+export async function coreBrain(from = core, kind: "pc" | "mac" = "pc", subscription = false, clock?: () => number) {
   const { Core } = await import(pathToFileURL(from).href);
   const db = new DatabaseSync(":memory:");
   const sql = { exec: (query: string, ...bindings: any[]) => { const rows = db.prepare(query).all(...bindings); return { toArray: () => rows }; } };
@@ -36,7 +36,7 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc", subscrip
       socket.send(JSON.stringify(message));
       return true;
     },
-  }, undefined, subscription ? { billing: "api", schedules: false, wake() {}, over() {}, wait() { throw new Error("Unexpected server work"); } } : undefined);
+  }, clock, subscription ? { billing: "api", schedules: !!clock, due() {}, wake() {}, over() {}, wait() { throw new Error("Unexpected server work"); } } : undefined);
   let it = open();
   let server: Server;
   const listen = async (port = 0) => {
@@ -73,6 +73,7 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc", subscrip
     /** Hears nothing a runner says, and doesn't know it. */
     deaf: false,
     url: `ws://127.0.0.1:${port}`, heard, change, wait, listen: () => listen(port),
+    tick: () => it.agents.tick(),
     online: () => wait("online", () => it.store.get("runner", RUNNER)?.online),
     standInPC(id: string, folders: { folder: string; name: string; repo: string }[]): Json[] {
       const heard: Json[] = [];

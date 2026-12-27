@@ -1061,6 +1061,110 @@ for (const moved of [true, false]) test("recover a queue already saved with a st
     assert.deepEqual(await later.waits(), moved ? words : undefined);
   }));
 
+for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart"]) {
+  test("a scheduled Mac bot cannot resume a held workspace: " + action, () =>
+    trial({ task: undefined }, async (mac, again) => {
+      let now = Date.UTC(2026, 0, 5);
+      const brain = await coreBrain(brainPath, "mac", true, () => now);
+      const runner = "dev_test", folder = plainRepo(mac.root), base = git(folder, "rev-parse", "HEAD");
+      const scheduled = "It's time for your scheduled run. Do what your instructions say.";
+      const user = "Review my change.\n\nLeave the title.";
+      const follow = action === "message" || action === "withdraw";
+      const held = follow ? user : scheduled;
+      const sent = (text) => [text, "m", base];
+      let socket, helper, probe;
+      const connect = async (next) => {
+        helper = next;
+        probe = checkedMac(helper);
+        const ws = new WebSocket(brain.url);
+        socket = ws;
+        ws.onmessage = ({ data }) => next.core.receive(data, false);
+        await until(() => ws.readyState === WebSocket.OPEN);
+        const { result: { projectId } } = await next.ask("project.open", { path: folder });
+        next.core.link.context.send = (data) => ws.send(data);
+        await next.ask("runner.connect", { name: "Mac", folders: [projectId], app: "app" });
+        await until(() => next.core.ready);
+      };
+      try {
+        await connect(mac);
+        const project = brain.change({ op: "project.create", project: { name: "App", repos: [], folders: [{ runner, folder: brain.get("runner", runner).folders[0].folder, name: "app" }] } }).made;
+        const schedule = { minute: 1, time_zone: "UTC" };
+        const agent = brain.change({ op: "agent.create", agent: { name: "Reader", instructions: "Read the changes.", tools: ["code"], read_only: true, model: "m", runner, project, schedule } }).made;
+        const thread = brain.change({ op: "agent.run", agent }).made;
+        const [first] = brain.runs(thread);
+        assert.equal((await brain.ended(first.id)).state, "done");
+        const { threadId, pinned } = mac.state.tasks[0];
+        assert.ok(!pinned && brain.get("thread", thread).workspace);
+        assert.equal(probe.actual.length, 1);
+        assert.ok(probe.actual[0][0].endsWith("He pressed Run now. Do what your instructions say."));
+        assert.deepEqual(probe.actual[0].slice(1), ["m", base]);
+        const start = async (text) => {
+          const seen = new Set(brain.runs(thread).map(({ id }) => id));
+          now += text ? 1 : 86_400_000;
+          if (text) brain.change({ op: "thread.send", thread, text });
+          else {
+            now = Math.floor(now / 86_400_000) * 86_400_000 + 60_000;
+            brain.tick();
+            brain.tick();
+          }
+          const added = brain.runs(thread).filter(({ id }) => !seen.has(id));
+          assert.equal(added.length, 1);
+          assert.equal(!!added[0].scheduled, !text);
+          return brain.ended(added[0].id);
+        };
+        if (action === "eligible") {
+          assert.equal((await start()).state, "done");
+          assert.equal((await start()).state, "done");
+          assert.deepEqual(probe.actual.slice(1), [sent(scheduled), sent(scheduled)]);
+          return;
+        }
+        probe.gate.cached = "different";
+        const refused = await start(follow ? user : undefined);
+        assert.equal(refused.state, "failed");
+        assert.equal(helper.saved(refused.id).started, undefined);
+        assert.deepEqual(await helper.waits(), [held]);
+        assert.equal(probe.actual.length, 1);
+        probe.gate.cached = "m";
+        helper.adapter.connected();
+        let prior = 1;
+        const replace = async () => {
+          helper.core.shut();
+          socket.close();
+          await until(() => !brain.get("runner", runner).online);
+          await brain.restart();
+          await connect(await again());
+          assert.deepEqual(await helper.waits(), [held]);
+          assert.deepEqual(probe.actual, []);
+          prior = 0;
+        };
+        if (action === "restart") await replace();
+        const tick = await start();
+        assert.deepEqual(probe.actual.slice(prior), []);
+        assert.equal(tick.state, "failed");
+        assert.match(tick.reason, /waiting|continue/i);
+        assert.deepEqual(await helper.waits(), [held]);
+        await replace();
+        if (action === "withdraw" || action === "Stop") {
+          if (action === "withdraw") {
+            const [{ turnId }] = helper.state.task(threadId).queue;
+            assert.equal((await helper.ask("turn.unqueue", { turnId })).result.removed, true);
+          } else assert.equal((await helper.ask("thread.stop", { threadId })).result.stopped, true);
+          assert.equal(await helper.waits(), undefined);
+          assert.equal((await start()).state, "done");
+          assert.deepEqual(probe.actual, [sent(scheduled)]);
+        } else {
+          assert.equal((await start("Retry.")).state, "done");
+          assert.deepEqual(probe.actual, [sent("Retry."), sent(held)]);
+          assert.equal(await helper.waits(), undefined);
+        }
+      } finally {
+        helper?.core.shut();
+        socket?.close();
+        await brain.down();
+      }
+    }));
+}
+
 for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "lost miss", "before launch", "missing model", "fresh refused", "fresh model lost", "fresh allowed", "fresh delayed model", "fresh delayed provider", "fresh delayed allowed", "two at final model", "two at final provider", "Stop",
   "later model", "later initial", "later provider", "later limit", "later allowed",
   ...(via === "ordinary" ? ["When done model", "When done initial", "When done provider", "When done limit", "When done Stop", "When done restart initial", "When done withdrawn", "When done allowed"] : [])]) {
