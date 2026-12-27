@@ -9,7 +9,12 @@ import { RunCard } from "@/components/cards"
 import { TVSetup } from "@/components/tv-setup"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { openDetail, useDetail } from "@/lib/detail"
+import { deviceRunner } from "@/lib/computer-names"
+import { Devices } from "@/next/device"
+import { Route } from "@/next/route"
 import { RemyProvider } from "@/state"
+import { emptyWork, type Work } from "@/work/model"
+import { WorkProvider, WorkStore } from "@/work/store"
 import { DevicesView, RunLine } from "./devices"
 import { SettingsView } from "./settings"
 
@@ -50,6 +55,78 @@ function mount(view = <DevicesView />, initialTv?: TvSettings) {
 }
 
 describe("Devices", () => {
+  it("keeps each computer's folders and tasks attached through disconnect, resync and reconnect", () => {
+    const name = "開発用MacBookProStudioNorthWest2026NameWithoutSpaces"
+    const mac = { id: "a-studio-mac", name: "MacBook Pro", nickname: name, kind: "mac" as const, online: true }
+    const here = deviceRunner(mac.id), pc = "rnr_windows"
+    const longTitle = "Retest " + "小さなUnbrokenFolderName".repeat(8)
+    const localFolder = "Project_" + "StudioFolder".repeat(10)
+    const pcFolder = "Windows files"
+    const runner = { kind: "mac" as const, online: true, engines: ["codex"], parallel: 2, folders: [{ folder: "f1", name: localFolder }] }
+    const computer = { id: pc, kind: "pc" as const, name: "DESKTOP", nickname: name, online: true, engines: ["codex"], parallel: 1, added_at: 1 }
+    const other = { ...computer, folders: [{ folder: "f1", name: pcFolder }] }
+    const queued = { id: "queued", agent: "lead", runner_id: here, state: "queued" as const, title: longTitle, at: 1 }
+    const work: Work = {
+      ...emptyWork, adds: "now", computers: [computer], codingDevices: { [here]: runner, [pc]: other },
+      projects: [{ id: "p", name: "Studio Project", key: "SP", repos: [], branch: "main", folders: [{ runner: here, folder: "f1", name: localFolder }, { runner: pc, folder: "f1", name: pcFolder }, { runner: here, folder: "removed", name: "Old folder mapping" }] }],
+      threads: [queued, ...Array.from({ length: 6 }, (_, i) => ({ ...queued, id: "other-" + i, title: "Other task " + i, at: i + 2 })), { ...queued, id: "pc-task", runner_id: pc, title: "PC task" }],
+    }
+    let snapshot = work
+    let changed = () => {}
+    const store = new WorkStore({
+      read: () => snapshot, subscribe: (listener) => { changed = listener; return () => {} },
+      run: async () => ({}), entries: () => undefined, open: () => () => {}, workspace: async () => { throw Error("No workspace") },
+    })
+    const route = new Route({ area: "devices" })
+    const { el, push, list, client, messages } = mount(<WorkProvider store={store}><Devices route={route} /></WorkProvider>)
+    const group = (title: string) => el.querySelector(`section[aria-label="${title}"]`)
+    const devices = () => [...el.querySelectorAll('nav[aria-label="Your devices"] button')]
+    const heading = () => el.querySelector("header h2")?.textContent
+    push({ type: "devices", id: list, devices: [mac] })
+    expect(devices()[0].textContent).toContain("1 · " + name)
+    expect(devices()[1].textContent).toContain("2 · " + name)
+    act(() => { devices()[0].click() })
+    expect(group("Coding")?.textContent).toContain("Online")
+    expect(group("Folders")?.textContent).toContain(localFolder)
+    expect(el.textContent).not.toContain("Old folder mapping")
+
+    push({ type: "connection", state: "connecting" })
+    update({ adds: "soon", syncing: true })
+    expect(group("Coding")?.textContent).toContain("Can't check")
+    expect(el.textContent).not.toMatch(/\d of \d online/)
+    expect(devices()[1].textContent).toContain("Can't check")
+    expect(group("Last reported folders")?.textContent).toContain(localFolder)
+
+    const directory = (device: typeof mac) => {
+      act(() => { client.loadDevices() })
+      push({ type: "devices", id: messages("devices.list").at(-1)!.id, devices: [device] })
+    }
+    push({ type: "connection", state: "online" })
+    directory({ ...mac, online: false })
+    update({ adds: "now", syncing: false, codingDevices: { [here]: { ...runner, online: false, seen_at: Date.now() }, [pc]: other } })
+    expect(devices()[0].textContent).toContain("Offline")
+    expect(group("Coding")?.textContent).toContain("Wake this Mac and open Remy.")
+    expect(group("Active tasks")?.querySelectorAll("button")).toHaveLength(7)
+    expect(group("Active tasks")?.textContent).toContain(longTitle + "Waiting for this computer")
+    expect(el.textContent).not.toContain("PC task")
+
+    act(() => { devices()[1].click() })
+    expect(heading()).toBe("2 · " + name)
+    expect(group("Folders")?.textContent).toContain(pcFolder)
+    expect(group("Active tasks")?.textContent).toContain("PC task")
+    expect(el.textContent).not.toContain(longTitle)
+
+    act(() => { devices()[0].click() })
+    directory({ ...mac, nickname: "Production Mac" })
+    update({ codingDevices: { [here]: runner, [pc]: other }, threads: work.threads.map((t) => t.id === queued.id ? { ...t, state: "running", step: "Checking the folder" } : t) })
+    expect(heading()).toBe("Production Mac")
+    expect(group("Folders")?.textContent).toContain(localFolder)
+    expect(group("Active tasks")?.textContent).toContain(longTitle + "Checking the folder")
+    update({ syncing: true })
+    expect(group("Active tasks")?.textContent).toContain(longTitle + "Progress unconfirmed")
+    expect(el.textContent).not.toContain("Checking the folder")
+  })
+
   it.each(["cold", "restored"])("waits for a successful directory retry before naming a %s PC", (start) => {
     const runner = { id: "rnr_study", name: "STUDY-PC", pc: true, status: "Ready", online: true, detail: () => null }
     const { client, push, el, click, messages, list } = mount(<DevicesView computers={{ list: [runner], ready: true, add: () => null }} />)
