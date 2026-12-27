@@ -1860,6 +1860,81 @@ for (const mode of ["preview", "short", "absent", "unreadable", "missing ID", "p
   });
 }
 
+for (const enabled of [false, true]) for (const delayed of [false, true]) {
+  for (const mode of ["later", "no summary", "tie", "rounded", "earlier", "same"]) {
+    test("Home recovers only its own reply: " + JSON.stringify({ enabled, delayed, mode }), async (t) => {
+      let now = Math.floor(Date.now() / 1000) * 1000;
+      t.mock.method(Date, "now", () => now);
+      const { item, open, say, mine, composio, restart, replies, out } = await both(t, enabled);
+      await open();
+      const sent = mode === "earlier" || mode === "same";
+      let tried = false, hide = delayed;
+      composio.fault = (tool) => {
+        if (tool !== "GMAIL_REPLY_TO_THREAD") return;
+        tried = true;
+        return sent ? "lost" : { status: 503 };
+      };
+      const run = mine.run.bind(mine);
+      t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+        if (!hide && tried && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && !mine.get("a2") && mode !== "same") {
+          mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Now?", at: now + 19 });
+          if (!sent) mine.add({ id: "other", thread: "a", from: mine.address, to: "dana@acme.example", labels: ["SENT"], text: NEW, at: now + (mode === "tie" ? 19 : 30) });
+          now += 1000;
+        }
+        const data = run(tool, args) as any;
+        if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && hide) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+        for (const one of data?.messages ?? [data]) {
+          if (!one?.messageTimestamp) continue;
+          if (mode === "rounded") one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+          if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && mode !== "later" && one.labelIds.includes("SENT")) {
+            delete one.preview.body;
+            delete one.messageText;
+          }
+        }
+        return data;
+      });
+      const press = () => say(fromHome(item, NEW));
+      const first = await press();
+      if (delayed) assert.equal(first.failed[0].maybe_sent, true);
+      hide = false;
+      restart();
+      const result = delayed ? await press() : first;
+      assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent, replies(), out()], [sent ? [item] : [], sent ? undefined : true, [NEW], [NEW]]);
+    });
+  }
+}
+
+for (const mode of ["file", "recipient", "identical", "same ID", "no full", "unchanged"]) {
+  test("Check Sent verifies the saved reply separately: " + mode, async (t) => {
+    const { say, mine, composio, restart, replies, out, compose, desk } = await both(t);
+    const next = compose(NEW, { shown: ["a1"] });
+    const { draft, version } = await say({ type: "mail.draft.save", compose: next });
+    composio.fault = unclear("lost");
+    const box = desk().outbox;
+    box.recheckMs = 0;
+    await say({ type: "mail.send", compose: { ...next, draft, base: version }, hold: 0 });
+    await box.run();
+    assert.equal(box.items()[0].state, "unsure");
+    if (["file", "recipient", "identical"].includes(mode)) mine.run("GMAIL_UPDATE_DRAFT", {
+      draft_id: draft, body: NEW, thread_id: "a", recipient_email: mode === "recipient" ? "sam@acme.example" : next.to[0],
+      ...(mode === "file" && { attachment: [{ s3key: "x", name: "a.pdf", mimetype: "application/pdf" }] }),
+    });
+    const current = mine.drafts.get(draft);
+    assert.ok(current);
+    if (mode === "same ID") mine.get(current)!.to = "sam@acme.example";
+    restart();
+    composio.fault = (tool, _, args) => mode === "no full" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === current ? { status: 503 } : undefined;
+    const check = () => say({ type: "mail.outbox", check: next.key });
+    const result = await check();
+    restart();
+    await check();
+    await say({ type: "mail.thread", thread: "a", account: work });
+    const clean = mode === "unchanged";
+    assert.deepEqual([result.items[0].state, replies(), out(), mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length],
+      ["sent", [NEW], [NEW], clean ? undefined : current, Number(clean)]);
+  });
+}
+
 for (const keyed of [true, false]) test(`replaying a Home ${keyed ? "compose key" : "request"} after restart waits for the accepted reply to appear in Sent`, async (t) => {
   const { item, say, sent, mine, composio, restart, replies, out } = await both(t);
   const press = async (id = "write-replay") => {
