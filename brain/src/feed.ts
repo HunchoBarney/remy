@@ -700,6 +700,19 @@ export class Feed {
     return row ? { at: Number(row.at), text: String(row.text), ...(row.item !== id && { confirmed: true as const }) } : undefined;
   }
 
+  approval(words: string, text: string, id?: string, at?: number) {
+    const rows = this.sql.exec("SELECT item, at FROM feed_unsure WHERE item GLOB 'approval:*' AND text = ? ORDER BY at DESC, rowid DESC", words).toArray();
+    const own = rows.find((row) => id ? row.item === id || row.item === id + ":confirmed" : row.at === at && !String(row.item).endsWith(":confirmed"));
+    if (!own) return;
+    const confirmed = String(own.item).endsWith(":confirmed");
+    const rivals = rows.filter((row) => row !== own);
+    return {
+      at: Number(own.at), text, confirmed, after: !confirmed && rivals.length ? Number(own.at) + 1 : 0,
+      disputed: () => !confirmed && rivals.some((row) => !String(row.item).endsWith(":confirmed") || Number(row.at) >= Number(own.at)),
+      confirm: () => { if (!confirmed) this.confirmedLate(String(own.item), words, Number(own.at)); },
+    };
+  }
+
   legacyUnsent(id: string): boolean {
     const old = legacyGmailId(id);
     return !!old && (this.unsent(old)?.at ?? -Infinity) > this.now() - UNSURE_AGE;

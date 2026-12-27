@@ -1001,9 +1001,10 @@ for (const mail of [false, true]) for (const seconds of [false, true]) for (cons
       restart();
       hidden = false;
       composio.fault = undefined;
-      for (const key of [first, first === "A" ? "B" : "A"]) {
+      for (const key of [first, first === "A" ? "B" : "A", ...(bothUnsure ? ["fresh"] : [])]) {
         const answer = await press(key);
         if (bothUnsure || key === "B") assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], later ? [[item], undefined] : [[], true]);
+        else if (!later) assert.deepEqual(answer.sent, [item]);
         assert.deepEqual([replies(), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW, NEW], 0]);
       }
     });

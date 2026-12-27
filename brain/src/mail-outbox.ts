@@ -106,7 +106,9 @@ export class MailOutbox {
   /** Home is sending a reply in this conversation, saved as `draft` if he wrote it in Mail, so nothing else can until it's settled. Call the answer then, with whether Gmail refused it, or didn't say. */
   sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string, id: string = crypto.randomUUID()): (refused: boolean, unsure?: boolean) => void {
     const key = `${account}:${thread}`;
-    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, 1)", id, account, thread, person.toLowerCase(), text, draft ?? null, this.now());
+    const at = this.now();
+    const prior = this.sql.exec("SELECT 1 FROM mail_from_home WHERE key IS NULL AND unsure IS NULL AND account = ? AND thread = ? AND person = ? AND text = ? LIMIT 1", account, thread, person.toLowerCase(), text).toArray().length;
+    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, account, thread, person.toLowerCase(), text, draft ?? null, at, prior ? 3 : 1);
     this.fromHome.add(key);
     return (refused, unsure = false) => {
       this.fromHome.delete(key);
@@ -120,13 +122,14 @@ export class MailOutbox {
     if (!row) return;
     const mail = this.homeMail(row);
     return {
-      at: Number(row.at), text: mail.text,
+      at: Number(row.at), text: mail.text, confirmed: row.unsure == null, after: row.unsure === 3 ? Number(row.at) + 1 : 0,
       disputed: () => row.unsure != null && (this.sql.exec("SELECT unsure FROM mail_from_home WHERE id = ?", id).toArray()[0]?.unsure === 2
         || this.sql.exec("SELECT 1 FROM mail_from_home WHERE id != ? AND key IS NULL AND unsure IS NOT NULL AND account = ? AND thread = ? AND person = ? AND text = ? LIMIT 1", id, mail.account, mail.thread!, mail.to[0], mail.text).toArray().length > 0
         || this.pending(mail).some(({ mail: other, tried }) => tried !== undefined && other && this.possible(mail, other))),
       confirm: () => {
+        if (row.unsure == null) return;
         this.markCompeting(mail);
-        this.sql.exec("UPDATE mail_from_home SET unsure = 2 WHERE id != ? AND key IS NULL AND unsure = 1 AND account = ? AND thread = ? AND person = ? AND text = ?", id, mail.account, mail.thread!, mail.to[0], mail.text);
+        this.sql.exec("UPDATE mail_from_home SET unsure = 2 WHERE id != ? AND key IS NULL AND unsure IN (1, 3) AND account = ? AND thread = ? AND person = ? AND text = ?", id, mail.account, mail.thread!, mail.to[0], mail.text);
         this.sql.exec("UPDATE mail_from_home SET unsure = NULL WHERE id = ?", id);
       },
     };
@@ -230,14 +233,15 @@ export class MailOutbox {
     return mail.to.some((to) => other.to.some((person) => person.toLowerCase() === to.toLowerCase()));
   }
 
-  private disputedHome(mail: MailCompose) {
-    return mail.thread && this.unsureFromHome(mail.account, mail.thread, mail.to[0], mail.text)?.disputed();
+  private disputedHome(mail: MailCompose, at?: number) {
+    const attempt = mail.thread ? this.unsureFromHome(mail.account, mail.thread, mail.to[0], mail.text) : undefined;
+    return attempt && (attempt.disputed() || (at ?? 0) < attempt.after);
   }
 
   private async available(mail: MailCompose, { thread, id, at }: Receipt): Promise<boolean> {
     const row = this.row(mail.key);
     if (row?.error === AMBIGUOUS) return false;
-    if (row?.tried === undefined && this.homeSent(mail, this.now())) return !this.disputedHome(mail);
+    if (row?.tried === undefined && this.homeSent(mail, this.now())) return !this.disputedHome(mail, at);
     if (at && row?.tried && at <= row.tried && this.sql.exec(`SELECT 1 FROM mail_outbox WHERE account = ? AND key != ? AND state IN ('sent', 'gone')
       AND tried IS NOT NULL AND tried <= ? AND at >= ? AND (thread IS NULL OR ? IS NULL OR thread IS ?) LIMIT 1`, mail.account, mail.key, row.tried, at, thread ?? null, thread ?? null).toArray().length) return false;
     if (thread && this.sql.exec("SELECT account, thread, person, text FROM mail_from_home WHERE account = ? AND thread = ? AND key IS NULL", mail.account, thread).toArray().some((row) => this.possible(this.homeMail(row), mail))) return false;
@@ -331,7 +335,7 @@ export class MailOutbox {
     if (home) {
       const found = await this.courier.sent(mail, home.at, home.asked).then((copy) => ({ copy }), () => undefined);
       if (this.row(mail.key)?.state !== "held") return;
-      if (!found || (home.unsure && (!found.copy || (found.copy !== "earlier" && this.disputedHome(mail))))) {
+      if (!found || (home.unsure && (!found.copy || (found.copy !== "earlier" && this.disputedHome(mail, found.copy.at))))) {
         // Tried again, it's looked for as the same reply, however long after.
         this.sql.exec(`INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked)
           SELECT ?, ?, ?, '', '', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mail_from_home WHERE key = ?)`,
@@ -368,13 +372,13 @@ export class MailOutbox {
 
   private async sent(mail: MailCompose, { thread, id }: Receipt = {}): Promise<void> {
     await this.courier.gone(mail);
-    const homes = thread ? this.sql.exec("SELECT id, account, thread, person, text FROM mail_from_home WHERE account = ? AND thread = ? AND key IS NULL AND unsure = 1", mail.account, thread).toArray() : [];
+    const homes = thread ? this.sql.exec("SELECT id, account, thread, person, text FROM mail_from_home WHERE account = ? AND thread = ? AND key IS NULL AND unsure IN (1, 3)", mail.account, thread).toArray() : [];
     const disputed = this.pending(mail).length || homes.length;
     const matches = disputed && id ? await this.courier.evidence?.(mail.account, id).catch(() => undefined) : undefined;
     this.markCompeting(mail, matches);
     if (this.row(mail.key)?.tried !== undefined) for (const row of homes) {
       const other = this.homeMail(row);
-      if (matches ? matches(other) : this.possible(mail, other)) this.sql.exec("UPDATE mail_from_home SET unsure = 2 WHERE id = ? AND unsure = 1", String(row.id));
+      if (matches ? matches(other) : this.possible(mail, other)) this.sql.exec("UPDATE mail_from_home SET unsure = 2 WHERE id = ? AND unsure IN (1, 3)", String(row.id));
     }
     this.set(mail.key, "sent", undefined, thread);
   }
