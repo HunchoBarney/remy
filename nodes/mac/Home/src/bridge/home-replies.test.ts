@@ -3,6 +3,7 @@ import { act, createElement } from "react"
 import { createRoot } from "react-dom/client"
 import { useDesk, useMail } from "@/components/mail/use-mail"
 import { Writer } from "@/components/mail/writer"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { MAIL_CAPABILITY, ONE_DRAFT, OVER_ERROR } from "@/lib/mail"
@@ -405,7 +406,7 @@ function inWriter(t: ReturnType<typeof open>, field: string, close: string) {
   const root = createRoot(el)
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   try {
-    const children = createElement(Reply)
+    const children = createElement(TooltipProvider, { children: createElement(Reply) })
     act(() => root.render(createElement(RemyProvider, { client: t.client, children })))
     if (field !== "clean") {
       const button = field === "bcc" ? Array.from(el.querySelectorAll("button")).find((one) => one.textContent === "Cc Bcc")
