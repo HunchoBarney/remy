@@ -3827,3 +3827,47 @@ for (const keyed of [false, true]) test(`an immediate Home readback preserves it
   assert.deepEqual((await say(first)).sent, [item]);
   assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
 });
+
+for (const keyed of [false, true]) for (const prior of ["none", "sent", "lost", "uncertain", "unrecorded"]) {
+  test(`Mark done is not a reply: keyed ${keyed}, previous delivery ${prior}`, async (t) => {
+    let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+    t.mock.method(Date, "now", () => now);
+    const { inside, item, open, row, say, restart, composio, mine, replies, out } = await both(t);
+    const run = mine.run.bind(mine);
+    mine.run = (tool, args) => {
+      if (tool !== "GMAIL_ADD_LABEL_TO_EMAIL") return run(tool, args);
+      const one = mine.get(args.message_id)!;
+      one.labels = one.labels.filter((label) => !args.remove_label_ids.includes(label));
+      return { id: one.id, labelIds: one.labels };
+    };
+    assert.equal((await open()).id, item);
+    const first = homeFrame(item, 1, keyed);
+    const delivered = prior !== "uncertain";
+    if (prior !== "none") {
+      if (prior === "unrecorded") t.mock.method(inside.record, "record", () => { throw new Error("write failed"); });
+      if (prior === "lost" || !delivered) composio.fault = unclear(delivered ? "lost" : { status: 503 });
+      const result = await say(first);
+      if (composio.fault) assert.equal(result.failed[0].maybe_sent, true);
+      else assert.deepEqual(result.sent, [item]);
+      composio.fault = undefined;
+      now += 63 * 60_000;
+    }
+    assert.equal((await say({ type: "feed.act", item, action: "done" })).type, "feed");
+    assert.deepEqual(composio.of("GMAIL_ADD_LABEL_TO_EMAIL").map(({ args }) => args), [{ message_id: "a1", remove_label_ids: ["UNREAD"] }]);
+    assert.ok(!mine.get("a1")!.labels.includes("UNREAD"));
+    const home = restart();
+    assert.equal(home.feed.hidden(item), true);
+    if (prior === "none") {
+      const card = await row();
+      assert.deepEqual([card.id, card.dealt, card.answered, card.can_reply], [item, true, undefined, true]);
+      assert.equal((await open()).id, item);
+      assert.deepEqual([replies(), out()], [[], []]);
+    }
+    now += 1000;
+    const answer = await say(prior === "none" ? homeFrame(item, 2, keyed) : first);
+    assert.deepEqual([replies(), out()], [[NEW], delivered ? [NEW] : []]);
+    if (prior === "none" || prior === "lost") assert.deepEqual(answer.sent, [item]);
+    else assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], [[], true]);
+    if (!delivered) assert.equal(home.feed.unsent(item)?.text, NEW);
+  });
+}
