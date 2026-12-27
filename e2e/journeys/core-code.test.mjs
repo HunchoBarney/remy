@@ -499,12 +499,13 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
   const second = "点検" + "AnotherUnbrokenTaskTitle".repeat(7)
   const third = "Check the archive"
   const reason = "The test fixture is missing."
-  const pc = await addPc(rig, name)
-  pc.folders = [{ folder: "layout-fixture", name: folder }]
-  pc.hello()
-  const alternate = await addPc(rig, "Design PC")
-  const who = await person(rig, { width: 1263, height: 686, dark: true })
+  const devicesRig = await startRig({ core: true, brainVars: { RUNNERS: "on" } })
+  let pc, who
   try {
+    pc = await addPc(devicesRig, name)
+    pc.folders = [{ folder: "layout-fixture", name: folder }]
+    pc.hello()
+    who = await person(devicesRig, { width: 1263, height: 686, dark: true })
     const page = who.page
     await who.go("Devices")
     const device = page.getByRole("navigation", { name: "Your devices" }).getByRole("button").filter({ hasText: name })
@@ -519,7 +520,7 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     assert.ok(await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches))
 
     const begin = async (title) => {
-      const { made, error } = await change({ op: "thread.create", runner: pc.id, title, text: title })
+      const { made, error } = await devicesRig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "thread.create", runner: pc.id, title, text: title } })
       assert.ok(made, error)
       return made
     }
@@ -606,7 +607,7 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
       assert.equal(before.notices, stack)
       assert.ok(before.listHeight >= before.rowHeight, "Your devices must have room for a complete device row while notices are up.")
       assert.ok(before.visible >= before.rowHeight - 1, "the focused or selected device remains visible when notices arrive")
-      const other = list.getByRole("button").filter({ has: page.getByText(alternate.name, { exact: true }) })
+      const other = list.getByRole("button").filter({ has: page.getByText("This Mac", { exact: true }) })
       for (const row of [other, device]) {
         await row.click()
         await row.and(page.locator('[aria-current="true"]')).waitFor()
@@ -650,8 +651,8 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     await recent(third).click()
     await conversation().getByText("Archive checked.", { exact: true }).waitFor()
   } finally {
-    alternate.close()
-    pc.close()
-    await who.close()
+    pc?.close()
+    await who?.close()
+    await devicesRig.stop()
   }
 })

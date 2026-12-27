@@ -373,7 +373,7 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   useEffect(() => { if (!keepsAdding) close() }, [keepsAdding])
   const show = (id: string) => { setAdding(false); setChosen(id) }
   return (
-    <div data-above-notices className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,clamp(40%,7.25rem,65%))_minmax(0,1fr)] group-data-[room~=580]/view:grid-rows-1 group-data-[room~=580]/view:grid-cols-[232px_minmax(0,1fr)] group-data-[room~=760]/view:grid-cols-[292px_minmax(0,1fr)]">
+    <div data-above-notices className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,clamp(40%,10.75rem,65%))_minmax(0,1fr)] group-data-[room~=580]/view:grid-rows-1 group-data-[room~=580]/view:grid-cols-[232px_minmax(0,1fr)] group-data-[room~=760]/view:grid-cols-[292px_minmax(0,1fr)]">
       <aside className="grid min-h-0 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] items-center gap-x-2 px-3 pt-1 pb-2 group-data-[room~=580]/view:grid-cols-1 group-data-[room~=580]/view:grid-rows-[auto_auto_minmax(0,1fr)] group-data-[room~=580]/view:pb-4">
         {links && <NewButton label="Add a device" className="mb-2 w-auto group-data-[room~=580]/view:mb-3 group-data-[room~=580]/view:w-full" disabled={adding || connection !== "online"} aria-pressed={adding} onClick={() => setAdding(true)} />}
         <p className={cn("mb-2 h-5 truncate px-2 text-small text-muted-foreground tabular", links && "text-right group-data-[room~=580]/view:text-left")}>{connection !== "online" || !seen || listError || stale.devices !== undefined || (computers && !computers.ready) ? "" : onlineWords(seen, coders)}</p>
