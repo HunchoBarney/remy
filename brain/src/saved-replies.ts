@@ -73,6 +73,7 @@ const words = (text: string) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">")
 const QUOTED = /\n *On (?=[^\n]*\d)[^\n]{1,300}wrote: *(?:\n *(?:>[^\n]*)?)*$/;
 /** Whether a draft in Gmail still says exactly what was saved, also with the email it answers quoted under it. */
 export const unchanged = (copy: unknown, text: string) => typeof copy === "string" && [copy, copy.replace(/\r/g, "").replace(/&gt;/g, ">").replace(QUOTED, "")].some((one) => words(one) === words(text));
+export const sameReceipt = (first: unknown, second: string) => typeof first === "string" && (unchanged(first, second) || unchanged(second, first));
 /** Whether a draft with these words, and this id if Gmail gave one, is the reply that is over. */
 export const isOver = (over: OverReply, draft: string | undefined, copy: unknown) =>
   !!over.draft && (!draft || draft === over.draft) && over.copies.some((text) => unchanged(copy, text));
@@ -88,6 +89,7 @@ export class SavedReplies {
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_unsure (item TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL)");
     if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_unsure') WHERE name = 'disputed'").toArray().length) sql.exec("ALTER TABLE feed_unsure ADD COLUMN disputed INTEGER");
+    if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_unsure') WHERE name = 'approvals'").toArray().length) sql.exec("ALTER TABLE feed_unsure ADD COLUMN approvals TEXT");
     sql.exec(`CREATE TABLE IF NOT EXISTS feed_saved (mailbox TEXT NOT NULL, thread TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL,
       person TEXT, draft TEXT, composer TEXT, state TEXT NOT NULL, since INTEGER NOT NULL, tried TEXT, PRIMARY KEY (mailbox, thread))`);
     if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_saved') WHERE name = 'copies'").toArray().length) sql.exec("ALTER TABLE feed_saved ADD COLUMN copies TEXT");

@@ -267,6 +267,20 @@ for (const mail of [false, true]) {
     assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, attempts], [[], true, 1]);
     assert.deepEqual([(await press("No, thanks")).sent, attempts], [[ITEM], 2]);
   });
+
+  test(`an earlier Home without approval ids cannot authorize another write: Mail ${mail}`, async (t) => {
+    const box = mailbox({ id: "m9", threadId: "t1", labelIds: ["SENT"] });
+    const env = { MAIL_VIEW: mail ? "on" : "off" };
+    const { start, composio } = home(t, [box], env);
+    const first = start();
+    await first.open().say({ type: "feed.get", id: "feed", mail: true });
+    first.instance.feed.sql.exec("INSERT INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", ITEM, Date.now(), "Yes\nThanks");
+    env.MAIL_VIEW = mail ? "off" : "on";
+    const window = start().open();
+    const answer = await window.say({ type: "feed.send", id: "retry", replies: [{ item: ITEM, text: "Yes\r\nThanks", key: "compose-a" }] });
+    assert.deepEqual([answer.sent, answer.failed?.[0].maybe_sent], [[], true]);
+    assert.equal(composio.calls.some((one) => one.tool === "GMAIL_REPLY_TO_THREAD"), false);
+  });
 }
 
 test("a reply Gmail confirms after its account was removed says nothing of whom or what it answered", async (t) => {

@@ -1250,15 +1250,15 @@ export class Feed {
   }
 
   /** A reply to `id` whose send timed out, so it may have posted: kept until readback settles it, with a seven-day warning for a migrated id. */
-  unsure(id: string, text: string, at: number, disputed = false): void {
+  unsure(id: string, text: string, at: number, disputed = false, approvals?: string[]): void {
     this.sql.exec("DELETE FROM feed_unsure WHERE at < ? AND item NOT IN (SELECT tried FROM feed_saved WHERE tried IS NOT NULL)", this.now() - UNSURE_AGE);
-    this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text, disputed) VALUES (?, ?, ?, ?)", id, at, text, disputed ? 1 : null);
+    this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text, disputed, approvals) VALUES (?, ?, ?, ?, ?)", id, at, text, disputed ? 1 : null, approvals?.join(",") ?? null);
   }
 
   /** The reply that may have posted to `id`, and when it was sent. */
-  unsent(id: string): { at: number; text: string; disputed?: true } | undefined {
-    const row = this.sql.exec("SELECT at, text, disputed FROM feed_unsure WHERE item = ?", id).toArray()[0];
-    return row ? { at: Number(row.at), text: String(row.text), ...(row.disputed === 1 && { disputed: true as const }) } : undefined;
+  unsent(id: string): { at: number; text: string; disputed?: true; approvals?: string[] } | undefined {
+    const row = this.sql.exec("SELECT at, text, disputed, approvals FROM feed_unsure WHERE item = ?", id).toArray()[0];
+    return row ? { at: Number(row.at), text: String(row.text), ...(typeof row.approvals === "string" && { approvals: row.approvals.split(",") }), ...(row.disputed === 1 && { disputed: true as const }) } : undefined;
   }
 
   legacyUnsent(id: string): boolean {

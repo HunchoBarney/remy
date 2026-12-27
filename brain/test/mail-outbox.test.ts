@@ -820,6 +820,11 @@ test("what Home sent is remembered through Undo, and while another mailbox is re
   await held.box.run();
   assert.deepEqual([held.sends(), held.box.items()[0].state], [0, "sent"]);
 
+  const equivalent = late();
+  equivalent.box.sendingFromHome(home, "b", "dana@acme.example", "Yes\nThanks", "d")(false);
+  await equivalent.box.sendNow({ ...mail, text: "Yes\r\nThanks" });
+  assert.deepEqual([equivalent.sends(), equivalent.box.items()[0].state], [0, "sent"]);
+
   const removed = late();
   const refused = removed.box.sendingFromHome(work, "a", "lee@acme.example", "No");
   removed.box.drop(work);
