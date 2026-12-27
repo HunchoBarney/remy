@@ -68,7 +68,7 @@ async function both(t: TestContext, mail = true) {
   inside.feed.keepDraft(inside.feed.item(item, true) ?? inside.feed.listed(item), OLD);
   const compose = (text: string, more: Record<string, unknown> = {}) => ({ key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text, thread: "a", ...more });
   return {
-    composio, mine, inside, item, sent, row, say, settle, compose,
+    composio, mine, inside, item, sent, row, say, settle, compose, desk: () => (instance as any).mailDeskFor("owner"),
     restart: (enabled = mail) => { homes.push(instance = new Home(inside.ctx, { ...inside.env, MAIL_VIEW: enabled ? "on" : undefined })); },
     /** Another email from Dana in the same conversation, on Home. */
     asksAgain: async (at: number) => {
@@ -934,6 +934,63 @@ test("a reply he turned down doesn't go from a Home that hasn't heard", async (t
 });
 
 const fromHome = (item: string, text: string, more: Record<string, unknown> = {}) => ({ type: "feed.send", replies: [{ item, text, key: "compose-1", seen: [], ...more }] });
+
+for (const homeFirst of [false, true]) for (const scenario of ["confirmed", "pending", "later", "precise", "separate"]) {
+  test("Home and standalone receipts: " + JSON.stringify({ homeFirst, scenario }), async (t) => {
+    let now = Math.floor(Date.now() / 1000) * 1000;
+    t.mock.method(Date, "now", () => now);
+    const { item, say, mine, composio, restart, replies, out, open, compose, desk } = await both(t, !homeFirst);
+    await open();
+    let hidden = true;
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_SEND_EMAIL" && scenario !== "separate") mine.get(data.id)!.thread = data.threadId = "a";
+      if (hidden && data?.messages) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+      if (scenario !== "precise") for (const one of data?.messages ?? [data]) {
+        if (one?.messageTimestamp && one.labelIds?.includes("SENT")) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+      }
+      return data;
+    });
+    const pending = scenario === "pending", later = scenario === "later" || scenario === "separate";
+    const mail = compose("Noon?", { key: "standalone-1", thread: undefined });
+    const home = () => say(fromHome(item, mail.text));
+    let draft = "", opened = "";
+    for (const first of [true, false]) {
+      const unsure = !first || pending;
+      composio.fault = (tool) => unsure && (tool === "GMAIL_REPLY_TO_THREAD" || tool === "GMAIL_SEND_EMAIL")
+        ? first || later ? "lost" : { status: 503 } : undefined;
+      if (first === homeFirst) {
+        const result = await home();
+        assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent], unsure ? [[], true] : [[item], undefined]);
+      } else {
+        if (homeFirst) {
+          ({ draft, opened } = await say({ type: "mail.draft.save", compose: mail }));
+          assert.ok(draft && opened);
+        }
+        const box = desk().outbox;
+        box.recheckMs = 0;
+        await say({ type: "mail.send", compose: draft ? { ...mail, draft, opened } : mail, hold: 0 });
+        await box.run();
+        assert.equal((await say({ type: "mail.outbox" })).items[0].state, unsure ? "unsure" : "sent");
+      }
+      restart(true);
+      now += 500;
+    }
+    if (scenario === "later") {
+      now += 1000;
+      mine.messages.filter((m) => m.labels.includes("SENT")).at(-1)!.at = now;
+    }
+    hidden = false;
+    composio.fault = undefined;
+    const checked = await say({ type: "mail.outbox", check: mail.key });
+    const result = await home();
+    assert.deepEqual([replies(), composio.of("GMAIL_SEND_EMAIL").length, out()], [[mail.text], 1, later ? [mail.text, mail.text] : [mail.text]]);
+    assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length],
+      homeFirst ? later ? ["sent", undefined, 1] : ["unsure", opened, 0] : [pending ? "unsure" : "sent", undefined, 0]);
+    if (!homeFirst || pending) assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent], later ? [[item], undefined] : [[], true]);
+  });
+}
 
 test("a Home receipt cannot settle an independent standalone send after Home history expires", async (t) => {
   const { say, item, compose, mine, inside, composio, restart, said, out } = await both(t);
