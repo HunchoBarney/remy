@@ -193,7 +193,7 @@ export class MailDrafts {
         } else {
           if (draft) this.files.set(draft, { account: next.account, thread: next.thread, opened: answer.opened, files: next.files ?? [] })
           this.failed.delete(key)
-          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, ...(!entry.next && { opened: answer.version === undefined ? answer.opened : undefined, sourceCc: entry.sourceCc, sourceFiles: entry.sourceFiles }) }) })
+          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, ...((entry.pending || !entry.next) && { opened: answer.version === undefined ? answer.opened : undefined, sourceCc: entry.sourceCc, sourceFiles: entry.sourceFiles }) }) })
         }
       } catch (error) {
         if (this.saves.get(entry.key) !== entry) return

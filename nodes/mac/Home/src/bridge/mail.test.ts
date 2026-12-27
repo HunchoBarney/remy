@@ -2091,7 +2091,7 @@ describe("files", () => {
     expect(t.count("mail.send")).toBe(2)
   })
 
-  for (const secondary of [false, true]) for (const action of ["send", "undo", "held", "retry", "queued", "later", "resave", "resave queued", "missing", "stale", "removed", "expired", "changed"]) it(`hands off the saved replacement for ${action} (secondary: ${secondary})`, async () => {
+  for (const secondary of [false, true]) for (const action of ["send", "undo", "held", "retry", "queued", "later", "resave", "resave queued", "resave send", "resave undo", "missing", "stale", "removed", "expired", "changed"]) it(`hands off the saved replacement for ${action} (secondary: ${secondary})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })
     t.desk.close(t.key)
@@ -2134,13 +2134,23 @@ describe("files", () => {
     if (action.startsWith("resave")) {
       t.desk.composer(key, { text: edit.text, bcc: edit.bcc, touched: true })
       await vi.advanceTimersByTimeAsync(1_500)
-      if (action === "resave queued") await receipt()
+      if (action !== "resave") await receipt()
       expect(request().compose).toMatchObject({ text: edit.text, bcc: edit.bcc, draft: "d2", opened: "m3", shown: ["a-1"] })
       expect(request().compose.opened_files).toBeUndefined()
       expect(request().base).toBe(secondary ? undefined : 9)
+      const during = action === "resave send" || action === "resave undo"
+      if (during) t.desk.submit(key)
+      const undo = action === "resave undo" ? t.desk.takeBack(key) : undefined
+      expect(t.count("mail.send")).toBe(0)
       t.say({ type: "mail.draft", id: request().id, draft: "d2", opened: "m4", ...(!secondary && { version: 10 }) })
       await flush()
-      t.desk.submit(key)
+      if (undo) {
+        await undo
+        expect(t.count("mail.send") + t.count("mail.unsend")).toBe(0)
+        expect(writer()).toMatchObject({ draft: "d2", discardRevision: "m4", text: edit.text, bcc: edit.bcc })
+        t.desk.submit(writer().key)
+      } else if (!during) t.desk.submit(key)
+      expect(t.count("mail.send")).toBe(1)
       expect(t.last("mail.send").compose).toMatchObject({ text: edit.text, bcc: edit.bcc, draft: "d2", ...(secondary ? { opened: "m4" } : { base: 10 }) })
       return
     }
