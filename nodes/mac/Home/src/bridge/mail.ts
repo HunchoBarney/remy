@@ -264,7 +264,7 @@ export class MailDesk extends MailReader {
     if (out.state === "held" && out.due === out.at) toast.dismiss(id)
     else if (out.state === "held") toast("Sending", { id, description: to, duration: (out.due ?? Date.now()) - Date.now(), action: { label: "Undo", onClick: () => { void this.takeBack(out.key) } } })
     else if (out.state === "sent") toast("Sent", { id, description: to, duration: 2_500, action: undefined })
-    else if (out.state === "unsure") toast.error("Delivery unconfirmed", { id, description: "Check Sent without sending again.", duration: 12_000, action: { label: "Check Sent", onClick: () => { void this.checkSent(out.key) } } })
+    else if (out.state === "unsure") toast.error("Delivery unconfirmed", { id, description: "Check Sent without sending again.", duration: 12_000, action: { label: "Check Sent", onClick: (event) => { event.preventDefault(); void this.checkSent(out.key) } } })
     else if (out.state === "failed") toast.error("Not sent", { id, description: out.error ?? out.subject, duration: 12_000, action: { label: "Open", onClick: () => { this.reopen(out.key) } } })
     if (out.state === "sent") this.sentFrom.delete(out.key)
   }

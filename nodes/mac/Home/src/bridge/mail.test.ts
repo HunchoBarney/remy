@@ -1030,6 +1030,29 @@ describe("sending again", () => {
     expect(t.count("mail.send")).toBe(1)
   })
 
+  it("keeps a fast confirmation when Check Sent is clicked in the notification", async () => {
+    const t = await stuck("sending")
+    void t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [{ ...t.item, state: "unsure" }] })
+    await flush()
+    const [title, notice] = vi.mocked(toast.error).mock.lastCall!
+    expect(title).toBe("Delivery unconfirmed")
+    const action = notice!.action as unknown as { label: string; onClick: (event: Event) => void }
+    expect(action.label).toBe("Check Sent")
+    const click = new Event("click", { cancelable: true })
+    action.onClick(click)
+    if (!click.defaultPrevented) setTimeout(() => toast.dismiss(notice!.id), 200)
+    const check = t.last("mail.outbox")
+    expect(check.check).toBe("k1")
+    t.say({ type: "mail.outbox", id: check.id, checked: "k1", items: [{ ...t.item, state: "sent", compose: undefined }] })
+    await flush()
+    const [result, options] = vi.mocked(toast).mock.lastCall!
+    expect(result).toBe("Sent")
+    await vi.advanceTimersByTimeAsync(201)
+    expect(toast.dismiss).not.toHaveBeenCalledWith(options!.id)
+    expect(t.count("mail.send")).toBe(0)
+  })
+
   it("checks an unsure key once without sending or clearing, even with an older brain", async () => {
     const t = await stuck("unsure")
     t.desk.sendAgain("k1")
