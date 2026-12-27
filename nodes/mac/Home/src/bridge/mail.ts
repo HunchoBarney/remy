@@ -463,7 +463,10 @@ export class MailDesk extends MailReader {
     if (!composer || composer.account === account) return
     const saving = this.writing.saving(key)
     if (saving) Object.assign(saving, { account, next: undefined })
-    else if (composer.draft && !theirs(composer)) void this.discardDraft(composer.account, composer.draft)
+    else if (composer.draft && !theirs(composer)) {
+      if (composer.kind !== "reply" && composer.kind !== "all") void this.discardDraft(composer.account, composer.draft)
+      else if (composer.discardRevision) void this.discardDraft(composer.account, composer.draft, composer.discardRevision)
+    }
     this.composer(key, { account, draft: undefined, base: undefined, saved: undefined, touched: true, ...(theirs(composer) && { other: undefined }) })
   }
 
@@ -638,7 +641,7 @@ export class MailDesk extends MailReader {
     // He hasn't picked between the two, so both wait here.
     if (composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
     if (!written(composer)) {
-      if (composer.kind === "reply" || composer.kind === "all") return void this.discard(key)
+      if (composer.kind === "reply" || composer.kind === "all") return this.discard(key)
       this.composer(key, null)
       return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.draft && this.discardDraft(composer.account, composer.draft))
     }
@@ -655,7 +658,7 @@ export class MailDesk extends MailReader {
 
   private discarding = new Map<string, ReturnType<typeof setTimeout>>()
 
-  async discard(key: string) {
+  discard(key: string) {
     const session = this.session
     const composer = this.state.composers[key]
     const saving = this.writing.saving(key)
@@ -666,10 +669,15 @@ export class MailDesk extends MailReader {
     if (saving) saving.next = undefined
     const reply = composer.kind === "reply" || composer.kind === "all"
     const active = () => session === this.session && this.allows(account)
+    const notice = (message: string) => {
+      if (!written(composer)) return
+      this.draftNotes.add("mail-draft-" + key)
+      toast(message, { id: "mail-draft-" + key, action: { label: "Undo", onClick: () => { if (session !== this.session) return; const next = newKey(); const waiting = composer.draft && this.discarding.get(composer.draft); if (composer.kept && !waiting && !stays) return; clearTimeout(waiting || undefined); this.discarding.delete(composer.draft ?? ""); this.composer(next, { ...composer, key: next, draft: composer.kept || stays ? composer.draft : undefined, saved: undefined, touched: true, pressed: undefined }); for (const file of composer.files ?? []) if (!file.key) void this.upload(file.id); composer.thread && !composer.card ? openMail({ account: composer.account, thread: composer.thread }) : showMail() } } })
+    }
     const remove = async () => {
       const target = saving ? await saving.running : draft
       if (!active()) return
-      const opened = saving ? saving.opened : reply ? composer.discardRevision : composer.opened
+      const opened = saving ? saving.opened : composer.discardRevision ?? (reply ? undefined : composer.opened)
       const removed = target && (!reply || opened) && await this.discardDraft(account, target, opened)
       if (!active()) return
       if (!removed) {
@@ -679,15 +687,13 @@ export class MailDesk extends MailReader {
         return
       }
       if (thread && target) this.dropDraft(account, thread, target)
-      return true
+      if (!composer.kept) notice("Draft discarded")
     }
     if (stays) void (thread && this.thread(account, thread, true))
     else if (draft && composer.kept) {
       this.discarding.set(draft, setTimeout(() => { this.discarding.delete(draft); void remove() }, 7_000))
-    } else if ((saving || draft) && !(await remove())) return
-    if (!written(composer)) return
-    this.draftNotes.add("mail-draft-" + key)
-    toast(stays ? "Changes discarded" : composer.kept ? "Discarding draft" : "Draft discarded", { id: "mail-draft-" + key, action: { label: "Undo", onClick: () => { if (session !== this.session) return; const next = newKey(); const waiting = composer.draft && this.discarding.get(composer.draft); if (composer.kept && !waiting && !stays) return; clearTimeout(waiting || undefined); this.discarding.delete(composer.draft ?? ""); this.composer(next, { ...composer, key: next, draft: composer.kept || stays ? composer.draft : undefined, saved: undefined, touched: true, pressed: undefined }); for (const file of composer.files ?? []) if (!file.key) void this.upload(file.id); composer.thread && !composer.card ? openMail({ account: composer.account, thread: composer.thread }) : showMail() } } })
+    } else if (saving || draft) return void remove()
+    notice(stays ? "Changes discarded" : composer.kept ? "Discarding draft" : "Draft discarded")
   }
 
   /** A reply says which messages he had on screen, so the brain holds it when someone has written since. */

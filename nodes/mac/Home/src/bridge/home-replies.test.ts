@@ -404,16 +404,18 @@ it("never deletes a draft another window has put newer words in, unless he turne
     const t = open()
     await flush()
     const desk = t.client.mail.desk!
-    desk.composer("mail-key-1", { ...mailReply, ...(how === "close" && { text: "" }), draft: "d1", base: 1, touched: true })
+    const key = desk.answer({ ...(thread(draftIn("d1", mailReply.text)) as object), saved: 1 } as never, "reply")!
+    desk.composer(key, { ...(how === "close" && { text: "" }), touched: true })
     t.push(elsewhere(9))
     await flush()
     expect(t.composers()[0].other).toMatchObject({ version: 9 })
-    if (how === "kept") desk.composer("mail-key-1", { kept: [{ id: "f", name: "a.pdf", mime: "application/pdf", size: 1 }] as never })
-    if (picked) desk.writing.settle("mail-key-1", true)
-    if (how === "from") desk.from("mail-key-1", "home")
-    else desk[how === "close" ? "close" : "discard"]("mail-key-1")
+    if (how === "kept") desk.composer(key, { kept: [{ id: "f", name: "a.pdf", mime: "application/pdf", size: 1 }] as never })
+    if (picked) desk.writing.settle(key, true)
+    if (how === "from") desk.from(key, "home")
+    else desk[how === "close" ? "close" : "discard"](key)
     await vi.advanceTimersByTimeAsync(8_000)
     expect.soft(t.sent.filter((m) => m.type === "mail.draft.discard").map((m) => m.draft), how).toEqual(picked ? ["d1"] : [])
+    if (picked) expect.soft(t.last("mail.draft.discard"), how).toMatchObject({ opened: "m-d1" })
     if (how === "from") expect.soft(t.composers()[0].other).toBeUndefined()
   }
 })
@@ -422,11 +424,31 @@ it("deletes his own draft when he discards it with the card's words still unpick
   const t = open({ mail: false })
   t.client.setReplyDraft(ana.id, "From the card")
   const desk = t.client.mail.start(MailDesk)
-  desk.composer("mail-key-1", { ...mailReply, draft: "d1", saved: "saved", base: 1 })
+  const key = desk.answer({ ...(thread(draftIn("d1", mailReply.text)) as object), saved: 1 } as never, "reply")!
   await flush()
-  desk.discard("mail-key-1")
+  expect(t.composers()[0].other).toEqual({ text: "From the card" })
+  desk.discard(key)
   await flush()
-  expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1" })
+  expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "m-d1" })
+})
+
+it("doesn't turn a Home choice or a send snapshot into permission to discard", async () => {
+  for (const how of ["close", "discard", "from", "kept"] as const) {
+    localStorage.clear()
+    const t = open()
+    await flush()
+    const desk = t.client.mail.desk!
+    desk.composer("mail-key-1", { ...mailReply, ...(how === "close" && { text: "" }), draft: "d1", base: 1, opened: "send-only", touched: true })
+    t.push(elsewhere(9))
+    await flush()
+    expect(t.composers()[0].other).toMatchObject({ version: 9 })
+    desk.writing.settle("mail-key-1", true)
+    if (how === "kept") desk.composer("mail-key-1", { kept: [{ id: "f", name: "a.pdf", mime: "application/pdf", size: 1 }] as never })
+    if (how === "from") desk.from("mail-key-1", "home")
+    else desk[how === "close" ? "close" : "discard"]("mail-key-1")
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect.soft(t.count("mail.draft.discard"), how).toBe(0)
+  }
 })
 
 it("opens a reply he closed before picking when he clicks its draft", async () => {
