@@ -1795,6 +1795,30 @@ it("asks for his latest chat first and counts the open task before batching the 
   expect(tasks().map((t) => t.spent?.tokens)).toEqual(Array(10).fill(10))
 })
 
+it.each([1, 2])("retries the first run list just once without another change (%i failures)", async (failures) => {
+  const h = await open()
+  const id = h.core.change((work) => {
+    const project = work.createProject({ name: "Northstar" }).id
+    const thread = work.createThread({ title: "Check", project }).id
+    h.core.store.add("run", {
+      id: "run_old", thread, agent: "remy", runner: "brain", title: "Check", state: "done", root: "run_old", depth: 0, access: "read", usage: { input: 8, output: 2 },
+    })
+    return thread
+  }).value
+  await settle()
+
+  let attempts = 0
+  h.before((message) => {
+    if (message.type !== "core.get" || message.query.op !== "list" || message.query.kind !== "run" || message.query.thread) return
+    if (++attempts <= failures) h.push({ type: "error", id: message.id, error: "offline" })
+  })
+  await h.connect()
+  await vi.waitFor(() => expect(attempts).toBe(2))
+  await settle()
+  expect(attempts).toBe(2)
+  expect(h.read().threads.find((t) => t.id === id)?.spent?.tokens).toBe(failures === 1 ? 10 : undefined)
+})
+
 it("counts a project task's tokens only once every run of it is here", async () => {
   const h = await open()
   const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id

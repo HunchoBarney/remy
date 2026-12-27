@@ -97,7 +97,7 @@ export class CoreSource implements WorkSource {
   private past?: { cursor?: string }
   /** Where the lists of runs and results go on from. `since`: every run made after it is here. `whole`: threads with all their runs here. */
   private history: Partial<Record<"run" | "result", string>> & { since: number; whole: Set<string> } = { since: Infinity, whole: new Set() }
-  private counting = false
+  private counting?: { retry?: number }
   /** All his saved contacts are here, and changes keep them so. */
   private people = false
   private card = new WeakMap<Contact, SavedContact>()
@@ -570,7 +570,9 @@ export class CoreSource implements WorkSource {
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
         // His latest chat with Remy may be older than everything opened.
         ...(reply.more ? [this.list({ op: "list", kind: "thread", agent: "remy", project: "", limit: 20 })] : [])])
-      void this.count()
+      if (turn !== this.starting) return
+      if (this.counting) this.counting.retry = turn
+      else void this.count()
     } catch {
       if (turn === this.starting && this.ready && !this.synced) this.timers.set("retry", setTimeout(() => void this.begin(), RETRY_MS))
     }
@@ -612,7 +614,8 @@ export class CoreSource implements WorkSource {
   /** Gets the runs still missing from the projects' tasks: the newest of all first, then the rest of each task that has older ones. Also those of any other task whose changes can't be placed without. */
   private async count() {
     if (this.counting || !this.synced) return
-    this.counting = true
+    this.counting = {}
+    let retry = false
     const { copy, history } = this
     let pending: ReturnType<typeof setTimeout> | undefined
     const publish = () => {
@@ -642,10 +645,12 @@ export class CoreSource implements WorkSource {
         if (this.shown.has(next.id)) publish()
         else pending ??= setTimeout(publish, 200)
       }
-    } catch { /* The next change or connection goes on from here. */ } finally {
+    } catch {
+      retry = history.since === Infinity && this.counting.retry === this.starting
+    } finally {
       if (pending !== undefined) publish()
-      this.counting = false
-      if (history !== this.history) void this.count()
+      this.counting = undefined
+      if (history !== this.history || retry) void this.count()
     }
   }
 
