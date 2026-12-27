@@ -1,7 +1,7 @@
 import { toast } from "sonner"
 import type { LabelEdit, MailAccount, MailAnswer, MailChange, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
 import type { Composer, UnsentMail } from "./mail-unsent"
-import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
+import { changeLabel, changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
 import { startWaits } from "@/lib/mail-fallback"
 import { verdicts } from "@/lib/mail-needs"
 import { kinds, needsOf, onTop, type Part, partsOf } from "@/lib/mail-order"
@@ -349,15 +349,7 @@ export abstract class MailReader {
         if (deletion && live()) return done.length
         throw new MailError("Mailbox changed", "gone")
       }
-      const accounts = this.state.accounts?.map((box) => {
-        if (box.key !== account) return box
-        if (edit.kind === "delete") return { ...box, labels: box.labels.filter((item) => item.id !== label) }
-        if ("name" in edit) {
-          const labels = box.labels.filter((item) => item.id !== label)
-          return { ...box, labels: [...labels, { ...box.labels.find((item) => item.id === label), id: label, name: edit.name, kind: "user" as const }] }
-        }
-        return box
-      })
+      const accounts = this.state.accounts?.map((box) => changeLabel(box, account, label, edit))
       if (edit.kind === "delete") {
         this.set({ accounts })
         this.deletedLabel(account, label)
