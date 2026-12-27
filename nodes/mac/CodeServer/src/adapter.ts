@@ -131,6 +131,7 @@ export class Adapter extends TurnEngine {
         host: this.hostFor(this.harness),
         send: (text) => this.emit("runner.send", { text, ...(this.link !== undefined && { link: this.link }) }),
       });
+      this.plan.attach(this.harness.state);
     }
     this.armIdle();
   }
@@ -232,6 +233,7 @@ export class Adapter extends TurnEngine {
       case "auth.connect":
         return this.auth.connect();
       case "auth.disconnect":
+        if (this.activeByThread.size) return fail("busy", "Stop the running tasks first.");
         return this.auth.disconnect().then((result) => ({ result }));
       case "turn.start":
         return this.turnStart(params);
@@ -602,7 +604,7 @@ export class Adapter extends TurnEngine {
       if (typeof begin === "function") return begin();
       const task = harness.task(threadId);
       const next = task?.queue?.[0];
-      if (!task || !next || !still() || this.activeByThread.has(threadId) || !(task.outcome === "completed" || next.turnId === task.turnId)) return;
+      if (this.plan.needsSignOut || !task || !next || !still() || this.activeByThread.has(threadId) || !(task.outcome === "completed" || next.turnId === task.turnId)) return;
       (await this.queuedTurn(harness, task, next, still))?.after?.();
     });
   }
@@ -643,6 +645,7 @@ export class Adapter extends TurnEngine {
   }
 
   private resumeQueues(harness: Harness) {
+    if (this.plan.refusalVersion) return;
     for (const { threadId, queue, sent } of harness.state.tasks) if ((queue?.length || sent) && !this.core?.drives(threadId)) void this.advance(harness, threadId);
   }
 
@@ -813,7 +816,7 @@ export class Adapter extends TurnEngine {
         const next = { turnId: newTurnId(), text: message.text, from: [...(message.from ?? []), message.turnId], ...(id === undefined ? {} : { messageId: id }) };
         return { ...message, ...(read ? {} : { next }) };
       });
-      const waits = harness.settle(threadId, answers, hold);
+      const waits = harness.settle(threadId, answers, hold || this.plan.needsSignOut);
       this.waits(harness, threadId, answers.flatMap(({ next }) => (next ? [next.turnId] : [])));
       for (const { messageId } of sent) this.given.delete(messageId);
       const next = harness.task(threadId)?.queue?.[0];

@@ -297,7 +297,8 @@ export abstract class TurnEngine {
       decline: (requestId) => void this.declineAtIntake(turn, requestId),
     });
     void turn.finished.then((outcome) => {
-      this.plan.ended(outcome);
+      this.note(() => this.plan.ended(outcome));
+      if (this.plan.needsSignOut) this.auth.blocked();
       if (this.activeByThread.get(threadId) === turn) this.activeByThread.delete(threadId);
       this.slots.leave(turn);
       // Its own message is settled with it, unless the engine may still hold it.

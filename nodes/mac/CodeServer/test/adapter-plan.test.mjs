@@ -3,9 +3,13 @@ import { join } from "node:path";
 import test from "node:test";
 import { codexFrames, makeScratch, removeScratch, startHelper } from "./harness.mjs";
 
-for (const catalog of ["managed", "refused"]) {
-  test(`runner reports ${catalog} from T3, even with the same connected account`, async (t) => {
+import { State } from "../src/harness/state.ts";
+
+for (const [catalog, block] of [["managed"], ["refused"], ["managed", "limited"], ["managed", "refused"]]) {
+  test(`runner reports ${catalog} from T3, even with the same connected account${block ? " after restart: " + block : ""}`, async (t) => {
     const run = makeScratch();
+    const file = join(run.base, "harness", "state.json");
+    if (block) new State(file).blockCodex(block);
     const helper = startHelper(run, {
       args: ["--worktrees", join(run.root, "worktrees"), "--user-home", run.home],
       env: { FAKE_CODEX_CATALOG: catalog, FAKE_CODEX_SCENARIOS: "simple" },
@@ -18,14 +22,19 @@ for (const catalog of ["managed", "refused"]) {
     assert.equal((await helper.ok("hello", { protocol: 1 }, 60_000)).auth.state, "connected");
     await helper.ok("runner.connect", { name: "Studio Mac", folders: [] });
     const { params } = await helper.event("runner.send", ({ text }) => JSON.parse(text).type === "runner.hello");
-    assert.equal(JSON.parse(params.text).codex, catalog);
+    assert.equal(JSON.parse(params.text).codex, block ?? catalog);
     const reply = await helper.request("turn.start", { cwd: run.workspace, prompt: "Say it.", mode: "readOnly" });
-    if (catalog === "managed") {
+    if (block) {
+      assert.equal(reply.error?.code, block === "limited" ? "limitReached" : "authRequired");
+      assert.equal((await helper.ok("auth.status")).disconnectRequired, true);
+      await helper.ok("auth.disconnect", {}, 60_000);
+      assert.equal(new State(file).codexBlock, undefined);
+    } else if (catalog === "managed") {
       assert.ok(reply.result?.turnId, reply.error?.code);
       const turn = await helper.event("turn.finished", (event) => event.turnId === reply.result.turnId);
       assert.equal(turn.params.outcome, "completed");
     } else assert.equal(reply.error?.code, "authRequired");
     const starts = codexFrames(run).filter(({ direction, frame }) => direction === "in" && frame.method === "turn/start");
-    assert.equal(starts.length, catalog === "managed" ? 1 : 0);
+    assert.equal(starts.length, !block && catalog === "managed" ? 1 : 0);
   });
 }

@@ -1,17 +1,51 @@
 import type { ServerConfig } from "@t3tools/contracts";
 import { fail, type TurnOutcome } from "./protocol.ts";
 
-export type CodexRoute = "managed" | "refused" | "limited" | undefined;
+import type { CodexBlock, State } from "./harness/state.ts";
+
+export type CodexRoute = "managed" | CodexBlock | undefined;
 type Provider = ServerConfig["providers"][number];
 
 export class CodexPlan {
   private current: CodexRoute;
-  private denied: CodexRoute;
+  private denied: CodexBlock | undefined;
+  private state: State | undefined;
+  private awaitingSignIn = false;
+  private generation = 0;
 
   private readonly changed: (route: CodexRoute) => void;
 
   constructor(changed: (route: CodexRoute) => void) {
     this.changed = changed;
+  }
+
+  attach(state: State) {
+    this.state = state;
+    this.denied = state.codexBlock;
+    if (this.denied) this.generation++;
+    this.set(this.denied);
+  }
+
+  get needsSignIn() {
+    return this.awaitingSignIn;
+  }
+
+  get refusalVersion() {
+    return this.generation;
+  }
+
+  signedOut(version: number) {
+    if (this.generation !== version) return fail("stale", "Disconnect ChatGPT again.");
+    if (this.denied) {
+      this.state?.clearCodexBlock();
+      this.denied = undefined;
+      this.awaitingSignIn = true;
+    }
+    this.set(undefined);
+  }
+
+  signedIn() {
+    this.awaitingSignIn = false;
   }
 
   private set(route: CodexRoute) {
@@ -21,18 +55,21 @@ export class CodexPlan {
   }
 
   observe(provider?: Provider) {
-    if (provider?.auth.status === "unauthenticated") this.denied = undefined;
+    if (this.denied) return this.set(this.denied);
+    if (this.awaitingSignIn) return this.set(undefined);
     if (!provider?.enabled || !provider.installed || provider.auth.status !== "authenticated") return this.set(undefined);
     if (provider.driver !== "codex" || provider.instanceId !== "codex" || provider.status !== "ready" ||
         provider.auth.type !== "chatgpt" || provider.auth.subscriptionSharing !== true || provider.modelsRetained ||
         !provider.models.length) return this.set("refused");
-    this.set(this.denied ?? "managed");
+    this.set("managed");
   }
 
   ended(outcome: TurnOutcome) {
     if (outcome === "authenticationRequired" || outcome === "limitReached") {
       this.denied = outcome === "limitReached" ? "limited" : "refused";
+      this.generation++;
       this.set(this.denied);
+      this.state?.blockCodex(this.denied);
     }
   }
 
@@ -41,7 +78,8 @@ export class CodexPlan {
   }
 
   requireCurrent() {
-    if (this.current === "limited") return fail("limitReached", "Check Usage in ChatGPT. Reconnect in Create once your limit resets.");
+    if (this.current === "limited") return fail("limitReached", "Check Usage in ChatGPT. Disconnect in Create, then sign in again when usage is available.");
+    if (this.denied) return fail("authRequired", "Disconnect ChatGPT in Create, then sign in again.");
     if (this.current !== "managed") return fail("authRequired", "Connect ChatGPT with Codex access in Create and enable token sharing.");
   }
 

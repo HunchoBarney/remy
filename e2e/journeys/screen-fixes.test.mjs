@@ -92,7 +92,7 @@ test("an answered coding question shows his answer, and a finished task's pull r
     { type: "result", key: "pr", result: { kind: "pull_request", title: "Return an error for empty notes", url: "https://github.com/acme/notes-api/pull/12", pull_request: { state: "open", checks: "passing" } } },
     { type: "state", state: "done" })
   await until("the thread never finished", async () => (await get({ op: "read", kind: "thread", id })).changes.find((one) => one.kind === "thread").object.state === "done")
-  await me.go("Chat")
+  await me.go("Create")
   await me.page.getByRole("button", { name: new RegExp(title) }).first().click()
   const log = me.page.getByRole("log", { name: "Conversation" })
   await log.getByText("You answered: Which should an empty note return? — Return an error").waitFor({ timeout: 15_000 })

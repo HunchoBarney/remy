@@ -37,6 +37,15 @@ test("refusal and exhaustion survive catalog refresh until sign-out and a new pr
     assert.throws(() => plan.requireCurrent(), { code });
     assert.throws(() => plan.require(provider), { code });
     plan.observe({ ...provider, auth: { status: "unauthenticated" } });
+    assert.throws(() => plan.require(provider), { code });
+    plan.observe();
+    assert.throws(() => plan.require(provider), { code });
+    const old = plan.refusalVersion;
+    plan.ended(outcome);
+    assert.throws(() => plan.signedOut(old), { code: "stale" });
+    plan.signedOut(plan.refusalVersion);
+    assert.throws(() => plan.require(provider), { code: "authRequired" });
+    plan.signedIn();
     plan.require(provider);
     assert.deepEqual(changes, ["managed", route, undefined, "managed"]);
   }

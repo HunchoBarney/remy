@@ -45,6 +45,7 @@ export interface Request {
 export type AuthState = {
   readonly state: "connected" | "signedOut" | "unavailable";
   readonly account?: string;
+  readonly disconnectRequired?: true;
 };
 
 export type TurnMode = "readOnly" | "workspaceWrite";

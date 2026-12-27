@@ -90,6 +90,19 @@ it("can sign out after a turn refused the same connected account, without starti
   expect(run).not.toHaveBeenCalled()
 })
 
+it("offers explicit sign-out without an account label even after interrupted sign-out", async () => {
+  const { run, change } = open("code")
+  await change("limited")
+  await act(async () => view.push({ codex: "signedOut", threads: [], disconnectRequired: true }))
+  await view.click("Disconnect ChatGPT")
+  expect(view.asked()).toEqual([{ type: "disconnect" }])
+  expect(view.find("Connect ChatGPT")).toBeUndefined()
+  await act(async () => view.push({ disconnectRequired: false }))
+  await view.click("Connect ChatGPT")
+  expect(view.asked().at(-1)).toEqual({ type: "connect" })
+  expect(run).not.toHaveBeenCalled()
+})
+
 it("uses one supported Mac, not a team plan; closes again when access is lost", async () => {
   const { run, change } = open("code")
   await change("managed")

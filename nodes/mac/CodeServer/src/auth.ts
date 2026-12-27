@@ -32,7 +32,7 @@ interface Context {
 
 export class Auth {
   private readonly context: Context;
-  private lastAuth: string | undefined;
+  private lastAuth: AuthState | undefined;
   private authRefresh: Promise<void> | undefined;
   signIn: SignInHold | undefined;
   /** T3's last sign-in succeeded; its account may not have reached Swift yet. */
@@ -67,22 +67,30 @@ export class Auth {
   }
 
   private noteAuth(auth: AuthState) {
-    const key = JSON.stringify(auth);
-    if (key === this.lastAuth) return;
+    if (JSON.stringify(auth) === JSON.stringify(this.lastAuth)) return;
     const first = this.lastAuth === undefined;
-    this.lastAuth = key;
+    this.lastAuth = auth;
     this.context.changed(auth, first);
+  }
+
+  blocked() {
+    this.noteAuth({ ...(this.lastAuth ?? { state: "signedOut" }), disconnectRequired: true });
+  }
+
+  private display(auth: AuthState): AuthState {
+    if (this.context.plan?.needsSignOut) return { ...auth, disconnectRequired: true };
+    return this.context.plan?.needsSignIn ? { state: "signedOut" } : auth;
   }
 
   private refreshAuth() {
     this.authRefresh ??= this.readAuth()
-      .then((auth) => this.noteAuth(auth))
+      .then((auth) => this.noteAuth(this.display(auth)))
       .catch(() => this.context.plan?.observe())
       .finally(() => (this.authRefresh = undefined));
   }
 
   async status(fresh = false): Promise<AuthState> {
-    const auth = await this.readAuth(fresh);
+    const auth = this.display(await this.readAuth(fresh));
     this.noteAuth(auth);
     return auth;
   }
@@ -96,7 +104,7 @@ export class Auth {
     if (this.signIn?.phase === "verifying") fail("stale", "ChatGPT sign-in is already finishing.");
     if (this.signedIn || this.context.plan?.needsSignOut) {
       const current = await this.status(true);
-      if (current.state === "connected" && this.context.plan?.needsSignOut) {
+      if (this.context.plan?.needsSignOut) {
         this.context.changed(current, false);
         fail("authRequired", "Disconnect ChatGPT on this Mac before signing in again.");
       }
@@ -142,7 +150,13 @@ export class Auth {
       const candidate = signInLink(state);
       if (candidate !== undefined) found(candidate);
       if (SIGN_IN_IN_PROGRESS.has(state.phase)) return;
-      if (state.phase === "succeeded" && this.signIn === hold) this.signedIn = true;
+      if (state.phase === "succeeded" && this.signIn === hold) {
+        this.signedIn = true;
+        if (this.context.plan?.needsSignIn) {
+          this.context.plan.signedIn();
+          void this.status(true).catch(() => this.context.plan?.observe());
+        }
+      }
       ended();
     };
     this.signIn = hold;
@@ -165,10 +179,17 @@ export class Auth {
 
   async disconnect(): Promise<AuthState> {
     this.signedIn = false;
-    await this.context.call(
+    const plan = this.context.plan;
+    const version = plan?.refusalVersion ?? 0;
+    const result = await this.context.call(
       (client) => client.call(client.rpc["provider.auth.logout"]({ instanceId: CODEX })),
       "Could not sign out.",
     );
-    return this.status(true);
+    if (result.phase !== "idle") return fail("unavailable", "Could not sign out. Try disconnecting again.");
+    const auth = await this.readAuth(true);
+    if (auth.state !== "signedOut") return fail("unavailable", "Could not confirm sign-out. Try disconnecting again.");
+    plan?.signedOut(version);
+    this.noteAuth(auth);
+    return auth;
   }
 }

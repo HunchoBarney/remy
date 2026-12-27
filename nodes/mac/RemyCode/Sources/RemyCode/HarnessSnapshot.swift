@@ -221,6 +221,7 @@ public struct HarnessSnapshot: CodePayload {
     var threads: [HarnessThread] = []
     var codex: EngineState = .unavailable
     var codexAccount: String?
+    var disconnectRequired: Bool?
     var github: GitHubAccount
     var models: [HarnessModel]?
     var defaultModel: String?
@@ -247,6 +248,7 @@ struct HarnessUpdate: Encodable {
         try out.put("folders", \.folders)
         try out.put("codex", \.codex)
         try out.put("codexAccount", \.codexAccount)
+        try out.put("disconnectRequired", \.disconnectRequired)
         try out.put("github", \.github)
         try out.put("models", \.models)
         try out.put("defaultModel", \.defaultModel)

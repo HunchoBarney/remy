@@ -554,7 +554,7 @@ test("a rejected turn on the same signed-in account can disconnect, then reconne
         "server.refreshProviders": () => ({ providers: [provider] }),
         "provider.auth.start": () => ({ phase: "waiting", flowId: "example", authorizationUrl: "https://auth.openai.com/example" }),
         "provider.auth.subscribe": () => ({}),
-        "provider.auth.logout": () => { provider.auth = { status: "unauthenticated" }; },
+        "provider.auth.logout": () => { provider.auth = { status: "unauthenticated" }; return { phase: "idle" }; },
       },
       call: async (x) => x,
       subscribe: (_, update) => { finish = update; return async () => {}; },
@@ -580,6 +580,92 @@ test("a rejected turn on the same signed-in account can disconnect, then reconne
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+for (const [outcome, block, code] of [["limitReached", "limited", "limitReached"], ["authenticationRequired", "refused", "authRequired"]]) {
+  test(block + " survives helper replacement, failed logout and restart until explicit recovery", async (t) => {
+    const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-block-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const account = { status: "authenticated", type: "chatgpt", subscriptionSharing: true };
+    const provider = { driver: "codex", instanceId: "codex", installed: true, enabled: true, status: "ready", auth: account, models: MODELS };
+    let logout, finish, starts = 0;
+    const client = {
+      rpc: {
+        "server.getConfig": () => ({ providers: [provider] }),
+        "server.refreshProviders": () => ({ providers: [provider] }),
+        "provider.auth.logout": () => logout(),
+        "provider.auth.start": () => ({ phase: "waiting", flowId: "example", authorizationUrl: "https://auth.openai.com/example" }),
+        "provider.auth.subscribe": () => ({}),
+      },
+      call: async (x) => x,
+      subscribe: (_, update) => { finish = update; return async () => {}; },
+    };
+    const launch = (name = "base") => {
+      const a = new harness.Adapter({
+        options: { baseDir: join(root, name), worktrees: join(root, name, "trees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+        diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+      });
+      a.call = async (fn) => fn(client);
+      a.harness.folder = () => root;
+      a.launch = async () => { starts++; };
+      a.codex = async () => provider;
+      return a;
+    };
+    const saved = () => JSON.parse(readFileSync(join(root, "base", "harness", "state.json"), "utf8"));
+    const once = launch();
+    const queue = [{ turnId: "next", text: "Hold this" }];
+    once.harness.state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "Progress", createdAt: "0", updatedAt: "0", turnId: "one", firstTurnId: "one", mode: "readOnly", model: "large", launched: true, queue });
+    const keys = Object.keys(saved());
+    const turn = once.newTurn("task", root, "readOnly", "one", "first");
+    turn.finish(outcome);
+    await turn.finished;
+    assert.deepEqual(Object.keys(saved()).filter((k) => !keys.includes(k)), ["codexBlock"]);
+    assert.equal(saved().codexBlock, block);
+    assert.equal(saved().tasks.task.outcome, outcome);
+    launch("other").plan.require(provider);
+    for (logout of [
+      () => { throw new Error("interrupted"); },
+      () => ({ phase: "failed" }),
+      () => ({ phase: "idle" }),
+    ]) {
+      const a = launch();
+      assert.equal((await a.auth.status(true)).disconnectRequired, true);
+      await assert.rejects(a.auth.disconnect());
+      assert.equal(saved().codexBlock, block);
+      await assert.rejects(a.checkPlan(client), { code });
+    }
+    const a = launch();
+    provider.auth = { status: "unauthenticated" };
+    assert.equal((await a.auth.status(true)).disconnectRequired, true);
+    await assert.rejects(a.auth.connect(), /Disconnect ChatGPT/);
+    provider.auth = account;
+    await assert.rejects(a.checkPlan(client), { code });
+    logout = () => { provider.auth = { status: "unauthenticated" }; return { phase: "idle" }; };
+    const write = a.harness.state.write;
+    a.harness.state.write = () => { throw new Error("full"); };
+    await assert.rejects(a.auth.disconnect(), /full/);
+    assert.equal(saved().codexBlock, block);
+    assert.equal(a.harness.state.codexBlock, block);
+    a.harness.state.write = write;
+    assert.deepEqual(await a.auth.disconnect(), { state: "signedOut" });
+    assert.equal("codexBlock" in saved(), false);
+    provider.auth = account;
+    await assert.rejects(a.checkPlan(client), { code: "authRequired" });
+    await a.auth.connect();
+    finish({ phase: "succeeded", authorizationUrl: null });
+    await a.checkPlan(client, "large");
+    const restarted = launch();
+    await restarted.auth.status(true);
+    restarted.resumeQueues(restarted.harness);
+    await restarted.advanceOrFail(restarted.harness, "task");
+    assert.equal(starts, 0);
+    assert.deepEqual(saved().tasks.task.queue, queue);
+    assert.equal(saved().tasks.task.title, "Progress");
+    const next = await restarted.turnStart({ threadId: "task", mode: "readOnly", prompt: "Continue", model: "large", commandId: "continue" });
+    next.after();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(starts, 1);
+  });
+}
 
 test("losing the saved model holds a queued message until an explicit new choice", async () => {
   const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-choice-"));

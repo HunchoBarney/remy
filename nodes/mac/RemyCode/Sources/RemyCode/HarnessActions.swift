@@ -334,11 +334,14 @@ extension HarnessSessions {
 
     func follow(_ auth: HelperAuth) {
         let account = auth.state == .connected ? auth.account : nil
-        guard !closed, snapshot.codex != auth.engine || snapshot.codexAccount != account else { return }
-        if snapshot.codex != auth.engine { log(.signIn(auth.state)) }
-        snapshot.codex = auth.engine
+        let next: EngineState = auth.disconnectRequired ? .signedOut : auth.engine
+        guard !closed, snapshot.codex != next || snapshot.codexAccount != account || (snapshot.disconnectRequired == true) != auth.disconnectRequired else { return }
+        if snapshot.codex != next { log(.signIn(auth.state)) }
+        snapshot.codex = next
+        snapshot.disconnectRequired = auth.disconnectRequired ? true : nil
         snapshot.codexAccount = account
         publish()
+        if auth.disconnectRequired { return }
         if auth.state == .connected, signingIn {
             signingIn = false
             signedInSink.yield()

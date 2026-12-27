@@ -112,7 +112,10 @@ interface Command {
   readonly result: Record<string, unknown>;
 }
 
+export type CodexBlock = "refused" | "limited";
+
 interface Saved {
+  codexBlock?: CodexBlock;
   version: 1;
   setups: Record<string, SavedSetup>;
   tasks: Record<string, Task>;
@@ -156,6 +159,27 @@ export class State {
     const next = `${this.file}.next`;
     writeFileSync(next, JSON.stringify(this.saved), { mode: 0o600 });
     renameSync(next, this.file);
+  }
+
+  get codexBlock() {
+    return this.saved.codexBlock;
+  }
+
+  blockCodex(block: CodexBlock) {
+    this.saved.codexBlock = block;
+    this.write();
+  }
+
+  clearCodexBlock() {
+    const before = this.saved.codexBlock;
+    if (!before) return;
+    delete this.saved.codexBlock;
+    try {
+      this.write();
+    } catch (error) {
+      this.saved.codexBlock = before;
+      throw error;
+    }
   }
 
   setup(projectId: string): SavedSetup {

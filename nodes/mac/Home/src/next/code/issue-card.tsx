@@ -29,12 +29,20 @@ export function issueSetup(work: Work, project?: string, agent?: Agent) {
   if (!work.subscription) return
   if (work.subscription.problem) return "Set up ChatGPT"
   if (agent?.runner_id && !work.subscription.macs.includes(agent.runner_id)) return "Check bot’s Mac"
-  if (!botMac(work, project, agent)) return "Open project folder"
+  if (!botMac(work, project, agent)) {
+    const at = work.projects.find((p) => p.id === project)
+    if (at && !at.repos.length && !at.folders?.length) return "Add a repository"
+    return "Open project folder"
+  }
 }
 
 export function issueChoices(work: Work, project?: string) {
   const choices = agentChoices(work, true, project)
-  return choices.filter((c) => c.value === "me" || !issueSetup(work, project, work.agents.find((a) => a.id === c.value)))
+  const at = work.projects.find((p) => p.id === project)
+  return choices.filter((c) => {
+    const agent = work.agents.find((a) => a.id === c.value)
+    return c.value === "me" || !issueSetup(work, project, cantCode(at, agent) ? undefined : agent)
+  })
 }
 
 export function openSetup(route: Route, work: Work, project?: string) {

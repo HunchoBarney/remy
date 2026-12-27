@@ -100,6 +100,7 @@ export type CodeSnapshot = {
   codex: EngineState
   /** The connected ChatGPT account's display label. */
   codexAccount?: string
+  disconnectRequired?: boolean
   claude: EngineState
   modes: Permission[]
   revision: number

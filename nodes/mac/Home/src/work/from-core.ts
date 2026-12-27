@@ -64,7 +64,7 @@ export function subscription(runners: Runner[], online: boolean): NonNullable<Wo
   const connected = runners.filter((r) => r.kind === "mac" && r.online && r.engines.includes("codex"))
   const macs = connected.filter((r) => r.codex === "managed").map((r) => r.id)
   if (macs.length) return { macs, offers: Object.fromEntries(connected.map((r) => [r.id, r.folders ?? []])) }
-  if (connected.some((r) => r.codex === "limited")) return { macs, problem: "Check Usage in ChatGPT. When your limit resets, reconnect on your Mac." }
+  if (connected.some((r) => r.codex === "limited")) return { macs, problem: "Check Usage in ChatGPT. If your limit resets, disconnect and sign in again on your Mac." }
   if (connected.some((r) => r.codex === "refused")) return { macs, problem: "Codex access couldn’t be verified. Reconnect on your Mac with token sharing enabled." }
   return { macs, problem: "You need a ChatGPT plan with Codex access and token sharing enabled." }
 }

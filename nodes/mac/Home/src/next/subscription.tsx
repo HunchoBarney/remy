@@ -7,11 +7,11 @@ import { CodeHere } from "./code/here"
 
 export function ConnectPlan({ problem }: { problem: string }) {
   const client = useContext(CodeHere)
-  const { codex, codexAccount, offline, threads } = useSyncExternalStore(client.subscribe, client.getSnapshot)
+  const { codex, codexAccount, disconnectRequired, offline, threads } = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const actions = useActions(client)
   const away = useWork().offline
   const attached = client.connected?.() !== false
-  const connected = codex === "ready" || codex === "limit" || codex === "signedOut" && Boolean(codexAccount)
+  const connected = disconnectRequired || codex === "ready" || codex === "limit" || codex === "signedOut" && Boolean(codexAccount)
   const busy = ["connect", "refresh", "disconnect"].some(actions.pending)
   const active = threads.some(isActive)
   const check = () => {
