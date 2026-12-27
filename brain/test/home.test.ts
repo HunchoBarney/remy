@@ -13,6 +13,48 @@ registerHooks({
     : next(specifier, context),
 });
 const { default: worker, Home } = await import("../src/index.ts");
+test("an existing Home alarm removes only due Calendar event cache rows, including after a delayed delivery", async (t) => {
+  const minute = 60_000, hour = 60 * minute, start = Date.UTC(2026, 11, 21);
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  for (const delay of [0, 11 * minute]) {
+    t.mock.timers.setTime(start);
+    const sql = memorySql();
+    const kept = new Map<string, unknown>([["historyAt", start], ["history", []]]);
+    const alarms: number[] = [];
+    const ctx = {
+      storage: {
+        sql, get: async (key: string) => kept.get(key), put: async (key: string, value: unknown) => { kept.set(key, value); },
+        delete: async (keys: string | string[]) => [keys].flat().filter((key) => kept.delete(key)).length,
+        setAlarm: async (at: number) => { alarms.push(at); },
+      },
+      getWebSockets: () => [], waitUntil() {},
+    };
+    const home = new Home(ctx as never, {} as never);
+    await home.schedule();
+    const original = "cal:googlecalendar:events:primary:100:200";
+    const carried = "cal:googlecalendar:events:primary:today:100-200";
+    const fresh = "cal:outlook:~scope~:events:other:100:200:year";
+    const unrelated = ["cal:googlecalendar:calendars", "me:gmail:owner", "tasks:outlook:lists"];
+    const rows = () => sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map((row) => row.key);
+    const fill = (key: string, value = {}) => home.calendar.cache.read(key, async () => ({ rows: [{ id: "fixture" }], ...value }));
+
+    for (const key of [original, ...unrelated]) await fill(key);
+    t.mock.timers.setTime(start + 59 * minute);
+    await fill(carried, { checked_at: Date.now(), oldest_at: start });
+    await fill(fresh);
+    assert.deepEqual(alarms, [start + hour], "filling the cache doesn't arm an alarm");
+    assert.deepEqual(rows(), [original, carried, fresh, ...unrelated].sort());
+
+    t.mock.timers.setTime(start + hour + delay);
+    for (let delivery = 0; delivery < 2; delivery++) {
+      await home.alarm();
+      assert.deepEqual(rows(), [fresh, ...unrelated].sort());
+      assert.deepEqual(alarms, [start + hour], "cleanup and replay don't rearm the alarm");
+      assert.equal(kept.has("history"), false, "the existing alarm still expires history");
+    }
+  }
+});
+
 test("a device push drops stale sockets without skipping a healthy device", async (t) => {
   const sent: Record<string, unknown[]> = { closed: [], rejected: [], live: [] };
   const closes: number[] = [];
