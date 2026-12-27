@@ -1270,7 +1270,7 @@ describe("writing", () => {
     const t = setup(["work"])
     const file = { key: "upload", name: "terms.pdf", size: 10, mime: "application/pdf" }
     const draft = { ...thread("a").messages[0], draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Noon?", labels: ["DRAFT"] }
-    if (mode === "first") t.desk.composer("k1", { ...compose(), kind: "new", cc: [], bcc: [] })
+    if (mode === "first") t.desk.composer("k1", { key: "k1", account: "work", kind: "new", subject: "Lunch", text: "Noon?", to: ["ana@example.com"], cc: [], bcc: [] })
     else t.desk.resume({ ...thread("a"), subject: "Lunch", messages: [draft] }, draft)
     const { key } = Object.values(t.desk.snapshot().composers)[0]
     t.desk.composer(key, { text: "One?", touched: true })
