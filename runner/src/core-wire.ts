@@ -29,7 +29,7 @@ const same = (one: string | undefined, other: string | undefined) => one?.toLowe
 
 export class CoreWire {
   private readonly options: CoreWireOptions;
-  private failedRemovals?: Set<string>;
+  private failedRemovals: Set<string> | undefined;
   /** How a reply to each command goes back. */
   private readonly replies = new Map<string, (reply: Extract<Up, { type: "reply" }>) => Json[]>();
   /** Runs too old to list, with the last event the Brain said it has. */
