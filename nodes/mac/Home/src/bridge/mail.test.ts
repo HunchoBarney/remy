@@ -1641,7 +1641,7 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
 })
 
 describe("label receipts during a profile outage", () => {
-  const overlap = async (tagged: boolean) => {
+  const overlap = async (tagged: boolean | ((id: string) => boolean)) => {
     const t = setup(["work"])
     const account = "work"
     const address = "work@example.com"
@@ -1654,7 +1654,8 @@ describe("label receipts during a profile outage", () => {
     const initial = t.desk.accounts(true)
     read(address, "Trips")
     await initial
-    await t.open(["a", "b"].map((id) => row(id, 1, { labels: tagged ? ["INBOX", label] : ["INBOX"] })))
+    const initialRows = typeof tagged === "function" ? ["a", "b", "c"] : ["a", "b"]
+    await t.open(initialRows.map((id) => row(id, 1, { labels: (typeof tagged === "function" ? tagged(id) : tagged) ? ["INBOX", label] : ["INBOX"] })))
     const rename = t.desk.editLabel(account, address, { kind: "rename", label, before: "Trips", name: "Travel" })
     t.say({ type: "mail.labelled", id: t.last("mail.label").id, label, done: [] })
     await rename
@@ -1687,6 +1688,37 @@ describe("label receipts during a profile outage", () => {
     expect(tagged("a")).toBe(kind === "apply" || kind === "create")
     expect(tagged("b")).toBe(kind === "remove")
     expect(t.count("mail.label")).toBe(2)
+  })
+
+  it.each([
+    { kind: "apply", confirmed: true }, { kind: "remove", confirmed: true },
+    { kind: "apply", confirmed: false }, { kind: "remove", confirmed: false },
+  ] as const)("defers the older partial $kind without undoing a newer change (confirmed: $confirmed)", async ({ kind, confirmed }) => {
+    const on = kind === "apply"
+    const t = await overlap((id) => id === "a" ? on : !on)
+    const { label, account, address } = t
+    const original = t.desk.editLabel(account, address, { kind, label, before: "Travel", threads: ["a", "b", "c"] })
+    t.read(null)
+    await flush()
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label, done: ["a", "b"] })
+    await expect(original).resolves.toBe(2)
+    const change = async (id: string, target: string, keep: boolean, ok = true) => {
+      const result = t.desk.change([t.desk.row(account + ":" + id)!], { label: target, on: keep }, { undo: false })
+      await flush()
+      t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ok ? [id] : [], failed: ok ? [] : [{ thread: id, error: "Busy" }] })
+      await result
+    }
+    await change("a", label, !on, confirmed)
+    await change("b", "Label_other", true)
+    t.read(address)
+    await flush()
+    const tagged = (id: string, target = label) => t.desk.row(account + ":" + id)?.labels.includes(target)
+    expect(tagged("a")).toBe(confirmed ? !on : on)
+    expect(tagged("b")).toBe(on)
+    expect(tagged("b", "Label_other")).toBe(true)
+    expect(tagged("c")).toBe(!on)
+    expect(t.count("mail.label")).toBe(2)
+    expect(t.count("mail.change")).toBe(2)
   })
 
   it.each(["before receipt", "after receipt", "lost receipt"])("does not project a partial create across a changed profile or missing receipt (%s)", async (when) => {

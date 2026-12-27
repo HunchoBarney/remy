@@ -11,30 +11,18 @@ import type { RemyState } from "./client"
 import type { MailRow as HomeRow } from "./types"
 
 import {
-  DRAFTS, INBOX, KnownMail, MailError, idle, initial, listKey, none,
+  AGAIN, DRAFTS, INBOX, KnownMail, MailError, PendingLabel, WAIT, idle, initial, listKey, none, noteLabelChanges,
   type Answer, type Ask, type Asking, type Aside, type Box, type Cached, type ChangeOptions, type MailList,
-  type MailState, type Op, type OpenThread, type Pending, type PendingLabel, type Place, type Said, type Sorted, type Step,
+  type MailState, type Op, type OpenThread, type Pending, type Place, type Said, type Sorted, type Step,
 } from "./mail-reader-state"
 
-export { DRAFTS, INBOX, MailError, initial } from "./mail-reader-state"
+export { DRAFTS, INBOX, MailError, UPLOAD, initial } from "./mail-reader-state"
 export type { Aside, MailList, MailState, Opened, OpenThread, Place, Said, Sorted } from "./mail-reader-state"
 
 /** The most conversations the brain changes in one go. */
 const CHANGES_MAX = 100
 const LISTS = 12
 const THREADS = 60
-const SECOND = 1_000
-const WAIT: Record<Asking["type"], number> = {
-  "mail.accounts": 45 * SECOND, "mail.list": 45 * SECOND, "mail.thread": 45 * SECOND, "mail.body": 45 * SECOND, "mail.file": 60 * SECOND,
-  "mail.label": 50 * SECOND, "mail.change": 30 * SECOND, "mail.send": 20 * SECOND, "mail.unsend": 15 * SECOND, "mail.outbox": 15 * SECOND, "mail.outbox.clear": 15 * SECOND, "mail.outbox.item": 15 * SECOND,
-  "mail.draft.save": 30 * SECOND, "mail.draft.discard": 30 * SECOND, "mail.upload": 30 * SECOND, "mail.help": 90 * SECOND,
-  "mail.attach": 60 * SECOND, "mail.save": 600 * SECOND,
-}
-/** Once a file is on its way the Mac says how it ends, after 15 minutes at most. */
-export const UPLOAD = 16 * 60 * SECOND
-/** What does no harm asked twice, so it's given up as soon as the connection drops. */
-const AGAIN = new Set<Asking["type"]>(["mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.outbox", "mail.draft.save", "mail.draft.discard"])
-
 const quietly = new Set<MailChange>(["read", "unread", "star", "unstar"])
 
 export abstract class MailReader {
@@ -301,13 +289,15 @@ export abstract class MailReader {
     const live = () => session === this.session && this.readable(account) && interrupted === this.interrupted.get(account)
     const current = () => live() && this.state.accounts?.some((box) => box.key === account && box.labelsFor === address)
     if (!this.writable(account) || !current()) throw new MailError("Reopen Labels to check the mailbox.", "gone")
-    const op: PendingLabel = { account, address, edit }
+    const op = new PendingLabel(account, address, edit, ++this.seq)
     this.labelEdits.add(op)
     try {
       const receipt = await this.ask({ type: "mail.label", account, address, edit }, "mail.labelled")
       if (!live() || !this.labelEdits.has(op)) throw new MailError("Mailbox changed", "gone")
-      if (!current()) op.receipt = receipt
-      else {
+      if (!current()) {
+        op.receipt = receipt
+        this.noteLabelReceipt(op, receipt)
+      } else {
         this.labelEdits.delete(op)
         this.set({ accounts: this.state.accounts?.map((box) => changeLabel(box, account, receipt.label, edit)) })
         if (edit.kind === "delete") this.deletedLabel(account, receipt.label)
@@ -324,12 +314,18 @@ export abstract class MailReader {
     }
   }
 
-  private labelRows({ account, edit }: PendingLabel, { label, done }: Answer<"mail.labelled">) {
-    const keys = done.map((thread) => account + ":" + thread)
-    const change = { label, on: edit.kind === "create" || edit.kind === "apply" }
+  private noteLabelReceipt(op: PendingLabel, receipt: Answer<"mail.labelled">) {
+    const keys = new Set(op.keys(receipt))
+    for (const pending of this.labelEdits) pending.note(op.seq, receipt.label, keys)
+  }
+
+  private labelRows(op: PendingLabel, receipt: Answer<"mail.labelled">) {
+    const { account, edit } = op
+    const keys = op.keys(receipt)
+    const change = { label: receipt.label, on: edit.kind === "create" || edit.kind === "apply" }
     const { list } = this.state
     const after = list.account === account && edit.kind === "remove" ? this.follower(keys.flatMap((key) => this.row(key) ?? []), [change]) : {}
-    this.settle(keys, [change])
+    this.settle(keys, [change], op.seq)
     this.show(after)
   }
 
@@ -1013,6 +1009,7 @@ export abstract class MailReader {
   }
 
   private async apply(account: string, group: MailRow[], changes: MailChange[]): Promise<{ key: string; error: MailError }[]> {
+    const seq = ++this.seq
     const keys = new Set(group.map(mailKey))
     const earlier = this.ops.filter((op) => [...op.rows.keys()].some((key) => keys.has(key))).map((op) => op.done)
     let finish = () => {}
@@ -1025,7 +1022,7 @@ export abstract class MailReader {
     const refuse = (ids: string[], error: MailError, made: number) => {
       const lost = ids.map((id) => account + ":" + id)
       failures.push(...lost.map((key) => ({ key, error })))
-      if (made) this.settle(lost, changes.slice(0, made))
+      if (made) this.settle(lost, changes.slice(0, made), seq)
       const back = new Set(lost)
       shift.at = unreadShifts(group.filter((row) => !failures.some((failure) => failure.key === mailKey(row))), changes)
       for (const key of back) op.rows.delete(key)
@@ -1050,7 +1047,7 @@ export abstract class MailReader {
       }
     }
     if (session === this.session) {
-      this.settle(threads.map((id) => account + ":" + id), changes)
+      this.settle(threads.map((id) => account + ":" + id), changes, seq)
       this.ops = this.ops.filter((one) => one !== op)
       shift.seq = ++this.seq
       this.show()
@@ -1061,9 +1058,10 @@ export abstract class MailReader {
   }
 
   /** Gmail made these changes: they become what every list and conversation here says. */
-  private settle(keys: string[], changes: MailChange[]) {
+  private settle(keys: string[], changes: MailChange[], seq = this.seq + 1) {
     if (!keys.length) return
     const set = new Set(keys)
+    noteLabelChanges(this.labelEdits, seq, set, changes)
     this.settled = [...this.settled.slice(-60), { seq: ++this.seq, keys: set, changes }]
     for (const list of this.lists.values()) {
       const cut = this.cut(list)

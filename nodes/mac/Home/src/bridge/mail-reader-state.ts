@@ -64,15 +64,49 @@ export interface Box { rows: MailRow[]; next?: string; oldest: number; error?: s
 export interface Cached { view: MailView; account?: string; boxes: Map<string, Box>; asked: number; loading?: { id: string; accounts?: string[]; seen: Set<string> }; more?: { id: string; accounts: string[]; seen: Set<string> }; error?: string }
 export interface Op { rows: Map<string, MailRow>; changes: MailChange[]; done: Promise<unknown> }
 export interface Pending { account?: string; waiting?: Set<string>; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
-export interface PendingLabel {
-  account: string
-  address: string
-  edit: LabelEdit
+export class PendingLabel {
   receipt?: Answer<"mail.labelled"> | null
+  private superseded = new Map<string, Set<string>>()
+
+  constructor(readonly account: string, readonly address: string, readonly edit: LabelEdit, readonly seq: number) {}
+
+  note(seq: number, label: string, keys: Set<string>) {
+    if (seq <= this.seq || !("threads" in this.edit)) return
+    const target = this.receipt?.label ?? ("label" in this.edit ? this.edit.label : undefined)
+    if (target !== undefined && target !== label) return
+    const blocked = this.superseded.get(label) ?? new Set<string>()
+    for (const id of this.edit.threads) {
+      const key = this.account + ":" + id
+      if (keys.has(key)) blocked.add(key)
+    }
+    if (blocked.size) this.superseded.set(label, blocked)
+  }
+
+  keys({ label, done }: Answer<"mail.labelled">) {
+    return done.map((id) => this.account + ":" + id).filter((key) => !this.superseded.get(label)?.has(key))
+  }
+}
+
+export function noteLabelChanges(pending: Set<PendingLabel>, seq: number, keys: Set<string>, changes: MailChange[]) {
+  for (const change of changes) if (typeof change === "object") {
+    for (const op of pending) op.note(seq, change.label, keys)
+  }
 }
 
 export interface Step { rows: MailRow[]; changes: MailChange[] }
 export interface ChangeOptions { undo?: boolean; text?: string; quiet?: boolean }
+
+const SECOND = 1_000
+export const WAIT: Record<Asking["type"], number> = {
+  "mail.accounts": 45 * SECOND, "mail.list": 45 * SECOND, "mail.thread": 45 * SECOND, "mail.body": 45 * SECOND, "mail.file": 60 * SECOND,
+  "mail.label": 50 * SECOND, "mail.change": 30 * SECOND, "mail.send": 20 * SECOND, "mail.unsend": 15 * SECOND, "mail.outbox": 15 * SECOND, "mail.outbox.clear": 15 * SECOND, "mail.outbox.item": 15 * SECOND,
+  "mail.draft.save": 30 * SECOND, "mail.draft.discard": 30 * SECOND, "mail.upload": 30 * SECOND, "mail.help": 90 * SECOND,
+  "mail.attach": 60 * SECOND, "mail.save": 600 * SECOND,
+}
+/** Once a file is on its way the Mac says how it ends, after 15 minutes at most. */
+export const UPLOAD = 16 * 60 * SECOND
+/** What does no harm asked twice, so it's given up as soon as the connection drops. */
+export const AGAIN = new Set<Asking["type"]>(["mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.outbox", "mail.draft.save", "mail.draft.discard"])
 
 export const INBOX: MailView = { label: "INBOX" }
 export const DRAFTS: MailView = { label: "DRAFT" }
