@@ -46,13 +46,21 @@ export function pickList(lists: TaskList[]): TaskList | undefined {
   return writable.find((l) => l.source === "mac" && l.default) ?? writable.find((l) => l.source === "mac") ?? writable.find((l) => l.source === "remy")
 }
 
-export function cardTargets(card: TypedCard, chosen: Set<string>, where: { calendars: CalendarSource[]; lists: TaskList[] }) {
+export function cardTargets(card: TypedCard, chosen: Set<string>, where: { calendars: CalendarSource[]; lists: TaskList[] },
+  state?: Pick<RemyClient["state"], "stale" | "connection">) {
   const steps = card.steps.filter((step) => chosen.has(step.id))
   const needsCalendar = steps.some((step) => step.kind === "event")
   const needsList = steps.some((step) => step.kind === "task")
   const calendar = needsCalendar ? pickCalendar(where.calendars) : undefined
   const list = needsList ? pickList(where.lists) : undefined
-  return { steps, needsCalendar, needsList, calendar, list }
+  const waitingFor = [
+    needsCalendar && (!calendar || state?.stale.calendar !== undefined) && "a calendar",
+    needsList && (!list || state?.stale.tasks !== undefined) && "a reminders list",
+  ].filter(Boolean).join(" and ")
+  const offline = state && state.connection !== "online" && [calendar, list].some((target) => target && (target.source !== "mac" || !target.id.startsWith("mac:")))
+  const hold = waitingFor ? "Waiting for " + waitingFor + " Remy can add to"
+    : offline ? "Wait for Remy to reconnect, then add." : undefined
+  return { steps, calendar, list, hold }
 }
 
 /**
@@ -87,7 +95,7 @@ const madeFrom = (response: Inbound | undefined): CardMade | undefined =>
 export async function applyCard(client: CardClient, suggestion: string, card: TypedCard, chosen: Set<string>,
   where: { calendars: CalendarSource[]; lists: TaskList[]; tasks: Task[] }, now = Date.now(), scope: ApplyScope = {}): Promise<Applied> {
   const generation = client.state?.homeGeneration
-  const { steps: selected, needsCalendar, needsList, calendar, list } = cardTargets(card, chosen, where)
+  const { steps: selected, calendar, list, hold } = cardTargets(card, chosen, where, client.state)
   const steps: AppliedStep[] = []
   const applied: Applied = { suggestion, at: now, steps, ...(scope.account ? { account: scope.account } : {}) }
   const current = () => client.state?.homeGeneration === generation
@@ -104,10 +112,10 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     done.error = "Stopped: your Remy account changed."
     return true
   }
-  if (needsCalendar && needsList && (!calendar || !list)) {
+  if (hold) {
     for (const step of selected) {
       const error = step.kind === "event" && !calendar ? "No calendar Remy can add to."
-        : step.kind === "task" && !list ? "No reminders list Remy can add to." : "Not added. Check the other destination."
+        : step.kind === "task" && !list ? "No reminders list Remy can add to." : hold
       steps.push({ step: step.id, label: step.label, made: [], error })
     }
     return applied

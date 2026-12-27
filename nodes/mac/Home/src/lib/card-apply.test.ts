@@ -67,6 +67,22 @@ describe("one yes", () => {
     expect(done.steps.every((step) => step.error && !step.made.length)).toBe(true)
   })
 
+  it.each([
+    { connection: "offline", stale: {} },
+    { connection: "connecting", stale: {} },
+    { connection: "online", stale: { tasks: 0 } },
+    { connection: "online", stale: { calendar: 0 } },
+  ])("preflights both steps even on direct apply with %o", async (state) => {
+    const client = fake(() => undefined)
+    const progress = vi.fn()
+    const done = await applyCard({ ...client, state } as never, "s1", card, new Set(["flights", "pack"]), {
+      calendars: [cal("mac:home", "mac")], lists: [list("remote", "remy")], tasks: [],
+    }, 1000, { progress })
+    expect(client.sent).toEqual([])
+    expect(progress).not.toHaveBeenCalled()
+    expect(done.steps.map((step) => step.error)).toEqual([expect.any(String), expect.any(String)])
+  })
+
   it("never writes when there is nowhere to put it", async () => {
     const client = fake(() => undefined)
     const done = await applyCard(client as never, "s1", card, new Set(["flights", "pack"]), { calendars: [cal("mac:family", "mac", { writable: false })], lists: [], tasks: [] })

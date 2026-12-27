@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, cardRef, cardTargets, destinations, hasExact, loadApplied, loadExact, pickCalendar, pickList, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { afterUndo, applyCard, cardRef, cardTargets, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
 import { openDetail } from "@/lib/detail"
 import { isoDay } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -147,21 +147,17 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
   const where = { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }
-  const { steps, needsCalendar, needsList, calendar: target, list } = cardTargets(card, chosen, where)
+  const { steps, calendar: target, list, hold } = cardTargets(card, chosen, where, { stale, connection })
   const count = steps.length
   const writing = exact && hasExact(card, chosen)
   const places = destinations(card, chosen, where)
-  const waitingForCalendar = needsCalendar && (stale.calendar !== undefined || !target)
-  const waitingForList = needsList && (stale.tasks !== undefined || !list)
-  const waitingForDestination = waitingForCalendar || waitingForList
-  const waitingFor = [waitingForCalendar && "a calendar", waitingForList && "a reminders list"].filter(Boolean).join(" and ")
+  const waitingForDestination = Boolean(hold)
   const undoNotice = target && (target.source === "googlecalendar" || target.source === "outlook") ? "Undo unavailable for this calendar" : "Undo for 24 hours"
   const expired = () => s.expires_at !== undefined && s.expires_at <= Date.now()
   const unavailable = dateField && (!account || connection !== "online" || stale.suggestions !== undefined || !target || expired())
   const notice = dateField && expired() ? "This offer expired"
     : unavailable && count ? "Waiting for a connected, writable calendar"
-    : waitingForDestination ? "Waiting for " + waitingFor + " Remy can add to"
-    : [places.length ? "To " + places.join(" and ") : "", undoNotice].filter(Boolean).join(" · ")
+    : hold ?? [places.length ? "To " + places.join(" and ") : "", undoNotice].filter(Boolean).join(" · ")
   const canUndo = applied && Date.now() - applied.at < UNDO_MS && (applied.account === undefined || applied.account === account) && applied.steps.some((step) => step.made.some((m) => m.undo))
   const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
   const add = async () => {
@@ -176,9 +172,9 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
         return
       }
     }
-    if ((needsCalendar && (state.stale.calendar !== undefined || pickCalendar(state.calendar?.calendars ?? []) !== target))
-      || (needsList && (state.stale.tasks !== undefined || pickList(state.tasks?.lists ?? []) !== list))) {
-      toast.error("Check where these items will go, then add again.")
+    const liveTargets = cardTargets(card, chosen, { calendars: state.calendar?.calendars ?? [], lists: state.tasks?.lists ?? [] }, state)
+    if (liveTargets.hold || liveTargets.calendar !== target || liveTargets.list !== list) {
+      toast.error(liveTargets.hold ?? "Check where these items will go, then add again.")
       return
     }
     const live = state.settings

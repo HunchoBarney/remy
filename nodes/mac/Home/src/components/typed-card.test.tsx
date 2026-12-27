@@ -40,7 +40,7 @@ async function written(s: Suggestion, exact: boolean) {
   return sent.map((m) => m.type === "calendar.create" ? "“" + m.event.title + "”" + (m.event.place ? " at " + m.event.place : "") : "“" + m.task.title + "”")
 }
 
-it.each(["calendar", "list"])("waits for an absent %s and a new Add before submitting both steps", async (missing) => {
+function appointment() {
   localStorage.clear()
   const s = mockCardOffers(Date.now()).find((offer) => offer.card?.type === "appointment")!
   const writes: string[] = []
@@ -58,22 +58,56 @@ it.each(["calendar", "list"])("waits for an absent %s and a new Add before submi
   const tasks = { type: "tasks", part: "mac", lists: where.lists, tasks: [] } satisfies Inbound
   const from = new Date().setHours(0, 0, 0, 0)
   const calendar = { type: "calendar", part: "mac", from, to: from + 3 * 86_400_000, calendars: where.calendars, events: [] } satisfies Inbound
-  receive(missing === "calendar" ? tasks : calendar)
-  expect(client.state.stale[missing === "calendar" ? "calendar" : "tasks"]).toBeUndefined()
   const el = mount(s, client)
   roots.push(() => saveApplied({ suggestion: s.id, remove: true }))
   const add = () => [...el.querySelectorAll("button")].find((button) => button.textContent === "Add 2 items")!
+  const push = (message: Inbound) => act(() => receive(message))
+  return { push, calendar, tasks, add, el, writes, s, client }
+}
+
+it.each(["calendar", "list"])("waits for an absent %s and a new Add before submitting both steps", async (missing) => {
+  const { push, calendar, tasks, add, el, writes, s, client } = appointment()
+  push(missing === "calendar" ? tasks : calendar)
+  expect(client.state.stale[missing === "calendar" ? "calendar" : "tasks"]).toBeUndefined()
   expect(el.textContent).toContain(missing === "calendar" ? "Waiting for a calendar" : "Waiting for a reminders list")
   expect(add().disabled).toBe(true)
   await act(async () => add().click())
   expect(writes).toEqual([])
   expect(loadApplied()[s.id]).toBeUndefined()
-  act(() => receive(missing === "calendar" ? calendar : tasks))
+  push(missing === "calendar" ? calendar : tasks)
   expect(writes).toEqual([])
   expect(add().disabled).toBe(false)
   await act(async () => add().click())
   expect(writes).toEqual(["mac:home", "mac:reminders"])
   expect(loadApplied()[s.id].steps).toHaveLength(2)
+})
+
+it("holds a local event and remote reminder offline until a new Add after reconnecting", async () => {
+  const { push, calendar, tasks, add, el, writes, s } = appointment()
+  push(calendar)
+  push({ ...tasks, part: "brain", lists: [{ ...where.lists[0], id: "remote", source: "remy" }] })
+  expect(add().disabled).toBe(false)
+  push({ type: "connection", state: "offline" })
+  expect(add().disabled).toBe(true)
+  expect(el.textContent).toContain("Wait for Remy to reconnect")
+  await act(async () => add().click())
+  expect(writes).toEqual([])
+  expect(loadApplied()[s.id]).toBeUndefined()
+  push({ type: "connection", state: "online" })
+  expect(writes).toEqual([])
+  expect(add().disabled).toBe(false)
+  await act(async () => add().click())
+  expect(writes).toEqual(["mac:home", "remote"])
+})
+
+it("still adds both items to local Mac destinations offline", async () => {
+  const { push, calendar, tasks, add, writes } = appointment()
+  push(calendar)
+  push(tasks)
+  push({ type: "connection", state: "offline" })
+  expect(add().disabled).toBe(false)
+  await act(async () => add().click())
+  expect(writes).toEqual(["mac:home", "mac:reminders"])
 })
 
 describe("a typed card shows what its yes writes (KAR-376)", () => {
