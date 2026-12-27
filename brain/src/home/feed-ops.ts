@@ -20,9 +20,9 @@ import { attached, drafts, sameKeys } from "./helpers.ts";
 import type { MailServices } from "./mail-services.ts";
 
 type FeedHost = Pick<MailServices,
-  | "bots" | "budget" | "cloudReads" | "deskOf" | "did" | "drafting" | "feed" | "feedChanged" | "feedNow"
+  | "bots" | "budget" | "calendar" | "cloudReads" | "deskOf" | "did" | "drafting" | "feed" | "feedChanged" | "feedNow"
   | "followups" | "gmailInventory" | "gmailInventoryRead" | "gmailUnlinks" | "gone" | "homeCtx" | "homeEnv"
-  | "inLine" | "invites" | "judgeOpen" | "lateFeed" | "lateFeeds" | "lines" | "mail" | "mailDeskFor"
+  | "inLine" | "judgeOpen" | "lateFeed" | "lateFeeds" | "lines" | "mail" | "mailDeskFor"
   | "mailJudge" | "mailNews" | "mailTaught" | "mailUpdates" | "mailWaits" | "pendingAction" | "pendingConfirm"
   | "pendingNode" | "promiseReader" | "pushApps" | "pushToSocket" | "recentMail" | "refeed"
   | "retireMailboxes" | "retireQuestion" | "scopedMail" | "tellReplied" | "updateGeneration" | "wiped"
@@ -179,7 +179,8 @@ export function scopedMail<T extends Kept>(host: FeedHost, item: T): T {
 export function inviteAnswered(host: FeedHost, home: string | undefined, answered: string | string[], hideMs?: number): Promise<void> {
   const ids = [answered].flat();
   for (const id of ids) host.feed.answered(id, hideMs);
-  const asked = host.pendingConfirm && host.pendingAction && ids.includes(host.invites.get(host.pendingAction)!) ? host.homeCtx.getWebSockets().find((ws) => attached(ws).node === host.pendingNode) : undefined;
+  const pending = host.pendingAction && host.calendar.invites.get(host.pendingAction);
+  const asked = host.pendingConfirm && pending && ids.includes(pending.id) ? host.homeCtx.getWebSockets().find((ws) => attached(ws).node === host.pendingNode) : undefined;
   if (asked) host.retireQuestion(asked, host.pendingConfirm!);
   for (const id of ids) for (const ws of host.homeCtx.getWebSockets()) if (attached(ws).home === home && attached(ws).fed) host.pushToSocket(ws, JSON.stringify({ type: "feed", accepted: id }));
   return host.feedChanged(home);

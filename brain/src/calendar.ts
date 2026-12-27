@@ -886,6 +886,7 @@ export class Calendar {
       console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "update" }));
       return activity({ app: REMY, text: said(Number(before.start_at)), undoable: false, verified: true });
     }
+    const cold = google && changed.id.startsWith(googleScope(google)) && !this.cachedCopies(changed.id, eventKey("googlecalendar", google)).copies.length;
     const target = await this.writable(changed.calendar, apps, run, google);
     const app = target.source;
     const route = app === "googlecalendar" ? google : undefined;
@@ -893,6 +894,7 @@ export class Calendar {
     const calendar = changed.calendar.slice(scope.length);
     const eventScope = route ? googleEventId(scope, "", target.default ? undefined : calendar) : scope;
     if (!changed.id.startsWith(eventScope)) throw new Refusal("That event isn't on that calendar.");
+    if (route && cold) await this.readEvents(target, route.run, changed.start, changed.end, timeZone, route);
     const { current, copies } = this.cachedCopies(changed.id, eventKey(app, route), calendar);
     const before = current?.cached;
     if ((route || app === "outlook") && !before) throw new Refusal("Refresh the calendar first.");

@@ -70,6 +70,18 @@ test("an invitation needs a current read at the hour, even without a cache write
   assert.deepEqual(patches, []);
 });
 
+test("an edit after a write can re-read its own Google calendar but not patch a missing event", async () => {
+  const { calendar, google, patches, read, route } = invitation();
+  const [event] = (await read(WEEK)).events;
+  calendar.invalidate("googlecalendar");
+  const edit = () => calendar.update(["googlecalendar"], route.run, { ...event, title: "Edited" }, "UTC", route);
+  await edit();
+  assert.equal(google.reads, 2);
+  google.rows = [];
+  await assert.rejects(edit(), /Refresh the calendar/);
+  assert.equal(patches.length, 1);
+});
+
 test("an independent checked window can still answer when the original expires", async () => {
   const { at, google, row, patches, read, ask, send, calendar, id, route } = invitation();
   await read(MONTH);
