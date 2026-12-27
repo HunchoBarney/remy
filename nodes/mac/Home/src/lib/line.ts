@@ -26,6 +26,7 @@ export function lineAt(words: Words, place: string) {
       const sent = { text: now.text, key: now.key ?? crypto.randomUUID() }
       set(({ all, going }) => ({ all: all.slice(1), going: [...going, sent] }))
       const taken = Boolean(await go(sent.text.trim(), sent.key))
+      if (!get().going.includes(sent)) return taken
       set(({ all: [first, ...kept], going }) => ({
         all: taken ? (first ? [first, ...kept] : []) : first?.text ? [first, sent, ...kept] : [sent, ...kept],
         going: going.filter((one) => one !== sent),
