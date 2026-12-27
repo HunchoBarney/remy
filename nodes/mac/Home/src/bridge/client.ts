@@ -363,8 +363,7 @@ export class RemyClient {
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
   private savedCalendar = savedCalendar(
-    () => ({ state: this.state, grid: this.grid, todayRead: this.todayRead, calParts: this.calParts,
-      freshAt: this.freshAt, waitingForMac: this.waitingForMac }),
+    () => [this.grid, this.freshAt, this.waitingForMac, this.state, this.calParts, this.todayRead],
     patch => { this.set(patch); this.save() },
   )
   private todayRead?: TodayRead

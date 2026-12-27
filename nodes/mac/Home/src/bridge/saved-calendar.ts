@@ -12,14 +12,10 @@ const cloud = (rows: NonNullable<Saved["parts"]["brain"]>) =>
       ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
       : value)
 
-interface Home {
-  state: RemyState
-  grid: GridRead
-  todayRead?: TodayRead
-  calParts: Saved["parts"]
-  freshAt: RemyState["stale"]
-  waitingForMac: Set<"tasks" | "calendar">
-}
+type Home = [
+  grid: GridRead, freshAt: RemyState["stale"], waitingForMac: Set<"tasks" | "calendar">,
+  state: RemyState, calParts: Saved["parts"], todayRead?: TodayRead,
+]
 
 export function savedCalendar(home: () => Home, publish: (patch: Partial<RemyState>) => void) {
   let at: Partial<Record<Part, number>> = {}
@@ -28,7 +24,7 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
 
   function watch(message?: Extract<Inbound, { type: "calendar" }>, before?: Saved["parts"]["brain"]) {
     stop()
-    const { state, grid, todayRead, calParts, freshAt, waitingForMac } = home()
+    const [grid, freshAt, waitingForMac, state, calParts, todayRead] = home()
     const { calendar } = state
     if (!calendar) return
     const now = Date.now()
@@ -76,7 +72,7 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
     clear() {
       stop()
       at = {}
-      const { grid, freshAt, waitingForMac } = home()
+      const [grid, freshAt, waitingForMac] = home()
       grid.expireBorrowed("mac")
       grid.expireBorrowed("brain")
       delete freshAt.calendar
