@@ -21,9 +21,12 @@ export function Recipients({ ref, label, value, onChange, text: typed = "", onTe
   const text = search || typed
   const field = useRef<HTMLInputElement>(null)
   const id = useId()
-  const known = useMemo(() => mailPeople(people, desk.all(), (accounts ?? []).flatMap((account) => account.address ?? [])), [people, desk, accounts, on])
-  const find = (query: string) => query.trim() ? matchPeople(known, query, without ?? value) : []
-  const matches = find(text)
+  const checking = !!choice
+  const { known, suggest } = useMemo(() => {
+    const known = mailPeople(people, desk.all(), (accounts ?? []).flatMap((account) => account.address ?? []))
+    return { known, suggest: on || checking ? (query: string, omit: string[]) => matchPeople(known, query, omit) : undefined }
+  }, [people, desk, accounts, on, checking])
+  const matches = suggest && text.trim() ? suggest(text, without ?? value) : []
   const at = choice && (!choice.auto || matches.length === 1) ? matches.findIndex((person) => sameAddress(person.email, choice.email)) : -1
   if (choice && at < 0) setChoice(undefined)
   const found = on ? matches : []
@@ -40,7 +43,7 @@ export function Recipients({ ref, label, value, onChange, text: typed = "", onTe
       const { found, rest } = readAddresses(next)
       return add(found, rest)
     }
-    const options = isAddress(next) ? [] : find(next)
+    const options = next.trim() && !isAddress(next) ? matchPeople(known, next, without ?? value) : []
     setSearch("")
     setChoice(options.length === 1 ? { email: options[0].email, auto: true } : undefined)
     onText(next || undefined)
