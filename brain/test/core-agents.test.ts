@@ -1089,8 +1089,9 @@ test("an email an agent sent after his yes, or left as a draft, is recorded as t
   const ws = await it.open();
   const agent = (await it.change({ op: "agent.create", agent: { name: "Mailer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key: work, access: "write" }] } })).made;
   const thread = (await it.change({ op: "thread.create", agent, text: "Email Ana and Bo marzipan" })).made;
-  const [request] = await it.asked();
-  await it.change({ op: "request.answer", request: request.id, yes: true });
+  const approvals = await it.asked(2);
+  assert.deepEqual(approvals.map(({ yes }) => yes).sort(), ["Save draft", "Send"]);
+  for (const request of approvals) await it.change({ op: "request.answer", request: request.id, yes: true });
   await it.ended(thread);
   const whose = [agent, "Mailer", thread, "You asked Remy to."];
   const expected = [["Drafted an email to bo@b.c", "Plan", ...whose], ["Sent an email to ana@b.c", "Friday", ...whose]];
@@ -1346,10 +1347,14 @@ test("an email linked to the issue is his to read too, once each, and a bot that
 test("one piece of work leaves at most ten drafts in his Gmail, however many calls it makes", async (t) => {
   const work = await connectionKey("gmail", "ca_work");
   const it = lab(t, (ask) => ask.all.includes("10 drafts already") ? say("Ten drafts.") : [1, 2, 3, 4].map((n) => use("gmail", { action: "draft", to: `p${n}@acme.example`, subject: "Hi", body: "Hello" })), { MAIL_VIEW: "on" });
-  it.onApp(() => Promise.resolve(Response.json({ result_type: "completed", data: { data: { id: "r-1" }, successful: true } })));
+  it.onApp((tool) => Promise.resolve(Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "writer@example.test" } : { id: "r-1" }, successful: true } })));
   await it.open();
   const agent = (await it.change({ op: "agent.create", agent: { name: "Writer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key: work, access: "write" }] } })).made;
   const thread = (await it.change({ op: "thread.create", agent, text: "Write to them" })).made;
+  const approvals = await it.asked(10);
+  assert.equal(approvals.length, 10);
+  assert.equal(it.ran.filter(({ tool }) => tool === "GMAIL_CREATE_EMAIL_DRAFT").length, 0);
+  for (const request of approvals) await it.change({ op: "request.answer", request: request.id, yes: true });
   await it.ended(thread);
   assert.equal(it.said(thread).at(-1), "Ten drafts.");
   assert.equal(it.ran.filter(({ tool }) => tool === "GMAIL_CREATE_EMAIL_DRAFT").length, 10);

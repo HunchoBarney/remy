@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ComposioApps, connectionKey } from "../src/apps.ts";
 import { MailDesk } from "../src/mail-desk.ts";
-import { gmailTool, MAIL_SEND, type MailAsk, type MailGiven, type MailGrant, sendApproved } from "../src/tools/gmail.ts";
+import { gmailTool, MAIL_DRAFT, MAIL_SEND, type MailAsk, type MailGiven, type MailGrant, saveApprovedDraft, sendApproved } from "../src/tools/gmail.ts";
 import { FakeComposio, FakeMailbox } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -23,7 +23,7 @@ function setup() {
     storage: { get: async (key) => structuredClone(stored.get(key)) as any, put: async (key, value) => { stored.set(key, value); }, delete: async (key) => stored.delete(key) },
     sql: memorySql(), push: () => {}, wake: () => {}, readMs: 60, recheckMs: 1,
   });
-  const give = (grants: "all" | MailGrant[], signal?: AbortSignal, given?: MailGiven[], more: { ask?: (ask: MailAsk) => never; readOnly?: boolean } = {}) => {
+  const give = (grants: "all" | MailGrant[], signal?: AbortSignal, given?: MailGiven[], more: { ask?: (ask: MailAsk) => never; readOnly?: boolean; drafts?: { count: number } } = {}) => {
     const made = gmailTool(desk, grants, { given, signal, ...more }) as any;
     return made && { made, use: (args: Record<string, unknown>): Promise<string> => made.invoke({ context: {} }, JSON.stringify(args)) };
   };
@@ -66,21 +66,28 @@ test("mail reaches the agent as data it can't break out of", async () => {
 });
 
 test("a draft needs write access, answers the right person, and is never sent", async () => {
-  const { composio, mine, give } = setup();
+  const { composio, mine, give, desk } = setup();
   const reader = give([{ app: "gmail", access: "read" }])!;
   assert.doesNotMatch(JSON.stringify(reader.made.parameters), /draft|body/);
   assert.match(await reader.use({ action: "draft", id: `${W}:w`, body: "ok" }), /^Failed/);
   assert.equal(composio.calls.length, 0);
-  const mixed = give([{ app: "gmail", key: work, access: "write" }, { app: "gmail", key: home, access: "read" }])!;
+  const grants: MailGrant[] = [{ app: "gmail", key: work, access: "write" }, { app: "gmail", key: home, access: "read" }];
+  const drafts = { count: 0 };
+  const mixed = give(grants, undefined, [{ account: work, thread: "w" }], { drafts })!;
   assert.equal(await mixed.use({ action: "draft", id: `${H}:h`, body: "ok" }), "Failed: He hasn't allowed writing from that mailbox.");
   assert.match(await mixed.use({ action: "draft", id: `${W}:w`, body: "Friday works" }), /to desk@acme\.example\. It hasn't been sent/);
   assert.deepEqual(mine.thread("w").map((one) => one.labels), [["INBOX"], ["DRAFT"]]);
-  assert.match(await mixed.use({ action: "draft", to: "sam@acme.example", subject: "Hi", body: "x" }), /to sam@/);
+  assert.match(await give(grants)!.use({ action: "draft", to: "sam@acme.example", subject: "Hi", body: "x" }), /^Failed: He needs to confirm/);
   assert.match(await mixed.use({ action: "draft", subject: "Hi", body: "x" }), /^Failed: Say who/);
   for (const action of ["send", "trash", "GMAIL_SEND_EMAIL"]) assert.match(await mixed.use({ action, id: `${W}:w` }), /^Failed: there is no such action/);
-  await Promise.all(Array.from({ length: 12 }, () => mixed.use({ action: "draft", to: "sam@acme.example", subject: "Hi", body: "x" })));
+  const pending: MailAsk[] = [];
+  const review = give(grants, undefined, undefined, { drafts, ask: (one) => { pending.push(one); throw new Error("asked"); } })!;
+  await Promise.all(Array.from({ length: 12 }, () => review.use({ action: "draft", to: "sam@acme.example", subject: "Hi", body: "x" }).catch(() => {})));
+  assert.equal(pending.length, 9);
+  assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, 1);
+  for (const { action } of pending) assert.match((await saveApprovedDraft(desk, grants, action.arguments, new AbortController().signal)).text, /to sam@/);
   assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, 10);
-  assert.deepEqual(new Set(composio.calls.map((call) => call.tool)), new Set(["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_CREATE_EMAIL_DRAFT"]));
+  assert.deepEqual(new Set(composio.calls.map((call) => call.tool)), new Set(["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_GET_PROFILE", "GMAIL_LIST_SEND_AS"]));
 });
 
 test("a mailbox that's down is named while the other is searched, and a stopped run stops", async () => {
@@ -101,6 +108,31 @@ function asking() {
   const ask = (one: MailAsk): never => { asked.push(JSON.parse(JSON.stringify(one))); throw new Error("asked"); };
   return { ...all, asked, ask };
 }
+
+test("an unbound reply, a different To or an extra Cc needs its own draft confirmation", async () => {
+  const { give, asked, ask, composio, desk, mine } = asking();
+  const bound = give("all", undefined, [{ account: work, thread: "w" }], { ask })!;
+  const unbound = give("all", undefined, undefined, { ask })!;
+  for (const [agent, more] of [[unbound, {}], [bound, { to: "other@example.test" }], [bound, { cc: "copy@example.test" }]] as const) {
+    await agent.use({ action: "draft", id: `${W}:w`, body: "Friday", ...more }).catch(() => {});
+  }
+  assert.deepEqual(asked.map((ask) => ask.action.tool), [MAIL_DRAFT, MAIL_DRAFT, MAIL_DRAFT]);
+  assert.deepEqual(asked[2].details, [{ label: "From", value: "kay@work.example" }, { label: "To", value: "desk@acme.example" }, { label: "Cc", value: "copy@example.test" }, { label: "Subject", value: "Work plan" }, { label: "Message", value: "Friday" }]);
+  const approve = (grants: "all" | MailGrant[]) => saveApprovedDraft(desk, grants, asked[2].action.arguments, new AbortController().signal);
+  assert.equal((await approve([{ app: "gmail", key: work, access: "read" }])).ok, false);
+  assert.equal((await approve([{ app: "gmail", key: home, access: "write" }])).ok, false);
+  mine.add({ id: "w2", thread: "w", from: "later@example.test", at: 3000 });
+  assert.equal((await approve("all")).ok, false);
+  assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, 0);
+});
+
+test("a draft approval cannot follow a mailbox change", async () => {
+  const { give, asked, ask, composio, desk } = asking();
+  await give([{ app: "gmail", key: work, access: "write" }], undefined, undefined, { ask })!.use({ action: "draft", to: "alex@example.test", body: "Lunch" }).catch(() => {});
+  composio.connect("ca_work", new FakeMailbox("different@example.test"));
+  assert.equal((await saveApprovedDraft(desk, "all", asked[0].action.arguments, new AbortController().signal)).ok, false);
+  assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, 0);
+});
 
 test("send asks with the mailbox, everyone it goes to and every word, and sends nothing by itself", async () => {
   const { composio, give, asked, ask } = asking();
