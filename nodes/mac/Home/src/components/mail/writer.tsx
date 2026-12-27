@@ -76,7 +76,8 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const able = ready(composer) && online && !composer.other && !paused
   const compose = desk.forReview(composer, composer.pressed === "changed" ? replacement : key)
   const checking = needsReview && able && composer.saved !== "saving" && !Object.values(composer.typing ?? {}).some(Boolean)
-  const check = useGmailReview(checking ? [compose] : [], JSON.stringify([online, key]),
+  const reviewable = useMail((state) => state.reviewable)
+  const check = useGmailReview(checking ? [compose] : [], JSON.stringify([online, key, reviewable]),
     (value) => desk.reviewReply(value), (ticket) => desk.cancelReply(ticket))
 
   useLayoutEffect(() => {

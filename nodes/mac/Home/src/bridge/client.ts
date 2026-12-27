@@ -493,7 +493,7 @@ export class RemyClient {
     const was = this.state
     this.state = { ...was, ...patch }
     keepReplies(this.words, was, this.state)
-    if (patch.connection || patch.features || patch.apps || was.stale.apps !== this.state.stale.apps || patch.settings || patch.feed || patch.mail || patch.foundMail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
+    if (patch.connection || patch.features || patch.featuresCurrent !== undefined || patch.apps || was.stale.apps !== this.state.stale.apps || patch.settings || patch.feed || patch.mail || patch.foundMail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
     this.replies.follow()
     this.listeners.forEach((listener) => listener())
     this.session.saveTimer ??= setTimeout(() => { this.session.saveTimer = undefined; this.save() }, SAVE_MS)
@@ -614,8 +614,12 @@ export class RemyClient {
     return this.write({ type: "suggestion.act", suggestion, action: "accept", mail_action }, `suggestion-${suggestion}`, "suggestions", 120_000)
   }
 
+  private canReviewGmail() {
+    return this.state.featuresCurrent && this.state.features.includes("gmail.review.v1")
+  }
+
   async reviewReply(reply: ReviewReply): Promise<GmailReview> {
-    if (!this.state.features.includes("gmail.review.v1")) throw new Error("Update Remy to send Gmail replies.")
+    if (!this.canReviewGmail()) throw new Error("Reconnect or update Remy to send Gmail replies.")
     if (this.state.connection !== "online") throw new Error("Reconnect to review this reply.")
     const result = await this.cardWrite({ type: "feed.review", reply }, 45_000)
     if (result?.type !== "feed.review") throw new Error(result?.type === "error" ? result.error : "Couldn’t check this conversation.")
@@ -625,7 +629,7 @@ export class RemyClient {
   async sendReplies(replies: ReviewReply[], target: string, approvals?: GmailReview[]) {
     const gmail = (reply: ReviewReply) => reply.item.startsWith("gmail:") || [this.state.feed, this.state.mail ?? [], this.state.foundMail].flat().some((i) => i.id === reply.item && i.app === "gmail")
     const required = replies.filter(gmail).length
-    if (required && !this.state.features.includes("gmail.review.v1")) return this.fail(target, "Update Remy to send Gmail replies.")
+    if (required && !this.canReviewGmail()) return this.fail(target, "Update Remy to send Gmail replies.")
     if (required && approvals?.length !== required) return this.fail(target, "Review the conversation before sending.")
     if (this.state.writing[target]) return
     if (replies.some((reply) => this.session.sentReplies.has(reply.item))) return this.fail(target, "A reply was already sent.")
@@ -639,7 +643,7 @@ export class RemyClient {
     if (!pressed) return done(), this.replies.follow(), this.fail(target, "Your reply changed in Mail. Check it, then send.")
     let i = 0
     const shown = pressed.map((reply) => gmail(reply) ? { ...reply, seen: this.state.newerMail[reply.item]?.seen ?? [], ticket: approvals?.[i++]?.ticket } : reply)
-    if (i !== required || required && (!this.state.features.includes("gmail.review.v1") || this.state.connection !== "online")) {
+    if (i !== required || required && (!this.canReviewGmail() || this.state.connection !== "online")) {
       done()
       this.replies.settled(pressed, new Set(), this.session.unsureReplies)
       return this.fail(target, "Review the conversation again before sending.")
@@ -702,6 +706,7 @@ export class RemyClient {
   send(message: Write, target?: string) {
     const request = message.type === "apps.connect" ? "apps-connect-" + appRequestId() : nextId()
     const id = message.id ?? (HOME_SCOPED.test(message.type) ? `home-${this.state.homeGeneration}-${request}` : request)
+    if (message.type === "feed.review.cancel" && !this.canReviewGmail()) return id
     if (this.heldForStale(message)) return id
     if (message.type === "apps.connect") {
       target ??= "connect-" + message.slug

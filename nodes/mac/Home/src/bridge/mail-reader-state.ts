@@ -45,6 +45,7 @@ export interface OpenThread { thread?: MailThread; loading: boolean; error?: str
 export interface MailState {
   on: boolean
   online: boolean
+  reviewable?: boolean
   accounts: MailAccount[] | null
   accountsError?: string
   /** The mailbox he picked; none means all of them. */

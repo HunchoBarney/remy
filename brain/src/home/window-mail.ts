@@ -524,7 +524,7 @@ function homeReview(host: WindowMailHost, apps: ComposioApps, item: Kept, reply:
     return [saved?.version, saved?.draft, saved?.text, saved?.state, host.feed.draft(item)];
   };
   const run: Execute = (tool, args) => apps.execute(tool, args, undefined, account);
-  return { account, thread, body: ["home", reply], read: () => reviewConversation(run, thread, [to], revision, question) };
+  return { account, thread, body: ["home", reply] as const, plain: [to, reply.text], read: () => reviewConversation(run, thread, [to], revision, question) };
 }
 
 async function reviewFeedReply(host: WindowMailHost, ctx: WindowContext, message: FeedReview) {

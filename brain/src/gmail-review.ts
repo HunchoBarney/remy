@@ -6,7 +6,7 @@ export const UPDATE_REPLY = "Update Remy to send Gmail replies. Check Sent first
 export const REVIEW_REPLY = "Review this conversation again before sending. An earlier reply might not appear in Sent.";
 
 export type Session = { home: object; socket: object; live: () => boolean };
-type Ticket = { socket: object; live: () => boolean; scope: string; at: number; body: string; snapshot: string; busy: boolean };
+type Ticket = { side: string; plain?: string; socket: object; live: () => boolean; scope: string; at: number; body: string; snapshot: string; busy: boolean };
 const books = new WeakMap<object, Map<string, Ticket>>();
 const lifetime = 5 * 60_000;
 
@@ -25,22 +25,27 @@ function book(home: object) {
 export type ReviewSource = {
   account: string;
   thread: string;
-  body: unknown;
+  body: readonly ["home" | "mail", unknown];
+  plain?: string[];
   read: () => Promise<{ snapshot: string; view: Omit<GmailReview, "ticket"> }>;
 };
 
 export async function prepareReply(session: Session, source: ReviewSource): Promise<GmailReview> {
   const { home, socket, live } = session;
   const rows = book(home);
-  const scope = await sha256(JSON.stringify([source.account, source.thread]));
+  const side = source.body[0];
+  const [scope, plain] = await Promise.all([
+    sha256(JSON.stringify([source.account, source.thread])),
+    source.plain && sha256(JSON.stringify(source.plain)),
+  ]);
   let checking = false;
   for (const [id, row] of rows) if (row.scope === scope) {
     if (row.busy) checking = true;
-    else if (row.socket === socket) rows.delete(id);
+    else if (row.socket === socket && (row.side === side || !plain || plain !== row.plain)) rows.delete(id);
   }
   if (rows.size >= 64 || !live()) throw new Refusal(REVIEW_REPLY);
   const ticket = crypto.randomUUID();
-  const row = { socket, live, scope, at: Date.now(), busy: false, body: "", snapshot: "" };
+  const row = { socket, live, scope, side, plain, at: Date.now(), busy: false, body: "", snapshot: "" };
   rows.set(ticket, row);
   const timer: unknown = setTimeout(() => rows.delete(ticket), lifetime);
   if (typeof timer === "object" && timer && "unref" in timer) (timer as { unref(): void }).unref();

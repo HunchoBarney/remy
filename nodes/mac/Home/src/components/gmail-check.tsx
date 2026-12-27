@@ -1,18 +1,29 @@
-import { useEffect, useEffectEvent, useState } from "react"
-import type { GmailReview } from "@/bridge/types"
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react"
+import type { RemyClient } from "@/bridge/client"
+import type { GmailReview, ReviewReply } from "@/bridge/types"
 
 type Check = { key: string; reviews?: GmailReview[]; error?: string; take?: () => GmailReview[] | undefined }
 
-export function useGmailReview<T>(requests: T[], session: string, prepare: (value: T) => Promise<GmailReview>, cancel: (ticket: string) => void) {
+export function useHomeReview(client: RemyClient, requests: ReviewReply[], unsure?: boolean) {
+  const { homeGeneration, connection, featuresCurrent, features } = client.state
+  const desk = client.mail.desk
+  const saving = useSyncExternalStore(desk?.subscribe ?? client.mail.subscribe, () =>
+    requests.some(({ key }) => key && desk?.snapshot().composers[key]?.saved === "saving"))
+  return useGmailReview(requests, JSON.stringify([homeGeneration, connection, featuresCurrent, features.includes("gmail.review.v1"), unsure]),
+    (reply) => client.reviewReply(reply), (ticket) => client.send({ type: "feed.review.cancel", ticket }), saving)
+}
+
+export function useGmailReview<T>(requests: T[], session: string, prepare: (value: T) => Promise<GmailReview>, cancel: (ticket: string) => void, paused = false) {
   const [check, setCheck] = useState<Check>()
   const [attempt, setAttempt] = useState(0)
-  const key = JSON.stringify([session, requests, attempt])
+  const key = JSON.stringify([session, requests, attempt, paused])
   const needed = requests.length > 0
   const start = useEffectEvent(() => requests.map(prepare))
   const drop = useEffectEvent(cancel)
 
   useEffect(() => {
-    if (!needed) return
+    setCheck(undefined)
+    if (!needed || paused) return
     let closed = false
     const held: GmailReview[] = []
     let used = false
@@ -50,7 +61,7 @@ export function useGmailReview<T>(requests: T[], session: string, prepare: (valu
       clearTimeout(expiry)
       if (!used) held.forEach(({ ticket }) => drop(ticket))
     }
-  }, [key, needed])
+  }, [key, needed, paused])
 
   const match = check?.key === key ? check : undefined
   return {

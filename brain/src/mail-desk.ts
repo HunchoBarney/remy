@@ -782,7 +782,9 @@ export class MailDesk {
             return mail.draft ? [mail.draft, this.replies.messageIn(mail.draft)]
               : [saved?.version, saved?.draft, saved?.state, saved?.text];
           };
-          const source = { account: route.id, thread, body: ["mail", mail],
+          const source = { account: route.id, thread, body: ["mail", mail] as const,
+            plain: mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length && !mail.files?.length && !mail.draft_files
+              ? [mail.to[0], mail.text] : undefined,
             read: () => reviewConversation(this.reader(route), thread, mail.to, revision, undefined, mail) };
           if (message.type === "mail.review") return send({ type: "mail.review", id, review: await prepareReply(session, source) });
           permit = await takeReply(session, source, message.ticket);

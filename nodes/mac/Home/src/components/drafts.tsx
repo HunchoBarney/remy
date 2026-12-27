@@ -12,7 +12,7 @@ import { useClient, useRemyState } from "@/state"
 import { dialogFields, tallDialog } from "./event-edit"
 import { InlineError } from "./inline-error"
 import { NewerMail } from "./newer-mail"
-import { GmailCheck, useGmailReview } from "./gmail-check"
+import { GmailCheck, useHomeReview } from "./gmail-check"
 import { SavedReply } from "./saved-reply"
 
 /** Every drafted reply in one place, to change, leave out, or send together. */
@@ -31,8 +31,7 @@ export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => v
   const ready = chosen.every((i) => reply(i).text.trim() && !reply(i).behind)
   const replies = chosen.map((i) => ({ item: i.id, text: reply(i).text.trim(), ...reply(i).base }))
   const gmail = replies.filter((r, at) => chosen[at]?.app === "gmail" && r.text).map((r) => ({ ...r, seen: state.newerMail[r.item]?.seen ?? [] }))
-  const check = useGmailReview(gmail, JSON.stringify([state.homeGeneration, state.connection, state.features.includes("gmail.review.v1")]),
-    (value) => client.reviewReply(value), (ticket) => client.send({ type: "feed.review.cancel", ticket }))
+  const check = useHomeReview(client, gmail)
   const send = async () => {
     const result = await client.sendReplies(replies, "bulk-send", check.take())
     if (result && chosen.every((i) => result.sent?.includes(i.id))) onClose()

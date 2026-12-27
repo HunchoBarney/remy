@@ -30,7 +30,7 @@ export class MailDesk extends MailReader {
   private stopFallback?: () => void
   private unsent: UnsentMail
   private one = false
-  private reviewable = false
+  private get reviewable() { return this.state.reviewable }
   /** What he's writing, on its way to Gmail. */
   readonly writing = new MailDrafts({
     composers: () => this.state.composers,
@@ -117,19 +117,20 @@ export class MailDesk extends MailReader {
   }
 
   /** Follows Home's own state: whether the brain offers Mail and can be reached, and which mailboxes are still connected. */
-  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { stale?: RemyState["stale"]; mail?: RemyState["mail"]; reading?: string[]; feed?: FeedItem[]; foundMail?: FeedItem[] }) {
+  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { featuresCurrent?: boolean; stale?: RemyState["stale"]; mail?: RemyState["mail"]; reading?: string[]; feed?: FeedItem[]; foundMail?: FeedItem[] }) {
     if (this.held && (home.settings?.account_key || home.settings?.account?.home)) this.held = false
     const on = !this.held && home.features.includes(MAIL_CAPABILITY)
     const online = home.connection === "online"
     this.one = home.features.includes(ONE_DRAFT)
-    this.reviewable = home.features.includes("gmail.review.v1")
+    const reviewable = online && home.featuresCurrent !== false && home.features.includes("gmail.review.v1")
     this.freshInventory = !!home.loaded.apps && home.stale?.apps === undefined
     if (this.freshInventory) this.follow(home.apps, this.unsent)
-    if (online !== this.state.online || on !== this.state.on) {
+    if (online !== this.state.online || on !== this.state.on || reviewable !== this.reviewable) {
       const dropped = this.state.online && !online
-      this.set({ on, online })
+      const start = on && online && (!this.state.online || !this.state.on)
+      this.set({ on, online, reviewable })
       if (dropped) this.fail((entry) => entry.again, new MailError("Offline", "offline"))
-      if (on && online) this.begin()
+      if (start) this.begin()
     }
     this.syncHome(home, on)
     this.writing.home([home.feed ?? [], home.mail ?? [], home.foundMail ?? []].flat())
@@ -342,7 +343,7 @@ export class MailDesk extends MailReader {
   }
 
   cancelReply(ticket: string) {
-    void this.ask({ type: "mail.review.cancel", ticket }, "ok").catch(() => {})
+    if (this.reviewable) void this.ask({ type: "mail.review.cancel", ticket }, "ok").catch(() => {})
   }
 
   async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false, fromKey = compose.key, ticket?: string): Promise<void> {

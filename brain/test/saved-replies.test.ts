@@ -3318,3 +3318,28 @@ for (const change of ["none", "file", "incoming during file check"]) test("revie
   assert.deepEqual([out(), mine.drafts.has(draft)], [changed ? [] : [NEW], changed]);
   assert.deepEqual(["GMAIL_SEND_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_REPLY_TO_THREAD"].map((tool) => composio.of(tool).length), [Number(!changed), 0, 0, 0]);
 });
+
+for (const first of ["Home", "Mail"]) test("the same reply displayed by two views of one connection goes only from " + first, async (t) => {
+  const { item, open, wire, compose, out, desk, replies } = await both(t);
+  await open();
+  const reply = { item, text: NEW, seen: ["a1"] };
+  const mail = compose(NEW, { shown: ["a1"] });
+  const prepareHome = async () => {
+    const { review } = await wire({ type: "feed.review", reply });
+    assert.equal(review.from, "kay@work.example");
+    return { type: "feed.submit", replies: [{ ...reply, ticket: review.ticket }] };
+  };
+  const prepareMail = async () => {
+    const { review } = await wire({ type: "mail.review", compose: mail });
+    assert.equal(review.from, "kay@work.example");
+    return { type: "mail.submit", ticket: review.ticket, compose: mail, hold: 0 };
+  };
+  const [press, competing] = first === "Home" ? [await prepareHome(), await prepareMail()] : [await prepareMail(), await prepareHome()];
+  assert.deepEqual(replies(), []);
+  await wire(press);
+  await desk().outbox.run();
+  assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+  assert.equal((await wire(competing)).type, "error");
+  await desk().outbox.run();
+  assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+});

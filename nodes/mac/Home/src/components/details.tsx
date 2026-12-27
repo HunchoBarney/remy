@@ -21,7 +21,7 @@ import { remysWords, replyOf, withNewer } from "@/lib/reply"
 import { acceptInvite, eventInvite, feedInvite, inviteWhen, oldRsvp } from "@/lib/invite"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
-import { GmailCheck, useGmailReview } from "./gmail-check"
+import { GmailCheck, useHomeReview } from "./gmail-check"
 import { useClient, useRemyState } from "@/state"
 import { StaleLine } from "./stale"
 import type { View } from "@/shell"
@@ -189,9 +189,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const name = app?.name ?? appName(item.app)
   const reply = { item: item.id, text: text.trim(), ...base }
   const needsReview = open && replyable && item.app === "gmail" && !!reply.text && !behind && !drafting && !unavailable
-  const check = useGmailReview(needsReview ? [{ ...reply, seen: newerMail[item.id]?.seen ?? [] }] : [],
-    JSON.stringify([state.homeGeneration, connection, features.includes("gmail.review.v1"), item.maybe_sent]),
-    (value) => client.reviewReply(value), (ticket) => client.send({ type: "feed.review.cancel", ticket }))
+  const check = useHomeReview(client, needsReview ? [{ ...reply, seen: newerMail[item.id]?.seen ?? [] }] : [], item.maybe_sent)
   const send = async () => {
     const result = await client.sendReplies([reply], target, check.take())
     if (result?.sent?.includes(item.id)) closeDetail(detail)

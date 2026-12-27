@@ -514,3 +514,23 @@ it("won’t submit a Gmail reply on a summary press or an older connection", asy
     expect(t.client.state.errors.send).toMatch(features.length ? /Review/ : /Update/)
   }
 })
+
+it("does not negotiate Gmail replies from cached or different feature lists", async () => {
+  const t = open()
+  await flush()
+  const reply = { item: ana.id, text: "Yes" }
+  const approval = await t.approve(reply)
+  const desk = t.client.mail.desk!
+  const compose = { account: "work", key: "compose-1", subject: "Lunch", thread: "t1", to: ["ana@example.com"], text: "Yes" }
+  t.push({ type: "connection", state: "offline" } as never)
+  t.push({ type: "connection", state: "online" } as never)
+  for (const types of [undefined, [MAIL_CAPABILITY, "gmail.reply.once"]]) {
+    if (types) t.push({ type: "features", types } as Inbound)
+    await expect(t.client.reviewReply(reply)).rejects.toThrow(/update Remy/i)
+    await expect(desk.reviewReply(compose)).rejects.toThrow(/update Remy/i)
+    await t.client.sendReplies([reply], "answer", approval)
+    expect(t.client.state.errors.answer).toMatch(/update Remy/i)
+    expect(t.count("feed.review")).toBe(1)
+    for (const verb of ["mail.review", "feed.submit", "mail.submit", "feed.send", "mail.send"]) expect(t.count(verb)).toBe(0)
+  }
+})
