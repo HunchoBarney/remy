@@ -179,6 +179,29 @@ test("a draft he turned down keeps the words he has since changed in Gmail, and 
   assert.equal(shown?.draft, kept);
 });
 
+for (const timing of ["before", "during", "unchanged"]) test(`a pending Home save cannot approve a later incoming message: ${timing}`, async (t) => {
+  const { say, mine, compose, item, composio, replies } = await both(t);
+  const save = Promise.withResolvers<void>();
+  composio.delay = (tool) => tool === "GMAIL_CREATE_EMAIL_DRAFT" ? save.promise : undefined;
+  const pending = say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+  await until(() => composio.of("GMAIL_CREATE_EMAIL_DRAFT").length === 1);
+  const deliver = () => mine.add({ id: "a2", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "Please wait", at: Date.now() + 1, labels: ["INBOX", "UNREAD"] });
+  if (timing === "before") deliver();
+  const seen = timing === "before" ? ["a1", "a2"] : ["a1"];
+  if (timing === "during") deliver();
+  save.resolve();
+  const saved = await pending;
+  const press = (ids: string[]) => say({ type: "feed.send", replies: [{ item, text: NEW, key: "compose-1", over: saved.version, seen: ids }] });
+  let result = await press(seen);
+  if (timing === "during") {
+    assert.deepEqual([result.sent, replies(), mine.drafts.get(saved.draft), composio.of("GMAIL_DELETE_DRAFT").length], [[], [], saved.revision, 0]);
+    const reviewed = result.failed[0].newer;
+    assert.deepEqual([reviewed.messages[0].text, reviewed.seen.includes("a2")], ["Please wait", true]);
+    result = await press(reviewed.seen);
+  }
+  assert.deepEqual([result.sent, replies()], [[item], [NEW]]);
+});
+
 test("a save that builds on an older version is refused with the newer words, and the next one replaces them", async (t) => {
   const { row, say, compose, mine } = await both(t);
   const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
