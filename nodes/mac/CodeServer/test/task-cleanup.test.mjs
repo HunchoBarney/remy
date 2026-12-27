@@ -244,3 +244,32 @@ test("a changed task record is not replaced by an older helper snapshot", (t) =>
   assert.equal(JSON.parse(readFileSync(record, "utf8")).seen, 8);
   assert.equal(existsSync(next), false);
 });
+
+for (const kind of ["edit", "denied", "changed-reply", "remaining-link", "unreadable", "missing", "replaced"]) {
+  test("cached file changes during its own read: " + kind, async (t) => {
+    const { base, a, path, shown, open, journal } = returning(t);
+    unlinkSync(path);
+    await open().bring([a]);
+    const record = () => Journal.all(join(base, "runs"))[0].saved.localCopies?.[a.id];
+    const saved = record();
+    assert.ok(saved);
+    const store = new SentFiles({ root: join(base, "files"), shown, journal: () => journal, ask: (part) => queueMicrotask(() => {
+      if (kind === "remaining-link") {
+        mkdirSync(shown, { recursive: true });
+        linkSync(path, join(shown, "thread-" + a.id.slice(4) + ".gif"));
+      }
+      if (["replaced", "remaining-link", "missing"].includes(kind)) unlinkSync(path);
+      if (["edit", "replaced", "remaining-link", "unreadable"].includes(kind)) writeFileSync(path, "GIF87a");
+      if (kind === "unreadable") chmodSync(path, 0);
+      store.got({ ...part, ...(kind === "denied" ? { error: "removed" } : { data: kind === "changed-reply" ? "R0lGODdh" : "R0lGODlh" }) });
+    }) });
+    const text = await new Brought(store, journal.runId, journal.runId).bring({ files: [a], text: "hello" });
+    assert.ok(!text.includes(path));
+    assert.deepEqual(store.attach("thread", text), []);
+    if (kind === "unreadable") chmodSync(path, 0o600);
+    const expected = ["edit", "missing", "replaced"].includes(kind) ? undefined : saved;
+    assert.deepEqual(record(), expected);
+    assert.deepEqual(journal.saved.localCopies?.[a.id], expected);
+    if (kind !== "missing") assert.equal(readFileSync(path, "utf8"), ["denied", "changed-reply"].includes(kind) ? "GIF89a" : "GIF87a");
+  });
+}

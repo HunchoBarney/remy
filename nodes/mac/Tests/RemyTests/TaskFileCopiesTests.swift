@@ -516,6 +516,65 @@ struct TaskFileCopiesTests {
         #expect(await host.shutdown())
     }
 
+    @Test(arguments: ["unchanged", "edited", "unreadable", "lostMarker"])
+    func missingTaskCache(_ action: String) async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let copy = try fixture(link)
+        let host = link.window.codeHost
+        let files = copy.helper.appending(path: "harness/files")
+        let journal = copy.helper.appending(path: "harness/runs/\(run)/run.json")
+        let original = try Data(contentsOf: journal)
+        let neighbor = copy.image.deletingLastPathComponent().appending(path: "other.gif")
+        try Data([7]).write(to: neighbor)
+        var notices = 0
+        host.taskCleanupIncomplete = { notices += 1 }
+        if action == "lostMarker" {
+            host.helperExecutable = { nil }
+            try host.attach(to: WKWebView(), account: owner)
+        } else {
+            try fm.removeItem(at: files)
+        }
+        if action == "edited" {
+            let file = try FileHandle(forWritingTo: copy.image)
+            try file.write(contentsOf: Data([3]))
+            try file.close()
+        }
+        if action == "unreadable" { try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: copy.image.path) }
+        link.held = { true }
+        let result = await Account.signOut(home: link, install: { "twosame" }, request: { _ in (200, ["signed_out": true]) })
+        #expect(result == .signedOut)
+        if action == "lostMarker" {
+            try #require(fm.fileExists(atPath: files.appending(path: ".cleanup-pending").path))
+            try fm.removeItem(at: files)
+            #expect(await host.shutdown())
+        }
+        if action == "unreadable" {
+            #expect(notices == 1)
+            #expect(try Data(contentsOf: journal) == original)
+            #expect(fm.fileExists(atPath: copy.image.path))
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.image.path)
+            let fresh = CodeHost()
+            fresh.directory = { root.appending(path: "two") }
+            fresh.helperExecutable = { nil }
+            fresh.resumeTaskCleanup()
+            #expect(throws: (any Error).self) { try fresh.attach(to: WKWebView(), account: owner) }
+            #expect(try Data(contentsOf: copy.image) == Data([1]))
+            host.resumeTaskCleanup()
+        }
+        if action == "edited" {
+            #expect(notices == 1)
+            #expect(try Data(contentsOf: copy.image) == Data([3]))
+        } else {
+            #expect(!fm.fileExists(atPath: copy.image.path))
+        }
+        #expect(try Data(contentsOf: neighbor) == Data([7]))
+        #expect(!fm.fileExists(atPath: files.path))
+        let after = try JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [String: Any]
+        #expect(after?["localCopies"] == nil)
+    }
+
     @Test func aLookalikeFlagCannotAuthorizeRemoval() throws {
         defer { try? fm.removeItem(at: root) }
         let link = try home("two", account: "same")
