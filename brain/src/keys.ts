@@ -403,6 +403,7 @@ async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof
   let cost = 0;
   let premium = 0;
   let again = false;
+  let sent = false;
   const call = new AbortController();
   const stop = () => call.abort(init!.signal!.reason);
   init?.signal?.addEventListener("abort", stop, { once: true });
@@ -410,7 +411,10 @@ async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof
   try {
     for (let attempt = 0; ;) {
       const paused = options?.paused?.();
-      if (paused === true || (paused && await paused)) return refusal("hosted_paused");
+      if (paused === true || (paused && await paused)) {
+        if (!sent) leave(0);
+        return refusal("hosted_paused");
+      }
       init?.signal?.throwIfAborted();
       clearTimeout(late);
       late = setTimeout(() => call.abort(new DOMException("The model call timed out.", "TimeoutError")), options?.ms ?? CALL_MS);
@@ -419,6 +423,7 @@ async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof
       options?.dispatch?.(queued.dispatched);
       queued.dispatched = true;
       queued.outstanding = !!options?.settled;
+      sent = true;
       let reply = await send(request);
       if (reply.ok) line.learn(reply.headers);
       const month = Number(reply.headers.get("x-remy-month-percent"));
