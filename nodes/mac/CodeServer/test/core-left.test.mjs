@@ -1181,19 +1181,31 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
             now++;
             brain.change({ op: "thread.send", thread, text: "What happened?" });
             const reply = await brain.ended(brain.runs(thread).at(-1).id);
-            t.diagnostic("First restart reply " + JSON.stringify({ state: reply.state, sent: probe.actual }));
+            const unchanged = reviewOn(helper, threadId) === review;
+            t.diagnostic("First restart reply " + JSON.stringify({ state: reply.state, reason: reply.reason, sent: probe.actual, sameReview: unchanged, waiting: await helper.waits() }));
+            assert.ok(unchanged);
             assert.equal(reply.state, "failed");
             assert.deepEqual(probe.actual, []);
             assert.deepEqual(await helper.waits(), [prompt]);
           }
           now++;
           const id = retry();
-          assert.equal((await brain.ended(id)).state, "done");
-          assert.equal(starts.find((one) => one.command.run === id).command.workspace.id, first.id);
+          const finished = await brain.ended(id);
+          const command = starts.find((one) => one.command.run === id)?.command;
+          t.diagnostic("First retry " + JSON.stringify({ action, state: finished.state, reason: finished.reason, original: command?.workspace?.id === first.id,
+            sameReview: command?.review === review, tasks: helper.state.tasks.length, sent: probe.actual, waiting: await helper.waits() }));
+          assert.equal(finished.state, "done");
+          assert.equal(command.workspace.id, first.id);
+          assert.equal(command.review, review);
+          assert.equal(command.text, "");
           assert.equal(helper.state.tasks.length, 1);
           assert.equal(probe.actual.length, 1);
           assert.ok(probe.actual[0][0].endsWith(prompt));
           assert.deepEqual(probe.actual[0].slice(1), ["m", base]);
+          assert.equal(await helper.waits(), undefined);
+          helper.core.receive(JSON.stringify({ type: "runner.command", command }), false);
+          await helper.rests();
+          assert.equal(probe.actual.length, 1);
           assert.equal(await helper.waits(), undefined);
           t.diagnostic("First confirmed " + JSON.stringify(probe.actual));
           return;
@@ -1496,6 +1508,9 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
           assert.deepEqual(probe.actual, words.map(sent));
           assert.equal(await helper.waits(), undefined);
         }
+      } catch (error) {
+        t.diagnostic(String(error.stack).slice(0, 900));
+        throw error;
       } finally {
         helper?.core.shut();
         socket?.close();
