@@ -26,7 +26,7 @@ export const UPLOAD = 16 * 60 * SECOND
 export const AGAIN = new Set<Asking["type"]>(["mail.prepare", "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.outbox", "mail.draft.save", "mail.draft.discard"])
 export interface Pending { account?: string; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
 
-const snapshot = (item: MailOut) => JSON.stringify(item, (_, value) => value && typeof value === "object" && !Array.isArray(value)
+const snapshot = (item: MailOut | MailCompose) => JSON.stringify(item, (_, value) => value && typeof value === "object" && !Array.isArray(value)
   ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value)
 
 export type LocalSend = MailOut & { resume?: boolean; previous?: MailOut }
@@ -39,7 +39,7 @@ export function holding(compose: MailCompose, hold: number, resume = false, prev
 }
 
 function matches(full: MailOut, row: MailOut) {
-  const compact = { ...full, more: true, draft: row.draft === undefined ? undefined : full.compose?.draft, compose: undefined }
+  const compact: MailOut = { ...full, more: true, draft: row.draft === undefined ? undefined : full.compose?.draft, compose: undefined }
   return row.more ? snapshot(compact) === snapshot({ ...row, compose: undefined }) : snapshot(full) === snapshot(row)
 }
 
@@ -48,7 +48,7 @@ export function refreshed(item: MailOut, was?: MailOut): MailOut {
 }
 
 export function verifyWords(out: MailOut, item: MailOut) {
-  if (out.compose && snapshot(out.compose) !== snapshot(item.compose)) throw new MailError("The message changed. Review it before sending.", "answer")
+  if (out.compose && (!item.compose || snapshot(out.compose) !== snapshot(item.compose))) throw new MailError("The message changed. Review it before sending.", "answer")
 }
 
 export function checkedItem(out: MailOut, item: MailOut, current: MailOut | undefined) {
