@@ -210,7 +210,14 @@ const tiers = new Set(["default", "auto", "standard", "fast", "priority", "ultra
 const tierLabel = (value: unknown) => typeof value === "string" && tiers.has(value) ? value : undefined;
 
 /** A call from when it is asked for until it is answered, however often it goes back in line. `outstanding`: sent for a run that counts its usage (`settled`), and not known to be over. */
-interface Queued { turn: Turn; dispatched: boolean; outstanding: boolean; ordinal: number }
+interface Queued {
+  turn: Turn;
+  dispatched: boolean;
+  outstanding: boolean;
+  ordinal: number;
+  waiting?: boolean;
+  resume?: ReturnType<typeof setTimeout>;
+}
 
 /** False once this jarvis-keys refused to stream, until the Brain restarts: an older one takes whole answers only. */
 let streams = true;
@@ -315,9 +322,13 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
     const paused = options?.paused?.();
     if (paused === true || (paused && await paused)) return refusal("hosted_paused");
     const queued: Queued = { turn: client.line.turn(options?.rank ?? RANK.asked), dispatched: false, outstanding: false, ordinal: 0 };
-    for (;;) {
-      const reply = await sendOnce(client, queued, input, init);
-      if (reply) return reply;
+    try {
+      for (;;) {
+        const reply = await sendOnce(client, queued, input, init);
+        if (reply) return reply;
+      }
+    } finally {
+      thinking(queued, options);
     }
   };
   return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0, timeout: NO_LIMIT_MS });
@@ -336,15 +347,27 @@ function shapeRequest(body: RequestInit["body"]) {
   return { body, model, parsed, asked, hold: holdCents(parsed) };
 }
 
-async function enter({ line, options }: Client, turn: Turn, init: Parameters<typeof fetch>[1]): Promise<Leave> {
-  let said = false;
+function thinking(queued: Queued, options?: ClientOptions): void {
+  clearTimeout(queued.resume);
+  if (!queued.waiting) return;
+  queued.waiting = false;
+  options?.waiting?.(false);
+}
+
+async function enter({ line, options }: Client, queued: Queued, init: Parameters<typeof fetch>[1]): Promise<Leave> {
+  const { turn } = queued;
+  clearTimeout(queued.resume);
   options?.queued?.(true);
-  const timer = setTimeout(() => { said = true; options?.waiting?.(true); }, WAIT_SAID_MS);
+  const timer = queued.waiting || !options?.waiting ? undefined : setTimeout(() => {
+    queued.waiting = true;
+    options.waiting?.(true);
+  }, Math.max(0, turn.since + WAIT_SAID_MS - Date.now()));
   try {
     return await line.enter(turn, init?.signal);
   } finally {
     clearTimeout(timer);
-    if (said) options?.waiting?.(false);
+    if (queued.waiting && queued.dispatched) queued.resume = setTimeout(() => thinking(queued, options), WAIT_SAID_MS);
+    else thinking(queued, options);
     options?.queued?.(false);
   }
 }
@@ -388,7 +411,7 @@ async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof
   const { parsed } = shaped;
   /** The call is over without running: what a run waits to hear, once it was told the call was sent. */
   const over = () => { if (queued.dispatched && !queued.outstanding) options?.settled?.(); };
-  const leave = await enter(client, queued.turn, init).catch((error) => { over(); throw error; });
+  const leave = await enter(client, queued, init).catch((error) => { over(); throw error; });
   const checkedAt = Date.now();
   const admitted = await Promise.resolve(budget?.check(shaped.hold)).catch((error) => { leave(0); over(); throw error; });
   if (admitted && "refused" in admitted) {
@@ -431,7 +454,10 @@ async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof
         return reply;
       }
       sent = true;
-      if (reply.ok) line.learn(reply.headers);
+      if (reply.ok) {
+        thinking(queued, options);
+        line.learn(reply.headers);
+      }
       const month = Number(reply.headers.get("x-remy-month-percent"));
       if (month) options?.month?.(month, Number(reply.headers.get("x-remy-month-limit")));
       if (parsed?.stream && reply.status === 400) {
