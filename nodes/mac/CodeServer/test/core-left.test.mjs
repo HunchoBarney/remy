@@ -1,12 +1,13 @@
 // What becomes of his words where a task is both the Brain's and his: Remy closed on a run there, or its helper died. Driven
 // with the real adapter, runs and state on a stand-in engine that has read nothing.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { bundle } from "../build.mjs";
 import { Journal } from "../src/core/journal.ts";
+import { SentFiles } from "../src/core/files.ts";
 
 const outfile = join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), `remy-core-left-${process.pid}.mjs`);
 let harness;
@@ -300,3 +301,40 @@ test("a returning Mac applies the stop for its prior run before delivering any m
     assert.equal(fresh.saved().state, "stopped");
     assert.deepEqual(fresh.sent, []);
   }));
+
+for (const kind of ["unrelated", "hardlink", "symlink", "interrupted", "missing"]) {
+  test("ordinary helper startup respects a pending journal path: " + kind, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "remy-startup-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const base = join(root, "base");
+    const runId = "run_00000000-0000-4000-8000-000000000001";
+    const file = { id: "fil_00000000-0000-4000-8000-000000000002", name: "a.txt", size: 1, type: "text/plain" };
+    const journal = Journal.create(join(base, "harness", "runs"), runId, { runId, prompt: "A", ...SPEC, files: [file] });
+    const files = join(base, "harness", "files");
+    const store = new SentFiles({ root: files, shown: join(base, "userdata", "attachments"), journal: () => journal,
+      ask: (part) => queueMicrotask(() => store.got({ ...part, data: "AQ==" })) });
+    await store.bring({ runId, work: runId, text: "", files: [file], signal: new AbortController().signal });
+    journal.save({ state: "done" });
+    assert.ok(journal.saved.localCopies?.[file.id]);
+    rmSync(join(files, runId, file.id, file.name));
+    const record = join(base, "harness", "runs", runId, "run.json");
+    const staged = record + ".next";
+    const neighbor = join(root, "neighbor");
+    const original = readFileSync(record);
+    writeFileSync(neighbor, "keep", { mode: 0o600 });
+    if (kind === "unrelated") writeFileSync(staged, "keep", { mode: 0o600 });
+    if (kind === "hardlink") linkSync(neighbor, staged);
+    if (kind === "symlink") symlinkSync(neighbor, staged);
+    if (kind === "interrupted") writeFileSync(staged, original.subarray(0, 72), { mode: 0o600 });
+    const mac = await open(root);
+    t.after(() => mac.core.shut());
+    if (kind === "interrupted" || kind === "missing") {
+      assert.ok(!mac.saved(runId).localCopies && !JSON.parse(readFileSync(record, "utf8")).localCopies);
+      assert.equal(existsSync(staged), false);
+    } else {
+      assert.ok(readFileSync(neighbor, "utf8") === "keep");
+      assert.ok(existsSync(staged) && readFileSync(staged, "utf8") === "keep");
+      assert.ok(original.equals(readFileSync(record)) && mac.saved(runId).localCopies?.[file.id]);
+    }
+  });
+}

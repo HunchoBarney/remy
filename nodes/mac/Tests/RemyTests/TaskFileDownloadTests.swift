@@ -3,7 +3,7 @@ import Testing
 @testable import Remy
 
 struct TaskFileDownloadTests {
-    @Test(arguments: ["unchanged", "linked", "linkedOnly", "legacyLink", "edited", "replaced", "renamed", "legacy", "missing"])
+    @Test(arguments: ["unchanged", "linked", "linkedOnly", "legacyLink", "nodePrefix", "nodeLater", "nodeComplete", "edited", "replaced", "renamed", "legacy", "missing"])
     func realDownloadAfterRestart(_ action: String) throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
@@ -27,7 +27,9 @@ struct TaskFileDownloadTests {
             import { join } from "node:path";
             import { Journal } from "./src/core/journal.ts";
             import { SentFiles } from "./src/core/files.ts";
-            const [,base,runId,id,kind] = process.argv;
+            import fs from "node:fs";
+            import { syncBuiltinESMExports } from "node:module";
+            const [,base,runId,id,kind,action] = process.argv;
             const data = kind === "image" ? Buffer.from("GIF89a") : Buffer.from([1]);
             const files = [{ id, name: "note.txt", type: kind === "image" ? "image/gif" : "text/plain", size: data.length }];
             const journal = Journal.create(join(base,"harness","runs"), runId, { runId, files });
@@ -35,7 +37,18 @@ struct TaskFileDownloadTests {
               journal: () => journal, ask: request => queueMicrotask(() => store.got({ ...request, data: data.toString("base64") })) });
             const text = await store.bring({runId, work: runId, files, text: "", signal: new AbortController().signal});
             if (kind === "image") store.attach("test", text);
-            """, base.path, run, id, linked ? "image" : "text"]
+            if (action.startsWith("node")) {
+              fs.renameSync = (next) => {
+                const data = fs.readFileSync(next);
+                if (action === "nodePrefix") fs.truncateSync(next, data.indexOf(',"state"'));
+                if (action === "nodeLater") fs.truncateSync(next, data.indexOf('"localCopies"') + 17);
+                process.exit(0);
+              };
+              syncBuiltinESMExports();
+              journal.save({ seen: 7 });
+              process.exit(1);
+            }
+            """, base.path, run, id, linked ? "image" : "text", action]
         try helper.run()
         helper.waitUntilExit()
         try #require(helper.terminationStatus == 0)
@@ -44,6 +57,8 @@ struct TaskFileDownloadTests {
         #expect(proofs[id]?.count == 4)
         try #require(fm.fileExists(atPath: image.path) == linked)
         if ["linkedOnly", "legacyLink"].contains(action) { try fm.removeItem(at: source) }
+        let stage = journal.appendingPathExtension("next")
+        if action.hasPrefix("node") { try #require(fm.fileExists(atPath: stage.path)) }
         let cache = try #require(try TaskFileCopies(in: root, account: owner))
         try cache.mark()
         switch action {
@@ -70,7 +85,7 @@ struct TaskFileDownloadTests {
         #expect(fm.fileExists(atPath: image.path) == (action == "legacyLink"))
         #expect(try fresh.pending() == nil)
         #expect(!fm.fileExists(atPath: renamed.path))
-        if linked || ["unchanged", "missing"].contains(action) {
+        if linked || action.hasPrefix("node") || ["unchanged", "missing"].contains(action) {
             #expect(!fm.fileExists(atPath: source.path))
         } else {
             #expect(try Data(contentsOf: source) == Data([action == "edited" || action == "renamed" ? 9 : 1]))
@@ -78,5 +93,7 @@ struct TaskFileDownloadTests {
         let after = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [String: Any])
         #expect(!after.keys.contains("localCopies"))
         #expect(after["spec"] != nil)
+        #expect(after["seen"] as? Int == 0)
+        #expect(!fm.fileExists(atPath: stage.path))
     }
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, symlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, symlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -194,3 +194,36 @@ test("an access hold still interrupts a late message", async (t) => {
   const { bring } = open(() => writeFileSync(join(path, "..", "..", "..", ".cleanup-pending"), ""));
   await assert.rejects(bring([a, b]), /not available/);
 });
+
+for (const kind of ["edit", "present", "replaced", "other-link", "unreadable"]) {
+  test("a newly downloaded file keeps its record only while a copy could remain: " + kind, async (t) => {
+    const { base, a, b, path, shown, open, journal } = returning(t);
+    unlinkSync(path);
+    const record = () => Journal.all(join(base, "runs"))[0].saved.localCopies?.[a.id];
+    const change = () => {
+      assert.ok(record());
+      if (kind === "other-link") {
+        mkdirSync(shown, { recursive: true });
+        linkSync(path, join(shown, "thread-" + a.id.slice(4) + ".gif"));
+      }
+      if (kind === "unreadable") return chmodSync(path, 0);
+      if (kind === "replaced" || kind === "other-link") unlinkSync(path);
+      writeFileSync(path, "GIF87a");
+    };
+    const { store, bring } = open(kind === "present" ? undefined : change);
+    const text = await bring([a, b]);
+    assert.ok(text.includes("b.txt"));
+    if (kind === "present") {
+      assert.ok(text.includes(path));
+      change();
+      assert.deepEqual(store.attach("thread", text), []);
+    } else {
+      assert.ok(!text.includes(path));
+    }
+    const keep = kind === "other-link" || kind === "unreadable";
+    assert.equal(Boolean(record()), keep);
+    assert.equal(Boolean(journal.saved.localCopies?.[a.id]), keep);
+    assert.ok(journal.saved.localCopies?.[b.id]);
+    if (kind !== "unreadable") assert.equal(readFileSync(path, "utf8"), "GIF87a");
+  });
+}
