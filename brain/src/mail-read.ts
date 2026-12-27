@@ -428,6 +428,27 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
     ...(sort ? { sort } : {}), ...his });
 }
 
+function draftAddress(field: string) {
+  const email = /^(?:"[^"\\]*"|[^<>"(),:;@]*)\s*<([^<>]+)>$/.exec(field)?.[1] ?? field;
+  return EMAIL.test(email) ? email : undefined;
+}
+
+export function draftRecipients(value: string | undefined, field: "To" | "Cc"): string[] {
+  if (value === undefined || value === "") return [];
+  const why = () => new Refusal(`Give every ${field} recipient as a plain email address, separated by commas. I couldn't read the whole list.`);
+  if (typeof value !== "string") throw why();
+  const recipients: string[] = [];
+  let start = 0;
+  for (const part of (value + ",").matchAll(/"[^"\\]*"|[,;]/g)) {
+    if (part[0].startsWith('"')) continue;
+    const address = draftAddress(value.slice(start, part.index).trim());
+    if (!address) throw why();
+    recipients.push(address);
+    start = part.index + 1;
+  }
+  return recipients;
+}
+
 function draftReply(raw: Raw, last: MailMessage, complete: boolean) {
   const headers = [raw.payload?.headers, raw.headers].filter((value) => value !== undefined);
   const fields = (name: string) => {
@@ -443,8 +464,7 @@ function draftReply(raw: Raw, last: MailMessage, complete: boolean) {
     const field = text(value).trim();
     const clean = field.replace(/\s*\([^()]*\)$/, "").trim();
     if (field !== clean) complete = false;
-    const email = /^(?:"[^"\\]*"|[^<>"(),:;@]*)\s*<([^<>]+)>$/.exec(clean)?.[1] ?? clean;
-    return EMAIL.test(email) ? email : undefined;
+    return draftAddress(clean);
   });
   const to = targets[0];
   if (!to || !targets.every((address) => address === to)) return;
@@ -588,17 +608,18 @@ export async function mailAccount(run: MailRun, key: string, signal?: AbortSigna
 }
 
 /** Who mail sent from this mailbox comes from. */
-export async function mailSender(run: MailRun, signal?: AbortSignal): Promise<Pick<MailAccount, "address" | "name" | "signature">> {
+export async function mailSender(run: MailRun, signal?: AbortSignal, draft = false): Promise<Pick<MailAccount, "address" | "name" | "signature"> & { primary?: string }> {
   const [sendAs, profile] = await Promise.all([
     run("GMAIL_LIST_SEND_AS", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
     run("GMAIL_GET_PROFILE", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
   ]);
   const identities = list(sendAs?.sendAs ?? sendAs?.send_as);
   const me = identities.find((one) => one.isDefault) ?? identities.find((one) => one.isPrimary) ?? identities[0];
+  const primary = text(profile?.emailAddress ?? profile?.email_address).trim();
   const address = addresses(me?.sendAsEmail)[0]?.email ?? addresses(profile?.emailAddress ?? profile?.email_address)[0]?.email;
   const name = headerText(me?.displayName);
   const signature = htmlText(text(me?.signature)).slice(0, 2000);
-  return { ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
+  return { ...(draft && EMAIL.test(primary) ? { primary } : {}), ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
 }
 
 /** The https link in Composio's answer for a file, wherever its version of the tool puts it. */

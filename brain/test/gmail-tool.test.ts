@@ -23,7 +23,7 @@ function setup() {
     storage: { get: async (key) => structuredClone(stored.get(key)) as any, put: async (key, value) => { stored.set(key, value); }, delete: async (key) => stored.delete(key) },
     sql: memorySql(), push: () => {}, wake: () => {}, readMs: 60, recheckMs: 1,
   });
-  const give = (grants: "all" | MailGrant[], signal?: AbortSignal, given?: MailGiven[], more: { ask?: (ask: MailAsk) => never; readOnly?: boolean; drafts?: { count: number } } = {}) => {
+  const give = (grants: "all" | MailGrant[], signal?: AbortSignal, given?: MailGiven[], more: { ask?: (ask: MailAsk) => never; drafted?: (mail: { text: string }) => void; readOnly?: boolean; drafts?: { count: number } } = {}) => {
     const made = gmailTool(desk, grants, { given, signal, ...more }) as any;
     return made && { made, use: (args: Record<string, unknown>): Promise<string> => made.invoke({ context: {} }, JSON.stringify(args)) };
   };
@@ -108,6 +108,70 @@ function asking() {
   const ask = (one: MailAsk): never => { asked.push(JSON.parse(JSON.stringify(one))); throw new Error("asked"); };
   return { ...all, asked, ask };
 }
+
+test("a partial To or Cc never becomes a direct reply to the remaining address", async () => {
+  const { give, mine, composio, ask, asked } = asking();
+  const source = mine.get("w1")!;
+  source.from = "north@example.test";
+  delete source.replyTo;
+  const agent = give("all", undefined, [{ account: work, thread: "w" }], { ask })!;
+  const reply = { action: "draft", id: "given:1", body: "Friday" };
+  for (const extra of [
+    { cc: "south@example.test (Alex South)" },
+    { to: "north@example.test, south@example.test (Alex South)" },
+    { to: "north@example.test, unknown" },
+    { cc: "south@example.test, unknown" },
+  ]) assert.match(await agent.use({ ...reply, ...extra }), /plain email address/);
+  assert.equal(asked.length, 0);
+  await agent.use({ ...reply, to: '"North, Alex" <north@example.test>, south@example.test', cc: "Sam <sam@example.test>" }).catch(() => {});
+  assert.deepEqual(asked[0].action.arguments.to, ["north@example.test", "south@example.test"]);
+  assert.deepEqual(asked[0].action.arguments.cc, ["sam@example.test"]);
+  assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, 0);
+});
+
+test("two mailboxes sharing a From alias are distinct at review and approval", async () => {
+  const { give, mine, other, composio, ask, asked, desk } = asking();
+  const alias = "shared@example.test";
+  const share = (box: FakeMailbox) => {
+    const run = box.run.bind(box);
+    box.run = (tool, args) => tool === "GMAIL_LIST_SEND_AS" ? { sendAs: [{ sendAsEmail: alias, isDefault: true }] } : run(tool, args);
+  };
+  share(mine);
+  share(other);
+  for (const key of [work, home]) {
+    const agent = give([{ app: "gmail", key, access: "write" }], undefined, undefined, { ask })!;
+    await agent.use({ action: "draft", to: "alex@example.test", body: "Hello" }).catch(() => {});
+  }
+  assert.deepEqual(asked.map((one) => one.details.slice(0, 2)), [mine, other].map(({ address }) => [{ label: "Mailbox", value: address }, { label: "From", value: alias }]));
+  const approve = (i: number) => saveApprovedDraft(desk, "all", asked[i].action.arguments, new AbortController().signal);
+  share(composio.connect("ca_work", new FakeMailbox("changed@example.test")));
+  assert.equal((await approve(0)).ok, false);
+  assert.equal((await approve(1)).ok, true);
+  assert.deepEqual(composio.of("GMAIL_CREATE_EMAIL_DRAFT").map(({ account }) => account), ["ca_home"]);
+});
+
+test("of two replies racing from the same version only the one Gmail saved is reported", async () => {
+  const { give, composio, desk } = setup();
+  const save = desk["saveReply"].bind(desk);
+  const ready = Promise.withResolvers<void>();
+  let arriving = 0;
+  desk["saveReply"] = async (...args) => {
+    if (++arriving === 2) ready.resolve();
+    await ready.promise;
+    return save(...args);
+  };
+  const recorded: string[] = [];
+  const agent = give("all", undefined, [{ account: work, thread: "w" }], { drafted: (mail) => recorded.push(mail.text) })!;
+  const words = ["Friday at noon", "Saturday at three"];
+  const results = await Promise.all(words.map((body) => agent.use({ action: "draft", id: "given:1", body })));
+  const writes = composio.of("GMAIL_CREATE_EMAIL_DRAFT");
+  assert.equal(writes.length, 1);
+  assert.equal(composio.of("GMAIL_UPDATE_DRAFT").length, 0);
+  assert.deepEqual(recorded, [writes[0].args.body]);
+  const winner = words.indexOf(recorded[0]);
+  assert.match(results[winner], /Saved in Gmail/);
+  assert.match(results[1 - winner], /^Failed: .*weren't saved/);
+});
 
 test("a plain From is enough on a handed conversation, but his own draft stays", async () => {
   for (const writing of [false, true]) {

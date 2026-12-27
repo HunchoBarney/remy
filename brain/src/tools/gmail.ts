@@ -5,7 +5,7 @@ import { Refusal } from "../calendar.ts";
 import type { RequestMail } from "../core-contract.ts";
 import type { MailCompose, MailMessage } from "../mail-contract.ts";
 import { type MailDesk, mailFailure } from "../mail-desk.ts";
-import { addresses, gmailId, htmlText, mailPage, mailSender, mailWords } from "../mail-read.ts";
+import { addresses, draftRecipients, gmailId, htmlText, mailPage, mailSender, mailWords } from "../mail-read.ts";
 import { composeOf, MissingDraftReceipt } from "../mail-send.ts";
 import { mailWritten } from "../mail-source.ts";
 import { AGENT_DRAFT } from "../saved-replies.ts";
@@ -81,7 +81,8 @@ export async function saveApprovedDraft(desk: MailDesk, grants: "all" | MailGran
     return { ok: false, text: "That draft isn't allowed any more." };
   }
   const box = (await desk.mailboxes()).find(({ key }) => key === mail.account);
-  if (!box || !given.from || (await mailSender(box.read, signal)).address !== given.from) {
+  const sender = box && await mailSender(box.read, signal, true);
+  if (!box || !sender?.primary || !sender.address || sender.primary !== given.primary || sender.address !== given.from) {
     return { ok: false, text: "That mailbox changed. Ask again before saving the draft." };
   }
   const messages = mail.thread ? (await mailWords(box.read, mail.thread, signal)).messages : [];
@@ -172,7 +173,8 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
     const reply = id ? await conversation(id) : undefined;
     const box = reply?.box ?? boxes.find((one) => may(one.key, "write"));
     if (!box || !may(box.key, "write")) throw new Refusal("He hasn't allowed writing from that mailbox.");
-    let people = addresses(to ?? "").map((one) => one.email);
+    let people = unfinished ? draftRecipients(to, "To") : addresses(to ?? "").map((one) => one.email);
+    const copies = unfinished ? draftRecipients(cc, "Cc") : addresses(cc ?? "").map((one) => one.email);
     if (to?.trim() && !people.length) throw new Refusal("Say who it's to, as an email address.");
     let about = subject ?? "";
     const its = reply && await mailWords(box.read, reply.thread, signal, unfinished);
@@ -188,7 +190,7 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
     if (!people.length) throw new Refusal("Say who it's to, as an email address.");
     if (!body?.trim()) throw new Refusal("Write the body.");
     const key = (unfinished && !reply ? AGENT_DRAFT : "") + crypto.randomUUID();
-    const mail = composeOf({ key, account: box.key, to: people, cc: addresses(cc ?? "").map((one) => one.email), subject: about, text: body, ...(reply ? { thread: reply.thread } : {}) }, unfinished);
+    const mail = composeOf({ key, account: box.key, to: people, cc: copies, subject: about, text: body, ...(reply ? { thread: reply.thread } : {}) }, unfinished);
     signal?.throwIfAborted();
     return { box, mail, its };
   };
@@ -196,16 +198,16 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
   const full = () => new Refusal(`That's ${DRAFTS_MAX} drafts already. Stop and tell him.`);
   const question = async ({ box, mail, its }: Awaited<ReturnType<typeof written>>, draft: boolean): Promise<MailAsk> => {
     if (mail.text.length > ASK_CHARS) throw new Refusal(draft ? "That draft is too long for him to check." : "That's too long for him to check. Leave a draft instead.");
-    const { address, signature } = await mailSender(box.read, signal);
-    if (!address) throw new Refusal("Gmail didn't say which address that mailbox is.");
+    const { address, primary, signature } = await mailSender(box.read, signal, draft);
+    if (!address || (draft && !primary)) throw new Refusal("Gmail didn't say which address that mailbox is.");
     signal?.throwIfAborted();
     const text = !draft && signature ? `${mail.text.trimEnd()}\n\n${signature}` : mail.text;
     const who = mail.to.length > 2 ? `${mail.to[0]} and ${mail.to.length - 1} others` : mail.to.join(" and ");
-    const details = [{ label: "From", value: address }, { label: "To", value: mail.to.join(", ") }, ...(mail.cc ? [{ label: "Cc", value: mail.cc.join(", ") }] : []), { label: "Subject", value: mail.subject || "(none)" }, { label: "Message", value: text }];
+    const details = [...(primary && primary !== address ? [{ label: "Mailbox", value: primary }] : []), { label: "From", value: address }, { label: "To", value: mail.to.join(", ") }, ...(mail.cc ? [{ label: "Cc", value: mail.cc.join(", ") }] : []), { label: "Subject", value: mail.subject || "(none)" }, { label: "Message", value: text }];
     const about = mail.thread && its ? answersMail(box.key, mail.thread, its, [...mail.to, ...(mail.cc ?? [])]) : {};
     if (draft) return {
       title: `Save a draft to ${who}`, yes: "Save draft", details, mail: about,
-      action: { tool: MAIL_DRAFT, arguments: { ...mail, from: address, ...(its ? { seen: its.messages.map(({ id }) => id) } : {}) } },
+      action: { tool: MAIL_DRAFT, arguments: { ...mail, primary, from: address, ...(its ? { seen: its.messages.map(({ id }) => id) } : {}) } },
     };
     return {
       title: `${mail.thread ? "Reply" : "Send an email"} to ${who}`, yes: "Send", details,

@@ -463,7 +463,8 @@ export class MailDesk {
     this.replies.seen(mailbox, mail.thread, drafts, Date.now());
     const his = this.replies.find(mailbox, mail.thread);
     if (his && !his.composer?.startsWith(AGENT_DRAFT)) throw new Refusal("He has already begun his own reply there, and it stays. Give him your words instead.");
-    await this.saveReply(route, mail.thread, { ...mail, key: AGENT_DRAFT + mail.key }, his?.version ?? 0);
+    const { changed } = await this.saveReply(route, mail.thread, { ...mail, key: AGENT_DRAFT + mail.key }, his?.version ?? 0);
+    if (changed) throw new Refusal("Another reply changed that draft. These words weren't saved. Check Drafts before making another change.");
   }
 
   /** Something put together from a mailbox's reads, given up if the mailbox was removed while it was made. */
