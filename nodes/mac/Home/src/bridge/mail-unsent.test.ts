@@ -34,7 +34,7 @@ function open(key = "home-a", mailboxes = ["work", "home"], cached = false) {
 }
 
 it.each([false, true])("doesn't save restored words on cached Apps alone (stopped: %s)", async (stopped) => {
-  new Words("home-a").set("mail:k1", { ...words, draft: "d1", touched: true })
+  new Words("home-a").set("mail:k1", { ...words, draft: "d1", opened: "m1", touched: true })
   const next = open("home-a", ["work"], true)
   await vi.advanceTimersByTimeAsync(2_000)
   expect(next.of("mail.draft.save")).toEqual([])
@@ -49,7 +49,21 @@ it.each([false, true])("doesn't save restored words on cached Apps alone (stoppe
     await next.say("mail.accounts", { type: "mail.accounts", accounts: [{ key: "work", labels: [] }] })
   } else next.sync(["work"])
   await vi.advanceTimersByTimeAsync(2_000)
-  expect(next.of("mail.draft.save")).toMatchObject([{ compose: { account: "work", draft: "d1", text: words.text } }])
+  expect(next.of("mail.draft.save")).toMatchObject([{ compose: { account: "work", draft: "d1", opened: "m1", text: words.text } }])
+})
+
+it("does not grant an ID-only restored draft update authority when Apps refreshes", async () => {
+  new Words("home-a").set("mail:k1", { ...words, draft: "d1", touched: true })
+  const next = open("home-a", ["work"], true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.of("mail.draft.save")).toEqual([])
+  next.sync(["work"])
+  await vi.advanceTimersByTimeAsync(2_000)
+  const saves = next.of("mail.draft.save")
+  expect(saves).toMatchObject([{ compose: { account: "work", text: words.text } }])
+  expect(saves[0].compose.draft).toBeUndefined()
+  expect(saves[0].compose.opened).toBeUndefined()
+  expect(next.of("mail.draft.discard")).toEqual([])
 })
 
 it("brings an unsent message back in its mailbox, and sends nothing by itself", async () => {

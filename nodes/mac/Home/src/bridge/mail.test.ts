@@ -1401,7 +1401,7 @@ describe("writing", () => {
     t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
     await flush()
     const key = t.desk.write({ account: "work", to: "bo@example.com" })!
-    t.desk.composer(key, { text: "Hello", draft: "d1", touched: true })
+    t.desk.composer(key, { text: "Hello", draft: "d1", opened: "m1", touched: true })
     await vi.advanceTimersByTimeAsync(100)
     const stopped = gmail("work", "home")
     stopped.accounts![0].status = "needs_auth"
@@ -1416,7 +1416,7 @@ describe("writing", () => {
     t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
     await vi.advanceTimersByTimeAsync(1_600)
     expect(t.count("mail.draft.save")).toBe(1)
-    expect(t.last("mail.draft.save").compose).toMatchObject({ account: "work", draft: "d1", text: "Hello" })
+    expect(t.last("mail.draft.save").compose).toMatchObject({ account: "work", draft: "d1", opened: "m1", text: "Hello" })
   })
 
   it.each(["removed", "replaced", "recovered"] as const)("keeps a paused draft with its original mailbox until %s", async (end) => {
@@ -1426,7 +1426,7 @@ describe("writing", () => {
     t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
     await first
     const key = t.desk.write({ account: "work", to: "bo@example.com", text: "Original" })!
-    t.desk.composer(key, { draft: "original", touched: true })
+    t.desk.composer(key, { draft: "original", opened: "m1", touched: true })
     const paused = gmail("work", "home")
     paused.accounts![0].status = "needs_auth"
     t.sync({ apps: [paused] })
@@ -1460,7 +1460,7 @@ describe("writing", () => {
     t.desk.retry("work")
     t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
     await vi.advanceTimersByTimeAsync(1_600)
-    expect(writes()).toMatchObject([{ type: "mail.draft.save", compose: { account: "work", draft: "original", text: "Original" } }])
+    expect(writes()).toMatchObject([{ type: "mail.draft.save", compose: { account: "work", draft: "original", opened: "m1", text: "Original" } }])
   })
 
   it("loses the reply with its mailbox, and moves a new message to one that's left", async () => {

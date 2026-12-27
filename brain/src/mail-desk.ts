@@ -342,13 +342,17 @@ export class MailDesk {
     return now !== undefined && ![text, ...row.copies].some((copy) => unchanged(now, copy));
   }
 
-  private saveDraft(run: MailRun, mail: MailCompose): Promise<string> {
+  private saveDraft(run: MailRun, mail: MailCompose, standaloneAccount?: string): Promise<string> {
     const files = Boolean(mail.files?.length || mail.draft_files);
     const kept = this.drafts.get(mail.key);
     // Gmail keeps a draft's files when it's saved without any, so once he has removed them all Mail asks for a new one.
     const earlier = kept?.account === mail.account && !(kept.files && !files && !mail.draft) ? kept.saved : undefined;
     const saving = (async () => {
       const prior = await earlier?.catch(() => undefined);
+      if (standaloneAccount !== undefined) {
+        const over = this.replies.overAs(await sha256(standaloneAccount), mail);
+        if (over) throw new Refusal(OVER_ERROR[over]);
+      }
       if (!mail.thread && !mail.draft && prior?.opened) mail.opened = prior.opened;
       const target = mail.thread ? prior?.draft ?? mail.draft : mail.opened ? mail.draft ?? prior?.draft : undefined;
       const draft = target && this.free(mail, target);
@@ -667,10 +671,8 @@ export class MailDesk {
         if (mail.forward) throw new Refusal("A forward can't be saved as a draft yet");
         const route = await this.route(mail.account);
         if (this.outbox.items().some((item) => item.key === mail.key && item.state !== "failed" && item.state !== "unsure")) throw new Refusal("It's already on its way");
-        const over = !mail.thread && this.replies.overAs(await sha256(route.id), mail);
-        if (over) throw new Refusal(OVER_ERROR[over]);
         if (mail.thread) return send({ type: "mail.draft", id, ...await this.saveReply(route, mail.thread, mail, typeof message.base === "number" ? message.base : undefined) });
-        const draft = await this.saveDraft(this.writer(route, false, mail), mail);
+        const draft = await this.saveDraft(this.writer(route, false, mail), mail, route.id);
         const old = message.replaces;
         if (old && gmailId(old.draft) && gmailId(old.opened) && !mail.draft && !mail.files?.length && !mail.draft_files && mail.opened && old.draft !== draft) {
           const read = this.reader(route);
