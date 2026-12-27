@@ -3292,7 +3292,8 @@ for (const change of ["expiry", "replacement", "other socket", "competing send",
   assert.deepEqual([replies(), out(), composio.of("GMAIL_DELETE_DRAFT").length], [sent, sent, 0]);
 });
 
-for (const changed of [false, true]) test("reviewing Gmail's attached draft never rewrites it; changed: " + changed, async (t) => {
+for (const change of ["none", "file", "incoming during file check"]) test("reviewing Gmail's attached draft never rewrites it; changed: " + change, async (t) => {
+  const changed = change !== "none";
   const { compose, wire, mine, desk, out, composio } = await both(t);
   const draft = "r-kept";
   const file = { id: "f1", name: "Lease.pdf", mime: "application/pdf", size: 10 };
@@ -3302,11 +3303,18 @@ for (const changed of [false, true]) test("reviewing Gmail's attached draft neve
   const { review } = await wire({ type: "mail.review", compose: mail });
   assert.deepEqual(review.files, [file]);
   assert.equal(composio.of("GMAIL_SEND_DRAFT").length, 0);
-  if (changed) version.files = [{ ...file, id: "f2" }];
+  if (change === "file") version.files = [{ ...file, id: "f2" }];
+  if (change === "incoming during file check") composio.fault = (tool, _account, args) => {
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === "d1" && !mine.get("a2")) {
+      mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Wait", at: Date.now(), labels: ["INBOX"] });
+    }
+    return undefined;
+  };
   const frame = { type: "mail.submit", ticket: review.ticket, compose: mail, hold: 0 };
   await wire(frame);
   await desk().outbox.run();
   assert.equal((await wire(frame)).type, "error");
+  if (change === "incoming during file check") assert.ok(mine.get("a2"));
   assert.deepEqual([out(), mine.drafts.has(draft)], [changed ? [] : [NEW], changed]);
   assert.deepEqual(["GMAIL_SEND_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_REPLY_TO_THREAD"].map((tool) => composio.of(tool).length), [Number(!changed), 0, 0, 0]);
 });

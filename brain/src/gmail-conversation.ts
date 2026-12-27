@@ -46,6 +46,15 @@ export async function reviewConversation(run: MailRun, thread: string, to: strin
     if (!kept) throw new Refusal(REVIEW_REPLY);
     files = JSON.parse(kept);
   }
+  if (drafts.length) {
+    const latest = await sentRows(run, { thread });
+    if (latest.length !== rows.length || latest.some((raw, i) => {
+      const was = rows[i], labels = gmailLabels(raw), before = gmailLabels(was);
+      return messageId(raw) !== messageId(was) || threadId(raw) !== thread || messageAt(raw) !== messageAt(was)
+        || sender(raw).email !== sender(was).email || raw.messageText !== was.messageText || raw.preview?.body !== was.preview?.body
+        || ["SENT", "DRAFT", "TRASH"].some((label) => labels.has(label) !== before.has(label));
+    })) throw new Refusal(REVIEW_REPLY);
+  }
   const view = { from: identity.address, to, messages: messages.sort((a, b) => a.at - b.at),
     ...(mail?.cc && { cc: mail.cc }), ...(mail?.bcc && { bcc: mail.bcc }), ...(files && { files }),
     ...(mail && !mail.draft_files && !mail.signed && identity.signature && { signature: identity.signature }) };
