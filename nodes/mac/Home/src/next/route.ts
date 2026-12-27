@@ -3,7 +3,7 @@ import type { Issue, Thread } from "@/work/model"
 
 export type Area = "home" | "mail" | "code" | "bots" | "calendar" | "contacts" | "notes" | "devices" | "settings"
 /** Where the window is: an area, the page open in it, and what that page shows. */
-export interface Place { area: Area; page?: string; id?: string }
+export interface Place { area: Area; page?: string; id?: string; resumeNotes?: true }
 
 const same = (a: Place, b: Place) => a.area === b.area && a.page === b.page && a.id === b.id
 
@@ -25,7 +25,10 @@ export class Route {
     return place
   }
   go = (place: Place) => {
-    if (same(place, this.read())) return
+    const resume = place.area === "notes" && place === this.kept.get("notes")
+    const requestNote = place.area === "notes" && place.page === "note" && !resume
+    if (!requestNote && same(place, this.read())) return
+    if (resume) place = { ...place, resumeNotes: true }
     this.stack = [...this.stack.slice(0, this.index + 1), place].slice(-50)
     this.index = this.stack.length - 1
     this.arrive(place)

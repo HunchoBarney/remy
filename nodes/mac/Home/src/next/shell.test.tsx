@@ -599,8 +599,8 @@ it("keeps the bar and areas for the next opening with nothing that counts, names
   } finally { app.remove(); delete window.remyHomeKey; delete window.webkit }
 })
 
-it("returns from search to a scrolled note before its Mac save finishes", async () => {
-  const { el, client, route, pass } = await open()
+it.each([false, true])("returns from search to a scrolled note before its Mac save finishes (native: %s)", async native => {
+  const { el, client, route, pass } = await open({ native })
   const body = Array.from({ length: 80 }, (_, i) => `Stop ${i}: plan the walk`).join("\n")
   const a = { id: "a", version: 1, title: "Walking tour", body, links: [], createdAt: 1, editedAt: 1, pinned: false, trashed: false }
   const b = { ...a, id: "b", title: "Funicular", body: "Last ride at six", pinned: true }
@@ -630,7 +630,8 @@ it("returns from search to a scrolled note before its Mac save finishes", async 
     })
     await act(async () => { await vi.dynamicImportSettled() })
     await pass(500)
-    await act(async () => { [...el.querySelectorAll("button")].find(b => b.textContent.startsWith(a.title))!.click() })
+    const chooseA = () => act(async () => { [...el.querySelectorAll("button")].find(b => b.textContent.startsWith(a.title))!.click() })
+    await chooseA()
     const at = body.indexOf("plan the walk", body.indexOf("Stop 33:"))
     const first = body.slice(0, at) + "é" + body.slice(at)
     act(() => {
@@ -638,19 +639,54 @@ it("returns from search to a scrolled note before its Mac save finishes", async 
       view().dispatch({ changes: { from: at, insert: "é" }, selection: { anchor: at + 1 } })
       title().parentElement!.scrollTop = 640
     })
-    await key("k")
-    await pass(300)
-    const search = document.querySelector<HTMLInputElement>("[cmdk-input]")!
-    expect(document.activeElement).toBe(search)
-    expect(saves).toMatchObject([{ id: a.id, body: first, version: 1 }])
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, b.title)
-      search.dispatchEvent(new Event("input", { bubbles: true }))
-    })
-    await pass(400)
-    await key("Enter")
-    expect(title().value).toBe(b.title)
-    expect(view().state.doc.toString()).toBe(b.body)
+    const pickB = async () => {
+      await key("k")
+      await pass(300)
+      const search = document.querySelector<HTMLInputElement>("[cmdk-input]")!
+      expect(document.activeElement).toBe(search)
+      expect(saves).toMatchObject([{ id: a.id, body: first, version: 1 }])
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, b.title)
+        search.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      await pass(400)
+      await key("Enter")
+      expect(title().value).toBe(b.title)
+      expect(view().state.doc.toString()).toBe(b.body)
+    }
+    await pickB()
+    if (native) {
+      act(() => {
+        title().focus()
+        title().setSelectionRange(1, 5)
+      })
+      await key("1")
+      expect(route.read().area).toBe("home")
+      await key("7")
+      expect(title().value).toBe(b.title)
+      expect(document.activeElement).toBe(title())
+      await chooseA()
+      act(() => {
+        view().focus()
+        view().dispatch({ selection: { anchor: 80 } })
+        title().parentElement!.scrollTop = 120
+      })
+      await key("[")
+      expect(route.read().area).toBe("home")
+      await key("[")
+      expect(title().value).toBe(b.title)
+      expect(document.activeElement).toBe(title())
+      expect([title().selectionStart, title().selectionEnd]).toEqual([1, 5])
+      await key("]")
+      expect(route.read().area).toBe("home")
+      await key("]")
+      expect(title().value).toBe(a.title)
+      expect(document.activeElement).toBe(view().contentDOM)
+      expect(view().state.selection.main.head).toBe(80)
+      expect(title().parentElement!.scrollTop).toBe(120)
+      await key("[")
+      await key("[")
+    }
     await key("[")
     expect(title().value).toBe(a.title)
     expect(view().state.doc.toString()).toBe(first)
@@ -660,20 +696,35 @@ it("returns from search to a scrolled note before its Mac save finishes", async 
     expect(view().state.selection.main.head).toBe(at + 1)
     act(() => view().dispatch(view().state.replaceSelection("!")))
     const second = first.slice(0, at + 1) + "!" + first.slice(at + 1)
-    await key("]", true)
+    await key("]", !native)
     expect(title().value).toBe(b.title)
+    if (native) {
+      await chooseA()
+      act(() => {
+        view().focus()
+        view().dispatch({ selection: { anchor: at + 2 } })
+        view().dispatch(view().state.replaceSelection("?"))
+      })
+      expect(route.read().id).toBe(b.id)
+      expect(status()).toBe("Saving…")
+      await pickB()
+    }
+    const latest = native ? second.slice(0, at + 2) + "?" + second.slice(at + 2) : second
     await key("[")
-    expect(view().state.doc.toString()).toBe(second)
+    expect(view().state.doc.toString()).toBe(latest)
+    expect(document.activeElement).toBe(view().contentDOM)
+    expect(view().state.selection.main.head).toBe(at + (native ? 3 : 2))
     await act(async () => {
       release()
       expect(await window.remyFlushNotes?.()).toBe(true)
     })
     expect(status()).toBe("Saved")
-    expect(saves).toMatchObject([{ id: a.id, body: first, version: 1 }, { id: a.id, body: second, version: 2 }])
-    act(() => view().dispatch(view().state.replaceSelection("?")))
+    expect(saves).toMatchObject([{ id: a.id, body: first, version: 1 }, { id: a.id, body: latest, version: 2 }])
+    const caret = view().state.selection.main.head
+    act(() => view().dispatch(view().state.replaceSelection(".")))
     await act(async () => route.go({ area: "home" }))
     await key("[")
-    expect(view().state.doc.toString()).toBe(second.slice(0, at + 2) + "?" + second.slice(at + 2))
+    expect(view().state.doc.toString()).toBe(latest.slice(0, caret) + "." + latest.slice(caret))
     expect(document.activeElement).toBe(view().contentDOM)
   } finally {
     release()

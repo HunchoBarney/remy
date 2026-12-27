@@ -61,7 +61,7 @@ const Create = retryableLazy<{ route: Route }>(() => import("./code/goal/page").
 const Pulls = retryableLazy<{ route: Route }>(() => import("./code/pulls").then((m) => ({ default: m.Pulls })))
 const CalendarView = retryableLazy<ComponentProps<typeof import("@/views/calendar").CalendarView>>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
 const People = retryableLazy<{ route: Route; container?: HTMLElement | null }>(() => import("./person").then((m) => ({ default: m.People })))
-const NotesView = retryableLazy<{ entry?: object; openCode?: () => void; target?: { tab?: "notes" | "memory"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
+const NotesView = retryableLazy<{ entry?: Place; openCode?: () => void; target?: { tab?: "notes" | "memory"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
 const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m) => ({ default: m.Devices })))
 const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then((m) => ({ default: m.Settings })))
 

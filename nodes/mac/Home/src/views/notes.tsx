@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react"
 import { ChevronLeft, List, Network, Search, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { NewButton } from "@/components/new-button"
@@ -13,7 +13,7 @@ import { NoteDocument, type NotePosition } from "./note-document"
 
 const MemoryGraph = lazy(() => import("./memory-graph").then(m => ({ default: m.MemoryGraph })))
 type Target = { id: string; tab?: "notes" | "memory"; query?: string }
-type Props = { entry?: object; target?: Target; openCode?: () => void }
+type Props = { entry?: { resumeNotes?: true }; target?: Target; openCode?: () => void }
 
 function section(note: Note) {
   if (note.pinned) return "Pinned"
@@ -56,20 +56,24 @@ function Workspace({ entry, target, openCode }: Props) {
     setGraph(false)
   }
   const [positions] = useState(() => new WeakMap<object, NotePosition>())
-  const position = useMemo<NotePosition | undefined>(() => entry ? positions.get(entry) ?? {} : undefined, [entry, positions])
-  const [opened, setOpened] = useState<object>()
+  const [opened, setOpened] = useState<{ destination?: object; position?: NotePosition }>({})
   const destination = entry ?? target
-  if (opened !== destination) {
-    setOpened(destination)
-    if (position?.id && notes.some(n => n.id === position.id && !n.trashed)) {
-      openNote(position.id)
+  const { position } = opened
+  if (opened.destination !== destination) {
+    const saved = entry && positions.get(entry)
+    const resume = !saved && entry?.resumeNotes && opened.destination
+    setOpened({ destination, position: entry && (saved ?? (resume ? { ...positions.get(resume) } : {})) })
+    if (saved?.id && notes.some(n => n.id === saved.id && !n.trashed)) {
+      openNote(saved.id)
       setQuery(target?.query ?? "")
-      setExpanded(!!position.expanded)
-    } else if (target?.tab === "notes") {
-      openNote(target.id)
-      setQuery(target.query ?? "")
-      setExpanded(!!target.id)
-    } else if (target) showFacts(target.id)
+      setExpanded(!!saved.expanded)
+    } else if (!resume && target) {
+      if (target.tab === "notes") {
+        openNote(target.id)
+        setQuery(target.query ?? "")
+        setExpanded(!!target.id)
+      } else showFacts(target.id)
+    }
   }
   const id = note?.id
   useLayoutEffect(() => {
