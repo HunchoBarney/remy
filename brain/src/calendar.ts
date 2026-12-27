@@ -364,7 +364,7 @@ export class PlanCache {
 
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
-type CalendarRead = { checked_at?: number; oldest_at?: number; incomplete?: boolean; error?: unknown };
+type CalendarRead = { checked_at?: number; oldest_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
 type CachedPage<T> = CalendarPage<T> & { outdated?: true } | T[];
 
@@ -734,8 +734,8 @@ export class Calendar {
     const pages = results.map(({ check }) => check);
     const now = this.now();
     const oldest = (read: CalendarRead) => read.oldest_at ?? read.checked_at ?? now;
-    const eventsAt = Math.min(now, ...pages.map(oldest));
-    const oldest_at = Math.min(eventsAt, ...[...lists.values()].map(oldest));
+    const eventsAt = Math.min(now, ...pages.map((page) => page.rows_at ?? page.checked_at ?? now));
+    const oldest_at = Math.min(now, ...[...lists.values(), ...pages].map(oldest));
     return { age: now - eventsAt, oldest_at, ...(checkToday ? { incomplete: [...incomplete].sort() } : {}), ...([...lists.values(), ...pages].some((check) => "behind" in check) ? { behind: true as const } : {}), ...(checks.length ? { checks } : {}), calendars: calendars.map(({ default: _, ...calendar }) =>
       calendar.source === "googlecalendar" && key ? { ...calendar, connection_key: key } : calendar),
       events: all.map(({ guests: _, ...event }) => (prep.get(event.id)?.length ? { ...event, prep: prep.get(event.id) } : event)) };

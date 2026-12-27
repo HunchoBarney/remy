@@ -3,7 +3,7 @@ import type { PlanCache } from "./calendar.ts";
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
-type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; outdated?: true };
+type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; rows_at?: number; outdated?: true };
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
@@ -23,8 +23,20 @@ const together = <T extends { id: string }>(saved: Kept<T>, cut: Timed<T>): Time
   const newer = new Map(cut.rows.map((row) => [row.id, row]));
   const both = before.map((row) => newer.get(row.id) ?? row), had = new Set(before.map((row) => row.id));
   const rows = [...both, ...cut.rows.filter((row) => !had.has(row.id))];
-  return before.some((row) => !newer.has(row.id)) ? { ...cut, rows, oldest_at: timeOf(saved) } : { ...cut, rows };
+  const rows_at = before.some((row) => !newer.has(row.id)) ? timeOf(saved) : cut.rows_at;
+  return rows_at === undefined ? { ...cut, rows } : { ...cut, rows, rows_at, oldest_at: timeOf(saved) };
 };
+
+function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cut: Timed<T>) {
+  const saved = cache.saved<Kept<T>>(key);
+  if (!saved || Array.isArray(saved) || !saved.outdated || timeOf(cut) - timeOf(saved) >= cache.keeps) return cut;
+  const checked = cache.saved<Kept<T>>(checkOf(key));
+  if (!checked || Array.isArray(checked) || checked.outdated || timeOf(checked) < timeOf(saved)) return cut;
+  const missed = new Map(saved.rows.map((row) => [row.id, row]));
+  for (const row of cut.rows) missed.delete(row.id);
+  const keep = checked.rows.filter((row) => missed.has(row.id) && JSON.stringify(row) !== JSON.stringify(missed.get(row.id)));
+  return keep.length ? { ...cut, rows: [...cut.rows, ...keep], rows_at: checked.rows_at ?? timeOf(checked) } : cut;
+}
 
 /** Reads one range or the list, `key`, from what was saved or from the app. A read of the app marks the other saved ranges it proves out of date. */
 export async function readPage<T extends { id: string }>(cache: PlanCache, now: () => number, key: string, read: (partial: () => void) => Promise<T[]>,
@@ -45,15 +57,14 @@ export async function readPage<T extends { id: string }>(cache: PlanCache, now: 
   }
   const again = (page: Kept<T>) => !Array.isArray(page) && (page.outdated === true || (retry && page.incomplete === true));
   if (!check && last && !again(last) && now() - timeOf(last) < cache.keeps) return last;
-  let asked = false;
+  let fresh: Timed<T> | undefined;
   const page = await cache.read<Kept<T>>(check ? checkOf(key) : key, async () => {
-    asked = true;
     let incomplete = false;
     const rows = await read(() => { incomplete = true; });
-    return { rows, incomplete, checked_at: now() };
+    fresh = { rows, incomplete, checked_at: now() };
+    return days && check && incomplete ? keepChecked(cache, key, fresh) : fresh;
   }, check ? 0 : cache.keeps, onSaved, check ? undefined : (kept) => last !== undefined || again(kept));
-  const fresh = Array.isArray(page) ? { rows: page } : page;
-  if (!asked) return fresh;
+  if (!fresh) return Array.isArray(page) ? { rows: page } : page;
   if (days) return { ...fresh, ...(dropBehind(cache, prefix!, days, fresh) && check ? { behind: true as const } : {}) };
   const before = last ?? saved;
   if (!check || !before || !differ(whole(before), whole(fresh))) return fresh;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Calendar } from "../src/calendar.ts";
+import { Calendar, Undos } from "../src/calendar.ts";
 import type { Check } from "../src/calendar-behind.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -175,6 +175,62 @@ test("only a partial page that keeps an earlier row keeps its original hour", as
     assert.equal(merged.age, kept ? 45 * 60_000 : 0);
     assert.equal(google.reads, 2);
   }
+});
+
+test("Undo keeps the title already checked when the next check was cut short and another calendar failed", async () => {
+  let now = NOW, reads = 0;
+  const sql = memorySql(), calendar = new Calendar(sql, () => now);
+  let title = "Old", fail = false, cut = false;
+  const run = async (tool: string, { calendarId }: { calendarId: string }) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [
+      { id: "work", summary: "Work", primary: true, accessRole: "owner" },
+      { id: "other", summary: "Other", accessRole: "owner" },
+    ] };
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    reads++;
+    if (calendarId === "other") {
+      if (fail) throw new Error("Unavailable");
+      return { items: [] };
+    }
+    return { items: title ? [event("a", NOW + HOUR, title)] : [], ...(cut && { nextPageToken: "more" }) };
+  };
+  const read = (check: boolean) => calendar.get(["googlecalendar"], run as never, NOW, NOW + 3 * DAY, PACIFIC, check, undefined, undefined, check);
+  const first = await read(false);
+  assert.equal(first.calendars.filter(c => c.shown && c.source === "googlecalendar").length, 2);
+  assert.equal(first.events[0].title, "Old");
+  const added = await calendar.create([], undefined, { calendar: "remy", title: "Undo me", start: NOW + 2 * HOUR, end: NOW + 3 * HOUR }, PACIFIC);
+  now += 45 * 60_000;
+  title = "New";
+  assert.deepEqual((await read(true)).events.map(e => e.title), ["New", "Undo me"]);
+  now += 60_000;
+  title = "";
+  cut = true;
+  fail = true;
+  await assert.rejects(read(true), /Connected app read failed/);
+  now += 60_000;
+  const undo = new Undos(sql, () => now).take(added.id)!;
+  assert.equal(calendar.deleteOwn(String(undo.arguments.id)), true);
+  const push = await read(false);
+  assert.equal(reads, 6);
+  assert.equal(push.checks?.[0].status, "partial");
+  assert.equal(push.checks?.[0].checked_at, NOW + 46 * 60_000);
+  assert.equal(push.age, 2 * 60_000);
+  assert.deepEqual(push.events.map(e => e.title), ["New"]);
+  assert.equal(push.oldest_at, NOW);
+
+  now += 60_000;
+  fail = false;
+  assert.deepEqual((await read(true)).events, []);
+  const again = await read(false);
+  assert.equal(again.events[0].title, "New");
+  assert.equal(again.age, 3 * 60_000);
+  assert.equal(again.oldest_at, NOW);
+  now += 60_000;
+  title = "Changed";
+  assert.equal((await read(true)).events[0].title, "Changed");
+  const changed = await read(false);
+  assert.equal(changed.events[0].title, "Changed");
+  assert.equal(changed.oldest_at, now);
 });
 
 test("a retained calendar list row still bounds freshly read events", async () => {
