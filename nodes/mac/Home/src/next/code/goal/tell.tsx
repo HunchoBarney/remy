@@ -2,9 +2,10 @@ import { type ReactNode } from "react"
 import { Users } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useWords } from "@/hooks/use-words"
 import { useClient } from "@/state"
-import { live, MAX_TOLD, type Command, type Thread, type Told, type Work } from "@/work/model"
+import { live, MAX_TOLD, type Command, type Project, type Thread, type Told, type Work } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
 import { agentOf, stateWords } from "../../bits"
 import type { Route } from "../../route"
@@ -105,31 +106,67 @@ export function To({ goal, tell, open, setOpen }: { goal: Goal; tell: Telling; /
   )
 }
 
+const meaning = "“Got it” means the agent accepted the message, not that it acted on it."
+
+const receipt = (one: Told) => {
+  const has = one.targets.filter((t) => t.state === "taken").length, all = one.targets.length
+  return has === all ? `Sent to ${several(all)}` : `${has} of ${all} got it`
+}
+
+export function GroupMessages({ project }: { project: Project }) {
+  const work = useWork()
+  const messages = work.told?.filter((one) => one.project === project.id)
+  if (!messages?.length) return null
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button type="button" variant="ghost" size="sm" className="w-full justify-start gap-2.5 px-2.5 font-normal text-sidebar-foreground/70"><Users />Group messages</Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" collisionPadding={8} aria-label="Group messages" className="max-h-[min(75vh,var(--radix-popover-content-available-height))] w-96 max-w-[calc(100vw-1rem)] overflow-y-auto wrap-anywhere">
+        <div>
+          <h2 className="font-medium">Recent messages in {project.name}</h2>
+          <p className="text-muted-foreground">{meaning}</p>
+        </div>
+        {messages.map((one) => (
+          <details key={one.id} className="shrink-0 border-t pt-2">
+            <summary className="rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
+              <time className="text-muted-foreground tabular">{new Date(one.at).toLocaleString()}</time>
+              <span className="mt-0.5 block">{one.text}</span>
+              <span className="text-muted-foreground">{receipt(one)}</span>
+            </summary>
+            <ul aria-label="Who got it" className="mt-2 space-y-2 text-muted-foreground">{one.targets.map((target) => <Target key={target.run} target={target} project={project.id} work={work} />)}</ul>
+          </details>
+        ))}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 /** What he told several, and which of them have it. */
 export function ToldLine({ told, route }: { told: Told; route: Route }) {
   const work = useWork()
-  const has = told.targets.filter((t) => t.state === "taken").length, all = told.targets.length
   const missed = told.targets.some((t) => t.state === "missed" || t.state === "unconfirmed")
   return (
     <div>
       <Words entry={{ kind: "you", id: told.id, at: told.at, text: told.text }} />
       <details className="mt-1 text-small text-muted-foreground" open={missed}>
-        <summary className="ml-auto w-fit cursor-default list-none rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{has === all ? `Sent to ${several(all)}` : `${has} of ${all} got it`}</summary>
-        <ul aria-label="Who got it" className="mt-1 max-h-52 space-y-1 overflow-y-auto">{told.targets.map((target) => <Target key={target.run} {...{ target, route, work }} />)}</ul>
+        <summary className="ml-auto w-fit cursor-default list-none rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{receipt(told)}</summary>
+        <p className="my-1 text-right">{meaning}</p>
+        <ul aria-label="Who got it" tabIndex={0} className="max-h-52 space-y-1 overflow-y-auto">{told.targets.map((target) => <Target key={target.run} project={told.project} {...{ target, route, work }} />)}</ul>
       </details>
     </div>
   )
 }
-function Target({ target, route, work }: { target: Told["targets"][number]; route: Route; work: Work }): ReactNode {
-  const t = work.threads.find((one) => one.id === target.thread)
-  const away = work.coders.find((c) => c.id === t?.runner_id && !c.online)
+function Target({ target, project, route, work }: { target: Told["targets"][number]; project: string; route?: Route; work: Work }): ReactNode {
+  const t = work.threads.find((one) => one.id === target.thread && one.project === project && one.run === target.run)
+  const away = t && work.coders.find((c) => c.id === t.runner_id && !c.online)
   const bad = target.state === "missed" || target.state === "unconfirmed"
-  const says = target.state === "taken" ? "Got it" : target.state === "waiting" ? (t?.run !== target.run ? "Not confirmed yet" : away ? `Goes when ${away.name} is back online` : "On its way")
+  const says = target.state === "taken" ? "Got it" : target.state === "waiting" ? (!t || t.stopping || !live(t.state) || work.offline ? "Not confirmed yet" : away ? `Goes when ${away.name} is back online` : "On its way")
     : [target.state === "missed" ? "Didn’t get it." : "Can’t tell if it got this.", target.reason].filter(Boolean).join(" ")
   return (
-    <li className="flex items-baseline gap-2">
-      {bad ? <span className="self-center"><Mark state="failed" /></span> : <span className="w-3" />}
-      {t ? <button onClick={() => route.open(t)} className="min-w-0 max-w-[55%] shrink-0 truncate rounded text-left text-foreground/85 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">{target.title || t.title}</button> : <span className="min-w-0 shrink-0 truncate">{target.title || "A deleted task"}</span>}
+    <li className="flex items-baseline gap-2 wrap-anywhere">
+      {bad ? <span className="shrink-0"><Mark state="failed" /></span> : <span className="w-3 shrink-0" />}
+      {route && t ? <button type="button" onClick={() => route.open(t)} className="max-w-[55%] shrink-0 rounded text-left text-foreground/85 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">{target.title || t.title}</button> : <span className="max-w-[55%] shrink-0 text-foreground/85">{target.title || "A deleted task"}</span>}
       <span className="min-w-0 text-pretty">{says}</span>
     </li>
   )

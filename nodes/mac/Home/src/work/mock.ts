@@ -231,7 +231,7 @@ export class MockWork implements WorkSource {
           const reason = !t ? "It had already finished." : t.project !== command.project ? "It isn't in this project." : t.stopping ? "It's being stopped." : t.state === "needs_you" ? "It's waiting for your answer." : undefined
           return { run, thread: t?.id, title: t?.title ?? "", ...(reason ? { state: "missed", reason } : { state: "waiting" }) }
         })
-        this.set({ told: [{ id: command.key, at: now, text: command.text, targets }, ...(this.work.told ?? [])] })
+        this.set({ told: [{ id: command.key, project: command.project, at: now, text: command.text, targets }, ...(this.work.told ?? [])] })
         targets.filter((t) => t.state === "waiting").forEach((target, i) => this.later(700 * (i + 1), () => {
           const there = this.work.threads.some((t) => t.run === target.run && !t.stopping)
           if (there) this.add(target.thread!, { kind: "you", text: command.text })
