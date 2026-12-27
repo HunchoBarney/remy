@@ -77,7 +77,7 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
 export async function checkDraft(run: MailRun, draft: string, opened?: string): Promise<void> {
   const ids = opened && await draftIds(run).catch(() => undefined);
   if (!opened || !ids || ids.get(opened) !== draft || [...ids.values()].filter((one) => one === draft).length !== 1) {
-    throw new Refusal("You changed this draft somewhere else or Gmail couldn't verify it. Open it again to check it, then send");
+    throw new Refusal("You changed this draft somewhere else or Gmail couldn't verify it. Open it again to check its files, then send");
   }
 }
 

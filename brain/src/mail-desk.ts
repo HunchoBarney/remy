@@ -245,6 +245,12 @@ export class MailDesk {
       const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });
       if (unsent) throw new Refusal(unsent.why);
     }
+    if (mail.draft_files && thread && mail.draft) {
+      const saved = this.replies.find(await sha256(route.id), thread);
+      if (saved?.draft === mail.draft && (saved.state !== "saved" || !saved.tracked || saved.tracked !== mail.opened || (mail.base !== undefined && mail.base !== saved.version))) {
+        throw new Refusal("You changed this draft somewhere else. Open it again to check its files, then send");
+      }
+    }
     return deliver(this.writer(route), mail, timeZone, this.reader(route)).finally(() => this.sent.delete(mail.account));
   }
 
@@ -259,6 +265,7 @@ export class MailDesk {
     const draft = mail.draft ?? own?.draft;
     const revision = this.replies.messageIn(draft);
     if (!draft || !revision || mail.forward || (mail.opened && mail.opened !== revision)) return;
+    if (own?.draft === draft && own.revision !== revision && !mail.opened) return;
     if (!(own?.draft === draft && own.revision === revision) && !(mail.draft && (mail.base !== undefined || mail.opened))) return;
     return { draft, revision };
   }
@@ -437,14 +444,15 @@ export class MailDesk {
     const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
     if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text && other.to === given.to[0]?.toLowerCase() ? { text: other.text } : {}) } };
     const unverified = "Couldn't verify the draft in Gmail. Finish or delete it there first.";
+    if (his?.state === "saving" && his.draft && (given.draft === his.draft || base !== undefined)) throw new Refusal("Mail is still saving your reply. Try again in a moment.");
     const hidden = his && ((his.state === "saved" && (!his.text || his.to !== given.to[0]?.toLowerCase())) || (his.state === "failed" && !!his.draft));
-    if (hidden && (other || base === his.version || given.draft === his.draft || his.composer === given.key)) {
+    if (hidden && (other || base === his.version || given.draft === his.draft)) {
       if (!opened || opened !== this.replies.messageIn(his.draft) || given.draft !== his.draft || base !== his.version) {
         throw new Refusal("Your unsent reply may include other recipients or files. Review it in Mail first.");
       }
     }
     const target = other ?? (his?.composer === given.key ? his : undefined);
-    const reuse = target?.draft && target.text && !given.draft && !given.files?.length;
+    const reuse = !hidden && target?.draft && target.text && !given.draft && !given.files?.length;
     const mail = reuse ? { ...given, draft: target.draft } : given;
     let native: string | undefined;
     if (his?.state === "native" && (given.draft || (other && his.copies.length === 1))) {
@@ -646,7 +654,9 @@ export class MailDesk {
               this.replies.messageIn(approved.draft) !== approved.revision) approved = undefined;
           else approved.version = row.version;
         }
-        this.outbox.hold(mail, message.hold, approved, over === "sent" && !!mail.draft && this.replies.ended(mail.draft));
+        const repeated = over === "sent" && !!mail.draft && this.replies.ended(mail.draft) && this.replies.ended(mail.key) &&
+          (!mail.opened || this.replies.messageIn(mail.draft) === mail.opened);
+        this.outbox.hold(mail, message.hold, approved, repeated);
         return outbox([mail.key]);
       }
       case "mail.unsend":
@@ -668,7 +678,7 @@ export class MailDesk {
         if (over) throw new Refusal(OVER_ERROR[over]);
         if (mail.draft_files && mail.draft) await checkDraft(this.reader(route), mail.draft, message.opened ?? mail.opened);
         if (mail.thread) return send({ type: "mail.draft", id, ...await this.saveReply(route, mail.thread, mail, typeof message.base === "number" ? message.base : undefined, message.opened ?? mail.opened) });
-        const draft = await this.saveDraft(this.writer(route), mail);
+        const draft = await this.saveDraft(this.writer(route), mail, !!mail.draft_files);
         return send({ type: "mail.draft", id, draft, revision: this.replies.messageIn(draft) });
       }
       case "mail.draft.discard": {

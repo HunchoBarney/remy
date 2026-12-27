@@ -141,7 +141,7 @@ export class MailOutbox {
       ORDER BY key IS NULL, draft IS ? DESC, at LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), mail.text.trim(), pressed - SHOWN_MS, mail.draft ?? null).toArray()[0];
     if (!row) return undefined;
     const at = Number(row.at);
-    return { at, asked: row.asked != null ? Number(row.asked) : mail.repeat && mail.draft && row.draft === mail.draft ? at : pressed };
+    return { at, asked: row.asked != null ? Number(row.asked) : mail.repeat && mail.draft && row.draft === mail.draft && (mail.base === undefined || mail.base <= at) ? at : pressed };
   }
 
   /** Whether this one was never handed to Gmail, only looked for as a reply Home had sent. */

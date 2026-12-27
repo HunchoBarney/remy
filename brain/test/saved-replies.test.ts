@@ -857,7 +857,7 @@ for (const saved of [false, true]) test(`Mail only retires the original draft wh
   assert.ok(said("mail.replied").every((one) => saved && one.draft === draft && one.key !== "compose-2"));
 });
 
-for (const change of ["Bcc", "unreadable", "untracked", "unchanged"]) test(`Mail checks the approved revision after sending: ${change}`, async (t) => {
+for (const change of ["Bcc", "unreadable", "untracked", "remapped", "attachment", "unchanged"]) test(`Mail checks the approved revision after sending: ${change}`, async (t) => {
   const { say, compose, mine, mailed, composio, settle, out, inside, said } = await both(t);
   const extra = { cc: ["lee@acme.example"] };
   const { draft, version, revision } = await say({ type: "mail.draft.save", compose: compose(OLD, extra), base: 0 });
@@ -866,10 +866,13 @@ for (const change of ["Bcc", "unreadable", "untracked", "unchanged"]) test(`Mail
   composio.delay = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? hold.promise : undefined;
   await say({ type: "mail.send", compose: compose(NEW, { ...extra, draft, base: version }), hold: 0 });
   await until(() => composio.of("GMAIL_REPLY_TO_THREAD").length === 1);
-  if (change === "Bcc") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: OLD, ...extra, bcc: ["ben@acme.example"] });
+  const changed = change === "Bcc" || change === "remapped" || change === "attachment";
+  if (changed) mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: OLD, ...extra,
+    ...(change === "Bcc" && { bcc: ["ben@acme.example"] }), ...(change === "attachment" && { attachment: { s3key: "x", name: "a.pdf", mimetype: "application/pdf" } }) });
+  if (change === "remapped") inside.feed.sql.exec("UPDATE feed_made SET message = ? WHERE draft = ?", mine.drafts.get(draft), draft);
   if (change === "unreadable") composio.fault = (tool) => tool === "GMAIL_LIST_DRAFTS" ? { status: 500 } : undefined;
   const now = mine.drafts.get(draft);
-  assert.equal(now === revision, change !== "Bcc");
+  assert.equal(now === revision, !changed);
   hold.resolve();
   await mailed();
   await settle();
