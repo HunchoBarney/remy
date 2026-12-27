@@ -8,9 +8,7 @@ type Saved = NonNullable<Snapshot["calendar"]>
 
 const cloud = (rows: NonNullable<Saved["parts"]["brain"]>) =>
   JSON.stringify([rows.calendars, rows.events.filter(e => e.calendar !== "remy")], (_, value) =>
-    value && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
-      : value)
+    value?.constructor === Object ? Object.fromEntries(Object.entries(value).sort()) : value)
 
 type Home = [
   grid: GridRead, freshAt: RemyState["stale"], waitingForMac: Set<"tasks" | "calendar">,
@@ -50,7 +48,8 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
     }
     const mac = expire("mac"), brain = expire("brain")
     const oldest = Math.min(...Object.values(at))
-    if (Number.isFinite(oldest)) {
+    const remaining = oldest < Infinity
+    if (remaining) {
       timer = setTimeout(watch, oldest + CALENDAR_MAX_AGE_MS - now)
       if (freshAt.calendar !== undefined) freshAt.calendar = oldest
     } else delete freshAt.calendar
@@ -58,12 +57,9 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
 
     const stale = { ...state.stale }, macFresh = { ...state.macFresh }
     if (mac) delete macFresh.calendar
-    if (waitingForMac.delete("calendar") && !brain) {
-      delete stale.calendar
-      freshAt.calendar = at.brain
-    }
-    const remaining = calParts.mac || calParts.brain
-    if (!remaining || (brain && macFresh.calendar)) delete stale.calendar
+    const ready = waitingForMac.delete("calendar") && !brain
+    if (ready) freshAt.calendar = at.brain
+    if (ready || !remaining || (brain && macFresh.calendar)) delete stale.calendar
     publish({
       stale, macFresh,
       calendar: remaining ? { ...calendar, ...calendarRows(calParts) }
