@@ -551,7 +551,8 @@ it.each([false, true].flatMap(evidence => [false, true].map(split => ({ evidence
   },
 )
 
-it.each(["moved", "stayed", "still ambiguous"])("checks overlapping legacy placement bounds once: %s", result => {
+const retries = ["moved", "stayed", "still ambiguous", "stale complete omission", "partial omission", "partial omission, Mac first", "partial with the move"]
+it.each(retries)("checks overlapping legacy placement bounds once: %s", result => {
   const { client, go, asked, push, pass } = home()
   const later = [at(34), at(41)] as const
   const a = { ...instance, start: at(27, 15), end: at(27, 16) }
@@ -576,17 +577,41 @@ it.each(["moved", "stayed", "still ambiguous"])("checks overlapping legacy place
   push({ ...cached, type: "calendar", part: "mac", calendars: [], events: [] })
   expect(client.shown.calendarGrid?.loading).toBe(true)
 
-  const fresh = result === "still ambiguous" ? proof :
-    { age: 1, oldest_at, checks: [{ slug: work.source, status: "ok" as const, checked_at: Date.now() }] }
-  push({ ...retry, type: "calendar", part: "brain", calendars: [work], events: result === "stayed" ? [] : [b], ...fresh })
-  push({ ...retry, type: "calendar", part: "mac", calendars: [], events: [] })
-  expect(asked().at(-1)?.id).toBe(retry.id)
-  expect(client.shown.calendarGrid).toMatchObject({
-    events: result === "moved" ? [b] : [], unseen: result === "still ambiguous", loading: false,
+  const partial = result.startsWith("partial"), stale = result === "stale complete omission"
+  const unresolved = stale || result.startsWith("partial omission")
+  const moved = result === "moved" || result === "partial with the move"
+  const macFirst = result === "partial omission, Mac first"
+  const fresh = (status: "ok" | "partial") => ({
+    age: 1, oldest_at, checks: [{ slug: work.source, status, checked_at: Date.now() }],
+    ...(status === "partial" && { incomplete: ["Google Calendar"] }),
   })
+  const mac = () => push({ ...retry, type: "calendar", part: "mac", calendars: [], events: [] })
+  if (macFirst) mac()
+  push({ ...retry, type: "calendar", part: "brain", calendars: [work], events: unresolved || result === "stayed" ? [] : [b],
+    ...(result === "still ambiguous" ? proof : stale
+      ? { age: 3 * MIN - 1, oldest_at: oldest_at + MIN + 1,
+        checks: [{ slug: work.source, status: "ok" as const, checked_at: oldest_at + MIN + 1 }] }
+      : fresh(partial ? "partial" : "ok")),
+    ...(partial && moved && { calendar_evidence: { [work.id]: { list_at: Date.now(), events_at: Date.now() } } }) })
+  if (!macFirst) mac()
+  expect(client.shown.calendarGrid).toMatchObject({
+    events: moved ? [b] : [], unseen: unresolved || result === "still ambiguous", loading: false,
+  })
+  pass(1100)
+  expect(asked().at(-1)?.id).toBe(retry.id)
   go(NEXT)
   push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
-  expect(client.shown.calendarGrid?.events).toEqual(result === "moved" ? [] : [a])
+  expect(client.shown.calendarGrid?.events).toEqual(moved ? [] : [a])
+
+  if (unresolved) {
+    go(later)
+    expect(client.shown.calendarGrid?.unseen).toBe(true)
+    push({ ...asked().at(-1)!, type: "calendar", calendars: [work], events: [], ...fresh("partial") })
+    expect(client.shown.calendarGrid).toMatchObject({ events: [], unseen: true, loading: false })
+    act(() => client.browseCalendar(...later, true))
+    push({ ...asked().at(-1)!, type: "calendar", calendars: [work], events: [b], ...fresh("ok") })
+    expect(client.shown.calendarGrid).toMatchObject({ events: [b], unseen: false, loading: false })
+  }
 })
 
 it.each(["newer", "first half", "omitted", "older", "failed", "calendar", "account", "provider", "repeats", "series"])(

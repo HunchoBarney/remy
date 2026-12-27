@@ -44,13 +44,15 @@ type Access = { source: CalendarSource; checkedAt?: number; checkedBy?: number }
 type Placement = { earliest: number; latest: number }
 type Observation = { source: CalendarSource; at: number; placement?: Placement }
 type Confirmation = { event: CalEvent; home: boolean; homeAt?: number }
-type Move = { calendar: string; provider: string; start: number; end: number; at: number; borrowed: boolean; account?: string; preview?: true; access?: Access; answer?: Confirmation | "missing"; placement?: Placement }
+type Destination = Pick<CalEvent, "start" | "end">
+type Move = { calendar: string; provider: string; start: number; end: number; at: number; borrowed: boolean; account?: string; preview?: true; access?: Access; answer?: Confirmation | "missing"; placement?: Placement; pending?: (Destination & { latest: number })[] }
 type Reply = Pick<Read, "from" | "to" | "events" | "calendars" | "checks" | "age" | "oldest_at" | "calendar_evidence" | "incomplete">
 
 const sameOwner = (a: CalendarSource, b: CalendarSource) =>
   a.id === b.id && a.source === b.source && a.connection_key === b.connection_key
 
 const owner = (source: CalendarSource) => JSON.stringify([source.id, source.source, source.connection_key])
+const overlaps = (event: Destination, from: number, to: number) => event.start < to && event.end > from
 
 const owns = (c: CalendarSource, move: Move) =>
   c.id === move.calendar && c.source === move.provider && c.connection_key === move.account
@@ -127,7 +129,6 @@ export class GridRead {
   private moves = new Map<string, Move>()
   private observed = new WeakMap<CalEvent, Observation>()
   private access = new Map<string, Access>()
-  private needsPlacement = false
   /** How often he, Remy or another window changed an event since Home opened. */
   private changes = 0
   private readAt?: number
@@ -195,7 +196,8 @@ export class GridRead {
         brain: { calendars: calendars.filter(c => !onMac(c.id)), events: here.filter(e => !onMac(e.calendar)) } }
       shown = { calendars: calendars.length ? calendars : shown.calendars, events: here, unseen: reached < to, saved }
     }
-    this.home.set({ calendarGrid: { from, to, ...shown, ...this.project(shown, { from, to }), loading: true } })
+    const unseen = shown.unseen || this.pendingPlacement(from, to)
+    this.home.set({ calendarGrid: { from, to, ...shown, ...this.project(shown, { from, to }), unseen, loading: true } })
     this.ask(from, to, uncached)
   }
 
@@ -361,6 +363,11 @@ export class GridRead {
     }
   }
 
+  private pendingPlacement(from: number, to: number) {
+    for (const move of this.moves.values()) if (move.pending?.some(event => overlaps(event, from, to))) return true
+    return false
+  }
+
   private reconcile(reply: Reply, home = false) {
     const { from, to, calendars, events, checks, incomplete } = reply
     for (const source of calendars) {
@@ -387,16 +394,29 @@ export class GridRead {
       const event = incoming.get(key)
       const id = move.answer && move.answer !== "missing" && eventKey(move.answer.event)
       const replacement = !event && id ? placements.get(id) : undefined
-      if (!replacement && (move.start >= to || move.end <= from)) continue
+      const here = overlaps(move, from, to)
+      const pending = move.pending?.some(candidate => overlaps(candidate, from, to))
+      if (!replacement && !here && !pending) continue
       const known = move.placement
       const older = known && (!placement || placement.earliest < known.latest || (replacement && placement.earliest === known.latest))
       const undated = source.source === "googlecalendar" && reply.calendar_evidence && !placement
       const cut = uncertain && !((event || replacement) && check?.status === "partial")
       if (older || undated || cut) {
         if (!move.answer) move.preview = true
-        if (replacement && !cut && older && placement && known && placement.latest > known.earliest) needsPlacement = true
+        if (!home && replacement && !cut && older && placement && known && placement.latest > known.earliest) {
+          const { start, end } = replacement
+          const prior = move.pending?.find(candidate => candidate.start === start && candidate.end === end)
+          if (prior) prior.latest = Math.max(prior.latest, placement.latest)
+          else (move.pending ??= []).push({ start, end, latest: placement.latest })
+          needsPlacement = true
+        }
         continue
       }
+      if (replacement) move.pending = undefined
+      else if (pending && !uncertain && placement) {
+        move.pending = move.pending?.filter(candidate => !overlaps(candidate, from, to) || placement.earliest < candidate.latest)
+      }
+      if (!replacement && !here) continue
       if (source.source === "googlecalendar" && event && move.answer && move.answer !== "missing" && !move.borrowed &&
           placement && known && placement.latest <= known.latest) {
         move.answer.event = event
@@ -422,7 +442,6 @@ export class GridRead {
 
   private ask(from: number, to: number, app: boolean) {
     this.arrived.clear()
-    this.needsPlacement = false
     this.asksApp = app
     this.changesAsked = this.changes
     this.home.send({ type: "calendar.get", from, to, prep: "later", ...(app && { check_today: true as const, open: true as const }) })
@@ -459,7 +478,7 @@ export class GridRead {
     if (cut || interrupted) this.dropBorrowed("brain")
     const to = Math.min(grid.to, grid.from + MOST_DAYS)
     const needsPlacement = this.reconcile({ ...message, to })
-    this.needsPlacement ||= needsPlacement === true
+    const pending = this.pendingPlacement(grid.from, to)
     const shown = this.parts[part]
     if (cut) this.parts[part] = together(message, shown)
     else if (interrupted && shown) {
@@ -472,15 +491,15 @@ export class GridRead {
     } else this.parts[part] = { calendars: message.calendars, events: message.events }
     this.arrived.add(part)
     this.borrowed.delete(part)
-    if (part === "brain") this.readAt = this.asksApp ? clock() : readAt(message, this.seen.spans.find(span => span.from === grid.from && span.changes === this.changes)?.at)
+    if (part === "brain" && !pending) this.readAt = this.asksApp ? clock() : readAt(message, this.seen.spans.find(span => span.from === grid.from && span.changes === this.changes)?.at)
     const whole = !message.part || this.arrived.size > 1
     const { connection } = this.home.state()
-    const retry = this.needsPlacement && !this.asksApp && connection === "online"
+    const retry = needsPlacement && !this.asksApp && connection === "online"
     const loading = !whole && connection !== "offline"
     if (!loading || retry) this.home.answered(id)
-    const read = whole && connection === "online" && !this.needsPlacement
+    const read = whole && connection === "online" && !pending
     const now = this.show({ loading: retry || grid.loading && loading, saved: grid.saved?.filter(half => half !== part),
-      ...(this.needsPlacement ? { unseen: true } : read ? { unseen: false } : {}) })!
+      ...(pending ? { unseen: true } : read ? { unseen: false } : {}) })!
     if (retry) {
       this.ask(grid.from, grid.to, true)
       return
@@ -496,7 +515,7 @@ export class GridRead {
       this.pruneMoves()
       this.stay()
     }
-    if (!this.needsPlacement) this.compare(message, now, read)
+    if (!pending) this.compare(message, now, read)
   }
 
   /** Home's days came, so they replace those borrowed from it, and nothing he can change here is older than what Home shows. Other days he had seen stay. */
