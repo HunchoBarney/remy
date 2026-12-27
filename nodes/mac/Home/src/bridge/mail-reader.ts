@@ -758,19 +758,20 @@ export abstract class MailReader {
     for (let page = 0; page < 3; page++) {
       const at = ++this.seq
       const next: Record<string, string> = {}
-      if (deadline?.expired) break
       const waiting = cursors && new Set(Object.keys(cursors))
       const first = deadline && !waiting ? firstPage(
         () => this.freshInventory && this.inventory ? this.expected() : undefined,
         key => (this.interrupted.get(key) ?? 0) > since,
       ) : undefined
       const id = `mail-${session}-${at}`
-      if (deadline) deadline.stop = () => {
-        const entry = this.pending.get(id)
-        if (first?.onlyStopped()) entry?.done()
-        else entry?.fail(new MailError("Gmail didn't answer", "timeout"))
-      }
+      const timeout = () => new MailError("Gmail didn't answer", "timeout")
       try {
+        if (deadline?.expired) throw timeout()
+        if (deadline) deadline.stop = () => {
+          const entry = this.pending.get(id)
+          if (first?.onlyStopped()) entry?.done()
+          else entry?.fail(timeout())
+        }
         await this.ask({ type: "mail.list", view: { query }, ...(waiting && { accounts: [...waiting], cursors }) }, "mail.page", ({ page: part, left }) => {
           if (part) first?.note(part.account, left)
           if (part && (!waiting || waiting.delete(part.account)) && current(part.account)) {

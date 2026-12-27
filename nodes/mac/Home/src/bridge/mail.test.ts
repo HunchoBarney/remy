@@ -609,6 +609,40 @@ describe("search", () => {
     expect(directory.snapshot().mail.lunch).toMatchObject({ state: "failed", rows: [{ id: "healthy" }] })
   })
 
+  it.each([
+    ["silent", "needs more"], ["terminal", "needs more"],
+    ["silent", "no cursor"], ["terminal", "no cursor"],
+    ["silent", "limit met"], ["terminal", "limit met"],
+  ])("settles Sent at its original deadline with work %s and home %s", async (work, home) => {
+    const t = setup()
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    sources.loadSent(t.desk.find.bind(t.desk))
+    await flush()
+    const first = t.last("mail.list")
+    const rows = Array.from({ length: home === "limit met" ? 50 : 1 }, (_, i) => row("healthy-" + i, i))
+    t.page(first.id, "home", rows, 1, home === "no cursor" ? undefined : "older")
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    t.sync({ apps: [stopped] })
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(directory.snapshot().sent?.state).toBe("loading")
+    if (work === "terminal") t.page(first.id, "work", [row("stale", 0)], 0, "stale")
+    await flush()
+    const continued = work === "terminal" && home === "needs more"
+    if (continued) expect(t.last("mail.list")).toMatchObject({ accounts: ["home"], cursors: { home: "older" } })
+    await vi.advanceTimersByTimeAsync(2)
+    const read = directory.snapshot().sent!
+    expect(read.state).toBe(home === "needs more" ? "failed" : "ready")
+    expect(read.rows.map(row => row.id)).toEqual(rows.map(row => row.id))
+    expect(t.count("mail.list")).toBe(continued ? 2 : 1)
+    t.page(t.last("mail.list").id, "home", [row("late", 0)], 0, "more")
+    await flush()
+    expect(directory.snapshot().sent).toBe(read)
+    expect(t.desk.recipientRows).toHaveLength(rows.length)
+    expect(t.count("mail.list")).toBe(continued ? 2 : 1)
+  })
+
   it.each(["slow", "refused", "request error", "silent"])("settles Sent without renewing carried rows when work is %s", async (answer) => {
     const t = setup()
     const directory = new ContactDirectory(vi.fn())
