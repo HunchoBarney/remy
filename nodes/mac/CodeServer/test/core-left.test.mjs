@@ -1061,7 +1061,7 @@ for (const moved of [true, false]) test("recover a queue already saved with a st
     assert.deepEqual(await later.waits(), moved ? words : undefined);
   }));
 
-for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart", "reconnect", "Run now", "accepted"]) {
+for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart", "reconnect", "Run now", "accepted", "question", "identical", "literal"]) {
   test("a scheduled Mac bot cannot resume a held workspace: " + action, (t) =>
     trial({ task: undefined }, async (mac, again) => {
       let now = Date.UTC(2026, 0, 5);
@@ -1069,7 +1069,7 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
       const runner = "dev_test", folder = plainRepo(mac.root), base = git(folder, "rev-parse", "HEAD");
       const scheduled = "It's time for your scheduled run. Do what your instructions say.";
       const user = "Review my change.\n\nLeave the title.";
-      const follow = action === "message" || action === "withdraw";
+      const follow = action === "message" || action === "withdraw" || action === "identical";
       const held = follow ? user : scheduled;
       const sent = (text) => [text, "m", base];
       const starts = [];
@@ -1187,6 +1187,14 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
         }
         assert.deepEqual(await helper.waits(), words);
         await replace();
+        const reply = { question: "What happened?", identical: user, literal: "Retry." }[action];
+        if (reply) {
+          const answer = await start(reply);
+          assert.deepEqual(probe.actual, []);
+          assert.equal(answer.state, "failed");
+          assert.match(answer.reason, /retry|discard/i);
+          assert.deepEqual(await helper.waits(), words);
+        }
         if (action === "withdraw" || action === "Stop") {
           if (action === "withdraw") {
             const [{ turnId }] = helper.state.task(threadId).queue;
