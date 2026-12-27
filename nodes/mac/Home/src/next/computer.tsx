@@ -27,7 +27,7 @@ export function useComputers(work: (id: string) => ReactNode): Computers | undef
       const status = offline ? "Can't check" : !c.engines.length ? "Setting up" : !c.online ? "Offline" + (c.seen_at ? " · " + ago(c.seen_at, now) : "") : working ? working + " working" : busy ? stateWords[waits] : "Ready to code"
       const online = !offline && c.online
       return {
-        id: c.id, name: c.name, pc: c.kind === "pc", status, online,
+        id: c.id, name: c.name, nickname: c.nickname, pc: c.kind === "pc", status, online,
         detail: (part) => <>{(part || c.engines.length > 0) && <Does computer={c} state={part && !online ? status : undefined} />}{work(c.id)}</>,
         ...(ready && { leave: (device) => <Leave key={c.id} computer={c} device={device} busy={busy} />, remove: () => run({ type: "computer.remove", computer: c.id }).then(Boolean) }),
       }
@@ -54,7 +54,7 @@ function Leave({ computer, device, busy }: { computer: Computer; device?: string
   const [removing, setRemoving] = useState(false)
   const remove = async () => { setRemoving(true); if (!(await run({ type: "computer.remove", computer: computer.id }))) { setRemoving(false); setAsk(false) } }
   const since = new Date(computer.added_at).toLocaleDateString("en-US", { month: "long", day: "numeric" })
-  const words = device ? { label: "Codes since " + since, ask: `Stop coding on ${device}?`, open: "Stop coding…", yes: "Stop coding", doing: "Stopping…" } : { label: "Added " + since, ask: `Remove ${computer.name}?`, open: "Remove…", yes: "Remove", doing: "Removing…" }
+  const words = device ? { label: "Codes since " + since, ask: `Stop coding on ${device}?`, open: "Stop coding…", yes: "Stop coding", doing: "Stopping…" } : { label: "Added " + since, ask: `Remove ${computer.nickname ?? computer.name}?`, open: "Remove…", yes: "Remove", doing: "Removing…" }
   return (
     <Row label={ask ? words.ask : words.label} hint={ask && busy ? (busy === 1 ? "The task it is working on stops." : `The ${busy} tasks it is working on stop.`) : undefined}>
       {ask ? (

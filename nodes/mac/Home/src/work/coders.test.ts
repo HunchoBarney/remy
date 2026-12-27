@@ -12,6 +12,16 @@ it("lists every computer that can code, his own included, the newest first", () 
   expect(list).toEqual([{ id: "rnr_b", name: "rnr_b", kind: "pc", online: false }, { id: "rnr_a", name: "rnr_a", kind: "pc", online: true }, { id: "dev_mac", name: "dev_mac", kind: "mac", online: true }])
 })
 
+it("keeps the runner’s reported name separate from the nickname, including after another PC reconnects", () => {
+  const first = runner("rnr_a", 1, { name: "OFFICE-PC", nickname: "Work" })
+  const second = runner("rnr_b", 2, { name: "OFFICE-PC", nickname: "Home" })
+  const names = (rows: Runner[]) => coders(rows).map(({ id, name }) => [id, name])
+  expect(names([first, second])).toEqual([["rnr_b", "Home"], ["rnr_a", "Work"]])
+  expect(names([{ ...second, online: false }, first])).toEqual(names([first, second]))
+  expect(names([first, { ...second, nickname: "Work" }])).toEqual([["rnr_b", "2 · Work"], ["rnr_a", "1 · Work"]])
+  expect(names([first, { ...second, nickname: undefined }])).toEqual([["rnr_b", "OFFICE-PC"], ["rnr_a", "Work"]])
+})
+
 it("starts on one that has the project, then one that's online, then the newest", () => {
   const list = [runner("old", 1), runner("away", 2, { online: false }), runner("new", 3)]
   expect(pick(list)).toBe("new")

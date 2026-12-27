@@ -50,6 +50,44 @@ function mount(view = <DevicesView />, initialTv?: TvSettings) {
 }
 
 describe("Devices", () => {
+  it("offers nicknames only when supported, keeps failed edits, and resets to the reported name", async () => {
+    const { push, el, click, messages, list } = mount()
+    const pc = { id: "desk", kind: "windows" as const, name: "Study PC", online: true }
+    push({ type: "devices", id: list, devices: [pc] })
+    expect(el.textContent).not.toContain("Add nickname")
+    push({ type: "features", types: ["devices.link", "device.nickname"] })
+    click("Add nickname")
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Nickname"]')!
+    expect(input.maxLength).toBe(48)
+    const name = "Atelier-de-développement-international-Montréal"
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, " " + name)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    const save = () => act(() => { input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+    save()
+    const edits = () => messages("device.nickname")
+    expect(edits()[0]).toMatchObject({ target: "device", device: pc.id, nickname: name, was: null })
+    await act(async () => { push({ type: "error", id: edits()[0].id, error: "Try again" }) })
+    expect(input.value.trim()).toBe(name)
+    expect(document.body.textContent).toContain("Try again")
+    save()
+    await act(async () => {
+      push({ type: "devices", devices: [{ ...pc, nickname: name }] })
+      push({ type: "ok", id: edits()[1].id })
+    })
+    expect(el.querySelector("h2")?.textContent).toBe(name)
+    expect(el.querySelector("nav span.truncate[title]")?.getAttribute("title")).toBe(name)
+    click("Edit nickname")
+    click("Reset nickname")
+    expect(edits()[2]).toMatchObject({ target: "device", device: pc.id, nickname: null, was: name })
+    await act(async () => {
+      push({ type: "devices", devices: [pc] })
+      push({ type: "ok", id: edits()[2].id })
+    })
+    expect(el.querySelector("h2")?.textContent).toBe(pc.name)
+  })
+
   it.each(["Home", "Devices"])("submits a stuck run retry once from %s, even across a fast receipt", (view) => {
     const run = { id: "nopa", state: "running" as const, title: "Book a table", app: "Safari", device: "Mac", stuck: "Sign-in required" }
     const { click, push, messages, el, client } = mount(view === "Home" ? <RunCard run={run} color="#507EEC" /> : <RunLine run={run} />)

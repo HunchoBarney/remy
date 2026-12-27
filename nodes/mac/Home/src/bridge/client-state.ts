@@ -265,7 +265,7 @@ export const appRequestId = () => crypto.getRandomValues(new Uint32Array(4)).joi
 export type AppList = Extract<Inbound, { type: "apps"; apps: ConnectedApp[] }>
 export const listed = (message: Extract<Inbound, { type: "apps" }>): message is AppList => Array.isArray(message.apps)
 export const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
-export const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run|bots|did)\.)/
+export const HOME_SCOPED = /^((request|stop|undo|device\.nickname)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run|bots|did)\.)/
 
 export const CONNECT_MS = 5_000
 export const FIRST_CONNECT_MS = 20_000
@@ -377,7 +377,7 @@ export function clearedHomePatch(state: RemyState): Partial<RemyState> {
     catchups: {}, errands: {}, travel: {}, link: null,
     turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
     feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], answers: {}, updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, newerMail: {}, unavailableFeedDetails: {},
-    deviceCode: null, deviceStates: {}, features: state.features.filter((type) => type !== "devices.link"),
+    deviceCode: null, deviceStates: {}, features: state.features.filter((type) => type !== "devices.link" && type !== "device.nickname"),
     did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
     loaded: { ...state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
   }

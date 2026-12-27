@@ -96,3 +96,37 @@ test("a computer joins with a code, does a run, survives a restart of its link, 
   assert.ok(!(await objects("runner")).some(({ id }) => id === joined.runner))
   assert.deepEqual((await objects("run")).filter(({ id }) => id === next.run).map(({ state, reason }) => [state, reason]), [["failed", "His PC was removed."]])
 })
+
+test("nicknames belong to the existing device and runner, not to their reported names", async () => {
+  const nickname = (target, device, nickname, was = null) => ask({ type: "device.nickname", target, device, nickname, was })
+  const here = async () => (await ask({ type: "devices.list" })).devices.find((d) => d.this)
+  const mac = await here()
+  assert.ok(mac)
+  assert.equal((await nickname("device", mac.id, "Work")).type, "ok")
+  assert.equal((await nickname("device", mac.id, "Home")).type, "error")
+  assert.equal((await nickname("device", mac.id, "Work".repeat(13), "Work")).type, "error")
+  assert.equal((await here()).nickname, "Work")
+  assert.equal((await nickname("device", mac.id, null, "Work")).type, "ok")
+  assert.deepEqual(await here(), mac)
+
+  const { code } = await ask({ type: "runners.invite" })
+  const { secret, key } = fresh()
+  const { runner } = await join({ code, name: "His PC", kind: "pc", key })
+  const token = runner + "." + secret
+  const row = async () => (await objects("runner")).find(({ id }) => id === runner)
+  assert.equal((await nickname("runner", runner, "Home")).type, "ok")
+  for (let i = 0; i < 2; i++) {
+    const pc = await connect(token)
+    pc.say(hello())
+    assert.equal((await pc.hears("ready", ({ type }) => type === "runner.ready")).runner, runner)
+    const current = await row()
+    assert.deepEqual([current.name, current.nickname, current.online], ["His PC", "Home", true])
+    pc.socket.terminate()
+    await until("offline", async () => !(await row()).online)
+  }
+  assert.equal((await nickname("runner", runner, null, "Home")).type, "ok")
+  assert.equal((await row()).nickname, undefined)
+  assert.equal((await ask({ type: "runners.remove", runner })).type, "ok")
+  assert.equal((await nickname("runner", runner, "Home")).type, "error")
+  assert.equal(await row(), undefined)
+})

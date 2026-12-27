@@ -452,8 +452,8 @@ export class CoreSource implements WorkSource {
   private from: unknown[] = []
   /** Whether the client changed anything the work is made from. Most of what it does, like a letter he types, is not. */
   private moved() {
-    const { homeGeneration, connection, features, apps, tasks, did, activity, errors } = this.client.state
-    const now = [homeGeneration, connection, features, apps, tasks, did, activity, errors, this.cache.currentKey()]
+    const { homeGeneration, connection, features, apps, tasks, did, activity, errors, devices } = this.client.state
+    const now = [homeGeneration, connection, features, apps, tasks, did, activity, errors, devices, this.cache.currentKey()]
     const moved = now.some((value, i) => value !== this.from[i])
     this.from = now
     return moved
