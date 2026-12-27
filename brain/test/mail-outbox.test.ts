@@ -243,6 +243,22 @@ test("a send found in Sent, now or after a restart, leaves no draft behind", asy
   }
 });
 
+test("Finding an earlier send after restart never consumes a draft saved for the retry", async () => {
+  const { composio, mine, ask, send, restart, rest } = setup();
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : tool === "GMAIL_FETCH_EMAILS" ? { status: 500 } : undefined;
+  await send();
+  assert.equal((await rest())[0].state, "unsure");
+  composio.fault = undefined;
+  const { draft } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
+  const revision = mine.drafts.get(draft);
+  assert.ok(revision);
+  restart();
+  await send({ draft });
+  assert.equal((await rest())[0].state, "sent");
+  assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, [...mine.drafts], composio.of("GMAIL_DELETE_DRAFT")], [1, [[draft, revision]], []]);
+});
+
+
 test("an outbox full of long messages still fits one answer, and each can be asked for whole", async () => {
   const { ask, send } = setup();
   for (let i = 0; i < 4; i++) await send({ key: `compose-${i}`, text: `${i}${"é".repeat(200_000)}` }, 30_000);
