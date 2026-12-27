@@ -62,12 +62,12 @@ export class PlanCache {
     this.sql.exec("DELETE FROM plan_cache WHERE at <= ? AND substr(key, 1, 4) = 'cal:'", now - this.keeps);
   }
 
-  providerCurrent(prefix: string): () => boolean {
+  providerCurrent(prefix: string) {
     const key = this.own(prefix);
     const token = this.root.providerTokens.get(key) ?? Symbol();
     this.root.providerTokens.set(key, token);
     const until = this.now() + this.keeps;
-    return () => this.now() < until && this.root.providerTokens.get(key) === token;
+    return Object.assign(() => this.now() < until && this.root.providerTokens.get(key) === token, { until });
   }
 
   guard(): () => void {

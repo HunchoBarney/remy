@@ -24,7 +24,7 @@ function evidence(row: object) {
   return JSON.stringify([row, answer && inviteTitles.get(answer)]);
 }
 
-const fingerprint = (source: string, event: CalEvent) => digest(JSON.stringify([source, evidence(event)]));
+const fingerprint = (source: string, event: Omit<CalEvent, "calendar">) => digest(JSON.stringify([source, evidence(event)]));
 
 export function inviteCheck(cache: PlanCache, now: () => number, id: string, shown: Invite | undefined, midnight: (day: string) => number) {
   const [app, account] = id.split(":");
@@ -84,6 +84,20 @@ export function cachedCopies(cache: PlanCache, now: () => number, id: string, pr
   if (!best || conflict) return { copies: liveDelete && reread !== undefined ? [] : copies, current: undefined, reread };
   const check = reviewCheck(cache, now, id, prefix, calendar, fingerprint(best.calendar, best.cached), best.until);
   return { copies, current: { ...best, check }, reread: undefined };
+}
+
+export function liveCheck(cache: PlanCache, now: () => number, id: string, prefix: string, calendar: string, reread: string, source = cache.providerCurrent(prefix)) {
+  let expected: string | undefined, matched: (() => boolean) | undefined;
+  const check = () => {
+    if (!source() || matched?.() === false) return false;
+    const next = cachedCopies(cache, now, id, prefix, calendar, prefix === "cal:outlook:events:");
+    if (!next.current) return next.reread === reread;
+    if (expected && fingerprint(calendar, next.current.cached) !== expected) return false;
+    if (!next.current.cached.guests && next.copies.some((copy) => copy.guests)) return false;
+    matched ??= next.current.check;
+    return true;
+  };
+  return Object.assign(check, { read(row: Omit<CalEvent, "calendar">) { expected = fingerprint(calendar, row); } });
 }
 
 function reviewCheck(cache: PlanCache, now: () => number, id: string, prefix: string, calendar: string | undefined,

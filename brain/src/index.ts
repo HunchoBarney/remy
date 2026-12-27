@@ -257,6 +257,7 @@ type ClarificationPrompt = ClarificationSelection & {
   scope: ClarificationScope; run: string; at: number; address: string; question: string; recipient?: RecipientQuestion;
 };
 type RequestContext = {
+  calendarPress?: (() => boolean) & { until?: number };
   botLive?: () => boolean;
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
@@ -3933,6 +3934,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       for (const heard of this.hearing.values()) if (heard.waits) this.unhear(heard);
     }
     const ingress: RequestContext = {
+      calendarPress: message.type === "calendar.update" || message.type === "calendar.delete" ? this.calendar.pressCheck(message.event?.id)
+        : message.type === "feed.act" && message.action === "rsvp" && !(message.shown && message.answer === "yes") ? this.calendar.pressCheck(message.item)
+        : message.type === "event.rsvp" && message.shown === undefined ? this.calendar.pressCheck(message.event) : undefined,
       heard: message.type === "request" && message.via === "voice" && node && !this.wiped && typeof message.id === "string" && isRequestId(message.id) && typeof message.text === "string" && message.text.trim() && this.speaks(ws)
         ? this.hear(ws, message.id, message.text) : undefined,
       clarificationScope,
@@ -5120,7 +5124,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
   private async window(ws: WebSocket, message: Exclude<Inbound, ReceiptMessage | { type: "hello" | "request" | "result" | "stop" }>,
-    { withdrawal, admission, botLive }: Pick<RequestContext, "withdrawal" | "admission" | "botLive"> = {}, inventoryRequest?: { order: number; generation: number }): Promise<void> {
+    { withdrawal, admission, botLive, calendarPress }: Pick<RequestContext, "withdrawal" | "admission" | "botLive" | "calendarPress"> = {}, inventoryRequest?: { order: number; generation: number }): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, node, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const mailActions = attached(ws).mailActions === true;
@@ -5147,6 +5151,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", type: message.type }));
       return send({ type: "error", id: (message as { id?: unknown }).id, error: "device_key_required" });
     }
+    if (calendarPress?.() === false) throw new Refusal("Refresh the calendar first.");
     switch (message.type) {
       case "bots.get":
       case "bots.change": {
@@ -5530,12 +5535,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             return;
           }
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
-          const { apps, run, google, current } = await this.inviteRoute(home, item.id, timeZone, item);
+          const { apps, run, google, current } = await this.inviteRoute(home, item.id, timeZone, item, calendarPress);
           if (!current()) throw new Refusal("Refresh the calendar first.");
           const ask = await this.calendar.rsvp(apps, run, item.id, message.answer ?? "yes", timeZone, google, true);
           if (ws.readyState >= 2) return;
           if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+          this.calendar.keepReview(ask.action, current);
+          this.calendar.keepReview(ask.action, calendarPress);
           this.invites.set(ask.action, item.id);
           this.ask(ws, ask);
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
@@ -6135,12 +6142,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         } : undefined;
         if (key && !recheck) this.undos.claim(key);
         let current: (() => boolean) | undefined = message.type === "calendar.update" ? this.calendar.inviteCheck(String(message.event?.id ?? "")) : undefined;
-        const calendar = message.type === "calendar.update" && !current ? String(message.event?.calendar ?? "") : "";
-        const account = /^googlecalendar:([a-f0-9]{64}):/.exec(calendar)?.[1];
-        const prefix = account ? `cal:googlecalendar:${account}:events:` : calendar.startsWith("outlook:") ? "cal:outlook:events:" : undefined;
-        const setup = prefix && this.calendar.cache.providerCurrent(prefix);
         const allowed = () => message.type !== "calendar.update" || (this.reachable(ws) && admission?.live() !== false
-          && (!setup || setup()) && (current?.() ?? true));
+          && calendarPress?.() !== false && current?.() !== false);
         const { apps, run, google } = await this.cloudReads(home, true, allowed);
         if (!allowed()) throw new Refusal("Refresh the calendar first.");
         const item = message.type === "calendar.create"
@@ -6159,16 +6162,18 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const target = String(message.event?.calendar ?? "");
         const googleTarget = target.startsWith("googlecalendar:");
         const press = target.startsWith("outlook:") && Array.isArray(message.seen) ? this.calendar.remove(message.event, timeZone, undefined, true) : undefined;
-        const check = press && "prompt" in press ? outlookPressCheck(this.calendar, press) : undefined;
-        const stopped = () => ws.readyState >= 2 || admission?.live() === false;
+        const check = press && "prompt" in press ? outlookPressCheck(this.calendar, press, message as unknown as PressedDelete) : undefined;
+        const stopped = () => ws.readyState >= 2 || admission?.live() === false || calendarPress?.() === false;
         const { google, run } = googleTarget || message.seen ? await this.cloudReads(home, true, check && (() => !stopped() && check())) : {};
         if (ws.readyState >= 2) return;
         if (admission?.live() === false) throw new Refusal("Stopped before deleting the event.");
         if (googleTarget && !google?.writable) throw new Refusal("Refresh the calendar first.");
         const asked = press ?? this.calendar.remove(message.event, timeZone, google);
         const done = Array.isArray(message.seen) && "prompt" in asked ? await deletePressed(this.calendar, asked, message as unknown as PressedDelete, run, timeZone, stopped, check) : asked;
-        if ("prompt" in done) this.ask(ws, done);
-        else this.didWrite(message, done);
+        if ("prompt" in done) {
+          this.calendar.keepReview(done.action, calendarPress);
+          this.ask(ws, done);
+        } else this.didWrite(message, done);
         send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), ...("prompt" in done ? {} : { deleted: true }) });
         if (!("prompt" in done)) send({ type: "activity", item: done });
         return;
@@ -6176,7 +6181,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "event.rsvp": {
         if (message.shown !== undefined) return this.answerShown(ws, home, message, timeZone, admission?.live);
         const id = String(message.event ?? "");
-        const { apps, run, google } = await this.inviteRoute(home, id, timeZone);
+        const { apps, run, google } = await this.inviteRoute(home, id, timeZone, undefined, calendarPress);
         const item = await this.calendar.rsvp(apps, run, id, message.answer, timeZone, google);
         this.didWrite(message, item);
         const [calendar] = await Promise.all([this.calendarNow(home, timeZone), this.inviteAnswered(home, id)]);
@@ -6663,10 +6668,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     })) };
   }); }
 
-  private async inviteRoute(home: string | undefined, id: string, timeZone: string, pressed?: Kept) {
+  private async inviteRoute(home: string | undefined, id: string, timeZone: string, pressed?: Kept, first?: () => boolean) {
     let current = this.calendar.inviteCheck(id, pressed, timeZone);
     if (!current && pressed && this.calendar.inviteCheck(id)) throw new Refusal("Refresh the calendar first.");
-    const { apps, run, google } = await this.cloudReads(home, true, () => current?.() ?? true);
+    const { apps, run, google } = await this.cloudReads(home, true, () => first?.() !== false && current?.() !== false);
     const latest = this.feed.item(id, true);
     const invite = latest && (pressed ?? latest);
     if (!current && google && invite?.ref?.calendar === "primary" && invite.due_at !== undefined) {
@@ -6677,7 +6682,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       });
       current = this.calendar.inviteCheck(id, invite, timeZone);
     }
-    if (!current?.() || (pressed && (!latest || !this.calendar.inviteCheck(id, latest, timeZone)))) throw new Refusal("Refresh the calendar first.");
+    if (first?.() === false || !current?.() || (pressed && (!latest || !this.calendar.inviteCheck(id, latest, timeZone)))) throw new Refusal("Refresh the calendar first.");
     return { apps, run, google, current };
   }
 
