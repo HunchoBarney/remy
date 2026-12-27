@@ -6726,7 +6726,7 @@ test("a checked-only Today invite survives an identical replacement and an Outlo
   }, { calendar: "outlook:work", title: "Other", start: NOW + 3 * HOUR }, "UTC");
   assert.deepEqual(calls, ["OUTLOOK_LIST_CALENDARS", "OUTLOOK_CALENDAR_CREATE_EVENT"]);
   await say({ type: "confirm.answer", id: question.id, yes: true, source: "tap" });
-  assert.deepEqual(writes, [{ calendar_id: "primary", event_id: "board", rsvp_response: "declined" }]);
+  assert.deepEqual(writes, [{ calendar_id: "home-calendar", event_id: "board", rsvp_response: "declined" }]);
 });
 
 test("a reconnected window can see a reviewed invite only for the rest of its original hour", async (t) => {
