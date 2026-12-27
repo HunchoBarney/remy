@@ -244,9 +244,9 @@ export function plainDraft(raw: Raw, words: string): boolean {
 }
 
 /** Whether a message goes to this one address, with no copies, files or pictures. */
-export function onlyTo(raw: Raw, email: string): boolean {
+export function onlyTo(raw: Raw, email: string | null): boolean {
   const { to, cc, bcc = [], files, inline } = message(raw, true) ?? { to: [], cc: [], files: [] };
-  return to.length === 1 && to[0].email.toLowerCase() === email && !cc.length && !bcc.length && !files.length && !inline && !attached(raw).length;
+  return to.length === 1 && (email === null || to[0].email.toLowerCase() === email) && !cc.length && !bcc.length && !files.length && !inline && !attached(raw).length;
 }
 
 const bare = ({ html: _html, text: _text, inline: _inline, clipped: _clipped, ...rest }: MailMessage): MailMessage => ({ ...rest, more: true });

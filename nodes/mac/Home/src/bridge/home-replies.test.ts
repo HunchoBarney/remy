@@ -141,6 +141,14 @@ it("asks before what he types on a card takes the place of a reply it couldn't s
   t.client.setReplyDraft(ana.id, "On my way")
   await vi.advanceTimersByTimeAsync(5_000)
   expect(t.count("mail.draft.save")).toBe(0)
+  expect(t.client.state.replyEdits[ana.id]).toBe("On my way")
+  expect(t.composers()).toEqual([])
+  t.client.settleReply(t.client.state.feed[0], true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(0)
+  t.push({ type: "feed", items: [{ ...ana, draft: "From Mail", saved_reply: { version: 7, thread: "t1" } }] })
+  await flush()
+  expect(t.composers()[0].other?.text).toBe("From Mail")
   expect(t.composers()).toMatchObject([{ text: "On my way", other: { version: 7 } }])
   t.client.settleReply(t.client.state.feed[0], true)
   await vi.advanceTimersByTimeAsync(2_000)
@@ -150,9 +158,11 @@ it("asks before what he types on a card takes the place of a reply it couldn't s
 it("carries a pick he made before Mail was here into Mail, also when he sends at once", async () => {
   for (const send of [false, true]) {
     localStorage.clear()
-    const item: FeedItem = { ...ana, draft: undefined, saved_reply: { version: 7, thread: "t1" } }
-    const t = open({ mail: false, items: [item] })
+    const item: FeedItem = { ...ana, draft: "From Mail", saved_reply: { version: 7, thread: "t1" } }
+    const t = open({ mail: false })
     t.client.setReplyDraft(ana.id, "On my way")
+    t.push({ type: "feed", items: [item] })
+    expect(t.client.state.feed[0].draft).toBe("From Mail")
     t.client.settleReply(item, true)
     if (send) {
       void t.client.sendReplies([{ item: ana.id, text: "On my way", over: 7 }], "send")

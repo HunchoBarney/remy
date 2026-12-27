@@ -9,8 +9,8 @@ import { contactWork, type ContactWork } from "./contacts.ts";
 import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
-import { messageAt, type Raw, sentProof, threadId, type UnsentDraft } from "./mail-read.ts";
-import { type HomeReply, SavedReplies, type SavedReply } from "./saved-replies.ts";
+import { messageAt, onlyTo, plainDraft, type Raw, sentProof, threadId, type UnsentDraft } from "./mail-read.ts";
+import { type HomeReply, SavedReplies, type SavedReply, TEXT_MAX, unchanged } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -62,7 +62,7 @@ export interface FeedItem {
   /** Remy's suggested reply, once the window asked for one with feed.draft. */
   draft?: string;
   /** He has begun a reply himself, in Mail or in Gmail: `draft` is then his own words, or nothing when only Mail can show them. A Send names the `version` he saw. */
-  saved_reply?: { version: number; thread: string; /** The message in Mail it was saved from. */ key?: string };
+  saved_reply?: { version: number; thread: string; /** The message in Mail it was saved from. */ key?: string; alternative?: string };
   reply_expected?: boolean | null;
   /** A send to it timed out and Remy couldn't yet tell whether it posted; a Send checks the thread first. */
   maybe_sent?: boolean;
@@ -482,7 +482,7 @@ export const SOURCES: Record<string, {
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
   sent?(run: Execute, item: Kept, text: string, since: number): Promise<Proof | undefined>;
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
-  detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** The unsent drafts in the conversation. */ drafts?: UnsentDraft[] }>;
+  detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** The unsent drafts in the conversation. */ drafts?: (UnsentDraft & { plain?: boolean })[] }>;
 }> = {
   outlook: {
     kinds: ["reply", "waiting"],
@@ -561,7 +561,12 @@ export const SOURCES: Record<string, {
           ...(Number(file.size) > 0 ? { size: Number(file.size) } : {}), url,
         }))).slice(0, FILES_MAX),
         history: [...earlier.values()],
-        drafts: drafts.map((message) => ({ id: String(message.messageId ?? ""), text: String(message.messageText ?? message.preview?.body ?? "") })),
+        drafts: drafts.map((message) => {
+          const text = String(message.messageText ?? message.preview?.body ?? "");
+          const plain = drafts.length === 1 && gmailId(message.messageId) && !labelled(message, "TRASH") && text.length <= TEXT_MAX &&
+            !unchanged(text, "") && plainDraft(message, text) && onlyTo(message, item.from?.handle?.toLowerCase() ?? "");
+          return { id: String(message.messageId ?? ""), text, plain };
+        }),
       };
     },
   },
@@ -867,7 +872,10 @@ export class Feed {
     if (item.app === "gmail") this.answering(item);
     const mailbox = drafts && mailboxOf(item);
     if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts), now);
-    return { ...base(), ...found };
+    const result = { ...base(), ...found };
+    const draft = drafts?.[0];
+    if (result.saved_reply && draft?.plain && this.savedFor(item)?.revision === draft.id) result.saved_reply.alternative = draft.text;
+    return result;
   }
 
   /** Keeps an email he may be answering, so he still can once a newer one has taken its place. */

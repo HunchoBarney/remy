@@ -246,7 +246,7 @@ export class MailDrafts {
   fromHome(item: FeedItem, text: string, base = 0): string | undefined {
     const { connection_key: account, conversation: thread, from } = item
     const held = this.find(account, thread)
-    if ((item.saved_reply && !item.draft) || !account || !thread || !from?.handle || (held && !forItem(held, item))) return
+    if ((item.saved_reply && !item.draft && !item.saved_reply.alternative) || !account || !thread || !from?.handle || (held && !forItem(held, item))) return
     const key = held?.key ?? newKey()
     const read = this.desk.held(account, thread)
     const draft = base > 0 && read?.saved === base ? savedDraft(read) : undefined

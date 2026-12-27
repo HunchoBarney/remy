@@ -1299,7 +1299,7 @@ export class RemyClient {
 
   /** His reply changed in Mail after he began changing it here: takes Mail's, or keeps this one. */
   settleReply(item: FeedItem, keep: boolean) {
-    if (this.sending.has(item.id) || this.replies.settle(item, keep)) return
+    if ((keep && item.saved_reply && !item.draft && !item.saved_reply.alternative) || this.sending.has(item.id) || this.replies.settle(item, keep)) return
     const { [item.id]: _edit, ...replyEdits } = this.state.replyEdits
     const { [item.id]: _base, ...replyBases } = this.state.replyBases
     if (!keep) this.set({ replyEdits, replyBases })

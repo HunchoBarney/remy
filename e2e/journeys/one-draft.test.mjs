@@ -182,6 +182,7 @@ test("typing on Home takes no place of a reply its card can't show, until he say
   await other.close()
   const original = rig.services.world.gmail.all.find(({ body }) => body === "Ana, can you check slide 7 with me?")
   assert.ok(original)
+  assert.equal(original.cc, "ana@example.com")
   const before = structuredClone(original)
   const dialog = await card(/^Priya Shah/)
   await dialog.getByText("Your unsent reply is in Mail").waitFor()
@@ -206,8 +207,10 @@ test("typing on Home takes no place of a reply its card can't show, until he say
   if (!(await opened.count())) await reader.getByRole("button", { name: "Reply", exact: true }).click()
   await opened.waitFor()
   assert.equal(await opened.inputValue(), before.body)
+  await reader.getByText("ana@example.com", { exact: true }).first().waitFor()
   await opened.fill("Ana, please check slide 7 today.")
   await until("Mail saves his reviewed edit", () => drafts("Q4 deck").join() === "Ana, please check slide 7 today.")
+  assert.equal(rig.services.world.gmail.all.find(({ body }) => body === "Ana, please check slide 7 today.")?.cc, "ana@example.com")
   assert.deepEqual(sent("Q4 deck"), [])
 })
 

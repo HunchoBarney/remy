@@ -1197,6 +1197,24 @@ for (const field of ["cc", "bcc"] as const) for (const delayed of [false, true])
   assert.deepEqual([edited.draft, draftsOf(mine), mine.get(mine.drafts.get(first.draft)!)?.[field]], [first.draft, [NEW], "lee@acme.example"]);
 });
 
+for (const field of ["cc", "bcc"] as const) test(`A Gmail draft with ${field} needs review in Mail even with a current version`, async (t) => {
+  const { mine, compose, say, reply, open, replies, said, item, composio } = await both(t);
+  const extra = { [field]: ["lee@acme.example"] };
+  const { id } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD, ...extra }) as { id: string };
+  assert.equal((await open()).saved_reply.alternative, undefined);
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const opened = thread.messages.find((one: any) => one.draft === id);
+  assert.equal(opened.id, mine.drafts.get(id));
+  await reply(NEW, { over: thread.saved });
+  const attempt = { type: "mail.draft.save", compose: compose(NEW), base: thread.saved };
+  assert.match((await say(attempt)).error, /Review it in Mail/);
+  await say({ type: "feed.send", replies: [{ item, text: NEW, over: thread.saved, key: "compose-1", seen: ["a1"] }] });
+  assert.deepEqual([replies(), said("mail.replied"), mine.drafts.size, mine.drafts.get(id)], [[], [], 1, opened.id]);
+  assert.deepEqual(composio.calls.filter(({ tool }) => /CREATE_EMAIL_DRAFT|UPDATE_DRAFT|DELETE_DRAFT/.test(tool)), []);
+  const edited = await say({ ...attempt, compose: compose(NEW, { draft: id, ...extra }), opened: opened.id });
+  assert.deepEqual([edited.draft, draftsOf(mine), mine.get(mine.drafts.get(id)!)?.[field]], [id, [NEW], "lee@acme.example"]);
+});
+
 test("of the drafts he wrote in Gmail, only a single one to the same person goes when he keeps another", async (t) => {
   for (const [others, left] of [[["dana@acme.example"], []], [["lawyer@law.example"], ["Draft 0"]], [["dana@acme.example", "lawyer@law.example"], ["Draft 0", "Draft 1"]]]) {
     const { row, say, compose, mine, settle } = await both(t);

@@ -458,9 +458,9 @@ export class MailDesk {
     const before = base === undefined ? undefined : his;
     // One he pressed Send on is a message in the outbox by now, and these words come after it.
     const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
-    if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text ? { text: other.text } : {}) } };
+    if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text && other.to === given.to[0]?.toLowerCase() ? { text: other.text } : {}) } };
     const unverified = "Couldn't verify the draft in Gmail. Finish or delete it there first.";
-    const hidden = his?.state === "saved" && !his.text;
+    const hidden = his?.state === "saved" && (!his.text || his.to !== given.to[0]?.toLowerCase());
     if (hidden && (other || base === his.version || (given.draft && given.draft === his.draft))) {
       if (!opened || opened !== this.replies.messageIn(his.draft) || given.draft !== his.draft || base !== his.version) {
         throw new Refusal("Your unsent reply may include other recipients or files. Review it in Mail first.");
@@ -472,8 +472,11 @@ export class MailDesk {
     let native: string | undefined;
     if (his?.state === "native" && (given.draft || (other && his.copies.length === 1))) {
       const current = await this.nativeDraft(route, thread, his).catch(() => undefined);
-      if (!current || (given.draft && (given.draft !== current.draft || base !== his.version || given.to.length !== 1 || !onlyTo(current.raw, given.to[0].toLowerCase()))) || this.replies.find(mailbox, thread)?.version !== his.version) {
-        throw new Refusal(unverified);
+      if (!current || this.replies.find(mailbox, thread)?.version !== his.version ||
+          (given.draft && (given.draft !== current.draft || base !== his.version))) throw new Refusal(unverified);
+      const direct = given.draft && opened && opened === his.revision;
+      if (!direct && !onlyTo(current.raw, given.draft ? given.to[0]?.toLowerCase() ?? "" : null)) {
+        throw new Refusal("Your unsent reply has other recipients. Review it in Mail first.");
       }
       native = current.draft;
     } else if (mail.draft && this.free(mail) && (base !== undefined || his?.draft === mail.draft)) {
