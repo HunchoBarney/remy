@@ -14,15 +14,15 @@ export function inviteCheck(cache: PlanCache, now: () => number, id: string, sho
   const [app, account] = id.split(":");
   const prefix = app === "googlecalendar" ? `cal:googlecalendar:${account}:events:` : `cal:${app}:events:`;
   const { current } = cachedCopies(cache, now, id, prefix);
-  if (!current) return;
-  if (shown) {
-    const at = (ms: number) => shown.all_day ? midnight(new Date(ms).toISOString().slice(0, 10)) : ms;
-    const event = current.cached;
-    if (event.answer?.status !== "pending" || event.answer.series !== shown.series || event.title !== shown.title
-      || !!event.all_day !== !!shown.all_day || shown.due_at === undefined || event.start !== at(shown.due_at)
-      || (shown.end_at !== undefined && event.end !== at(shown.end_at))) return;
-  }
+  if (!current || (shown && !matchesInvite(current.cached, shown, midnight))) return;
   return current.check;
+}
+
+export function matchesInvite(event: Omit<CalEvent, "calendar">, shown: Invite, midnight: (day: string) => number) {
+  const at = (ms: number) => shown.all_day ? midnight(new Date(ms).toISOString().slice(0, 10)) : ms;
+  return event.answer?.status === "pending" && event.answer.series === shown.series && event.title === shown.title
+    && !!event.all_day === !!shown.all_day && shown.due_at !== undefined && event.start === at(shown.due_at)
+    && (shown.end_at === undefined || event.end === at(shown.end_at));
 }
 
 export function matchedCopy(cache: PlanCache, id: string, prefix: string): boolean {

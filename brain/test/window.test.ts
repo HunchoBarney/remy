@@ -6604,6 +6604,9 @@ for (const changed of [false, true]) test(`a cold feed decline compares the whol
   if (changed) {
     assert.equal(question, undefined);
     assert.match(sent.find((frame) => frame.id === "review")?.error, /Refresh/);
+    await say({ type: "feed.act", id: "retry", item: invite.id, action: "rsvp", answer: "no" });
+    assert.match(sent.find((frame) => frame.id === "retry")?.error, /Refresh/);
+    assert.equal(sent.some((frame) => frame.type === "confirm"), false);
   } else {
     assert.ok(question?.prompt.includes(summary.slice(0, 200)));
   }
