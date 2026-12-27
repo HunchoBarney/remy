@@ -339,7 +339,12 @@ export class MailDesk extends MailReader {
   async reviewReply(compose: MailCompose) {
     if (!this.reviewable) throw new Error("Update Remy to send Gmail replies.")
     if (!this.state.online) throw new Error("Reconnect to review this reply.")
-    return (await this.ask({ type: "mail.review", compose }, "mail.review")).review
+    const { review } = await this.ask({ type: "mail.review", compose, ...(compose.draft_files && { draftHeaders: true as const }) }, "mail.review")
+    if (compose.draft_files && !review.checkOnly && (typeof review.subject !== "string" || !review.from || !review.files?.length)) {
+      this.cancelReply(review.ticket)
+      throw new Error("Update Remy to review this Gmail draft. Check Sent first.")
+    }
+    return review
   }
 
   cancelReply(ticket: string) {

@@ -645,7 +645,38 @@ function matchingRecipients(raw: Raw, mail: Pick<MailCompose, "to" | "cc" | "bcc
 
 const plain = (value: string) => value.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
 
-function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sent?: Raw): boolean | "other recipients" | "possible" | undefined {
+export type KeptReply = { opened: string; from: string; subject: string; files: MailFile[] };
+export const inFlightDraft = Symbol("Gmail draft at dispatch");
+
+function draftHeaders(raw: Raw, full: boolean) {
+  const values = (field: string) => headerValues(raw, (key) => key.trim().toLowerCase() === field);
+  const senders = [...values("from"), ...values("sender")].map((value) => draftAddress(text(value).trim()));
+  const titles = values("subject");
+  const from = senders[0], subject = headerText(titles[0]);
+  if (full && (typeof header(raw, "from") !== "string" || typeof header(raw, "subject") !== "string")) return;
+  if (!from || senders.some((address) => address !== from) || !titles.length
+    || titles.some((title) => typeof title !== "string" || headerText(title) !== subject)) return;
+  return { from, subject };
+}
+
+export function agreesWithDraft(raw: Raw, kept: KeptReply) {
+  const headers = draftHeaders(raw, false);
+  return headers?.from === kept.from && headers.subject === kept.subject && agrees(raw, kept.files)
+    && (!hasParts(raw) || JSON.stringify(message(raw, false)?.files) === JSON.stringify(kept.files));
+}
+
+export async function readKeptReply(run: MailRun, mail: MailCompose, opened: string) {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: opened, format: "full" }));
+  if (!raw || !mail.draft || threadId(raw) !== mail.thread || gmailLabels(raw).has("SENT")) return;
+  const headers = draftHeaders(raw, true);
+  if (!headers || matchesMessage(raw, opened, { ...mail, opened, subject: headers.subject }) !== true) return;
+  const files = message(raw, false)?.files;
+  if (!files?.length || files.some((file) => !file.id || file.id.startsWith("part:"))) return;
+  const ids = [...await draftIds(run)].filter(([, draft]) => draft === mail.draft);
+  if (ids.length === 1 && ids[0][0] === opened) return { opened, ...headers, files };
+}
+
+function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose & { [inFlightDraft]?: KeptReply }, sent?: Raw): boolean | "other recipients" | "possible" | undefined {
   const flat = sent && raw && mail.thread && !hasParts(raw) && !raw.payload?.body && !raw.payload?.parts && typeof raw.messageText === "string" && !!raw.messageText.trim();
   const current = raw && message(raw, !!flat);
   if (!raw || !current || current.more || current.id !== id || !current.labels.includes(sent ? "SENT" : "DRAFT") || current.labels.includes("TRASH")
@@ -664,7 +695,11 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
   }
   if (flat && current.files.length) return;
   if (mail.draft_files) {
-    if (mail.opened !== id || !current.files.length) return false;
+    if (sent && mail.thread) {
+      const kept = mail[inFlightDraft];
+      if (!kept || kept.opened !== id || current.labels.includes("DRAFT") || threadId(raw) !== mail.thread
+        || !draftHeaders(raw, true) || !agreesWithDraft(raw, kept) || !agreesWithDraft(sent, kept)) return;
+    } else if (mail.opened !== id || !current.files.length) return false;
   } else {
     const files = mail.files ?? [];
     if (current.files.length !== files.length || files.some((file, i) => current.files[i].name !== file.name || current.files[i].mime !== file.mime.toLowerCase()

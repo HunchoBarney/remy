@@ -52,7 +52,7 @@ function setup(keys = ["work", "home"], words?: Words) {
     const checking = desk.reviewReply(compose)
     const request = last("mail.review")
     expect(request.compose).toEqual(compose)
-    say({ type: "mail.review", id: request.id, review: { ticket: crypto.randomUUID(), from: "me@example.com", to: compose.to, messages: [{ id: "a-1", from: "ana@example.com", text: "Lunch?", at: NOW, sent: false }] } })
+    say({ type: "mail.review", id: request.id, review: { ticket: crypto.randomUUID(), from: "me@example.com", to: compose.to, ...(compose.draft_files && { subject: "AW: Lunch", files: desk.snapshot().composers[key].kept }), messages: [{ id: "a-1", from: "ana@example.com", text: "Lunch?", at: NOW, sent: false }] } })
     return { compose, ticket: (await checking).ticket }
   }
   const submitReply = async (key: string) => desk.submit(key, await review(key))
@@ -1958,6 +1958,20 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
   })
 
+  it("refuses an old review with no Gmail draft subject, but accepts an explicitly empty one", async () => {
+    const t = await reply()
+    const mail = { ...t.desk.forReview(t.writer()!, t.key), draft: "d9", draft_files: true as const }
+    const review = { ticket: "one", from: "alias@example.com", to: mail.to, files: [{ id: "f", name: "Lease.pdf", mime: "application/pdf" }], messages: [] }
+    const check = t.desk.reviewReply(mail)
+    t.say({ type: "mail.review", id: t.last("mail.review").id, review })
+    await expect(check).rejects.toThrow(/Update Remy.*Check Sent/)
+    expect(t.last("mail.review.cancel").ticket).toBe("one")
+    const fresh = t.desk.reviewReply(mail)
+    t.say({ type: "mail.review", id: t.last("mail.review").id, review: { ...review, ticket: "two", subject: "" } })
+    expect(await fresh).toMatchObject({ ticket: "two", subject: "", from: "alias@example.com" })
+    expect(t.count("mail.submit") + t.count("mail.send")).toBe(0)
+  })
+
   it("sends a Gmail draft with the files it already has, adding none, and lets him take a discard back", async () => {
     const t = await reply()
     t.desk.close(t.key)
@@ -1976,6 +1990,7 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
     expect(t.count("mail.draft.save")).toBe(0)
     await t.submitReply(writer().key)
+    expect(t.last("mail.review").draftHeaders).toBe(true)
     expect(t.last("mail.submit").compose).toMatchObject({ draft: "d9", draft_files: true })
     expect(t.last("mail.submit").compose.files).toBeUndefined()
   })

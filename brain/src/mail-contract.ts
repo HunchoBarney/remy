@@ -169,6 +169,7 @@ export type MailHelp =
   | { kind: "task"; task: MailTaskDraft };
 
 export type GmailReview = {
+  subject?: string;
   checkOnly?: true;
   cc?: string[];
   bcc?: string[];
@@ -188,7 +189,7 @@ export type MailRequest =
   | { type: "mail.file"; id: string; account: string; message: string; file: MailFile; /** A small picture's bytes as a data: URL instead of a link. */ inline?: true }
   | { type: "mail.label"; id: string; account: string; address: string; edit: LabelEdit }
   | { type: "mail.change"; id: string; account: string; threads: string[]; change: MailChange }
-  | { type: "mail.review"; id: string; compose: MailCompose }
+  | { type: "mail.review"; id: string; compose: MailCompose; draftHeaders?: true }
   | { type: "mail.submit"; id: string; compose: MailCompose; ticket: string; hold?: number }
   | { type: "mail.review.cancel"; id: string; ticket: string }
   | { type: "mail.send"; id: string; compose: MailCompose; /** How long Undo works, in ms. */ hold?: number }

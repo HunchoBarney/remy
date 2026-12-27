@@ -1,6 +1,7 @@
 import { Refusal } from "./calendar.ts";
 import { sha256 } from "./homes.ts";
 import type { GmailReview } from "./mail-contract.ts";
+import type { KeptReply } from "./mail-read.ts";
 
 export const UPDATE_REPLY = "Update Remy to send Gmail replies. Check Sent first. An earlier reply might not appear there.";
 export const REVIEW_REPLY = "Review this conversation again before sending. An earlier reply might not appear in Sent.";
@@ -27,7 +28,7 @@ export type ReviewSource = {
   thread: string;
   body: readonly ["home" | "mail", unknown];
   plain?: string[];
-  read: () => Promise<{ snapshot: string; view: Omit<GmailReview, "ticket"> }>;
+  read: () => Promise<{ snapshot: string; view: Omit<GmailReview, "ticket">; kept?: KeptReply }>;
 };
 
 export async function prepareReply(session: Session, source: ReviewSource): Promise<GmailReview> {
@@ -85,9 +86,10 @@ export async function takeReply(session: Session, source: ReviewSource, ticket: 
       async verify() {
         current();
         if (row.snapshot === "check") throw new Refusal(REVIEW_REPLY);
-        const { snapshot } = await source.read().catch(() => { throw new Refusal(REVIEW_REPLY); });
+        const { snapshot, kept } = await source.read().catch(() => { throw new Refusal(REVIEW_REPLY); });
         if (row.snapshot !== snapshot) throw new Refusal(REVIEW_REPLY);
         current();
+        return kept;
       },
     };
   } catch (error) {

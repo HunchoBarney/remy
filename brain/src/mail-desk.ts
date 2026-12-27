@@ -11,7 +11,7 @@ import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { editLabel } from "./mail-labels.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageAt, messageId, messageThrough, onlyEarlierSent, onlyTo, sameDraft, sameReplyDraft, sentEvidence, sentRows, sentWords, type Sorter, threadMessages, uniqueSent, unseen } from "./mail-read.ts";
+import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, gmailId, inFlightDraft, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageAt, messageId, messageThrough, onlyEarlierSent, onlyTo, sameDraft, sameReplyDraft, sentEvidence, sentRows, sentWords, type Sorter, threadMessages, uniqueSent, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -294,11 +294,15 @@ export class MailDesk {
         else if (!files) throw new Refusal("This draft changed. Open it again to check it.");
       }
       if (tool === "GMAIL_SEND_EMAIL" && composing?.draft && composing.opened) await this.reviewedDraft(read, composing.draft, composing.opened);
-      if (tool === "GMAIL_SEND_DRAFT" && composing?.draft_files) {
+      if (tool === "GMAIL_SEND_DRAFT" && composing?.draft_files && !permit) {
         if (!composing.opened || !composing.draft || args.draft_id !== composing.draft || (await draftIds(read)).get(composing.opened) !== composing.draft) throw new Refusal("Open the draft to check its files again.");
         this.outbox.sendingDraft(composing);
       }
-      await permit?.verify();
+      const kept = await permit?.verify();
+      if (tool === "GMAIL_SEND_DRAFT" && permit) {
+        if (!kept || !composing?.draft_files || composing.draft !== args.draft_id) throw new Refusal(REVIEW_REPLY);
+        Object.defineProperty(composing, inFlightDraft, { value: kept });
+      }
       const data = await apps.execute(tool, args, undefined, { app: route.app, id: route.id });
       const made = tool === "GMAIL_CREATE_EMAIL_DRAFT" || tool === "GMAIL_UPDATE_DRAFT" ? draftMade(data) : undefined;
       if (composing && (update || tool === "GMAIL_CREATE_EMAIL_DRAFT")) {
@@ -346,7 +350,7 @@ export class MailDesk {
       const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });
       if (unsent) throw new Refusal(unsent.why);
     }
-    const write = this.writer(route, false, !mail.thread ? mail : undefined, permit);
+    const write = this.writer(route, false, !mail.thread || (permit && mail.draft_files) ? mail : undefined, permit);
     return deliver(write, mail, timeZone, !!permit).finally(() => this.sent.delete(mail.account));
   }
 
@@ -770,7 +774,7 @@ export class MailDesk {
       case "mail.send": {
         const mail = composeOf(message.compose);
         const reply = !!mail.thread && !mail.forward;
-        if (reply && message.type === "mail.send") throw new Refusal(UPDATE_REPLY);
+        if (reply && (message.type === "mail.send" || (mail.draft_files && message.type === "mail.review" && message.draftHeaders !== true))) throw new Refusal(UPDATE_REPLY);
         const route = await this.route(mail.account);
         const mailbox = await sha256(route.id);
         let permit: ReplyPermit | undefined;

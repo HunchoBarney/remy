@@ -79,6 +79,7 @@ export function GmailCheck({ review, error, refresh, unsure }: { review?: GmailR
     <p className="break-words text-muted-foreground">From {review.from} · To {review.to.join(", ")}
       {review.cc && <> · Cc {review.cc.join(", ")}</>}{review.bcc && <> · Bcc {review.bcc.join(", ")}</>}
     </p>
+    {review.subject !== undefined && <p className="whitespace-pre-wrap break-words text-muted-foreground">Subject: {review.subject || "(no subject)"}</p>}
     {review.signature && <p className="max-h-16 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground">Gmail signature: {review.signature}</p>}
     <div className="max-h-40 space-y-2 overflow-y-auto rounded-lg bg-muted/60 p-2.5">
       {review.messages.slice().reverse().map((line) => <div key={line.id} className="break-words">

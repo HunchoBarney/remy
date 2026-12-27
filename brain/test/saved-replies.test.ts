@@ -3300,7 +3300,9 @@ for (const change of ["none", "file", "incoming during file check"]) test("revie
   const version = mine.add({ id: "d1", thread: "a", subject: "Re: Contract", from: mine.address, to: "dana@acme.example", labels: ["DRAFT"], text: NEW, files: [file], at: Date.now() });
   mine.drafts.set(draft, version.id);
   const mail = compose(NEW, { draft, draft_files: true, shown: ["a1"] });
-  const { review } = await wire({ type: "mail.review", compose: mail });
+  const old = await wire({ type: "mail.review", compose: mail });
+  assert.match(old.error, /Update Remy.*Check Sent/);
+  const { review } = await wire({ type: "mail.review", compose: mail, draftHeaders: true });
   assert.deepEqual(review.files, [file]);
   assert.equal(composio.of("GMAIL_SEND_DRAFT").length, 0);
   if (change === "file") version.files = [{ ...file, id: "f2" }];

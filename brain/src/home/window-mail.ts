@@ -568,7 +568,7 @@ async function handleFeedSend(host: WindowMailHost, ctx: WindowContext, message:
   }
   console.log(JSON.stringify({ event: "feed_sent", sent: sent.length, failed: failed.length, unsure: failed.filter((failure) => failure.maybe_sent).length }));
   if (!sent.length && failed.length && !refused && !failed.some((failure) => failure.maybe_sent)) {
-    return send({ type: "error", id: message.id, error: failed.length === 1 ? failed[0].error : "None of those replies were sent." });
+    return send({ type: "error", id: message.id, error: failed.some((one) => one.error === UPDATE_REPLY) ? UPDATE_REPLY : failed.length === 1 ? failed[0].error : "None of those replies were sent." });
   }
   return send({ type: "feed", id: message.id, ...(await feedForWindow().catch(() => ({}))), sent, ...(failed.length ? { failed } : {}) });
 }
