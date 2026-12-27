@@ -4299,3 +4299,69 @@ test("only a confirmed Undo can replace the key of a restored reply during a fre
   assert.equal((await prepare(true)).replacement, undefined);
   assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
 });
+
+for (const event of ["reply", "Undo another", "leave another", "Undo this", "leave this", "prepare another"]) test(`a delayed Mail review respects its own conversation and window: ${event}`, async (t) => {
+  const { ws, inside, compose, wire, sent, settle, item, replies, out, mailed } = await both(t);
+  const desk = await inside.homeMailDesk();
+  const other = { ...ws, deserializeAttachment: () => ({ ...ws.deserializeAttachment() as object, conn: "c2" }) };
+  inside.ctx.getWebSockets().push(other);
+  const body = { compose: compose(OLD, { shown: ["a1"] }), hold: 0 };
+  const another = { key: "other-mail", account: work, to: ["ana@acme.example"], subject: "Dinner", text: "Seven?" };
+  if (event === "Undo another") assert.equal((await wire({ type: "mail.send", compose: another, hold: 10_000 })).items[0].state, "held");
+  const reached = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const route = desk.route.bind(desk);
+  t.mock.method(desk, "route", async (key: string) => {
+    reached.resolve();
+    await release.promise;
+    return route(key);
+  }, { times: 1 });
+  const waiting = wire({ type: "mail.prepare", ...body });
+  await reached.promise;
+  const there = async (frame: object, id: string) => {
+    await inside.webSocketMessage(other, JSON.stringify({ ...frame, id }));
+    await settle();
+    return sent.find((one) => one.id === id);
+  };
+  try {
+    if (event === "reply") {
+      const batch = [{ item, text: NEW, seen: ["a1"], route: { account: work, thread: "a", to: "dana@acme.example", version: null } }];
+      const ready = await there({ type: "feed.prepare", replies: batch }, "new-review");
+      assert.ok(ready.permit);
+      assert.deepEqual((await there({ type: "feed.commit", replies: batch, permit: ready.permit }, "new-commit")).sent, [item]);
+      assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+    } else if (event.startsWith("Undo")) {
+      const answer = await there({ type: "mail.unsend", key: event === "Undo another" ? another.key : body.compose.key }, "undo");
+      if (event === "Undo another") assert.deepEqual(answer.items, []);
+    } else if (event === "prepare another") {
+      assert.ok((await there({ type: "mail.prepare", ...body, compose: compose(NEW, { key: another.key, thread: "b", shown: ["b1"] }) }, "other")).permit);
+    } else await inside.webSocketClose(event === "leave this" ? ws : other);
+  } finally { release.resolve(); }
+  const result = await waiting;
+  if (result.permit) {
+    const accepted = await wire({ type: "mail.commit", ...body, permit: result.permit });
+    if (accepted.items?.some((row: any) => row.key === body.compose.key && row.state === "held")) await mailed();
+  }
+  const expected = event === "reply" ? [NEW] : event.endsWith("this") ? [] : [OLD];
+  assert.deepEqual([replies(), out()], [expected, expected]);
+  if (event === "reply" || event.endsWith("this")) assert.match(result.error, /Check Sent/);
+  else assert.ok(result.permit);
+});
+
+test("a first reviewed reply to a search-only Gmail question is independent of an unrelated full activity log", async (t) => {
+  const { mine, inside, wire, replies, out } = await both(t, false);
+  mine.add({ id: "b1", thread: "b", from: "Dana Wu <dana@acme.example>", subject: "Bicycle", text: "Can I borrow the bicycle?", at: Date.now() - 45 * 24 * HOUR, labels: ["INBOX"] });
+  const [row] = (await wire({ type: "feed.find", query: "Bicycle" })).items;
+  const { DID_ROWS } = await import("../src/did.ts");
+  for (let i = 0; i < DID_ROWS; i++) inside.feed.sql.exec("INSERT INTO did (id, at, agent, data) VALUES (?, ?, 'remy', '{}')", `other-${i}`, Date.now() - 1000);
+  assert.equal(inside.feed.hidden(row.id), false);
+  const route = { account: row.connection_key, thread: row.conversation, to: row.from.handle, version: null };
+  const batch = [{ item: row.id, route, text: NEW, seen: [] }];
+  const { permit } = await wire({ type: "feed.prepare", replies: batch });
+  assert.ok(permit);
+  assert.deepEqual(replies(), []);
+  const press = { type: "feed.commit", id: oldPress(row.id, 1).id, replies: batch, permit };
+  const answer = await wire(press);
+  assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent, replies(), out()], [[row.id], undefined, [NEW], [NEW]]);
+  assert.match((await wire(press)).error, /Check Sent/);
+  assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+});

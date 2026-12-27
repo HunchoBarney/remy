@@ -1895,3 +1895,68 @@ it.each(["same", "changed", "held", "sent", "Undo", "spent"])("a Mail retry sees
     expect(t.desk.snapshot().outbox.map((one) => one.state).sort()).toEqual(["held", "sending"])
   }
 })
+
+it("can review an unchanged restored reply again after leaving before the Undo key arrives", async () => {
+  const t = setup(["work"], false)
+  await t.open([row("a", 1)])
+  const open = { account: "work", id: "a" }
+  t.desk.go(open)
+  t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: ["a-1"] } })
+  await flush()
+  const compose = { key: "cancelled", account: "work", thread: "a", shown: ["a-1"], text: "Seven?", to: ["ana@example.com"], subject: "Re: Dinner" }
+  const pending = t.desk.sendMail(compose, 10_000, true)
+  expect(t.last("mail.prepare")).toMatchObject({ resume: true })
+  t.desk.go(undefined)
+  t.say({ type: "mail.ready", id: t.last("mail.prepare").id, permit: "old", replacement: "after-undo" })
+  await pending
+  expect(t.count("mail.commit")).toBe(0)
+  expect(t.desk.snapshot().outbox).toMatchObject([{ key: compose.key, state: "failed", error: expect.stringMatching(/Review/) }])
+  t.desk.go(open)
+  await t.desk.sendAgain(compose.key)
+  await flush()
+  expect(t.count("mail.prepare")).toBe(2)
+  expect(t.last("mail.prepare")).toMatchObject({ resume: true, compose })
+  t.say({ type: "mail.ready", id: t.last("mail.prepare").id, permit: "fresh", replacement: "after-undo" })
+  await flush()
+  expect(t.count("mail.commit")).toBe(1)
+  expect(t.last("mail.commit")).toMatchObject({ permit: "fresh", compose: { ...compose, key: "after-undo" } })
+  t.say({ type: "mail.outbox", id: t.last("mail.commit").id, items: [{ ...compose, key: "after-undo", at: NOW, state: "sent" }] })
+  await flush()
+  expect(t.desk.snapshot().outbox).toMatchObject([{ key: "after-undo", state: "sent" }])
+})
+
+it.each(["same", "changed", "Undo", "sent", "missing"])("a retry checks its exact body again when the list abbreviates it: %s", async (change) => {
+  const t = setup(["work"], false)
+  const meta = { key: "old-failure", account: "work", thread: "a", to: ["ana@example.com"], subject: "Re: A" }
+  const compose = { ...meta, text: "x".repeat(360_000), shown: ["a-1"] }
+  const old: MailOut = { ...meta, state: "failed", at: NOW - 20, more: true, error: "No connection" }
+  const newer: MailOut = { ...old, key: "second-failure", thread: "b", at: NOW - 10, more: undefined, compose: { ...compose, key: "second-failure", thread: "b", text: "y".repeat(360_000) } }
+  const full: MailOut = { ...old, more: undefined, compose }
+  void t.desk.loadOutbox()
+  t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [newer, old] })
+  await flush()
+  void t.desk.sendAgain(old.key)
+  t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: full })
+  await flush()
+  t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+  await flush()
+  const ready = t.last("mail.prepare")
+  expect(ready.compose.text.length).toBe(360_000)
+  const moving: MailOut = { ...meta, key: "third-mail", state: "sending", at: NOW, thread: "c" }
+  t.say({ type: "mail.outbox", items: [moving, newer, old] })
+  t.say({ type: "mail.ready", id: ready.id, permit: "once" })
+  await flush()
+  expect(t.count("mail.commit")).toBe(0)
+  expect(t.count("mail.outbox.item")).toBe(2)
+  const id = t.last("mail.outbox.item").id
+  if (change === "Undo") await t.desk.unsend(old.key)
+  if (change === "sent") t.say({ type: "mail.outbox", items: [moving, newer, { ...old, state: "sent", more: undefined }] })
+  if (change === "missing") t.say({ type: "error", id, error: "Check this message again" })
+  else t.say({ type: "mail.outbox.item", id, item: change === "changed" ? { ...full, compose: { ...compose, text: "z".repeat(360_000) } } : full })
+  await flush()
+  expect(t.count("mail.commit")).toBe(change === "same" ? 1 : 0)
+  if (change === "same") expect(t.last("mail.commit").compose).toEqual(compose)
+  const item = t.desk.snapshot().outbox.find((one) => one.key === old.key)
+  expect(item?.state).toBe(change === "same" ? "held" : change === "Undo" ? undefined : change === "sent" ? "sent" : "failed")
+  if (change === "changed" || change === "missing") expect(item?.error).toMatch(/review|check/i)
+})
