@@ -31,6 +31,10 @@ enum DeviceKey {
         try await headers("sign_out", token: token)
     }
 
+    static func accountStateHeaders(token: String) async throws -> [String: String] {
+        try await headers("account_state", token: token)
+    }
+
     /// Headers for the /v1/node upgrade with `token`, the install token the socket carries.
     static func connectHeaders(token: String) async throws -> [String: String] {
         try await headers("node", token: token)
@@ -61,7 +65,7 @@ enum DeviceKey {
     }
 
     /// The Secure Enclave key, made on first use and kept by its wrapped handle in the Keychain.
-    private static func key() throws -> SecureEnclave.P256.Signing.PrivateKey {
+    private static func key(createIfMissing: Bool = true) throws -> SecureEnclave.P256.Signing.PrivateKey {
         if let cached { return cached }
         guard SecureEnclave.isAvailable else { throw Unavailable() }
         if let stored = Keychain.read(account) {
@@ -70,7 +74,7 @@ enum DeviceKey {
             cached = key
             return key
         }
-        guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, nil) else { throw Unavailable() }
+        guard createIfMissing, let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, nil) else { throw Unavailable() }
         let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
         guard Keychain.write(account, key.dataRepresentation.base64EncodedString(), replacing: false) else { throw Unavailable() }
         cached = key
@@ -78,8 +82,10 @@ enum DeviceKey {
     }
 
     private static func headers(_ purpose: String, token: String) async throws -> [String: String] {
-        let key = try key()
-        var request = URLRequest(url: Services.brain.appending(path: "v1/device/challenge"), timeoutInterval: 6)
+        let state = purpose == "account_state"
+        let key = try key(createIfMissing: !state)
+        let path = state ? "v1/account/state/challenge" : "v1/device/challenge"
+        var request = URLRequest(url: Services.brain.appending(path: path), timeoutInterval: 6)
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await Services.session.data(for: request)

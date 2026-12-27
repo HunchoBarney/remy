@@ -8,8 +8,102 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     static let channel = "remyCode"
     private weak var page: WKWebView?
     private var sessions: (any CodeServing)? {
-        didSet { if sessions !== oldValue { tasks = [] } }
+        didSet {
+            if sessions !== oldValue { tasks = [] }
+            if sessions == nil, let owner = account { _ = finishTaskCleanup(owner) }
+        }
     }
+    var taskCleanupIncomplete: () -> Void = {}
+    var taskRunNames: (TaskFileCopies.Folder) throws -> [String] = { try $0.names() }
+    var signedInOwner: () -> UUID? = { nil }
+    private var warned = false
+    private var cleanupRequests: [UUID: TaskFileCopies.Retry] = [:]
+    private var cleanupRetry: Task<Void, Never>?
+
+    func forgetTaskFiles(of owner: UUID) {
+        warned = false
+        cleanupRequests[owner] = nil
+        _ = finishTaskCleanup(owner, confirmed: true)
+    }
+
+    func resumeTaskCleanup() {
+        do {
+            let owners = try TaskFileCopies.accounts(in: directory())
+            for owner in Set(cleanupRequests.keys).union(owners) { _ = finishTaskCleanup(owner) }
+        } catch {
+            if !cleanupRequests.isEmpty { warnAboutTaskCleanup() }
+            retryTaskCleanup()
+        }
+    }
+
+    private func finishTaskCleanup(_ owner: UUID, confirmed: Bool = false) -> Bool {
+        var canRejoin = false
+        do {
+            guard let copies = try TaskFileCopies(in: directory(), account: owner) else {
+                if cleanupRequests.removeValue(forKey: owner) != nil { warnAboutTaskCleanup() }
+                return true
+            }
+            let creating = confirmed && copies.files != nil
+            let marker: TaskFileCopies.Marker?
+            if confirmed {
+                let request = try copies.confirmedScope(list: taskRunNames)
+                cleanupRequests[owner] = request
+                marker = request.marker
+            } else {
+                marker = try copies.pending()
+            }
+            let marked = marker != nil
+            if creating && !marked { warnAboutTaskCleanup() }
+            guard confirmed || marked || cleanupRequests[owner] != nil else { return true }
+            canRejoin = !confirmed && !marked && (signedInOwner() == owner || brain?.serving == owner)
+            if let request = cleanupRequests[owner] {
+                guard try copies.harness.sameDirectory(as: request.harness) else {
+                    cleanupRequests[owner] = nil
+                    warnAboutTaskCleanup()
+                    if marked { retryTaskCleanup() }
+                    return !marked
+                }
+            }
+            if let marker, cleanupRequests[owner]?.marker != marker {
+                cleanupRequests[owner] = nil
+                cleanupRequests[owner] = try copies.retryScope(marker: marker, list: taskRunNames)
+            }
+            guard account != owner || sessions == nil else {
+                if !marked { warnAboutTaskCleanup() }
+                return canRejoin
+            }
+            if creating && !marked {
+                retryTaskCleanup()
+                return false
+            }
+            let preserved = try copies.finish(retry: cleanupRequests[owner])
+            cleanupRequests[owner] = nil
+            if preserved { warnAboutTaskCleanup() }
+            return true
+        } catch {
+            warnAboutTaskCleanup()
+            retryTaskCleanup()
+            return canRejoin
+        }
+    }
+
+    private func warnAboutTaskCleanup() {
+        guard !warned else { return }
+        warned = true
+        taskCleanupIncomplete()
+    }
+
+    private func retryTaskCleanup() {
+        guard cleanupRetry == nil else { return }
+        cleanupRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self else { return }
+            self.cleanupRetry = nil
+            self.resumeTaskCleanup()
+            if self.sessions == nil { self.serveBrain() }
+        }
+    }
+
     private(set) var account: UUID?
     private var generation: UUID?
     /// Minted on every attach: a sheet or reply that outlives its attachment is dropped.
@@ -79,7 +173,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     func attach(to page: WKWebView, account: UUID) throws {
         guard self.page == nil, closing == nil, !sealed, !terminalRunning else { throw CodeError.unavailable }
         if sessions != nil {
-            guard self.account == account else { throw CodeError.unavailable }
+            guard self.account == account, finishTaskCleanup(account) else { throw CodeError.unavailable }
         } else {
             try open(account)
         }
@@ -106,6 +200,11 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     private func open(_ account: UUID) throws {
+        guard finishTaskCleanup(account) else { throw CodeError.unavailable }
+        if signedInOwner() != account, brain?.serving != account,
+           let cache = try TaskFileCopies(in: directory(), account: account), try cache.hasUnverifiedCopies() {
+            throw CodeError.unavailable
+        }
         let generation = UUID()
         let directory = try directory()
         let pick: CodeSessions.PickFolder = { [weak self] in await self?.pick(generation) }

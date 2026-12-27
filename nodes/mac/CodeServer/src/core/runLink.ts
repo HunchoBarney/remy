@@ -56,6 +56,7 @@ export class RunLink {
     this.files = new SentFiles({
       root: join(context.root, "..", "files"),
       shown: context.shown,
+      journal: (id) => this.context.runs.get(id)?.journal,
       ask: (message) => {
         for (const said of this.wire.up(message)) this.send(said);
       },

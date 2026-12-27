@@ -35,10 +35,16 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     private var renderedThread: String?
     let surface: AppSurface?
     let codeHost = CodeHost()
+    private var cleanupNotice = false
 
     init(appOnly: Bool = false) {
         surface = appOnly ? AppSurface() : nil
         super.init()
+        codeHost.signedInOwner = { [weak self] in self?.codeAccount() }
+        codeHost.taskCleanupIncomplete = { [weak self] in
+            self?.cleanupNotice = true
+            Task { [weak self] in self?.showCleanupNotice() }
+        }
         codeHost.signedIn = { [weak self] in
             guard let self, window != nil else { return }
             show()
@@ -84,7 +90,20 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         updateAttention(appActive: notification.name == NSApplication.didBecomeActiveNotification)
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { updateAttention() }
+    private func showCleanupNotice() {
+        guard cleanupNotice, let window, window.isVisible, window.attachedSheet == nil else { return }
+        cleanupNotice = false
+        let alert = NSAlert()
+        alert.messageText = "Some task files may still be on this Mac"
+        alert.informativeText = "Remy couldn’t safely finish removing its copies. Signing out still stops access to the account. Cleanup may not resume if you quit."
+        alert.addButton(withTitle: "OK")
+        alert.beginSheetModal(for: window, completionHandler: nil)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        updateAttention()
+        showCleanupNotice()
+    }
     func windowDidResignKey(_ notification: Notification) { updateAttention() }
     func windowDidMiniaturize(_ notification: Notification) { updateAttention() }
     func windowDidDeminiaturize(_ notification: Notification) { updateAttention() }
