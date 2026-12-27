@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ActivityItem, AppAction } from "./apps.ts";
 import type { Timed } from "./calendar-behind.ts";
 import { DAY, FEED_CACHE_MS } from "./feed-core.ts";
@@ -122,17 +123,24 @@ const calendarList = /^cal:.*:calendars(?::today)?$/;
 const outlookEvent = /^cal:outlook:(?:~[^~]*~:)?events:/;
 const legacyCalendarEvents = /^cal:(?:googlecalendar:(?:~[^~]*~:)?(?:(?:view:)?[0-9a-f]{64}:)?|outlook:(?:~[^~]*~:)?)events:[^]+:(?:\d+:\d+(?::year)?|today:\d+-\d+)$/;
 type Evidence = { current?: string; until?: number; recheck: boolean; variants: string[] };
-export type EventPress = { until: number; recheck: boolean; current(): boolean; match(digest: string): boolean };
+type OutlookWatch = {
+  id: string; prefix: string; calendar: string; until: number;
+  ranges: Map<string, string>;
+};
+export const eventDigest = (event: object) => createHash("sha256").update(JSON.stringify(event)).digest("hex");
+export type EventPress = { watchOutlook(id: string, calendar: string): () => void;
+  until: number; recheck: boolean; current(): boolean; match(digest: string): boolean };
 
 type EventRead = { at: number; value: unknown };
 class CalendarPages {
   readonly pages = new Map<string, EventRead>();
   readonly sources = new Map<string, { until: number }>();
   readonly refreshing = new Map<string, Promise<unknown>>();
-  readonly reading = new Map<string, { started: number; saved: number; pending: number }>();
+  readonly reading = new Map<string, { started: number; saved: number; pending: number; seen?: Map<string, number> }>();
   generation = 0;
   resets = 0;
   outlook: string | false | undefined;
+  readonly watching = new Set<OutlookWatch>();
   outlookRead = 0;
   outlookApplied = 0;
 }
@@ -165,6 +173,7 @@ export class PlanCache {
 
   expireCalendarEvents(): void {
     const now = this.now(), cutoff = now - FEED_CACHE_MS;
+    for (const watch of this.calendarPages.watching) if (watch.until <= now) this.calendarPages.watching.delete(watch);
     for (const [key, source] of this.calendarPages.sources) if (source.until <= now) this.calendarPages.sources.delete(key);
     for (const [key, page] of this.calendarPages.pages) {
       if (page.at > cutoff) continue;
@@ -181,6 +190,7 @@ export class PlanCache {
     this.calendarPages.generation++;
     this.calendarPages.resets++;
     this.calendarPages.sources.clear();
+    this.calendarPages.watching.clear();
     this.calendarPages.pages.clear();
     this.calendarPages.refreshing.clear();
   }
@@ -214,19 +224,47 @@ export class PlanCache {
     return () => this.now() < until && sources.get(prefix) === source;
   }
 
+  outlookView(name: string, prefix: string) {
+    if (!outlookEvent.test(prefix)) return;
+    const pages = this.calendarPages, key = this.own(name), reads = pages.reading.get(key);
+    if (!reads) return;
+    const order = reads.started, account = pages.outlook;
+    return (rows: { id: string }[]) => {
+      if (account !== pages.outlook) return;
+      if (reads.pending > 1) {
+        const seen = reads.seen ??= new Map<string, number>();
+        for (const { id } of rows) if ((seen.get(id) ?? 0) < order) seen.set(id, order);
+      }
+      for (const watch of pages.watching) {
+        if (watch.prefix !== prefix || watch.until <= this.now() || (reads.seen?.get(watch.id) ?? 0) > order) continue;
+        const copies = rows.filter((row) => row.id === watch.id).map(eventDigest);
+        if (!copies.length) continue;
+        const digest = copies.every((value) => value === copies[0]) ? watch.calendar + ":" + copies[0] : "";
+        watch.ranges.set(key, digest);
+      }
+    };
+  }
+
   press(prefix: string, read: () => Evidence): EventPress {
     const first = read(), until = first.until ?? this.now() + this.keeps;
     const valid = this.eventCurrent(prefix, until);
+    const ranges: OutlookWatch["ranges"] = new Map();
+    const watchOutlook = (id: string, calendar: string) => {
+      const watch = { id, prefix: prefix + calendar + ":", calendar, until, ranges };
+      this.calendarPages.watching.add(watch);
+      return () => { this.calendarPages.watching.delete(watch); };
+    };
     let expected = first.current ?? first.variants[0];
     const current = () => {
       if (!valid()) return false;
+      if (expected) for (const digest of ranges.values()) if (digest !== expected) return false;
       const next = read();
       if (first.current) return next.current === expected && next.variants.every((value) => first.variants.includes(value));
       if (!first.recheck || (!next.current && !next.recheck)) return false;
       expected ??= next.variants[0];
       return first.variants.every((value) => value === expected) && next.variants.every((value) => value === expected);
     };
-    return { until, current, recheck: first.recheck, match(digest) {
+    return { until, current, watchOutlook, recheck: first.recheck, match(digest) {
       expected ??= digest;
       return expected === digest && current();
     } };

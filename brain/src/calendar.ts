@@ -1,10 +1,9 @@
-import { createHash } from "node:crypto";
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
 import { calendarReadFailure, type Check, googleCalendarEvidence, readPage } from "./calendar-behind.ts";
 import { guestList, guestsOn, markOf, markYears, outlookGuestList, type OutlookPeople, type OutlookPerson } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
-import { type CardMadeItem, type EventPress, PlanCache, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, Undos } from "./calendar-store.ts";
+import { type CardMadeItem, eventDigest, type EventPress, PlanCache, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, Undos } from "./calendar-store.ts";
 import { DAY, endOfDay, type Execute, type Kept, googleCalendarPage, type GoogleEvent, googleEventId, line, list, type ReadCheck, type Related, time } from "./feed-core.ts";
 import type { Sql } from "./memory.ts";
 
@@ -159,7 +158,6 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
 type ProviderEvent = CalEvent & { feedTitle?: string; incompleteGuests?: boolean };
 type EventProof = { id: string; prefix: string; calendar: string; until: number; digest: string; deletion?: { guests: boolean } };
-const eventDigest = (event: Omit<ProviderEvent, "calendar">) => createHash("sha256").update(JSON.stringify(event)).digest("hex");
 type CalendarRead = { checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
 type CachedPage<T> = CalendarPage<T> & { outdated?: true; row_origins?: number[] } | T[];

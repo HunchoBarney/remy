@@ -114,10 +114,13 @@ export async function readPage<T extends { id: string }>(cache: PlanCache, now: 
   if (!check && last && !again(last) && now() - timeOf(last) < cache.keeps) return last;
   const current = days ? cache.guard() : undefined;
   let fresh: Timed<T> | undefined, result: Timed<T> | undefined;
-  const page = await cache.read<Kept<T>>(check ? checkOf(key) : key, async () => {
+  const name = check ? checkOf(key) : key;
+  const page = await cache.read<Kept<T>>(name, async () => {
+    const observe = prefix ? cache.outlookView(name, prefix) : undefined;
     let incomplete = false;
     const readAt = now();
     const rows = await read(() => { incomplete = true; });
+    observe?.(rows);
     fresh = { rows, incomplete, checked_at: now(), ...(days ? { read_at: readAt } : {}) };
     result = days && check && incomplete ? keepChecked(cache, key, fresh) : fresh;
     return result;
