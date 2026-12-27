@@ -3610,3 +3610,51 @@ test("old Home rechecks a hidden reply only with a current receipt, never as ano
   await replay(HOUR + 120_000, false);
   await replay(HOUR + 120_001, false);
 });
+
+for (const owner of [false, true]) {
+  test(`old Home: a different recovery press cannot release the first action, owner ${owner}`, async (t) => {
+    let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+    t.mock.method(Date, "now", () => now);
+    const { item, open, say, restart, composio, out, replies } = await both(t, owner);
+    const reopen = () => restart(owner, owner ? "owner" : "off");
+    assert.equal((await open()).id, item);
+    const first = oldPress(item, 1);
+    const edit = (seq: number) => ({ ...oldPress(item, seq), replies: [{ item, text: OLD }] });
+    composio.fault = unclear("lost");
+    assert.equal((await say(first)).failed?.[0]?.maybe_sent, true);
+    composio.fault = undefined;
+    now += 1000;
+    const changed = await say(edit(2));
+    assert.deepEqual([changed.sent, replies(), out()], [[], [NEW], [NEW]]);
+    assert.match(changed.failed[0].error, /before this one did go/);
+    reopen();
+    await say(first);
+    assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+    now += 63 * 60_000;
+    reopen();
+    const late = await say(first);
+    assert.deepEqual([late.sent, late.failed?.[0]?.maybe_sent, replies(), out()], [[], true, [NEW], [NEW]]);
+    assert.deepEqual((await say(edit(3))).sent, [item]);
+    assert.deepEqual([replies(), out()], [[NEW, OLD], [NEW, OLD]]);
+  });
+
+  test(`old Home can answer a snoozed email from the mail list, owner ${owner}`, async (t) => {
+    let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+    t.mock.method(Date, "now", () => now);
+    const { item, open, row, say, restart, out, replies } = await both(t, owner);
+    const snooze = () => say({ type: "feed.act", item, action: "snooze", until: now + 2 * HOUR });
+    assert.equal((await snooze()).type, "feed");
+    restart(owner, owner ? "owner" : "off");
+    const card = await row();
+    assert.deepEqual([card.id, card.dealt, card.answered, card.can_reply], [item, true, undefined, true]);
+    assert.equal((await open()).id, item);
+    const first = oldPress(item, 1);
+    assert.deepEqual((await say(first)).sent, [item]);
+    assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+    assert.equal((await snooze()).type, "feed");
+    now += 63 * 60_000;
+    restart(owner, owner ? "owner" : "off");
+    const replay = await say(first);
+    assert.deepEqual([replay.sent, replay.failed?.[0]?.maybe_sent, replies(), out()], [[], true, [NEW], [NEW]]);
+  });
+}
