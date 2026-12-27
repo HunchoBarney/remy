@@ -1188,7 +1188,7 @@ describe("files", () => {
     if (stop === "switch") expect(t.writer().files![1].error).toBeTruthy()
   })
 
-  for (const queued of [true, false]) for (const pause of [true, false]) it(`waits for B's key after removing A across CREATE: queued ${queued}, pause ${pause}`, async () => {
+  for (const queued of [true, false, "before B"]) for (const pause of [true, false]) it(`waits for B's key after removing A across CREATE: queued ${queued}, pause ${pause}`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
@@ -1198,9 +1198,10 @@ describe("files", () => {
     await vi.advanceTimersByTimeAsync(1_500)
     const create = t.last("mail.draft.save")
     expect(create.compose.files).toMatchObject([{ key: "A" }])
-    t.desk.attach(t.key, [file("B.pdf")])
+    if (queued !== "before B") t.desk.attach(t.key, [file("B.pdf")])
     t.desk.unattach(t.key, t.writer().files![0].id)
     if (queued) await vi.advanceTimersByTimeAsync(1_500)
+    if (queued === "before B") t.desk.attach(t.key, [file("B.pdf")])
     t.say({ type: "mail.draft", id: create.id, draft: "d1", revision: "v1", version: 1 })
     await vi.advanceTimersByTimeAsync(3_000)
     expect(t.count("mail.draft.save")).toBe(1)

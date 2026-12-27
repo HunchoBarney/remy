@@ -215,8 +215,8 @@ export class MailDrafts {
   }
 
   private due(composer: Composer) {
-    const { key, touched, drafting, other, pressed, shut } = composer
-    return !this.stopped(composer.account) && this.desk.online(composer.account) && touched && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !(shut && uploading(composer))
+    const { key, touched, drafting, other, pressed } = composer
+    return !this.stopped(composer.account) && this.desk.online(composer.account) && touched && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !uploading(composer)
   }
 
   /** The connection is back: what Gmail didn't get is saved now. */
@@ -254,6 +254,10 @@ export class MailDrafts {
         }
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
         const editing = this.desk.composers()[entry.key]
+        if (editing && uploading(editing)) {
+          this.desk.composer(entry.key, { touched: true, saved: undefined })
+          break
+        }
         const removed = draft && (this.uploads(next.account, draft, opened)?.length ?? editing?.files?.length === 0)
         const old: string | undefined = removed && !next.files?.length && !next.draft_files ? draft : undefined
         const picked = this.desk.one() && editing?.picked && editing.picked === editing.base && plain(editing)
