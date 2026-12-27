@@ -299,6 +299,48 @@ it.each([false, true])("shows a saved move into unread days through a slow or fa
   expect(grid()).toMatchObject({ loading: false, unseen: false, events: [moved, kickoff], saved: [] })
 })
 
+it.each(["newer", "first half", "omitted", "older", "failed", "calendar", "account", "provider", "repeats", "series"])(
+  "only retires a confirmed move for a newer placement of that event (%s)", reply => {
+    const { client, go, answer, asked, push } = home()
+    const later = [at(34), at(41)] as const
+    const moved: CalEvent = { ...standup, start: at(27, 15), end: at(27, 16) }
+    if (reply === "repeats") moved.repeats = true
+    if (reply === "series") moved.answer = { status: "yes", series: "team" }
+    go(THIS)
+    answer([standup])
+    act(() => { client.edits.saved(standup, moved); client.refreshCalendar() })
+    answer([])
+    go(NEXT)
+    const check = { slug: work.source, status: "ok" as const, checked_at: Date.now() - MIN }
+    const read = asked().at(-1)!
+    push({ ...read, type: "calendar", part: "brain", calendars: [work], events: [moved], checks: [check] })
+    push({ ...read, type: "calendar", part: "mac", calendars: [], events: [] })
+    go(later)
+    const source = reply === "account" ? { ...work, connection_key: "other" } :
+      reply === "provider" ? { ...work, source: "outlook" } : reply === "calendar" ? { ...work, id: "personal" } : work
+    const next = { ...moved, calendar: source.id, start: at(35, 15), end: at(35, 16) }
+    const days = asked().at(-1)!
+    push({ ...days, type: "calendar", part: "brain", calendars: reply === "calendar" ? [work, source] : [source],
+      events: reply === "omitted" ? [] : [next], checks: [{ slug: source.source, status: reply === "failed" ? "failed" : "ok",
+        checked_at: check.checked_at + (reply === "older" ? -1 : 1) }] })
+    if (reply !== "first half") push({ ...days, type: "calendar", part: "mac", calendars: [], events: [] })
+    const reopen = (range: readonly [number, number]) => {
+      go(range)
+      push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+      return client.shown.calendarGrid!.events
+    }
+    const differentOwner = reply === "account" || reply === "provider"
+    const changed = reply === "newer" || reply === "first half"
+    expect(reopen(NEXT)).toEqual(changed || differentOwner ? [] : [moved])
+    expect(reopen(later)).toEqual(["omitted", "older", "failed"].includes(reply) ? [] : [next])
+    if (differentOwner) {
+      go(THIS)
+      push({ ...asked().at(-1)!, type: "calendar", calendars: [work], events: [] })
+      expect(reopen(NEXT)).toEqual([moved])
+    }
+  },
+)
+
 it("stops borrowing a move once its source answers, even if the other half hasn't arrived", () => {
   const { client, go, answer, asked, push, titles } = home()
   go(THIS)
