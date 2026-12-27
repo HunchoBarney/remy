@@ -25,7 +25,7 @@ const ENDED: Partial<Record<RunState, string>> = { done: "It had already finishe
 const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To do", in_progress: "In progress", in_review: "In review", done: "Done", canceled: "Canceled" };
 
 /** What decides what an agent does and sees. */
-const REACH = ["ask_always", "instructions", "tools", "connections", "read_only", "glance"] as const;
+const REACH = ["ask_always", "instructions", "tools", "connections", "read_only", "glance", "runner", "project"] as const;
 /** The first request for his yes before `run` starts. When the work changes, the next one gets a number. */
 export const startOf = (run: Run) => `${run.id}:start`;
 /** Where the bot as it was when he said yes to `run` is kept, until the run ends. */
@@ -249,7 +249,7 @@ export class Work {
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
     const recording = callRecord && isCallThread(name) && !begun && where === BRAIN_RUNNER;
-    if (this.billing && !owed) requireRoute(routeProblem(store, thread, { agent: who.id, runner: where, parent: recording ? undefined : parent, scheduled, issue }));
+    if (this.billing && !owed) requireRoute(routeProblem(store, thread, { agent: who.id, runner: where, sent: begun ? true : undefined, parent: recording ? undefined : parent, scheduled, issue }));
     const on = issue ?? thread.issue;
     if (on && !owed) expectCoder(this.store, on, who.id);
     // What it would merge may change now, so a merge he hasn't said yes to is taken back.
@@ -349,6 +349,12 @@ export class Work {
   /** Whether `start` is no longer what `run` would be sent now. */
   outdated(run: Run, start: Extract<RunnerCommand, { op: "start" }>): boolean {
     const agent = this.store.need("agent", run.agent);
+    const thread = this.store.need("thread", run.thread);
+    if (this.billing && !start.workspace && run.runner !== BRAIN_RUNNER) {
+      const project = thread.project ? this.store.get("project", thread.project) : undefined;
+      if (!start.folder || !this.store.need("runner", run.runner!).folders?.some(({ folder }) => folder === start.folder) ||
+          start.folder !== folderOn(this.store, run.runner!, project, run.repo)) return true;
+    }
     return start.agent.instructions !== agent.instructions || (start.access === "write" && !this.mayWrite(this.store.need("thread", run.thread), agent));
   }
 

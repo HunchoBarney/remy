@@ -81,10 +81,10 @@ const link = (helper, url, folders, { publish, merge, access, app } = {}) => {
 };
 
 /** A Mac with one open project, on the Brain's list. A `local` one has no GitHub repository, and `hub` is a stand-in for GitHub that has it. */
-const setUp = async ({ env = {}, args = [], hub = false, local = hub, tools, publish = hub, merge = false } = {}) => {
+const setUp = async ({ subscription = false, env = {}, args = [], hub = false, local = hub, tools, publish = hub, merge = false } = {}) => {
   const run = makeScratch();
   const server = tools && serverAllowing(run, tools);
-  const core = await coreBrain(brainCore, "mac");
+  const core = await coreBrain(brainCore, "mac", subscription);
   run.worktrees = join(run.root, "worktrees");
   run.repo = plainRepo(run.root, "app");
   if (hub) {
@@ -226,6 +226,26 @@ const steady = async (read, ms = 1_500) => {
 };
 
 describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
+  test("a managed Mac must offer the matching folder before CoreWire can start the first turn", async () => {
+    const mac = await setUp({ subscription: true, env: { FAKE_CODEX_CATALOG: "managed" } });
+    const { core } = mac;
+    const [offer] = mac.listed();
+    assert.equal(offer.repo, "owner/app");
+    await mac.helper.ok("runner.connect", { name: "Studio Mac", folders: [] });
+    await core.wait("missing folder", () => !mac.listed().length && core.get("runner", "dev_test").codex === "managed");
+    assert.throws(() => mac.thread(SIMPLE), /Open this project.*folder/);
+    assert.equal(mac.given().length, 0);
+    assert.equal(core.all("run").length, 0);
+    await mac.helper.ok("runner.connect", { name: "Studio Mac", folders: [mac.opened] });
+    await core.wait("folder back", () => mac.listed()[0]?.folder === offer.folder);
+    const thread = mac.thread(SIMPLE);
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    const start = mac.swift.down.find(({ command }) => command?.op === "start").command;
+    assert.deepEqual([start.folder, start.repo], [offer.folder, offer.repo]);
+    assert.equal(core.get("thread", thread).workspace.repo, "owner/app");
+    assert.equal(mac.given().length, 1);
+  });
+
   test("a task runs in the folder of its repository, and the next message goes on in the same place", async () => {
     const mac = await setUp();
     const { core } = mac;

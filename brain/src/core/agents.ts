@@ -117,7 +117,12 @@ export function runNow(work: Work, name: string): string {
 /** The thread a bot's scheduled runs go in: a new one if he gave the last to another agent. */
 export function scheduleThread(store: CoreStore, agent: string): string {
   let id = `thr_${agent}`;
-  for (let n = 2; (store.get("thread", id)?.agent ?? agent) !== agent; n++) id = `thr_${agent}_${n}`;
+  const bot = store.need("agent", agent);
+  for (let n = 2; ; n++) {
+    const thread = store.get("thread", id);
+    if (!thread || (thread.agent === agent && thread.project === bot.project && (!thread.workspace || !bot.runner || thread.workspace.runner === bot.runner))) break;
+    id = `thr_${agent}_${n}`;
+  }
   return id;
 }
 

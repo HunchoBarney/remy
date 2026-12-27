@@ -17,7 +17,7 @@ const core = join(brain, "src", "core", "core.ts");
 export const hasCore = existsSync(join(brain, "src", "core", "runners.ts")) && existsSync(join(brain, "node_modules", "zod"));
 
 /** The Brain's real core (brain/src/core) with SQLite in memory, and a WebSocket where a device would connect. `from` is a bundle of it, for a Node that can't run its TypeScript. */
-export async function coreBrain(from = core, kind: "pc" | "mac" = "pc") {
+export async function coreBrain(from = core, kind: "pc" | "mac" = "pc", subscription = false) {
   const { Core } = await import(pathToFileURL(from).href);
   const db = new DatabaseSync(":memory:");
   const sql = { exec: (query: string, ...bindings: any[]) => { const rows = db.prepare(query).all(...bindings); return { toArray: () => rows }; } };
@@ -30,7 +30,7 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc") {
   const open = () => new Core(sql, transaction, () => [], {
     online: () => (socket ? [RUNNER] : []),
     send: (_: string, message: object) => { socket?.send(JSON.stringify(message)); return socket !== undefined; },
-  });
+  }, undefined, subscription ? { billing: "api", schedules: false, wake() {}, over() {}, wait() { throw new Error("Unexpected server work"); } } : undefined);
   let it = open();
   let server: Server;
   const listen = async (port = 0) => {

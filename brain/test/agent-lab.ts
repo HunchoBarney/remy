@@ -98,16 +98,16 @@ export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => I
     },
     close() { sockets = []; },
     /** His Mac, which runs code. */
-    async mac(standIn: RunnerStandIn) {
-      let attachment: Record<string, unknown> = { home: "owner", node: "b".repeat(64), conn: crypto.randomUUID() };
+    async mac(standIn: RunnerStandIn, node = "b".repeat(64)) {
+      let attachment: Record<string, unknown> = { home: "owner", node, conn: crypto.randomUUID() };
       const ws = { readyState: 1, close: () => {}, deserializeAttachment: () => structuredClone(attachment), serializeAttachment: (next: Record<string, unknown>) => { attachment = structuredClone(next); },
         send: (message: string) => { const heard = JSON.parse(message); if (String(heard.type).startsWith("runner.")) queueMicrotask(() => standIn.hear(heard)); } };
       sockets.push(ws);
       await home.webSocketMessage(ws, JSON.stringify({ type: "hello", device: "mac", tools: [], appOnly: true, capabilities: ["runner.v1"], timeZone: "UTC" }));
       standIn.link = (message) => void home.webSocketMessage(ws, JSON.stringify(message));
       standIn.hello();
-      await it.until(() => it.list("runner").some((runner) => runner.kind === "mac" && runner.online), "the Mac");
-      return it.list("runner").find((runner) => runner.kind === "mac")!.id;
+      await it.until(() => it.list("runner").some((runner) => runner.kind === "mac" && runner.online && runner.name === standIn.name), "the Mac");
+      return it.list("runner").find((runner) => runner.kind === "mac" && runner.name === standIn.name)!.id;
     },
     restart() { home?.shared?.agents.end(); home = make(); },
     async change(command: CoreCommand) {

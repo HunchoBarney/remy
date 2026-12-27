@@ -1,4 +1,5 @@
 import type { AgentDraft, Run, Runner, Thread } from "../core-contract.ts";
+import { folderOn } from "./project-settings.ts";
 import { BRAIN_RUNNER, isCallThread, REMY_AGENT } from "./states.ts";
 import { CoreError, type CoreStore } from "./store.ts";
 
@@ -12,24 +13,38 @@ export function deviceProblem(runner?: Runner): string | undefined {
   if (runner.codex !== "managed") return CONNECT;
 }
 
+export function folderProblem(store: CoreStore, runner: string, projectId?: string, repo?: string): string | undefined {
+  const project = projectId && store.get("project", projectId);
+  if (project && !project.archived) {
+    const folder = folderOn(store, runner, project, repo ?? project.repos[0]?.repo);
+    if (folder && store.need("runner", runner).folders?.some((offer) => offer.folder === folder)) return;
+  }
+  return "Open this project's folder in Remy on the chosen Mac, then try again.";
+}
+
 export function botProblem(store: CoreStore, bot: Partial<AgentDraft>): string | undefined {
   if (!bot.project || !bot.tools?.includes("code") && bot.tools !== "all") return DEVICE_ONLY;
   if (!bot.runner || bot.runner === BRAIN_RUNNER) return "Choose a project on a Mac with ChatGPT connected for this coding bot.";
   const problem = deviceProblem(store.get("runner", bot.runner));
   if (problem) return problem;
-  const project = store.get("project", bot.project);
-  if (!project || project.archived || (!project.repos.length && !project.folders.some((folder) => folder.runner === bot.runner))) return "Choose a project with a repository or a folder on this Mac.";
+  return folderProblem(store, bot.runner, bot.project);
 }
 
 export const subscriptionWork = (thread: Thread) => Boolean(thread.agent !== REMY_AGENT || thread.runner || thread.workspace ||
   thread.project || thread.issue || thread.plan || (thread.parent && !isCallThread(thread.id)) || thread.base || thread.include_uncommitted || thread.subscription_only);
 
-export function routeProblem(store: CoreStore, thread: Thread, run: Pick<Run, "runner" | "agent" | "parent" | "scheduled" | "issue">): string | undefined {
+export function routeProblem(store: CoreStore, thread: Thread, run: Pick<Run, "runner" | "agent" | "parent" | "scheduled" | "issue" | "repo" | "sent">): string | undefined {
   if (run.runner !== BRAIN_RUNNER) {
     const problem = deviceProblem(store.get("runner", run.runner ?? ""));
     if (problem) return problem;
     const who = store.need("agent", run.agent);
     if (who.tools !== "all" && !who.tools.includes("code")) return DEVICE_ONLY;
+    if (who.kind === "bot" && (!who.project || who.project !== thread.project || who.runner !== run.runner)) {
+      return "Use this bot's saved project and Mac, or choose another coding agent.";
+    }
+    const issue = run.issue ?? thread.issue;
+    if (issue && store.need("issue", issue).project !== thread.project) return "Choose the project this issue belongs to.";
+    if (!run.sent && thread.workspace?.runner !== run.runner) return folderProblem(store, run.runner!, thread.project, run.repo);
     return;
   }
   if (run.agent !== REMY_AGENT || run.parent || run.scheduled || run.issue || subscriptionWork(thread) || store.all("plan", { thread: thread.id }).length) return DEVICE_ONLY;

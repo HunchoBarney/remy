@@ -5,7 +5,7 @@ import { instant, when } from "../calendar.ts";
 import type { Agent, CoreCommand, CoreObjects, Issue, Run, Runner, Thread } from "../core-contract.ts";
 import type { Ask } from "../core/agents.ts";
 import { apply, changeSchema } from "../core/commands.ts";
-import { CONNECT, DEVICE_ONLY, deviceProblem } from "../core/subscription.ts";
+import { CONNECT, DEVICE_ONLY, deviceProblem, folderProblem } from "../core/subscription.ts";
 import type { Core } from "../core/core.ts";
 import { covers, may } from "../core/grants.ts";
 import { MAX_DEPTH } from "../core/runners.ts";
@@ -67,8 +67,9 @@ function question(core: Core, command: CoreCommand): Ask | undefined {
 export function coder(store: CoreStore, named: unknown, project?: string, billing?: "api"): Runner {
   const wanted = String(named ?? "").trim().toLowerCase();
   const devices = store.all("runner").filter((runner) => runner.id !== BRAIN_RUNNER && runner.engines.length > 0 && (!billing || wanted || !deviceProblem(runner)));
-  const folders = project ? store.need("project", project).folders.map((folder) => folder.runner) : [];
-  const found = wanted ? devices.find((runner) => runner.id === named || runner.name.toLowerCase() === wanted)
+  const folders = billing ? devices.filter((runner) => !deviceProblem(runner) && !folderProblem(store, runner.id, project)).map((runner) => runner.id)
+    : project ? store.need("project", project).folders.map((folder) => folder.runner) : [];
+  const found = wanted ? devices.find((runner) => runner.id === named) ?? devices.find((runner) => runner.name.toLowerCase() === wanted)
     : [...devices].sort((a, b) => Number(folders.includes(b.id)) - Number(folders.includes(a.id)) || Number(b.online) - Number(a.online))[0];
   if (!found) throw new CoreError("refused", wanted ? "There's no device called that which can code." : billing ? CONNECT : "None of his computers is set up for coding yet. He can do that in the app on his Mac.");
   return found;
@@ -268,7 +269,7 @@ function helperTools({ core, store, agent, run, readOnly, write, all, codes, rea
     if (issue) checkIssue(issue);
     checkLimits();
     const project = args.project ? store.need("project", String(args.project)).id : issue?.project ?? (run && store.need("thread", run.thread).project) ?? who.project;
-    const runner = args.code === true ? coder(store, args.runner, project, core.work.billing).id : BRAIN_RUNNER;
+    const runner = args.code === true ? coder(store, args.runner ?? who.runner, project, core.work.billing).id : BRAIN_RUNNER;
     if (core.work.billing && runner === BRAIN_RUNNER) throw new CoreError("refused", DEVICE_ONLY);
     const made = write((work) => {
       const thread = work.createThread({ title, agent: who.id, project, issue: issue?.id, parent: run?.thread, runner, read_only: readOnly || args.read_only === true || undefined, base: args.base ? String(args.base).slice(0, 200) : undefined });
