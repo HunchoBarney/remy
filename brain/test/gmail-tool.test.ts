@@ -109,6 +109,53 @@ function asking() {
   return { ...all, asked, ask };
 }
 
+test("a nested reply address cannot be ignored in favor of an outer From", async () => {
+  for (const data of [
+    { headers: [{ name: "Reply-To", value: "south@example.test" }] },
+    { headers: { "Reply-To": "south@example.test" } },
+    { payload: [{ headers: { reply_to: "south@example.test" } }] },
+  ]) {
+    const { give, mine, composio, ask, asked, desk } = asking();
+    const source = mine.get("w1")!;
+    source.from = "north@example.test";
+    delete source.replyTo;
+    const run = mine.run.bind(mine);
+    mine.run = (tool, args) => {
+      const result = run(tool, args);
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") {
+        const { messages } = result as { messages: { payload: { data?: unknown } }[] };
+        messages[0].payload.data = data;
+      }
+      return result;
+    };
+    const agent = give("all", undefined, [{ account: work, thread: "w" }], { ask })!;
+    await agent.use({ action: "draft", id: "given:1", body: "Friday" }).catch(() => {});
+    assert.deepEqual(composio.of("GMAIL_CREATE_EMAIL_DRAFT"), []);
+    assert.deepEqual(composio.of("GMAIL_UPDATE_DRAFT"), []);
+    assert.deepEqual(asked[0].action.arguments.to, ["south@example.test"]);
+    assert.equal((await saveApprovedDraft(desk, "all", asked[0].action.arguments, new AbortController().signal)).ok, true);
+    assert.deepEqual(composio.of("GMAIL_CREATE_EMAIL_DRAFT").map(({ args }) => args.recipient_email), ["south@example.test"]);
+  }
+});
+
+test("a read that failed before a draft write is different from a lost write receipt", async () => {
+  for (const failed of ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_GET_PROFILE", "GMAIL_LIST_SEND_AS", "GMAIL_CREATE_EMAIL_DRAFT"]) {
+    const reading = failed !== "GMAIL_CREATE_EMAIL_DRAFT";
+    const { give, composio, ask, asked, desk } = asking();
+    const agent = give("all", undefined, [{ account: work, thread: "w" }], { ask })!;
+    await agent.use({ action: "draft", id: "given:1", cc: "copy@example.test", body: "Friday" }).catch(() => {});
+    composio.calls.length = 0;
+    composio.fault = (tool) => tool !== failed ? undefined : reading ? { status: 500 } : "lost";
+    const result = await saveApprovedDraft(desk, "all", asked[0].action.arguments, new AbortController().signal);
+    assert.equal(result.ok, false);
+    assert.match(result.text, reading ? /draft wasn't saved/ : /may have gone through/);
+    assert.equal("unsure" in result && result.unsure, !reading);
+    assert.ok(composio.of(failed).length > 0);
+    assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, reading ? 0 : 1);
+    assert.equal(composio.of("GMAIL_UPDATE_DRAFT").length, 0);
+  }
+});
+
 test("a partial To or Cc never becomes a direct reply to the remaining address", async () => {
   const { give, mine, composio, ask, asked } = asking();
   const source = mine.get("w1")!;

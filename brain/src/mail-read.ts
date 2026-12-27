@@ -117,12 +117,16 @@ function named(value: unknown): string[] {
     .map((part) => (/^[^<>]*<([^<>]*)> *$/.exec(part)?.[1] ?? part.replace(/^[^:<>@]*:/, "")).trim().replace(/^'(.*)'$/, "$1"));
 }
 
+function headerValues(raw: unknown, matches: (key: string) => boolean): unknown[] {
+  return (Array.isArray(raw) ? raw : [raw]).flatMap((one) => !isGmailRow(one) ? [] : [
+    ...(matches(text(one.name)) ? [one.value] : []),
+    ...Object.entries(one).flatMap(([key, inner]) => matches(key) ? [inner] : /^(?:payload|headers|data)$/i.test(key) ? headerValues(inner, matches) : []),
+  ]);
+}
+
 /** Everyone in a message's To, Cc or Bcc, from every place Gmail's answer names them. */
 function shown(raw: unknown, field: string): string[] {
-  return (Array.isArray(raw) ? raw : [raw]).flatMap((one) => !one || typeof one !== "object" ? [] : [
-    ...(text(one.name).toLowerCase() === field ? named(one.value) : []),
-    ...Object.entries(one).flatMap(([key, inner]) => key.toLowerCase() === field ? named(inner) : /^(?:payload|headers|data)$/i.test(key) ? shown(inner, field) : []),
-  ]);
+  return headerValues(raw, (key) => key.toLowerCase() === field).flatMap(named);
 }
 
 /** How far before a send Gmail's copy may be stamped, for clocks that disagree. A copy that early may be the send or an older email. */
@@ -451,13 +455,7 @@ export function draftRecipients(value: string | undefined, field: "To" | "Cc"): 
 
 function draftReply(raw: Raw, last: MailMessage, complete: boolean) {
   const headers = [raw.payload?.headers, raw.headers].filter((value) => value !== undefined);
-  const fields = (name: string) => {
-    const matches = (key: string) => key.trim().toLowerCase().replace(/[-_]/g, "") === name;
-    return [
-      ...headers.flatMap((rows) => list(rows).filter((row) => matches(text(row.name))).map((row) => row.value)),
-      ...[raw, raw.payload, raw.data].flatMap((one) => isGmailRow(one) ? Object.entries(one).filter(([key]) => matches(key)).map(([, value]) => value) : []),
-    ];
-  };
+  const fields = (name: string) => headerValues(raw, (key) => key.trim().toLowerCase().replace(/[-_]/g, "") === name);
   const replies = fields("replyto");
   const values = replies.length ? replies : [...fields("from"), ...fields("sender")];
   const targets = values.map((value) => {
@@ -609,9 +607,10 @@ export async function mailAccount(run: MailRun, key: string, signal?: AbortSigna
 
 /** Who mail sent from this mailbox comes from. */
 export async function mailSender(run: MailRun, signal?: AbortSignal, draft = false): Promise<Pick<MailAccount, "address" | "name" | "signature"> & { primary?: string }> {
+  const failed = (error: unknown) => { if (draft) throw error; return undefined; };
   const [sendAs, profile] = await Promise.all([
-    run("GMAIL_LIST_SEND_AS", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
-    run("GMAIL_GET_PROFILE", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
+    run("GMAIL_LIST_SEND_AS", {}, signal).catch(failed) as Promise<Raw | undefined>,
+    run("GMAIL_GET_PROFILE", {}, signal).catch(failed) as Promise<Raw | undefined>,
   ]);
   const identities = list(sendAs?.sendAs ?? sendAs?.send_as);
   const me = identities.find((one) => one.isDefault) ?? identities.find((one) => one.isPrimary) ?? identities[0];

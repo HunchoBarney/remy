@@ -457,7 +457,7 @@ export class MailDesk {
 
   /** Leaves an agent's reply in his Drafts as the conversation's one draft. One he began himself stays instead. */
   async saveForAgent(account: string, mail: MailCompose, drafts: string[]): Promise<void> {
-    const route = await this.route(account);
+    const route = await this.route(account).catch((error) => { throw new Refusal(mailFailure(error)); });
     if (!mail.thread) return void await saveDraft(this.writer(route), mail);
     const mailbox = await sha256(route.id);
     this.replies.seen(mailbox, mail.thread, drafts, Date.now());

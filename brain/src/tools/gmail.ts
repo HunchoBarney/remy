@@ -80,16 +80,21 @@ export async function saveApprovedDraft(desk: MailDesk, grants: "all" | MailGran
   if (!mail.to.length || mail.bcc || mail.files || mail.forward || mail.draft || !allows(grants, mail.account, "write")) {
     return { ok: false, text: "That draft isn't allowed any more." };
   }
-  const box = (await desk.mailboxes()).find(({ key }) => key === mail.account);
-  const sender = box && await mailSender(box.read, signal, true);
-  if (!box || !sender?.primary || !sender.address || sender.primary !== given.primary || sender.address !== given.from) {
-    return { ok: false, text: "That mailbox changed. Ask again before saving the draft." };
+  let messages: MailMessage[];
+  try {
+    const box = (await desk.mailboxes()).find(({ key }) => key === mail.account);
+    const sender = box && await mailSender(box.read, signal, true);
+    if (!box || !sender?.primary || !sender.address || sender.primary !== given.primary || sender.address !== given.from) {
+      return { ok: false, text: "That mailbox changed. Ask again before saving the draft." };
+    }
+    messages = mail.thread ? (await mailWords(box.read, mail.thread, signal)).messages : [];
+    if (mail.thread && (!messages.length || JSON.stringify(messages.map(({ id }) => id)) !== JSON.stringify(mail.seen))) {
+      return { ok: false, text: "That conversation changed. Read it again before saving a draft." };
+    }
+    signal.throwIfAborted();
+  } catch (error) {
+    return { ok: false, text: `The draft wasn't saved. I couldn't recheck the mailbox or conversation: ${mailFailure(error)}.` };
   }
-  const messages = mail.thread ? (await mailWords(box.read, mail.thread, signal)).messages : [];
-  if (mail.thread && (!messages.length || JSON.stringify(messages.map(({ id }) => id)) !== JSON.stringify(mail.seen))) {
-    return { ok: false, text: "That conversation changed. Read it again before saving a draft." };
-  }
-  signal.throwIfAborted();
   return save(desk, mail, messages, drafted);
 }
 
