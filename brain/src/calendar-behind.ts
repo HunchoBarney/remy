@@ -3,7 +3,7 @@ import type { PlanCache } from "./calendar.ts";
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
-type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; confirmed_at?: number[]; outdated?: true };
+type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; row_origins?: number[]; confirmed_from?: number; confirmed_at?: number[]; outdated?: true };
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
@@ -19,7 +19,7 @@ const oldest = (page: Kept) => Array.isArray(page) ? 0 : page.oldest_at ?? page.
 const within = <T>(rows: T[], from: number, to: number) => (rows as (T & { start: number; end: number })[]).filter((row) => row.end > from && row.start < to);
 
 const savedRowTimes = (saved: Kept, cut: Timed<unknown>) =>
-  !Array.isArray(saved) && (cut.oldest_at === undefined || cut.oldest_at === oldest(saved)) && cut.confirmed_at?.length === saved.rows.length ? cut.confirmed_at : undefined;
+  !Array.isArray(saved) && (cut.confirmed_from === undefined || cut.confirmed_from === oldest(saved)) && cut.confirmed_at?.length === saved.rows.length ? cut.confirmed_at : undefined;
 
 /** A cut-short read with what the read before it had. */
 const together = <T extends { id: string }>(saved: Kept<T>, cut: Timed<T>) => {
@@ -42,7 +42,8 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
   const missed = new Map(saved.rows.map((row) => [row.id, row]));
   for (const row of cut.rows) missed.delete(row.id);
   if (!missed.size) return cut;
-  const keep = saved.outdated ? checked.rows.filter((row) => missed.has(row.id) && JSON.stringify(row) !== JSON.stringify(missed.get(row.id))) : [];
+  const keep = saved.outdated ? checked.rows.flatMap((row, i) => missed.has(row.id) && JSON.stringify(row) !== JSON.stringify(missed.get(row.id))
+    ? [{ row, origin: checked.row_origins?.[i] ?? oldest(checked) }] : []) : [];
   const times = savedRowTimes(saved, checked);
   const seen = new Set(checked.rows.map((row) => row.id));
   const readAt = checked.rows_at ?? checked.oldest_at ?? timeOf(checked);
@@ -50,7 +51,11 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
     if (!missed.has(row.id)) return timeOf(cut);
     return times?.[index] ?? (seen.has(row.id) ? readAt : timeOf(saved));
   });
-  return keep.length ? { ...cut, rows: [...cut.rows, ...keep], confirmed_at, oldest_at: Math.min(oldest(saved), oldest(cut)) } : { ...cut, confirmed_at };
+  const confirmed = { ...cut, confirmed_at, confirmed_from: oldest(saved) };
+  if (!keep.length) return confirmed;
+  const row_origins = [...cut.rows.map(() => oldest(cut)), ...keep.map(({ origin }) => origin)];
+  return { ...confirmed, rows: [...cut.rows, ...keep.map(({ row }) => row)], row_origins,
+    oldest_at: Math.min(oldest(saved), oldest(cut), ...row_origins) };
 }
 
 /** Reads one range or the list, `key`, from what was saved or from the app. A read of the app marks the other saved ranges it proves out of date. */
@@ -126,7 +131,9 @@ function dropBehind(cache: PlanCache, prefix: string, days: { suffix: string; fr
         if (times) cache.rewrite(checkOf(key), { ...checked, confirmed_at: times.filter((_, i) => !gone.has(rows[i])) });
       }
     }
-    cache.rewrite(key, { ...whole(saved), rows: rows.filter((row) => !gone.has(row)), outdated: true });
+    const origins = Array.isArray(saved) ? undefined : saved.row_origins;
+    cache.rewrite(key, { ...whole(saved), rows: rows.filter((row) => !gone.has(row)),
+      ...(origins ? { row_origins: origins.filter((_, i) => !gone.has(rows[i])) } : {}), outdated: true });
     dropped ||= !old;
   }
   return dropped;

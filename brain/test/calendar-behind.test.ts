@@ -535,3 +535,55 @@ test("an event found deleted doesn't come back when a later check is cut short",
   await get(...WEEK, true);
   assert.deepEqual(await titles(), ["a"]);
 });
+
+for (const order of ["Today finishes last", "range finishes last", "only the newer row is borrowed"]) test(
+  "overlapping partial Today reads keep the supplying row's deadline (" + order + ")", async () => {
+    const { calendar, at } = open([]);
+    const a = (title: string) => event("a", NOW + HOUR, title), b = (title: string) => event("b", NOW + 2 * HOUR, title);
+    const hold = <T>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((done) => { resolve = done; });
+      return { promise, resolve };
+    };
+    const today = hold<unknown>(), range = hold<unknown>();
+    const askedToday = hold<void>(), askedRange = hold<void>();
+    let reads = 0;
+    const run = async (tool: string) => {
+      if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "primary", summary: "me", primary: true, accessRole: "owner" }] };
+      if (++reads === 1) { askedToday.resolve(); return today.promise; }
+      if (reads === 2) { askedRange.resolve(); return range.promise; }
+      if (reads === 3) return { items: [b("B1")], nextPageToken: "more" };
+      if (reads === 4 && order === "only the newer row is borrowed") return { items: [a("A2")], nextPageToken: "more" };
+      return { items: [a("Fresh A"), b("Fresh B")] };
+    };
+    const get = (check: Check) => calendar.get(["googlecalendar"], run as never, ...WEEK, PACIFIC, true, undefined, undefined, check);
+    const first = get(true);
+    await askedToday.promise;
+    at.now = NOW + 10_000;
+    const saved = get(false);
+    await askedRange.promise;
+    const finishRange = async () => { range.resolve({ items: [a("A0"), b("B0")] }); await saved; };
+    const finishToday = async () => { today.resolve({ items: [a("A1")], nextPageToken: "more" }); await first; };
+    if (order !== "range finishes last") await finishRange();
+    at.now = NOW + 20_000;
+    await finishToday();
+    if (order === "range finishes last") { at.now = NOW + 25_000; await finishRange(); }
+    at.now = NOW + 30_000;
+    await get(true);
+    if (order === "only the newer row is borrowed") { at.now = NOW + 40_000; await get(true); }
+
+    const deadline = NOW + HOUR + (order === "Today finishes last" ? 0 : 10_000);
+    const titles = order === "only the newer row is borrowed" ? ["A2", "B1"] : [order === "Today finishes last" ? "A1" : "A0", "B1"];
+    const count = reads;
+    at.now = deadline - 1;
+    const warm = await get(false);
+    assert.deepEqual(warm.events.map(({ title }) => title), titles);
+    assert.equal(reads, count);
+    if (order === "only the newer row is borrowed") assert.equal(warm.age, at.now - (NOW + 30_000));
+    at.now = deadline;
+    const fresh = await get(false);
+    assert.deepEqual(fresh.events.map(({ title }) => title), ["Fresh A", "Fresh B"]);
+    assert.equal(reads, count + 1);
+    assert.equal(fresh.age, 0);
+  },
+);
