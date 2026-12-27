@@ -1039,6 +1039,20 @@ test("proof of an earlier send never retires a new save with the same words", as
   }
 });
 
+for (const changed of [false, true]) test(`Mail sends a final edit against its own confirmed autosave (changed: ${changed})`, async (t) => {
+  const { say, compose, save, mine, out, composio, mailed, settle, inside } = await both(t);
+  const draft = await save(OLD);
+  await say({ type: "mail.send", compose: compose(NEW, { draft }), hold: 30_000 });
+  if (changed) mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+  const revision = mine.drafts.get(draft);
+  assert.ok(revision);
+  inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
+  await inside.mailDesk.desk.outbox.run();
+  await mailed();
+  await settle();
+  assert.deepEqual([out(), mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], changed ? revision : undefined, changed ? 0 : 1]);
+});
+
 test("Mail Send without a reviewed draft does not adopt a later save or an older base with matching words", async (t) => {
   for (const stale of [false, true]) {
     const { say, compose, inside, mailed, settle, mine, out, composio } = await both(t);

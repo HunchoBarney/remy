@@ -278,7 +278,8 @@ export class MailDesk {
         const [messages, ids] = await Promise.all([threadMessages(run, mail.thread, undefined, true), draftIds(run)]);
         const raw = messages.find((one) => messageId(one) === mail.opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
         if (!raw || ids.get(mail.opened) !== draft || this.replies.messageIn(draft) !== mail.opened) return false;
-        if (over && !this.replies.tracked(over, unsentDraft(raw))) return false;
+        const current = unsentDraft(raw);
+        if (over && (!this.replies.tracked(over, current) || (over.to && current.plainTo !== over.to))) return false;
       }
       await this.deleteDraft(route, draft);
       return true;
@@ -690,7 +691,8 @@ export class MailDesk {
         if (row?.state === "saved" && row.draft && revision && (!mail.draft || mail.draft === row.draft)) {
           const own = row.composer === mail.key && this.drafts.get(mail.key)?.version === row.version;
           const approved = mail.base === row.version && (mail.draft === row.draft || own);
-          const saved = mail.base === undefined && own && row.copies[0] === mail.text && row.to && mail.to.length === 1 && row.to === mail.to[0].toLowerCase();
+          const saved = mail.base === undefined && own && (mail.draft === row.draft || row.copies[0] === mail.text)
+            && row.to && mail.to.length === 1 && row.to === mail.to[0].toLowerCase();
           if ((approved || saved) && this.replies.messageIn(row.draft) === revision) {
             mail.base = row.version;
             mail.draft = row.draft;
