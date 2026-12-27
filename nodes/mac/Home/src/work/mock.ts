@@ -28,6 +28,13 @@ export class MockWork implements WorkSource {
     if (mode === "live") this.drift()
   }
 
+  private posted = new WeakSet<Command>()
+  observePost = (command: Extract<Command, { type: "issue.comment" }>) => ({
+    id: command.key ?? crypto.randomUUID(),
+    shown: () => this.posted.has(command),
+    stop: () => this.posted.delete(command),
+  })
+
   read = () => this.work
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   entries = (thread: string) => this.log.get(thread) ?? none
@@ -346,6 +353,7 @@ export class MockWork implements WorkSource {
         return {}
       }
       case "issue.comment":
+        this.posted.add(command)
         this.set({ issues: this.work.issues.map((i) => (i.id === command.issue ? { ...i, comments: [...(i.comments ?? []), { id: this.id("c"), seq: this.n, by: "me", at: now, text: command.text }] } : i)) })
         return {}
       case "agent.create": {
