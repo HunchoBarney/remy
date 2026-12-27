@@ -1,7 +1,7 @@
 import { toast } from "sonner"
 import type { LabelEdit, MailAccount, MailChange, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
 import type { UnsentMail } from "./mail-unsent"
-import { changeLabel, changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
+import { changeLabel, changeRow, changeThread, enters, inLabel, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
 import { startWaits } from "@/lib/mail-fallback"
 import { verdicts } from "@/lib/mail-needs"
 import { kinds, needsOf, onTop, type Part, partsOf } from "@/lib/mail-order"
@@ -12,7 +12,7 @@ import type { RemyState } from "./client"
 import type { MailRow as HomeRow } from "./types"
 
 import {
-  AGAIN, DRAFTS, INBOX, KnownMail, MailError, PendingLabel, WAIT, idle, initial, listKey, none, noteLabelChanges,
+  AGAIN, DRAFTS, INBOX, KnownMail, LABEL_BUSY, MailError, PendingLabel, WAIT, beginChange, chipHolds, idle, initial, dropSwitchedChips, listKey, none, noteLabelChanges, pickerHolds, undoing,
   type Answer, type Ask, type Asking, type Aside, type Box, type Cached, type ChangeOptions, type MailList,
   type MailState, type Op, type OpenThread, type Pending, type Place, type Said, type Sorted, type Step,
 } from "./mail-reader-state"
@@ -245,6 +245,7 @@ export abstract class MailReader {
     return this.ask({ type: "mail.accounts", ...(checks.length && { checks }) }, "mail.accounts").then(({ accounts }) => {
       if (at !== this.accountsRequest || at < this.labelsChanged) return this.state.accounts ?? []
       const allowed = accounts.filter((account) => this.readable(account.key))
+      const chipsChanged = dropSwitchedChips(this.ops, allowed)
       this.shifts = this.shifts.filter((shift) => shift.seq > at)
       let refresh = false
       for (const op of this.labelEdits) {
@@ -269,6 +270,7 @@ export abstract class MailReader {
       const missing = this.connected && this.expected().some((key) => !allowed.some((account) => account.key === key))
       this.set({ accounts: allowed, accountsError: missing ? "Couldn’t refresh all mailboxes" : undefined })
       if (refresh) this.refresh()
+      else if (chipsChanged) this.show()
       return allowed
     }, (error: MailError) => {
       if (at === this.accountsRequest && at >= this.labelsChanged && error.kind !== "gone") this.set({ accountsError: error.message })
@@ -291,6 +293,7 @@ export abstract class MailReader {
     const live = () => session === this.session && this.readable(account) && interrupted === this.interrupted.get(account)
     const current = () => live() && this.state.accounts?.some((box) => box.key === account && box.labelsFor === address)
     if (!this.writable(account) || !current()) throw new MailError("Reopen Labels to check the mailbox.", "gone")
+    if ("label" in edit && chipHolds(this.ops, account, edit.label)) throw new MailError(LABEL_BUSY, "answer")
     const op = new PendingLabel(account, address, edit, ++this.seq)
     this.labelEdits.add(op)
     try {
@@ -953,7 +956,11 @@ export abstract class MailReader {
     for (const row of now) if (!this.known.has(mailKey(row))) this.known.set(mailKey(row), row)
     const label = typeof changes[0] === "object" ? this.labelName(now[0].account, changes[0].label) : undefined
     const words = text ?? said(changes[0], label)
-    const entry = { text: words, steps: this.undoing(now, changes) }
+    if (pickerHolds(this.labelEdits, now, changes)) {
+      if (!quiet) toast.error(LABEL_BUSY)
+      return { done: [], failed: now.map(mailKey) }
+    }
+    const entry = { text: words, steps: undoing(now, changes) }
     if (undo) {
       this.history = [...this.history.slice(-19), entry]
       if (!quietly.has(changes[0])) {
@@ -976,23 +983,6 @@ export abstract class MailReader {
     return { done: now.map(mailKey).filter((key) => !failed.includes(key)), failed }
   }
 
-  private undoing(rows: MailRow[], changes: MailChange[]): Step[] {
-    const groups = new Map<string, Step>()
-    for (const row of rows) {
-      let now = row
-      const back: MailChange[] = []
-      for (const change of changes) {
-        if (matters(now, change)) back.unshift(...inverse(now, change))
-        now = changeRow(now, change)
-      }
-      const key = JSON.stringify(back)
-      const step = groups.get(key) ?? { rows: [], changes: back }
-      step.rows.push(row)
-      groups.set(key, step)
-    }
-    return [...groups.values()]
-  }
-
   /** Where he lands when the conversation he's on leaves the list: the next one down, or the one above at the end. Beside a list that isn't Gmail's own there is no next one. */
   private follower(rows: MailRow[], changes: MailChange[]): Partial<MailState> {
     const { list, open, cursor, selected, aside } = this.state
@@ -1012,10 +1002,8 @@ export abstract class MailReader {
 
   private async apply(account: string, group: MailRow[], changes: MailChange[]): Promise<{ key: string; error: MailError }[]> {
     const seq = ++this.seq
-    const keys = new Set(group.map(mailKey))
-    const earlier = this.ops.filter((op) => [...op.rows.keys()].some((key) => keys.has(key))).map((op) => op.done)
-    let finish = () => {}
-    const op: Op = { rows: new Map(group.map((row) => [mailKey(row), row])), changes, done: new Promise<void>((resolve) => { finish = resolve }) }
+    const { earlier, op, finish } = beginChange(this.ops, account, group, changes, this.state.accounts)
+    const current = (id: string) => op.rows.has(account + ":" + id)
     const shift = { seq: Infinity, op, at: unreadShifts(group, changes) }
     this.ops.push(op)
     this.shifts.push(shift)
@@ -1024,10 +1012,9 @@ export abstract class MailReader {
     const refuse = (ids: string[], error: MailError, made: number) => {
       const lost = ids.map((id) => account + ":" + id)
       failures.push(...lost.map((key) => ({ key, error })))
-      if (made) this.settle(lost, changes.slice(0, made), seq)
-      const back = new Set(lost)
-      shift.at = unreadShifts(group.filter((row) => !failures.some((failure) => failure.key === mailKey(row))), changes)
-      for (const key of back) op.rows.delete(key)
+      if (made) this.settle(lost.filter((key) => op.rows.has(key)), changes.slice(0, made), seq)
+      for (const key of lost) op.rows.delete(key)
+      shift.at = unreadShifts([...op.rows.values()], changes)
     }
     await Promise.all(earlier)
     let threads = group.map((row) => row.id)
@@ -1035,7 +1022,8 @@ export abstract class MailReader {
     for (const [i, change] of changes.entries()) {
       const left = threads
       for (let at = 0; at < left.length && session === this.session; at += CHANGES_MAX) {
-        const some = left.slice(at, at + CHANGES_MAX)
+        const some = left.slice(at, at + CHANGES_MAX).filter(current)
+        if (!some.length) continue
         try {
           const answer = await this.ask({ type: "mail.change", account, threads: some, change }, "mail.changed")
           const lost = new Map(answer.failed.map((failure) => [failure.thread, failure.error]))
@@ -1049,7 +1037,9 @@ export abstract class MailReader {
       }
     }
     if (session === this.session) {
-      this.settle(threads.map((id) => account + ":" + id), changes, seq)
+      const gone = threads.filter((id) => !current(id))
+      if (gone.length) refuse(gone, new MailError("Mailbox changed", "gone"), 0)
+      this.settle(threads.filter(current).map((id) => account + ":" + id), changes, seq)
       this.ops = this.ops.filter((one) => one !== op)
       shift.seq = ++this.seq
       this.show()

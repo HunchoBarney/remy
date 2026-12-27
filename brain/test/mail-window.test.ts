@@ -292,6 +292,45 @@ test("label management uses one verified mailbox and keeps messages, even with m
   assert.deepEqual(composio.of("GMAIL_DELETE_LABEL").map(({ account, args }) => [account, args]), [["ca_work", { label_id: label }]]);
 });
 
+for (const first of ["chip", "picker"] as const) test(`only one request path changes the same Gmail label at a time (${first} first)`, async (t) => {
+  const { mine, composio, say } = brain(t);
+  const label = "Label_1";
+  const other = "Label_2";
+  mine.labels.push({ id: other, name: "Plans", type: "user" });
+  mine.add({ id: "a", from: "team@example.org", labels: ["INBOX", label] });
+  const chip = (id: string, target = label, on = false) => say({ type: "mail.change", id, account: work, change: { label: target, on }, threads: ["a"] });
+  const picker = (id: string) => say({ type: "mail.label", id, account: work, address: mine.address, edit: { kind: "remove", label, before: "Work/Clients", threads: ["a"] } });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let held = false;
+  composio.delay = (tool) => {
+    if (tool !== "GMAIL_MODIFY_THREAD_LABELS" || held) return;
+    held = true;
+    entered.resolve();
+    return release.promise;
+  };
+  const pending = first === "chip" ? chip("first") : picker("first");
+  await entered.promise;
+  try {
+    const reports = await (first === "chip" ? picker("contested") : chip("contested"));
+    assert.deepEqual(reports.find((item) => item.id === "contested"), { type: "error", id: "contested", error: "Wait for the other label change to finish." });
+    assert.equal((await chip("unrelated", other, true)).find((item) => item.id === "unrelated").type, "mail.changed");
+    assert.equal(composio.of("GMAIL_MODIFY_THREAD_LABELS").length, 2);
+    if (first === "chip") composio.fault = (tool) => tool === "GMAIL_MODIFY_THREAD_LABELS" ? { status: 503 } : undefined;
+  } finally {
+    release.resolve();
+  }
+  const result = (await pending).find((item) => item.id === "first");
+  assert.deepEqual(result.done, first === "chip" ? [] : ["a"]);
+  assert.deepEqual(mine.get("a")?.labels, first === "chip" ? ["INBOX", label, other] : ["INBOX", other]);
+  assert.equal(composio.of("GMAIL_MODIFY_THREAD_LABELS").length, 2);
+  composio.fault = undefined;
+  const after = await (first === "chip" ? picker("after") : chip("after", label, true));
+  assert.deepEqual(after.find((item) => item.id === "after").done, ["a"]);
+  assert.equal(mine.get("a")?.labels.includes(label), first === "picker");
+  assert.equal(composio.of("GMAIL_MODIFY_THREAD_LABELS").length, 3);
+});
+
 test("label actions require a device key, current mailbox, exact user label and unused name", async (t) => {
   const { mine, composio, say, sleep } = brain(t, { MAIL_VIEW: "on", DEVICE_KEYS: "required" });
   const act = async (edit: object, address = mine.address) => (await say({ type: "mail.label", account: work, address, id: "1", edit }))[0];

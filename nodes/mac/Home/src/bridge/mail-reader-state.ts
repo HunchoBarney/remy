@@ -1,4 +1,5 @@
 import type { LabelEdit, MailAccount, MailAnswer, MailChange, MailFileIn, MailFileOut, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
+import { changeRow, inverse, mailKey, matters } from "@/lib/mail-rows"
 import type { Composer } from "./mail-unsent"
 
 export type Said = MailAnswer | MailFileIn
@@ -62,7 +63,7 @@ export interface MailState {
 
 export interface Box { rows: MailRow[]; next?: string; oldest: number; error?: string }
 export interface Cached { view: MailView; account?: string; boxes: Map<string, Box>; asked: number; loading?: { id: string; accounts?: string[]; seen: Set<string> }; more?: { id: string; accounts: string[]; seen: Set<string> }; error?: string }
-export interface Op { rows: Map<string, MailRow>; changes: MailChange[]; done: Promise<unknown> }
+export interface Op { account: string; address?: string | null; rows: Map<string, MailRow>; changes: MailChange[]; done: Promise<unknown> }
 export interface Pending { account?: string; waiting?: Set<string>; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
 export class PendingLabel {
   receipt?: Answer<"mail.labelled"> | null
@@ -97,6 +98,53 @@ export function noteLabelChanges(pending: Set<PendingLabel>, seq: number, keys: 
   for (const change of changes) if (typeof change === "object") {
     for (const op of pending) op.note(seq, change.label, keys)
   }
+}
+
+
+export const LABEL_BUSY = "Wait for the other label change to finish."
+
+export function chipHolds(ops: Op[], account: string, label: string) {
+  return ops.some((op) => op.account === account && op.rows.size && op.changes.some((change) => typeof change === "object" && change.label === label))
+}
+
+export function pickerHolds(pending: Set<PendingLabel>, rows: MailRow[], changes: MailChange[]) {
+  return [...pending].some(({ account, edit, receipt }) => receipt === undefined && "label" in edit
+    && rows.some((row) => row.account === account) && changes.some((change) => typeof change === "object" && change.label === edit.label))
+}
+
+export function dropSwitchedChips(ops: Op[], accounts: MailAccount[]) {
+  let changed = false
+  for (const op of ops) if (op.rows.size && op.address && accounts.some(({ key, labelsFor }) => key === op.account && labelsFor && labelsFor !== op.address)) {
+    op.rows.clear()
+    changed = true
+  }
+  return changed
+}
+
+export function beginChange(ops: Op[], account: string, group: MailRow[], changes: MailChange[], accounts: MailAccount[] | null) {
+  const rows = new Map(group.map((row) => [mailKey(row), row]))
+  const earlier = ops.filter((op) => [...op.rows.keys()].some((key) => rows.has(key))).map((op) => op.done)
+  const address = changes.some((change) => typeof change === "object") ? accounts?.find((box) => box.key === account)?.labelsFor : undefined
+  let finish = () => {}
+  const op: Op = { account, address, rows, changes, done: new Promise<void>((resolve) => { finish = resolve }) }
+  return { earlier, op, finish }
+}
+
+export function undoing(rows: MailRow[], changes: MailChange[]): Step[] {
+  const groups = new Map<string, Step>()
+  for (const row of rows) {
+    let now = row
+    const back: MailChange[] = []
+    for (const change of changes) {
+      if (matters(now, change)) back.unshift(...inverse(now, change))
+      now = changeRow(now, change)
+    }
+    const key = JSON.stringify(back)
+    const step = groups.get(key) ?? { rows: [], changes: back }
+    step.rows.push(row)
+    groups.set(key, step)
+  }
+  return [...groups.values()]
 }
 
 export interface Step { rows: MailRow[]; changes: MailChange[] }

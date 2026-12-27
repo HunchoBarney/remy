@@ -1822,6 +1822,92 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
   expect([...set("loads")].filter((type) => type.startsWith("mail.")).sort()).toEqual(["mail.accounts", "mail.body", "mail.file", "mail.list", "mail.outbox", "mail.thread"])
 })
 
+describe("chip and picker label writes", () => {
+  const labelled = async () => {
+    const t = setup(["work"])
+    const account = "work", address = "work@example.com", label = "Label_1", other = "Label_2"
+    const labels = [{ id: label, name: "Trips", kind: "user" as const }, { id: other, name: "Plans", kind: "user" as const }]
+    const read = async (labelsFor = address) => {
+      const request = t.desk.accounts(true)
+      t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: account, labelsFor, labels }] })
+      await request
+    }
+    await read()
+    await t.open([row("a", 1, { labels: ["INBOX", label] })])
+    const has = (target = label) => t.desk.row("work:a")?.labels.includes(target)
+    const chip = (target = label, on = false) => t.desk.change([t.desk.row("work:a")!], { label: target, on }, { undo: false })
+    const picker = (kind: "apply" | "remove", target = label) => t.desk.editLabel(account, address, {
+      kind, label: target, before: labels.find((entry) => entry.id === target)!.name, threads: ["a"],
+    })
+    return { ...t, read, has, chip, picker, label, other }
+  }
+
+  it.each([true, false])("does not send Apply while the same chip removal is pending (confirmed: %s)", async (confirmed) => {
+    const t = await labelled()
+    const remove = t.chip()
+    await flush()
+    const old = t.last("mail.change").id
+    expect(t.has()).toBe(false)
+    await expect(t.picker("apply")).rejects.toThrow("Wait for the other label change")
+    expect(t.count("mail.label")).toBe(0)
+    const unrelated = t.picker("apply", t.other)
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label: t.other, done: ["a"] })
+    await expect(unrelated).resolves.toBe(1)
+    t.say({ type: "mail.changed", id: old, done: confirmed ? ["a"] : [], failed: confirmed ? [] : [{ thread: "a", error: "Denied" }] })
+    await remove
+    expect(t.has()).toBe(!confirmed)
+    expect(t.has(t.other)).toBe(true)
+    const apply = t.picker("apply")
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label: t.label, done: ["a"] })
+    await expect(apply).resolves.toBe(1)
+    expect(t.has()).toBe(true)
+    expect(t.desk.snapshot().list.rows[0].labels).toContain(t.label)
+    expect(t.count("mail.change")).toBe(1)
+    expect(t.count("mail.label")).toBe(2)
+  })
+
+  it.each([true, false])("does not project a chip while the same picker write is pending (confirmed: %s)", async (confirmed) => {
+    const t = await labelled()
+    const remove = t.picker("remove")
+    const id = t.last("mail.label").id
+    await expect(t.chip()).resolves.toEqual({ done: [], failed: ["work:a"] })
+    expect(t.has()).toBe(true)
+    expect(t.count("mail.change")).toBe(0)
+    const unrelated = t.chip(t.other, true)
+    await flush()
+    t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["a"], failed: [] })
+    await unrelated
+    if (confirmed) {
+      t.say({ type: "mail.labelled", id, label: t.label, done: ["a"] })
+      await expect(remove).resolves.toBe(1)
+    } else {
+      t.say({ type: "error", id, error: "Denied" })
+      await expect(remove).rejects.toThrow("Denied")
+    }
+    expect(t.has()).toBe(!confirmed)
+    expect(t.has(t.other)).toBe(true)
+    expect(t.count("mail.change")).toBe(1)
+    expect(t.count("mail.label")).toBe(1)
+  })
+
+  it("drops an old chip reply after an identified profile switches, even if it switches back", async () => {
+    const t = await labelled()
+    const remove = t.chip()
+    await flush()
+    const id = t.last("mail.change").id
+    await t.read("replacement@example.com")
+    expect(t.has()).toBe(true)
+    expect(t.desk.snapshot().list.rows[0].labels).toContain(t.label)
+    await expect(t.picker("apply")).rejects.toThrow("Reopen Labels")
+    await t.read()
+    t.say({ type: "mail.changed", id, done: ["a"], failed: [] })
+    await expect(remove).resolves.toEqual({ done: [], failed: ["work:a"] })
+    expect(t.has()).toBe(true)
+    expect(t.count("mail.label")).toBe(0)
+    expect(t.count("mail.change")).toBe(1)
+  })
+})
+
 describe("label receipts during a profile outage", () => {
   const overlap = async (tagged: boolean | ((id: string) => boolean)) => {
     const t = setup(["work"])
