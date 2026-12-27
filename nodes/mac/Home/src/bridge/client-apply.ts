@@ -488,6 +488,8 @@ function applySimpleFrame(host: ClientHost, message: Inbound): boolean {
       host.set({ agenda: list(message.items, s.agenda), loaded: { ...s.loaded, node: true } })
       return true
     case "activity":
+      if (message.home !== undefined && message.home !== client.words.key) return true
+      if (!("item" in message) && s.homeGeneration > 0 && !message.home) return true
       if ("item" in message) { if (message.item) host.set({ activity: [message.item, ...s.activity.filter((a) => a.id !== message.item.id)].sort((a, b) => b.at - a.at), loaded: { ...s.loaded, activity: true } }) }
       else host.set({ activity: list(message.items, s.activity), loaded: { ...s.loaded, activity: s.loaded.activity || Array.isArray(message.items) } })
       return true
