@@ -7024,14 +7024,18 @@ for (const late of [false, true]) test(`refreshing Today during invite lookup pr
   assert.equal(writes.length, late ? 0 : 1);
 });
 
-for (const { move, reviewed, later, changed } of [
+const outlookOverlaps: { move: boolean; reviewed: boolean; later: string[]; changed: boolean; prior?: "keep" | "replace" }[] = [
   ...[false, true].flatMap((move) => [true, false].map((guest) => ({ move, reviewed: false, later: guest ? ["guest"] : [], changed: guest }))),
   { move: false, reviewed: true, later: ["a", "b"], changed: true },
   { move: false, reviewed: true, later: ["b"], changed: true },
   { move: false, reviewed: true, later: [], changed: true },
   { move: false, reviewed: true, later: ["a"], changed: false },
   { move: false, reviewed: true, later: ["A"], changed: false },
-]) test(reviewed ? `an Outlook cancellation rechecks the reviewed addresses before dispatch: a → ${later.join() || "none"} → a`
+  { move: false, reviewed: true, later: ["a", "b"], changed: true, prior: "keep" },
+  { move: false, reviewed: true, later: ["a", "b"], changed: true, prior: "replace" },
+  { move: false, reviewed: true, later: ["a"], changed: false, prior: "replace" },
+];
+for (const { move, reviewed, later, changed, prior } of outlookOverlaps) test(reviewed ? `an Outlook cancellation rechecks the reviewed addresses before dispatch: a → ${later.join() || "none"} → a${prior ? ` (${prior} earlier a,b)` : ""}`
   : `an overlapping Outlook read cannot hide a guest before dispatch: guest=${changed}${move ? " on Move" : ""}`, async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const refill = Promise.withResolvers<void>(), releaseCalls = Promise.withResolvers<void>();
@@ -7049,7 +7053,6 @@ for (const { move, reviewed, later, changed } of [
     start: { dateTime: new Date(NOW + HOUR).toISOString() }, end: { dateTime: new Date(NOW + 2 * HOUR).toISOString() } };
   const calendars = { value: [{ id: "work", canEdit: true }] };
   const read = async (tool: string) => tool === "OUTLOOK_LIST_CALENDARS" ? calendars : { value: [row] };
-  const [event] = (await calendar.get(["outlook"], read, NOW, NOW + DAY, "UTC", true)).events;
   const start = async (days: number, attendees?: string[]) => {
     const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const run = async (tool: string) => {
@@ -7063,23 +7066,42 @@ for (const { move, reviewed, later, changed } of [
     await ready.promise;
     return async () => { release.resolve(); await pending; };
   };
+  if (prior) {
+    const earlier = await start(14, ["a", "b"]);
+    await earlier();
+    t.mock.timers.tick(1000);
+  }
+  const [event] = (await calendar.get(["outlook"], read, NOW, NOW + DAY, "UTC", true)).events;
+  const staleWithB = (started: number) => calendar.cache.entries("cal:outlook:events:work:").some(([, page]: any) =>
+    page.outdated && page.started_at === started && page.rows[0].attendees.some((one: any) => one.email === "b@example.test"));
+  if (prior) assert.ok(staleWithB(NOW));
   t.mock.timers.tick(1000);
   const week = await start(7);
   t.mock.timers.tick(1000);
+  const monthStart = Date.now();
   const month = await start(30, later);
   const tool = move ? "OUTLOOK_UPDATE_CALENDAR_EVENT" : "OUTLOOK_DELETE_CALENDAR_EVENT";
-  inside.cloudReads = async (_home: string, _selected: boolean, current?: () => boolean) => ({ apps: ["outlook"], run: !current ? read : async (slug: string, args: object) => {
-    if (slug === "OUTLOOK_GET_CALENDAR_VIEW" || slug === "OUTLOOK_LIST_CALENDARS") return read(slug);
-    assert.equal(slug, tool);
-    return inside.metered("composio", "owner", current)("https://fixture.test/execute",
-      { method: "POST", body: JSON.stringify({ tool_slug: slug, arguments: args }) });
-  } });
+  inside.cloudReads = async (_home: string, _selected: boolean, current?: () => boolean) => {
+    if (!current) return { apps: ["outlook"], run: read };
+    if (prior === "replace") {
+      const replace = await start(14, ["a"]);
+      await replace();
+      assert.ok(!staleWithB(NOW));
+    }
+    return { apps: ["outlook"], run: async (slug: string, args: object) => {
+      if (slug === "OUTLOOK_GET_CALENDAR_VIEW" || slug === "OUTLOOK_LIST_CALENDARS") return read(slug);
+      assert.equal(slug, tool);
+      return inside.metered("composio", "owner", current)("https://fixture.test/execute",
+        { method: "POST", body: JSON.stringify({ tool_slug: slug, arguments: args }) });
+    } };
+  };
   const press = say(move ? { type: "calendar.update", id: "press", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } }
     : { type: "calendar.delete", id: "press", event, seen: reviewed ? ["A@example.test", "owner@example.test"] : [] });
-  assert.equal(await Promise.race([refill.promise.then(() => true), press.then(() => false)]), true, "No allowance check");
+  assert.equal(await Promise.race([refill.promise.then(() => true), press.then(() => false)]), prior !== "keep", "Unexpected allowance timing");
   await month();
   t.mock.timers.tick(1000);
   await week();
+  if (prior === "replace" && changed) assert.ok(staleWithB(monthStart));
   if (!reviewed && changed) assert.throws(() => calendar.remove(event, "UTC", undefined, true), /Refresh/);
   releaseCalls.resolve();
   await press;
