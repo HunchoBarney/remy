@@ -139,7 +139,10 @@ function onceEach(make: (area: Area) => ReactNode) {
 /** ⌘N is the New button of the area he is in, and a chat where there is none. */
 function makeNew(route: Route, work: Work, client: RemyClient, mail: boolean) {
   const { area } = route.read(), { features, connection } = client.state
-  if (area === "code") return route.go({ area })
+  if (area === "code") {
+    route.go({ area })
+    return land(work, route.read())
+  }
   if (area === "bots") return route.go(newBot(work, route))
   if (area === "mail" && mail) return openCompose()
   if (area === "calendar") return askNew("event")

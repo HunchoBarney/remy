@@ -323,6 +323,23 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
   assert.ok((await thread(guide.thread)).said.includes("me: Call it Northstar everywhere"))
   for (const { thread: id } of [links, map, alone, { thread: lead }]) assert.ok(!(await thread(id)).said.some((line) => line.includes("Call it Northstar everywhere")))
   assert.equal((await get({ op: "read", kind: "thread", id: links.thread })).changes.filter(({ kind }) => kind === "run").length, 1, "nothing started for the one that missed it")
+
+  await page.setViewportSize({ width: 1263, height: 686 })
+  const sidebar = page.getByRole("navigation", { name: "Create" })
+  await sidebar.getByRole("button", { name: /Check the launch plan/ }).first().click()
+  await composer.waitFor({ state: "hidden" })
+  await sidebar.getByRole("button", { name: "Find a goal" }).click()
+  const search = sidebar.getByRole("textbox", { name: "Find a goal" })
+  await search.and(page.locator(":focus")).waitFor()
+  await page.keyboard.press("Meta+n")
+  await composer.and(page.locator(":focus")).waitFor()
+  const draft = await composer.inputValue()
+  await page.keyboard.insertText("x")
+  assert.equal(await composer.inputValue(), draft + "x")
+  assert.equal(await search.inputValue(), "")
+  await page.keyboard.press("Backspace")
+  assert.equal(await composer.inputValue(), draft)
+  console.log("Create New goal shortcut focus", 1263)
 })
 
 test("Create keeps the selected helper and its draft while sizing the panes, including a narrow window", async () => {
