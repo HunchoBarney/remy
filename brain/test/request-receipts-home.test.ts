@@ -11293,6 +11293,40 @@ for (const setup of ["appsKey", "composioSessionAll"]) test(`a restart during ${
   });
 });
 
+test("a restart during the receipt-backed reply check doesn't count reading Gmail as a send", async (t) => {
+  const f = await mailFixture(t, undefined, [PIPELINE], "GMAIL_REPLY_TO_THREAD");
+  const ws = await f.connect("mac-9", { kind: "mac", appOnly: true, runs: true, tools: [] });
+  const request = crypto.randomUUID(), text = "Reply to the email from Ada Smith";
+  await f.frame(ws, "request.reserve", { request });
+  await f.frame(ws, "request", { id: request, text, via: "typed" });
+  await f.drain();
+  const card = ws.last("confirm")!.id;
+  const reading = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    if (input.endsWith("/execute") && reads(init)) {
+      reading.resolve();
+      await release.promise;
+    }
+    return original(input, init);
+  });
+  const pending = f.frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
+  try {
+    await reading.promise;
+    kill(t, f);
+    assert.deepEqual(cutOff(f), [{ text: `I restarted before I could answer “${text}”.`, again: questionOf(f, text) }]);
+    await f.frame(ws, "request.status", { request });
+    assert.equal(ws.last("reply")!.state, "error");
+    await f.frame(ws, "request.status", { request });
+    assert.equal(receipt(ws).outcome, "error");
+  } finally {
+    release.resolve();
+    await pending;
+    await f.drain();
+  }
+  assert.deepEqual(f.sent, []);
+});
+
 for (const how of ["a tap", "a yes"]) test(`a send a restart cut off after ${how} may already have gone through, and says so`, async (t) => {
   const dispatched = Promise.withResolvers<void>(), killed = Promise.withResolvers<void>();
   t.after(() => killed.resolve());
