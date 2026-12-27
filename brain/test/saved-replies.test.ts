@@ -360,7 +360,11 @@ test("Mail can still edit an unchanged plain draft it just opened", async (t) =>
   const { say, compose, mine } = await both(t);
   const { id } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD }) as { id: string };
   const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
-  const edited = await say({ type: "mail.draft.save", compose: compose(NEW, { draft: id }), base: thread.saved });
+  const unpinned = await say({ type: "mail.draft.save", compose: compose(NEW, { draft: id }), base: thread.saved });
+  assert.deepEqual([unpinned.type, draftsOf(mine)], ["error", [OLD]]);
+  const reviewed = thread.messages.find((one: any) => one.draft === id);
+  assert.deepEqual([reviewed.text, reviewed.id], [OLD, mine.drafts.get(id)]);
+  const edited = await say({ type: "mail.draft.save", compose: compose(NEW, { draft: id, opened: reviewed.id }), base: thread.saved });
   assert.deepEqual([edited.draft, draftsOf(mine)], [id, [NEW]]);
 });
 
