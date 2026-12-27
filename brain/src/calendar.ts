@@ -3,8 +3,11 @@ import type { ScanRead } from "./bulk.ts";
 import { type Check, readPage } from "./calendar-behind.ts";
 import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
-import { endOfDay, type Execute, FEED_CACHE_MS, type Kept, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
+import { endOfDay, type Execute, type Kept, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
+import { PlanCache, Refusal } from "./plan-cache.ts";
+
+export { PlanCache, Refusal };
 
 /**
  * The Home window's calendar, brain side: Remy's own calendar in the home's
@@ -32,11 +35,6 @@ export interface Attendee { name: string; email?: string; status?: "yes" | "no" 
 export type FoundEvent = CalEvent & { calendar_name: string; color: string; connection_key: string };
 
 export type { ActivityItem };
-
-/** Words for the person when a calendar or task change can't be made; the window shows them as they are. */
-export class Refusal extends Error {
-  override name = "Refusal";
-}
 
 /** An invite that isn't what its row showed by now, so what Remy holds of it is old. */
 export class InviteMoved extends Refusal {}
@@ -266,121 +264,6 @@ export function optional<T extends Record<string, unknown>>(fields: T): Partial<
 
 /** The native id after "<app>:". */
 export const native = (id: string) => id.slice(id.indexOf(":") + 1);
-
-/** Each read is reused for FEED_CACHE_MS, like the feed's. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
-export class PlanCache {
-  /** Bumped by every drop, so a read that started before it doesn't put back what was dropped. */
-  private generation = 0;
-  /** Bumped by the drops that are of more than events: an account came, went or changed. */
-  private apps = 0;
-  private readonly refreshing = new Map<string, Promise<unknown>>();
-  /** How long a read is reused, in ms. */
-  readonly keeps = FEED_CACHE_MS;
-
-  /** `scope`: the accounts an agent was given. What was read with them is kept apart from what every account shows. */
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, private readonly scope = "") {
-    sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
-  }
-
-  expireCalendars(now = this.now()): void {
-    const cutoff = now - this.keeps;
-    const due = this.sql.exec("SELECT key, value FROM plan_cache WHERE at <= ? AND substr(key, 1, 4) = 'cal:' AND instr(key, ':today:') > 0", cutoff).toArray();
-    for (const row of due) {
-      const page = JSON.parse(String(row.value)) as CalendarPage<unknown> & { carried_at?: number[]; outdated?: true };
-      if (!page.carried_at || !page.checked_at || page.checked_at <= cutoff) continue;
-      const rows = page.rows.slice(0, page.rows.length - page.carried_at.length);
-      if (!rows.length) continue;
-      const fresh = { rows, checked_at: page.checked_at, incomplete: true, outdated: page.outdated };
-      this.sql.exec("UPDATE plan_cache SET at = ?, value = ? WHERE key = ?", page.checked_at, JSON.stringify(fresh), String(row.key));
-    }
-    this.sql.exec("DELETE FROM plan_cache WHERE at <= ? AND substr(key, 1, 4) = 'cal:'", cutoff);
-  }
-
-  guard(): () => void {
-    const started = this.generation;
-    return () => {
-      if (started !== this.generation) throw new Refusal("Your apps changed. Refresh and try again.");
-    };
-  }
-
-  /** Runs a read again if a change to his events dropped what it was reading, so he isn't told to refresh what Remy can. A disconnect still ends it. */
-  async settled<T>(read: (current: () => void) => Promise<T>): Promise<T> {
-    for (let again = 2; ; again--) {
-      const [started, apps] = [this.generation, this.apps];
-      try { return await read(this.guard()); }
-      catch (error) { if (!again || started === this.generation || apps !== this.apps) throw error; }
-    }
-  }
-
-  private own(key: string): string {
-    return this.scope ? key.replace(/^\w+:\w+/, `$&:~${this.scope}~`) : key;
-  }
-
-  async read<T>(name: string, find: () => Promise<T>, ttl = FEED_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
-    const key = this.own(name);
-    const pending = this.refreshing.get(key);
-    if (pending) return pending as Promise<T>;
-    const row = this.sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()[0];
-    if (row && this.now() - Number(row.at) < ttl) {
-      const cached = JSON.parse(String(row.value)) as T;
-      if (!refresh?.(cached)) return cached;
-    }
-    const started = this.generation;
-    const work = find();
-    if (refresh) this.refreshing.set(key, work);
-    let value: T;
-    try { value = await work; }
-    finally { if (this.refreshing.get(key) === work) this.refreshing.delete(key); }
-    if (started !== this.generation) return value;
-    const now = this.now();
-    this.expireCalendars(now);
-    this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", now - FEED_CACHE_MS);
-    const calendar = key.startsWith("cal:");
-    const page = calendar ? value as CalendarRead : undefined;
-    const at = page?.oldest_at ?? page?.checked_at ?? now;
-    if (now - at >= this.keeps) return value;
-    this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, at, JSON.stringify(value));
-    onSaved?.();
-    return value;
-  }
-
-  /** What one read saved, however old. */
-  saved<T>(name: string): T | undefined {
-    const [row] = this.sql.exec("SELECT value FROM plan_cache WHERE key = ?", this.own(name)).toArray();
-    return row && JSON.parse(String(row.value)) as T;
-  }
-
-  /** Forgets one read, so the next asks again. */
-  forget(name: string): void {
-    this.sql.exec("DELETE FROM plan_cache WHERE key = ?", this.own(name));
-  }
-
-  /** Replaces what one read saved, and leaves its age. */
-  rewrite(name: string, value: unknown): void {
-    this.sql.exec("UPDATE plan_cache SET value = ? WHERE key = ?", JSON.stringify(value), this.own(name));
-  }
-
-  /** The cached keys and values whose keys start with `prefix`. */
-  entries<T>(name: string): [string, T][] {
-    const prefix = this.own(name);
-    return this.sql.exec("SELECT key, value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => [String(row.key), JSON.parse(String(row.value)) as T]);
-  }
-
-  /** The cached values whose keys start with `prefix`. */
-  values<T>(name: string): T[] {
-    const prefix = this.own(name);
-    return this.sql.exec("SELECT value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => JSON.parse(String(row.value)) as T);
-  }
-
-  /** Forgets what starts with `prefix`, and what any agent's accounts showed of that app. */
-  drop(prefix: string): void {
-    this.generation++;
-    if (!prefix.includes(":events:")) this.apps++;
-    this.refreshing.clear();
-    const scoped = /^\w+:\w+/.exec(prefix)?.[0] ?? prefix;
-    for (const start of [prefix, `${scoped}:~`]) this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", start.length, start);
-  }
-}
 
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
@@ -640,8 +523,9 @@ export class Calendar {
   private readonly undos: Undos;
   private readonly prep: CalendarPrep;
 
-  constructor(private readonly sql: Sql, readonly now: () => number = Date.now, scope?: string) {
-    this.cache = new PlanCache(sql, now, scope);
+  constructor(private readonly sql: Sql, readonly now: () => number = Date.now, scope?: string, shared?: PlanCache) {
+    this.cache = new PlanCache(sql, now, scope, shared);
+    if (!shared) this.cache.retireProviderPages();
     this.cache.expireCalendars();
     this.undos = new Undos(sql, now);
     this.prep = new CalendarPrep(sql, now, this.cache);
@@ -686,7 +570,7 @@ export class Calendar {
   /** The calendars, and the events between `from` and `to` on the shown ones. With `later` they don't wait for the Gmail searches for meetings that have none kept: those come to it. */
   async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false, google?: GoogleCalendarRoute,
     primaryRead?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void,
-    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number; oldest_at: number }> {
+    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void, beforeReturn?: () => Promise<void>): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number; oldest_at: number }> {
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
     const end = Math.min(to, from + MAX_RANGE);
     const current = this.cache.guard();
@@ -718,6 +602,12 @@ export class Calendar {
     }));
     const key = google && lists.has("googlecalendar") ? await connectionKey("googlecalendar", google.account.id) : undefined;
     current();
+    const unexpired = () => {
+      if (results.some(({ events, check }) => events.length && this.now() - (check.oldest_at ?? check.checked_at ?? 0) >= this.cache.keeps)) {
+        throw new Refusal("Calendar reads expired. Refresh and try again.");
+      }
+    };
+    unexpired();
     const checks: ReadCheck[] = [];
     for (const [slug, list] of lists) {
       const pages = results.flatMap(({ check }, i) => read[i].source === slug ? [check] : []);
@@ -749,6 +639,8 @@ export class Calendar {
       else for (const [id, rows] of await found) prep.set(id, rows);
     }
     current();
+    unexpired();
+    if (beforeReturn) { await beforeReturn(); current(); unexpired(); }
     const incomplete = new Set(checks.filter(check => check.status !== "ok").map(check => CALENDAR_APPS[check.slug].name));
     for (const app of apps) if (CALENDAR_APPS[app] && !calendars.some(c => c.source === app)) incomplete.add(CALENDAR_APPS[app].name);
     if (end < to && calendars.some(c => c.shown && c.source === REMY)) incomplete.add("Remy");
@@ -774,8 +666,8 @@ export class Calendar {
       if (events.some((event) => !Number.isFinite(event.start) || !Number.isFinite(event.end))) { cut = true; partial(); }
       read = events;
       return google ? events.map(({ answer, ...event }) => ({ ...event, ...(answer && calendar.default ? { answer } : {}), id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events.map(({ answer: _, ...event }) => event);
-    }, { check: checkToday, retry, onSaved: () => {
-      markYears(this.cache, `${eventKey(calendar.source, google)}${id}:`, { from, to, events: read.map((event) => markOf(calendar, event)), cut });
+    }, { check: checkToday, retry, onSaved: (started_at) => {
+      markYears(this.cache, `${eventKey(calendar.source, google)}${id}:`, { from, to, started_at, events: read.map((event) => markOf(calendar, event)), cut });
       if (!page || !onFresh) return;
       const evidence = new Map<string, CalendarInviteEvidence>();
       for (const row of page.rows) {
@@ -788,7 +680,9 @@ export class Calendar {
 
   async cachePrimaryInvite(google: GoogleCalendarRoute, id: string, from: number, to: number, timeZone: string): Promise<void> {
     if (!google.writable || !id.startsWith(googleEventId(googleScope(google), ""))) return;
+    const current = this.cache.guard();
     const primary = (await this.calendars(["googlecalendar"], google.run, true, google)).find((calendar) => calendar.default);
+    current();
     if (primary) await this.readEvents(primary, google.run, from, to, timeZone, google);
   }
 
@@ -812,11 +706,13 @@ export class Calendar {
     // The year either side of now is read first: Google answers earliest first, so one long read would cut off the nearest past ones.
     // The far end is bounded, since a series with no end would fill every page.
     const sides = [[{ timeMin: today, timeMax: ahead }, { timeMin: ahead, timeMax: far }], [{ timeMin: behind, timeMax: today }, { timeMax: behind }]];
+    const current = this.cache.guard();
     await Promise.all(accounts.map(async (route, account) => {
       try {
         const key = `${calendarKey("googlecalendar", route)}:calendars:search`;
         const listed = await this.cache.read(key, () => searchableCalendars(route.run));
         if (listed.incomplete) {
+          current();
           failed = true;
           this.cache.forget(key);
         }
