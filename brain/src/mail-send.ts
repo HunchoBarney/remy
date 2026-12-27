@@ -95,21 +95,44 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
   return receipt(sent, mail);
 }
 
+function through(raw: Raw) {
+  const stamp = raw.messageTimestamp ?? raw.internalDate;
+  const at = messageAt(raw);
+  return at && /^\d{10}$/.test(String(stamp)) ? at + 999 : at;
+}
+
 /** Whether Gmail's Sent mail already holds it, and in which conversation: the answer to a send nobody confirmed. Only mail that is surely this one counts; throws when some may be. With `pressed`, a reply from before the last email he had by then answered something else. */
-export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>): Promise<{ thread?: string; id?: string; at: number } | "earlier" | undefined> {
+export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, homeQuestion?: () => Promise<string | undefined>): Promise<{ thread?: string; id?: string; at: number } | "earlier" | undefined> {
   if (mail.thread && !mail.forward) {
     const all = await sentRows(run, { thread: mail.thread });
-    const asked = pressed === undefined ? 0 : Math.max(0, ...all.filter((raw) => !gmailLabels(raw).has("SENT") && !gmailLabels(raw).has("DRAFT")).map(messageAt).filter((at) => at <= pressed));
-    const mayAnswer = (raw: Raw) => {
-      const at = messageAt(raw);
-      const through = at + (/^\d{10}$/.test(String(raw.messageTimestamp ?? raw.internalDate)) ? 999 : 0);
-      return !at || through >= asked;
-    };
+    const reviewed = new Set([...(mail.shown ?? []), ...(mail.seen ?? [])]);
+    const questions: { id: string; at: number; through: number }[] = [];
+    if (pressed !== undefined) {
+      const present = new Set<string>();
+      for (const raw of all) {
+        const labels = gmailLabels(raw), id = messageId(raw);
+        if (labels.has("DRAFT")) continue;
+        if (!labels.has("SENT")) {
+          const at = messageAt(raw);
+          if (!id || !at) return;
+          if (at > pressed) continue;
+          questions.push({ id, at, through: through(raw) });
+        }
+        if (id) present.add(id);
+      }
+      for (const id of reviewed) if (!present.has(id)) return;
+    }
+    const asked = Math.max(0, ...questions.map((one) => one.at));
+    const mayAnswer = (raw: Raw) => !messageAt(raw) || through(raw) >= asked;
     const copies = all.filter((raw) => gmailLabels(raw).has("SENT"));
     const found = await uniqueSent(copies.filter(mayAnswer), mail, since, run, 0, messageAt, eligible);
     if (found) {
       const at = messageAt(found);
-      if (asked > since && at <= asked) return;
+      const uncertain = questions.filter((one) => one.through >= since && (one.through >= at || reviewed.has(one.id)));
+      if (uncertain.length) {
+        const original = await homeQuestion?.();
+        if (uncertain.some((one) => one.id !== original)) return;
+      }
       return { thread: mail.thread, id: messageId(found), at };
     }
     return asked > since && await onlyEarlierSent(copies, mail, since, run, mayAnswer) ? "earlier" : undefined;

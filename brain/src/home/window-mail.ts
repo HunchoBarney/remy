@@ -411,7 +411,7 @@ async function sendSingleFeedReply(
     }
     const { mailbox, thread, used, approvals } = checked;
     started = Date.now();
-    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, approval, approvals?.markers) : undefined;
+    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, approval, approvals?.markers, started) : undefined;
     if (approval && approvals && !desk) {
       const marker = `approval:${approval}`;
       host.feed.unsure(marker, approvals.hash, started);

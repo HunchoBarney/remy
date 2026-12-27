@@ -7,7 +7,7 @@ import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type Ma
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sameDraft, sentEvidence, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
+import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sameDraft, sentEvidence, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -130,7 +130,10 @@ export class MailDesk {
       deliver: (mail) => this.deliver(mail),
       evidence: async (account, id) => sentEvidence(this.reader(await this.route(account)), id),
       mailbox: async (account) => (await this.route(account)).id,
-      sent: async (mail, since, pressed, eligible) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed, eligible),
+      sent: async (mail, since, pressed, eligible) => {
+        const route = await this.route(mail.account);
+        return sentCopy(this.reader(route), mail, since, pressed, eligible, () => this.homeQuestion(route, mail, since));
+      },
       gone: async (mail) => {
         const { account, thread = "" } = mail;
         const route = await this.route(account).catch(() => undefined);
@@ -154,6 +157,15 @@ export class MailDesk {
       changed: (ended) => { const items = this.outbox.items(); host.push(items, items.find((item) => item.key === ended)); },
       wake: (due) => host.wake(due),
     }, undefined, host.recheckMs);
+  }
+
+  private async homeQuestion(route: Route, mail: MailCompose, since: number) {
+    const { sql } = this.host;
+    if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_unsure'").toArray().length) return;
+    const prefix = "gmail:" + await sha256(route.id) + ":";
+    const rows = sql.exec(`SELECT item FROM feed_unsure WHERE item GLOB ? AND at = ?
+      AND replace(text, char(13) || char(10), char(10)) = ? LIMIT 2`, prefix + "*", since, deliveryText(mail.text)).toArray();
+    if (rows.length === 1) return String(rows[0].item).slice(prefix.length).replace(/:confirmed$/, "");
   }
 
   /** Gmail was disconnected, or one mailbox of it was: forget which there are, and send nothing more from it. */

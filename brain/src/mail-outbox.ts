@@ -158,9 +158,8 @@ export class MailOutbox {
   }
 
   /** Home is sending a reply in this conversation, saved as `draft` if he wrote it in Mail, so nothing else can until it's settled. Call the answer then, with whether Gmail refused it, or didn't say. */
-  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string, id: string = crypto.randomUUID(), markers: () => HomeApproval[] = () => []): (refused: boolean, unsure?: boolean) => void {
+  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string, id: string = crypto.randomUUID(), markers: () => HomeApproval[] = () => [], at = this.now()): (refused: boolean, unsure?: boolean) => void {
     const key = `${account}:${thread}`;
-    const at = this.now();
     const mail = { key: "", account, thread, to: [person], subject: "", text };
     this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, account, thread, person.toLowerCase(), text, draft ?? null, at, 1);
     this.homeAttempt(mail, markers, id)?.remember();
