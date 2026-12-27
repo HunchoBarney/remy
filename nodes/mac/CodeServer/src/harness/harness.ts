@@ -14,7 +14,7 @@ import { Checks } from "./checks.ts";
 import { Commands, type Ran } from "./commands.ts";
 import { GitHub, type PullRequest } from "./pulls.ts";
 import { suggestSetup } from "./setup.ts";
-import { newTurnId, State, type Check, type Child, type Left, type Queued, type Sent, type Task } from "./state.ts";
+import { messageTexts, newTurnId, State, type Check, type Child, type Left, type Queued, type Sent, type Task } from "./state.ts";
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
@@ -935,13 +935,9 @@ export class Harness {
     left?.words.forEach((text, i) => refused.push({ turnId: left.turns[i]?.turnId ?? newTurnId(), text }));
     const pending = task.sent?.filter((one) => one.turnId === sent?.turnId && one !== sent && !one.over) ?? [];
     const receipts = pending.map(({ text, commandId }) => ({ turnId: newTurnId(), text, commandId }));
-    for (const message of [...(sent ? [sent] : []), ...receipts, ...(task.queue ?? [])] as readonly Queued[]) {
-      let start = 0;
-      for (const end of message.messageEnds ?? []) {
-        refused.push({ turnId: newTurnId(), text: message.text.slice(start, end) });
-        start = end + 2;
-      }
-      refused.push({ turnId: message.turnId, text: message.text.slice(start) });
+    for (const message of [...(sent ? [sent] : []), ...receipts, ...(task.queue ?? [])]) {
+      const parts = messageTexts(message);
+      parts.forEach((text, i) => refused.push({ turnId: i === parts.length - 1 ? message.turnId : newTurnId(), text }));
     }
     this.state.saveTask({ ...without(task, (one) => one.turnId === sent?.turnId), ...(left && { carries: left.run }), queue: [], refused, outcome: "failed" }, ...receipts);
   }

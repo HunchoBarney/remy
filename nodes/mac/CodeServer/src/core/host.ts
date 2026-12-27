@@ -1,6 +1,7 @@
 import type { FolderSpec } from "../../../../../runner/src/protocol.ts";
 import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer, Question } from "../harness/publish.ts";
+import type { Queued } from "../harness/state.ts";
 import type { TurnMode, TurnOutcome } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
 import type { Pull } from "./journal.ts";
@@ -71,7 +72,7 @@ export interface Host {
   /** Settles what the engine was given and goes on with what waits. */
   advance(threadId: string): Promise<void>;
   /** Settles that without going on. What it never read stays with the task until `take`. Throws while the engine can't say. Undefined when he went on there himself. */
-  unread(threadId: string): Promise<ReadonlyArray<{ readonly turnId: string; readonly text: string; readonly checkPin?: true }> | undefined>;
+  unread(threadId: string): Promise<readonly Queued[] | undefined>;
   take(threadId: string, turnIds: readonly string[]): void;
   retirePin(threadId: string, left?: { readonly run: string; readonly words: readonly string[]; readonly turns: readonly { readonly turnId: string }[] }): void;
   /** False when nobody waits for that answer any more, or it didn't arrive. */

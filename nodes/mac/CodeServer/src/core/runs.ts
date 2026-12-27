@@ -1,6 +1,7 @@
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { RunnerError, checkFiles, type Command, type Folder, type FolderSpec } from "../../../../../runner/src/protocol.ts";
 import type { MergeOffer } from "../harness/merge.ts";
+import { messageTexts, newTurnId } from "../harness/state.ts";
 import { ProtocolError } from "../protocol.ts";
 import { Diffs } from "./diffs.ts";
 import type { Begun, Host, Standing } from "./host.ts";
@@ -288,7 +289,9 @@ export class CoreRuns {
       const unread = await this.host.unread(threadId);
       if (!this.mayGo(run)) return;
       if (!unread) return journal.save({ app: this.app });
-      const his = unread.filter(({ text }) => text !== GO_ON);
+      const his = unread.filter(({ text, checkPin }) => checkPin || text !== GO_ON).flatMap((message) =>
+        messageTexts(message).map((text, i) => ({ text, turnId: i === 0 ? message.turnId : newTurnId(), checkPin: i === 0 && message.checkPin })),
+      );
       const more = journal.saved.said.filter(({ key, given }) => !given && !this.host.had(nameOf(key)) && !this.host.had(nameOf(`${key}:own`)));
       const words = his.map(({ text }) => text);
       for (const one of more) words.push(await run.brought.bring(one));

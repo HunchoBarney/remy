@@ -93,6 +93,15 @@ export interface Queued {
   readonly from?: readonly string[];
 }
 
+export function messageTexts({ text, messageEnds = [] }: Queued): string[] {
+  let start = 0;
+  return [...messageEnds, text.length].map((end) => {
+    const part = text.slice(start, end);
+    start = end + 2;
+    return part;
+  });
+}
+
 /** An agent that a task's agent started. */
 export interface Child {
   readonly taskId: string;

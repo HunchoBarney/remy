@@ -438,15 +438,20 @@ export abstract class TurnEngine {
     let unanswered = false;
     try {
       await this.call(async (client) => {
+        signal.throwIfAborted();
         this.checkFolder(turn);
         try {
           await harness.verifyPin(threadId, turnId, turn.messageId);
         } catch (error) {
+          signal.throwIfAborted();
           this.core?.pinRefused(threadId);
           throw error;
         }
+        signal.throwIfAborted();
         try {
-          return await this.continueThread(client, turn, await this.ensureProject(client, turn.cwd), modelSelection, withNote(note, text));
+          const project = await this.ensureProject(client, turn.cwd);
+          signal.throwIfAborted();
+          return await this.continueThread(client, turn, project, modelSelection, withNote(note, text));
         } catch (error) {
           unanswered = isUnanswered(error) || this.connection?.client !== client;
           throw error;
@@ -456,7 +461,7 @@ export abstract class TurnEngine {
       this.diagnostics.log(`launch failed: ${messageOf(error)}`);
       if (!this.shutdownResult && !unanswered) this.note(() => harness.overSent(threadId, { messageId: turn.messageId }));
       turn.preparing = undefined;
-      return turn.finish(unanswered ? "crashed" : "failed");
+      return turn.finish(unanswered ? "crashed" : signal.aborted ? "stopped" : "failed");
     }
     turn.preparing = undefined;
     this.follow(turn);
@@ -513,6 +518,7 @@ export abstract class TurnEngine {
 
   /** A task may have waited long for its place, so its folder is looked at again right before the engine gets its turn. */
   private checkFolder(turn: Turn) {
+    turn.preparing?.abort.signal.throwIfAborted();
     const task = this.harness?.task(turn.threadId);
     if (!task) return;
     try {
