@@ -39,9 +39,10 @@ function Work({ here, route, showConnection }: { here: string; route: Route; sho
 
   const current = Boolean(device) && !work.offline && !work.syncing && !work.loading && (!computer || work.adds === "now")
   const online = device?.online === true
+  const connection = codingStatus(device, current)
   const tools = device?.engines.map((e) => engineNames[e] ?? e).join(", ")
   const seen = current && !online && device?.seen_at ? "Last seen " + ago(device.seen_at, now) : undefined
-  const reconnect = current && !online && (device?.kind === "mac" ? "Wake this Mac and open Remy." : device?.kind === "pc" ? "Wake this PC and make sure Docker Desktop is running." : undefined)
+  const reconnect = connection === "Offline" && (device?.kind === "mac" ? "Wake this Mac and open Remy." : device?.kind === "pc" ? "Wake this PC and make sure Docker Desktop is running." : undefined)
   const folders = work.codingDevices?.[here]?.folders ?? []
   const row = "flex w-full items-center gap-3 px-3.5 py-2.5 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted first:rounded-t-[16px] last:rounded-b-[16px]"
 
@@ -58,7 +59,7 @@ function Work({ here, route, showConnection }: { here: string; route: Route; sho
   return (
     <>
       <Group title="Coding">
-        {showConnection && <Row label={codingStatus(online, current)} hint={seen}>{null}</Row>}
+        {showConnection && <Row label={connection} hint={seen}>{null}</Row>}
         {reconnect && <Row label={reconnect} hint={!showConnection ? seen : undefined}>{null}</Row>}
         {!showConnection && !reconnect && seen && <Row label={seen}>{null}</Row>}
         {device && <Row label={tools ? (current && online ? "Tools: " : "Last reported tools: ") + tools : "No coding tools reported"} hint={tools && device.parallel > 0 ? (device.parallel === 1 ? "1 task at a time" : "Up to " + device.parallel + " tasks at once") : undefined}>{null}</Row>}

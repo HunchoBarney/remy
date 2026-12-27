@@ -5,11 +5,13 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ShimmerText } from "@/vendor/boardui/agent-log"
 import type { Computers } from "@/views/devices"
 import { Group, Row } from "@/views/settings"
-import { live, type Computer } from "@/work/model"
+import { live, type CodingDevice, type Computer } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 
-export function codingStatus(online: boolean, current: boolean) {
-  return !current ? "Can't check" : online ? "Online" : "Offline"
+export function codingStatus(device: CodingDevice | undefined, current: boolean) {
+  if (!current || !device) return "Can't check"
+  if (device.online) return "Online"
+  return device.kind !== "mac" && device.seen_at === undefined && !device.engines.length ? "Setting up" : "Offline"
 }
 
 /** The computers that do coding work, for the Devices list, where the brain offers them. `work` is what one is doing. */
@@ -22,7 +24,7 @@ export function useComputers(work: (id: string, part: boolean) => ReactNode): Co
     ready,
     list: computers.map((c) => {
       const busy = threads.filter((t) => t.runner_id === c.id && live(t.state)).length
-      const status = codingStatus(c.online, ready)
+      const status = codingStatus(c, ready)
       const online = ready && c.online
       return {
         id: c.id, name: c.name, nickname: c.nickname, pc: c.kind === "pc", status, online,
