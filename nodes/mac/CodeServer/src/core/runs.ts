@@ -356,9 +356,9 @@ export class CoreRuns {
         const commandId = nameOf(journal.runId);
         const last = this.newest(run)?.journal;
         const started = () => {
-          const carried = last && at?.carries !== last.runId && this.look(run)?.carries === last.runId;
-          journal.save({ started: true, ...(carried && { cut: true }) });
-          if (carried) last.save({ left: undefined, pinnedLeft: undefined });
+          const interrupted = last && at?.carries !== last.runId && (last.saved.left !== undefined || last.saved.pinnedLeft !== undefined);
+          journal.save({ started: true, ...(interrupted && { cut: true }) });
+          if (interrupted) last.save({ left: undefined, pinnedLeft: undefined });
         };
         if (this.host.had(commandId)) started();
         else if (at?.active) return;
