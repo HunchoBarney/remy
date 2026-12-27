@@ -124,18 +124,23 @@ final class ReminderAlerts {
         set { defaults.set(Array(newValue.suffix(Self.remembered)), forKey: Self.toldKey) }
     }
     private var account: String?
-    private var awaitingAccount = false
+    private var accountRetry: Date?
     var resolveAccount: () -> Void = {}
 
     func retryAccount() {
-        if awaitingAccount && !held() { resolveAccount() }
+        if accountRetry != nil && !held() { requestAccount() }
+    }
+
+    private func requestAccount() {
+        accountRetry = now().addingTimeInterval(Self.hour)
+        resolveAccount()
     }
 
     func identify(_ key: String) {
         guard account != key else { return }
         if account != nil { forget() }
         account = key
-        awaitingAccount = false
+        accountRetry = nil
         told = told.compactMap { entry in
             if entry.hasPrefix("remind:") { return nil }
             if entry.hasPrefix("pending:") { return toldID(String(entry.dropFirst("pending:".count))) }
@@ -273,7 +278,7 @@ final class ReminderAlerts {
         waiting?.cancel()
         list = nil
         drop(given)
-        awaitingAccount = false
+        accountRetry = nil
         told.removeAll { $0.hasPrefix("remind:") || $0.hasPrefix("pending:") || $0.hasPrefix("review:") }
         account = nil
         answers = []
@@ -286,9 +291,12 @@ final class ReminderAlerts {
             return self.current?.isEmpty == false
         }
         guard !held(), let current else { return }
-        lookAgain(current)
+        defer { lookAgain(current) }
         drop(given.subtracting(may ? current.map(\.id) : []))
-        guard may else { return }
+        guard may else {
+            accountRetry = nil
+            return
+        }
         // One less than a second away is given at once, so it counts as told already.
         let date = now().addingTimeInterval(1), rang = given, past = Set(told)
         var deferred = false
@@ -304,9 +312,11 @@ final class ReminderAlerts {
             }
             give(reminder, review: review)
         }
-        let firstWait = deferred && !awaitingAccount
-        awaitingAccount = deferred
-        if firstWait { retryAccount() }
+        if !deferred {
+            accountRetry = nil
+        } else if (accountRetry ?? .distantPast) <= now() {
+            requestAccount()
+        }
         for reminder in current.filter({ $0.date > date }).sorted(by: { $0.at < $1.at }).prefix(Self.most) { give(reminder) }
     }
 
@@ -314,11 +324,13 @@ final class ReminderAlerts {
     private func lookAgain(_ current: [Reminder]) {
         waiting?.cancel()
         guard !current.isEmpty || !answers.isEmpty else { return }
-        let next = current.map { $0.date.timeIntervalSince(now()) }.filter { $0 > 0 }.min() ?? Self.hour
+        let date = now()
+        let next = current.map { $0.date.timeIntervalSince(date) }.filter { $0 > 0 }.min() ?? Self.hour
+        let retry = accountRetry?.timeIntervalSince(date) ?? Self.hour
+        let delay = max(1, min(next, retry, Self.hour))
         waiting = Task { [weak self, wait = self.wait] in
-            try? await wait(min(max(next, 1), Self.hour))
+            try? await wait(delay)
             guard !Task.isCancelled else { return }
-            self?.retryAccount()
             self?.refresh()
         }
     }

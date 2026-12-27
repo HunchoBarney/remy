@@ -366,6 +366,50 @@ struct ReminderAlertsTests {
         #expect(attempts == 3 && harness.added.map(\.text) == [due.text])
     }
 
+    @Test(arguments: ["one", "two"])
+    func refreshesCannotPostponeOrMultiplyIdentityRetries(_ profile: String) async {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let due = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.identify("one")
+        alerts.fromBrain(frame(due))
+        await settle()
+        #expect(harness.added.map(\.text) == [due.text])
+        alerts.forget()
+        harness.clear()
+
+        let (restarted, _) = make(saved, harness)
+        var attempts = 0
+        restarted.resolveAccount = { [weak restarted] in
+            attempts += 1
+            if attempts == 3 { restarted?.identify(profile) }
+        }
+        restarted.fromBrain(frame(due))
+        await settle()
+        restarted.retryAccount()
+        for remaining in [1800, 900, 300] {
+            harness.date = due.date.addingTimeInterval(3600 - Double(remaining))
+            restarted.refresh()
+            await settle()
+            restarted.fromBrain(frame(due))
+            await settle()
+            #expect(harness.waits.last?.seconds == Double(remaining))
+            #expect(attempts == 2 && harness.added.isEmpty)
+        }
+        harness.wake()
+        await settle()
+        #expect(harness.date == due.date.addingTimeInterval(3600))
+        #expect(attempts == 3)
+        let expected: [String] = profile == "one" ? [] : [due.text]
+        #expect(harness.added.map(\.text) == expected)
+        restarted.refresh()
+        restarted.fromBrain(frame(due))
+        await settle()
+        harness.wake()
+        await settle()
+        #expect(attempts == 3 && harness.added.map(\.text) == expected)
+    }
+
     @Test func aRejectedSnoozeCannotCompleteAReplacement() async throws {
         let (alerts, harness) = make(defaults())
         let task = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
