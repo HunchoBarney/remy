@@ -278,9 +278,11 @@ export class SavedReplies {
   }
 
   sentAs(mailbox: string, mail: MailCompose): boolean {
-    if (!mail.thread || !mail.draft || this.find(mailbox, mail.thread)) return false;
-    const row = this.sql.exec("SELECT copies, refused FROM feed_over WHERE mailbox = ? AND thread = ? AND draft = ? AND composer = ? ORDER BY id DESC LIMIT 1",
-      mailbox, mail.thread, mail.draft, mail.key).toArray()[0];
+    if (!mail.thread || !mail.draft) return false;
+    const current = this.find(mailbox, mail.thread);
+    if (current && (current.composer === mail.key || current.draft === mail.draft)) return false;
+    const row = this.sql.exec("SELECT copies, refused FROM feed_over WHERE mailbox = ? AND thread = ? AND draft = ? AND composer = ? AND person = ? ORDER BY id DESC LIMIT 1",
+      mailbox, mail.thread, mail.draft, mail.key, mail.to[0].toLowerCase()).toArray()[0];
     return !!row && WHY[Number(row.refused)] === "sent" && JSON.parse(String(row.copies))[0] === mail.text;
   }
 

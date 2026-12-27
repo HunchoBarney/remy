@@ -7,7 +7,7 @@ import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type Ma
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sameDraft, sameReplyDraft, sentEvidence, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
+import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sameDraft, sameReplyDraft, sentEvidence, sentRows, sentWords, type Sorter, threadMessages, uniqueSent, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -130,6 +130,13 @@ export class MailDesk {
       deliver: (mail) => this.deliver(mail),
       evidence: async (account, id) => sentEvidence(this.reader(await this.route(account)), id),
       mailbox: async (account) => (await this.route(account)).id,
+      firstReply: async (mail) => {
+        const run = this.reader(await this.route(mail.account));
+        const rows = await sentRows(run, { thread: mail.thread! });
+        const incoming = rows.filter((row) => !gmailLabels(row).has("DRAFT") && !gmailLabels(row).has("SENT"));
+        if (incoming.length !== 1 || !messageId(incoming[0])) return false;
+        return !await uniqueSent(rows.filter((row) => gmailLabels(row).has("SENT")), mail, 0, run);
+      },
       retired: async (mail) => this.replies.sentAs(await sha256((await this.route(mail.account)).id), mail),
       held: async (mail) => {
         if (!mail.thread) return;

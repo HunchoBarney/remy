@@ -18,6 +18,7 @@ const JUST_SENT_MS = 2 * 60_000;
 const KEYS_MAX = 100;
 const UNDONE = "undone";
 const AMBIGUOUS = "Another send could match this copy. Check Sent in Gmail.";
+const REVIEW = "Open the conversation and check Sent before sending this reply.";
 const NO_ANSWER = "Gmail didn't say whether it sent";
 
 type Receipt = { thread?: string; id?: string; at?: number };
@@ -28,6 +29,7 @@ export interface MailCourier {
   evidence?(account: string, id: string): Promise<{ thread?: string; matches: (mail: MailCompose) => boolean } | undefined>;
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
   mailbox?(account: string): Promise<string>;
+  firstReply?(mail: MailCompose): Promise<boolean>;
   retired?(mail: MailCompose): Promise<boolean>;
   held?(mail: MailCompose): Promise<{ at: number; same: boolean } | undefined>;
   sent(mail: MailCompose, since: number, asked?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>): Promise<Receipt | "earlier" | undefined>;
@@ -157,7 +159,7 @@ export class MailOutbox {
   replying(account: string, thread: string, asked: number): MailOut["state"] | "home" | undefined {
     if (this.fromHome.has(`${account}:${thread}`)) return "home";
     const states = this.rows().flatMap((row) => row.account === account && row.mail?.thread === thread && !row.mail.forward && row.state !== "gone"
-      && (row.state !== "sent" || row.at > Math.max(asked, this.now() - JUST_SENT_MS)) ? [row.state] : []);
+      && row.error !== REVIEW && (row.state !== "sent" || row.at > Math.max(asked, this.now() - JUST_SENT_MS)) ? [row.state] : []);
     return states.find((state) => state !== "sent") ?? states[0];
   }
 
@@ -235,16 +237,17 @@ export class MailOutbox {
   }
 
   /** The reply from Home a message he pressed Send on at `pressed` may be again: when it went, and by when an email it answers had come. That's when Home sent the same saved revision, or else when he first pressed this one. */
-  private homeSent(mail: MailCompose, pressed: number, markers?: HomeApproval[]): { at: number; asked: number } | undefined {
+  private homeSent(mail: MailCompose, pressed: number, markers?: HomeApproval[]): { at: number; asked: number; unsaved?: boolean } | undefined {
     if (!mail.thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return undefined;
     const revision = savedRevision(mail.base);
-    const row = this.sql.exec(`SELECT at, draft, asked, key FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND replace(text, char(13) || char(10), char(10)) = ? AND (at > ? OR unsure IS NOT NULL))
-      ORDER BY key IS NULL, (draft IS NOT NULL AND draft IS ?) DESC, at DESC, rowid DESC LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), deliveryText(homeReplyText(mail.text)), pressed - SHOWN_MS, revision).toArray()[0];
+    const rows = this.sql.exec(`SELECT at, draft, asked, key FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND replace(text, char(13) || char(10), char(10)) = ? AND (at > ? OR unsure IS NOT NULL))
+      ORDER BY key IS NULL, (draft IS NOT NULL AND draft IS ?) DESC, at DESC, rowid DESC LIMIT 2`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), deliveryText(homeReplyText(mail.text)), pressed - SHOWN_MS, revision).toArray();
+    const row = rows[0];
     const marker = markers?.find((one) => one.state != null || one.at > pressed - SHOWN_MS);
     if (marker && (!row || (row.key == null && marker.at > Number(row.at)))) return { at: marker.at, asked: pressed };
     if (!row) return undefined;
     const at = Number(row.at);
-    return { at, asked: row.asked != null ? Number(row.asked) : revision && row.draft === revision ? at : pressed };
+    return { at, unsaved: row.draft == null && row.key == null && rows.length === 1 && !marker, asked: row.asked != null ? Number(row.asked) : revision && row.draft === revision ? at : pressed };
   }
 
   /** Whether another message he pressed Send on will take this draft with it. */
@@ -470,21 +473,28 @@ export class MailOutbox {
 
   private async send(mail: MailCompose, pressed: number): Promise<void> {
     let markers: (() => HomeApproval[]) | undefined;
+    const unreviewed = mail.thread && mail.draft && !mail.shown && !mail.seen && this.couldBeHome(mail);
     let retired = false;
     let held: { at: number; same: boolean } | undefined;
     if (mail.thread && this.couldBeHome(mail)) {
       try {
         markers = await this.markers(homeReply(mail), mail.thread, true);
         held = await this.courier.held?.(homeReply(mail));
-        if (mail.draft && mail.base === undefined && !mail.shown && !mail.seen) retired = await this.courier.retired?.(mail) ?? false;
+        if (unreviewed) retired = await this.courier.retired?.(mail) ?? false;
       } catch (error) {
         return this.set(mail.key, "failed", this.courier.reason(error));
       }
       if (this.row(mail.key)?.state !== "held") return;
     }
-    const home = this.homeSent(mail, pressed, markers?.()) ?? (held && { at: held.at, asked: pressed });
+    const home = this.homeSent(mail, pressed, markers?.()) ?? (held && { at: held.at, asked: pressed, unsaved: false });
+    const original = unreviewed && home && (retired || (held?.same && held.at === home.at));
+    if (unreviewed && !original && !(home?.unsaved && !held)) {
+      const first = !home && !retired && await this.courier.firstReply?.(homeReply(mail)).catch(() => false);
+      if (this.row(mail.key)?.state !== "held") return;
+      if (!first) return this.set(mail.key, "failed", REVIEW);
+    }
     if (home) {
-      if (retired || (held?.same && !mail.shown && !mail.seen)) home.asked = home.at;
+      if (original) home.asked = home.at;
       const copy = await this.courier.sent(homeReply(mail), home.at, home.asked).catch(() => undefined);
       if (this.row(mail.key)?.state !== "held") return;
       if (copy !== "earlier") {
