@@ -31,7 +31,65 @@ struct TaskFileCopiesTests {
         try Data([1]).write(to: picture)
         try fm.linkItem(at: picture, to: image)
         try Data([2]).write(to: partial)
+        let journal = helper.appending(path: "harness/runs/\(run)/run.json")
+        try fm.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let file: [String: Any] = ["id": "fil_\(id)", "name": "test.png", "size": 1, "type": "image/png"]
+        let saved: [String: Any] = ["spec": ["runId": run, "files": [file]], "said": []]
+        try JSONSerialization.data(withJSONObject: saved).write(to: journal)
         return (helper, picture, image, partial)
+    }
+
+    @Test func taskInputsAndOutputsCanShareAFolder() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let notes = copy.picture.deletingLastPathComponent().appending(path: "notes.txt")
+        try Data([4]).write(to: notes)
+        let later = "run_" + UUID().uuidString.lowercased()
+        let laterID = "fil_" + UUID().uuidString.lowercased()
+        let laterCopy = copy.helper.appending(path: "harness/files/\(run)/\(laterID)/report_.txt")
+        try fm.createDirectory(at: laterCopy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([5]).write(to: laterCopy)
+        let journal = copy.helper.appending(path: "harness/runs/\(later)/run.json")
+        try fm.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let file: [String: Any] = ["id": laterID, "name": " report?.txt ", "size": 1, "type": "text/plain"]
+        let saved: [String: Any] = ["spec": ["runId": later, "workspace": run], "said": [["files": [file]]]]
+        try JSONSerialization.data(withJSONObject: saved).write(to: journal)
+        try Data([0xff]).write(to: journal.deletingLastPathComponent().appending(path: "events.jsonl"))
+
+        let owner = try #require(link.codeAccount())
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        #expect(try Data(contentsOf: notes) == Data([4]))
+        for url in [copy.picture, copy.image, copy.partial, laterCopy, copy.helper.appending(path: "harness/files/.cleanup-pending")] {
+            #expect(!fm.fileExists(atPath: url.path))
+        }
+        #expect(fm.fileExists(atPath: journal.path))
+    }
+
+    @Test func retryWithAMovedInputAndANeighbor() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let notes = copy.picture.deletingLastPathComponent().appending(path: "notes.txt")
+        try Data([4]).write(to: notes)
+        let marker = copy.helper.appending(path: "harness/files/.cleanup-pending")
+        let shown = copy.image.deletingLastPathComponent()
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: shown.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shown.path) }
+        let owner = try #require(link.codeAccount())
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        try #require(fm.fileExists(atPath: marker.path))
+        try #require(fm.fileExists(atPath: notes.path))
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shown.path)
+        let moved = root.appending(path: "moved.png")
+        try fm.moveItem(at: copy.picture, to: moved)
+        let fresh = CodeHost()
+        fresh.directory = { root.appending(path: "two") }
+        fresh.resumeTaskCleanup()
+        #expect(fm.fileExists(atPath: notes.path))
+        #expect(try Data(contentsOf: moved) == Data([1]))
+        #expect(!fm.fileExists(atPath: marker.path))
+        #expect(!fm.fileExists(atPath: copy.partial.path))
     }
 
     @Test func onlyTheRevokedMacLosesThisOwnersCopiesAfterReconnecting() async throws {
