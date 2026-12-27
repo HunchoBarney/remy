@@ -1006,9 +1006,10 @@ for (const homeFirst of [false, true]) for (const scenario of [
   });
 }
 
-for (const enabled of [false, true]) for (const seconds of [false, true]) for (const mode of ["empty", "failed", "visible", "no thread", "no detail", "kept"]) {
+for (const enabled of [false, true]) for (const seconds of [false, true]) for (const mode of ["empty", "failed", "visible", "no thread", "no detail", "kept", "both sent"]) {
   test("a standalone receipt cannot become a Home receipt: " + JSON.stringify({ enabled, seconds, mode }), async (t) => {
-    const confirmed = ["no thread", "no detail", "kept"].includes(mode), unreadable = mode === "failed";
+    const twice = mode === "both sent";
+    const confirmed = twice || ["no thread", "no detail", "kept"].includes(mode), unreadable = mode === "failed";
     let now = Math.floor(Date.now() / 1000) * 1000;
     t.mock.method(Date, "now", () => now);
     const { item, say, mine, composio, restart, replies, out, open, compose, desk, inside } = await both(t, enabled);
@@ -1027,7 +1028,7 @@ for (const enabled of [false, true]) for (const seconds of [false, true]) for (c
     });
     const mail = compose("Noon?", { key: "standalone-1", thread: undefined });
     const home = () => say(fromHome(item, mail.text));
-    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? twice ? "lost" : { status: 503 } : undefined;
     assert.equal((await home()).failed[0].maybe_sent, true);
     restart(true);
     now += 500;
@@ -1054,8 +1055,13 @@ for (const enabled of [false, true]) for (const seconds of [false, true]) for (c
     composio.fault = undefined;
     const result = await home();
     assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent, inside.feed.hidden(item)], [[], true, false]);
+    const delivered = twice ? [mail.text, mail.text] : [mail.text];
     assert.deepEqual([replies(), out(), composio.of("GMAIL_SEND_EMAIL").length, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length],
-      [[mail.text], [mail.text], 1, confirmed ? undefined : opened, confirmed ? 1 : 0]);
+      [[mail.text], delivered, 1, confirmed ? undefined : opened, confirmed ? 1 : 0]);
+    if (twice) {
+      const same = await say(fromHome(item, mail.text, { key: "compose-same" }));
+      assert.deepEqual([same.sent, same.failed?.[0]?.maybe_sent, replies()], [[], true, [mail.text]]);
+    }
     now += 3000;
     hidden = mode === "empty" || mode === "failed";
     if (unreadable || mode === "visible") composio.fault = (tool) => {
@@ -1064,7 +1070,36 @@ for (const enabled of [false, true]) for (const seconds of [false, true]) for (c
       return "lost";
     };
     const fresh = await say(fromHome(item, "Later", { key: "compose-later" }));
-    assert.deepEqual([fresh.sent, replies(), out()], [[item], [mail.text, "Later"], [mail.text, "Later"]]);
+    assert.deepEqual([fresh.sent, replies(), out()], [[item], [mail.text, "Later"], [...delivered, "Later"]]);
+  });
+}
+
+for (const position of [0, 2]) for (const failure of ["missing", "corrupt", "failed"]) {
+  test("a fresh reply still waits for every earlier copy: " + JSON.stringify({ position, failure }), async (t) => {
+    const { item, say, mine, composio, restart, replies, open, inside } = await both(t);
+    await open();
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+    assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+    const copies = [1, 2, 3].map(() => mine.add({ from: mine.address, thread: "a", to: "dana@acme.example", text: NEW, at: Date.now(), labels: ["SENT"] })).reverse();
+    restart();
+    const reads: string[] = [];
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === copies[position].id) {
+        if (failure === "missing") delete data.messageId;
+        if (failure === "corrupt") data.payload.parts[0].parts[0].body.data = "!";
+      }
+      return data;
+    });
+    composio.fault = (tool, _account, args) => {
+      if (tool !== "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" || !copies.some((copy) => copy.id === args.message_id)) return;
+      reads.push(args.message_id);
+      if (failure === "failed" && args.message_id === copies[position].id) return { status: 503 };
+    };
+    const fresh = await say(fromHome(item, "Later", { key: "compose-later" }));
+    assert.deepEqual([fresh.sent, fresh.failed?.[0]?.maybe_sent, replies(), inside.feed.hidden(item), composio.of("GMAIL_DELETE_DRAFT").length], [[], true, [NEW], false, 0]);
+    assert.deepEqual(reads.slice(0, position + 1), copies.slice(0, position + 1).map((copy) => copy.id));
   });
 }
 
