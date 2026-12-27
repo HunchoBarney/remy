@@ -508,6 +508,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if DEBUG
         if brain.frames != nil { return }
         #endif
+        if let key = home.notesIdentity()?.account { reminderAlerts.identify(key) }
         brain.start()
         connectionWatch.start()
         if appOnly { talk?.listen() } else { startVoice() }
@@ -920,6 +921,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, !self.held else { return }
             if press == .open { self.home.window.showHome() } else { self.reminderAlerts.answer(reminder, press) }
         }
+        home.onReminderAccount = { [weak self] key in self?.reminderAlerts.identify(key) }
         reminderAlerts.held = { [weak self] in self?.held ?? true }
         reminderAlerts.allowed = { [weak self] wanted in await self?.offerAlerts.allowed(wanted, always: true) ?? false }
         reminderAlerts.send = { [weak self] message in

@@ -200,6 +200,66 @@ struct ReminderAlertsTests {
         #expect(harness.ids == ["remy-reminder-" + next.id])
     }
 
+    @Test func doneWaitsForTheSnoozeThatMadeItsTimeAcrossARestart() async throws {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let task = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        let other = Reminder(issue: "TODO-2", text: "Feed the fish", at: harness.at)
+        alerts.fromBrain(frame(task, other))
+        await settle()
+        alerts.answer(task, .snooze(minutes: 10))
+        let first = try #require(harness.sent.first?["id"] as? String)
+        #expect(alerts.fromBrain(["type": "error", "id": first, "code": "limit"]))
+        harness.clear()
+        harness.date += 600
+        let later = Reminder(issue: task.issue, text: task.text, at: harness.at)
+        alerts.answer(later, .done)
+        alerts.answer(other, .done)
+        #expect(harness.sent.first?["id"] as? String == first)
+        #expect(harness.commands.compactMap { $0["was"] as? Int } == [task.at, other.at])
+        #expect(harness.commands.last?["issue"] as? String == other.issue)
+        let unrelated = try #require(harness.sent.last?["id"] as? String)
+        #expect(alerts.fromBrain(["type": "core", "id": unrelated]))
+        await settle()
+
+        harness.clear()
+        let (restarted, _) = make(saved, harness)
+        restarted.fromBrain(frame(task))
+        #expect(harness.sent.count == 1 && harness.sent.first?["id"] as? String == first)
+        #expect(restarted.fromBrain(["type": "core", "id": first]))
+        #expect(harness.commands.compactMap { $0["was"] as? Int } == [task.at, later.at])
+        #expect(harness.commands.last?["op"] as? String == "issue.update")
+        let done = try #require(harness.sent.last?["id"] as? String)
+        #expect(restarted.fromBrain(["type": "core", "id": first]))
+        #expect(harness.sent.count == 2)
+        restarted.fromBrain(frame(later))
+        #expect(harness.sent.count == 3 && harness.sent.last?["id"] as? String == done)
+        #expect(restarted.fromBrain(["type": "core", "id": done]))
+        restarted.fromBrain(frame())
+        await settle()
+        #expect(harness.added.isEmpty && harness.sent.count == 3)
+    }
+
+    @Test func aRejectedSnoozeCannotCompleteAReplacement() async throws {
+        let (alerts, harness) = make(defaults())
+        let task = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.fromBrain(frame(task))
+        await settle()
+        alerts.answer(task, .snooze(minutes: 10))
+        let first = try #require(harness.sent.first?["id"] as? String)
+        harness.date += 600
+        alerts.answer(Reminder(issue: task.issue, text: task.text, at: harness.at), .snooze(minutes: 10))
+        harness.date += 600
+        alerts.answer(Reminder(issue: task.issue, text: task.text, at: harness.at), .done)
+        #expect(harness.sent.allSatisfy { $0["id"] as? String == first })
+        harness.clear()
+        #expect(alerts.fromBrain(["type": "error", "id": first, "code": "conflict"]))
+        let next = Reminder(issue: task.issue, text: task.text, at: harness.at + Self.hour)
+        alerts.fromBrain(frame(next))
+        await settle()
+        #expect(harness.sent.isEmpty && harness.ids.last == "remy-reminder-" + next.id)
+    }
+
     @Test func notAllowedTellsNothingUntilHeAllowsIt() async {
         let (alerts, harness) = make(defaults())
         let mom = Reminder(issue: "TODO-1", text: "Call mom", at: harness.at)
@@ -251,8 +311,36 @@ struct ReminderAlertsTests {
         #expect(full.ids.filter { $0 == "remy-reminder-" + all[0].id }.count == 1)
     }
 
+    @Test func theSameOccurrenceInAnotherAccountStillRings() async {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let first = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        let second = Reminder(issue: first.issue, text: "Feed the fish", at: first.at)
+        alerts.identify("one")
+        alerts.fromBrain(frame(first))
+        await settle()
+        alerts.forget()
+        harness.clear()
+
+        let (restarted, _) = make(saved, harness)
+        restarted.fromBrain(frame(second))
+        await settle()
+        #expect(harness.added.isEmpty)
+        restarted.identify("two")
+        await settle()
+        #expect(harness.added.map(\.text) == [second.text])
+        restarted.forget()
+        harness.clear()
+        restarted.identify("one")
+        restarted.fromBrain(frame(first))
+        await settle()
+        #expect(harness.added.isEmpty && harness.sent.isEmpty)
+        #expect(saved.stringArray(forKey: ReminderAlerts.toldKey)?.count == 2)
+    }
+
     @Test func oneThatWasToldIsNotToldAgainWhenDoneIsTakenBackOrHeSignsInAgain() async {
         let (alerts, harness) = make(defaults())
+        alerts.identify("same")
         let mom = Reminder(issue: "TODO-1", text: "Call mom", at: harness.at)
         alerts.fromBrain(frame(mom))
         await settle()
@@ -263,6 +351,7 @@ struct ReminderAlertsTests {
         await settle()
         #expect(harness.added.isEmpty)
         alerts.forget()
+        alerts.identify("same")
         alerts.fromBrain(frame(mom))
         await settle()
         #expect(harness.added.isEmpty)

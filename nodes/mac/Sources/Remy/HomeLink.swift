@@ -128,6 +128,7 @@ final class HomeLink {
     /// An opaque key for the signed-in account, so Home keeps a card
     /// preference per account and never carries it into another one.
     private(set) var accountKey: String?
+    var onReminderAccount: ((String) -> Void)?
     /// Card write keys this Mac has started, so a repeat never starts a second add.
     private var claimed: Set<String> = []
     /// Who this Mac is signed in as, read from the brain when Home starts.
@@ -879,6 +880,7 @@ final class HomeLink {
             let id = account["id"] as? String
             if let id { savedHome(account: id) }
             let key = id.map(Self.accountKey)
+            if let key { onReminderAccount?(key) }
             guard let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn || key != accountKey else { return }
             signedIn = named
             accountKey = key

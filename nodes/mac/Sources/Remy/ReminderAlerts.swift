@@ -61,6 +61,10 @@ final class ReminderAlerts {
             return Reminder(issue: issue, text: reminder.text, at: at)
         }
 
+        func follows(_ earlier: Answer) -> Bool {
+            issue == earlier.issue && was == earlier.at
+        }
+
         var message: [String: Any] {
             let command: [String: Any]
             if let at {
@@ -108,6 +112,21 @@ final class ReminderAlerts {
         get { defaults.stringArray(forKey: Self.toldKey) ?? [] }
         set { defaults.set(Array(newValue.suffix(Self.remembered)), forKey: Self.toldKey) }
     }
+    private var account: String?
+
+    func identify(_ key: String) {
+        guard account != key else { return }
+        if account != nil { forget() }
+        account = key
+        told = told.map { $0.hasPrefix("remind:") ? toldID($0) : $0 }
+        if list != nil { Task { await keep() } }
+    }
+
+    private func toldID(_ id: String) -> String {
+        guard let account else { return id }
+        return HomeLink.accountKey(id) + ":" + HomeLink.accountKey(account + ":" + id)
+    }
+
     private var answers: [Answer] {
         get { defaults.data(forKey: Self.answersKey).flatMap { try? JSONDecoder().decode([Answer].self, from: $0) } ?? [] }
         set { defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.answersKey) }
@@ -165,15 +184,23 @@ final class ReminderAlerts {
             return false
         }
         guard type == "core" || type == "error", let id = frame["id"] as? String, id.hasPrefix(Self.sent) else { return false }
-        guard let answer = answers.first(where: { Self.sent + $0.key == id }) else { return true }
+        var pending = answers
+        guard let index = pending.firstIndex(where: { Self.sent + $0.key == id }) else { return true }
+        let answer = pending.remove(at: index)
         // Refused is also how the brain says that it couldn't take it just now. Then it goes again, unless the reminder is gone.
         if type == "error" {
             let code = frame["code"] as? String ?? ""
             let gone = list?.contains { $0.issue == answer.issue } == false
             guard ["conflict", "not_found", "invalid"].contains(code) || (code == "refused" && gone) else { return true }
+            var failed = answer
+            while let next = pending.firstIndex(where: { $0.follows(failed) }) {
+                failed = pending.remove(at: next)
+            }
+        } else {
+            list = list?.compactMap { answer.applied(to: $0) }
         }
-        if type == "core" { list = list?.compactMap { answer.applied(to: $0) } }
-        answers.removeAll { $0.key == answer.key }
+        answers = pending
+        if type == "core", !held(), let next = pending.first(where: { $0.follows(answer) }) { send(next.message) }
         Task { await keep() }
         return true
     }
@@ -181,8 +208,15 @@ final class ReminderAlerts {
     /// Sends what the brain hasn't taken and looks again at what to tell, as he may have allowed notifications by now.
     func refresh() {
         guard !held(), list != nil else { return }
-        for answer in answers { send(answer.message) }
+        sendReady()
         Task { await keep() }
+    }
+
+    private func sendReady(for issue: String? = nil) {
+        let pending = answers
+        for (index, answer) in pending.enumerated() where issue == nil || answer.issue == issue {
+            if !pending[..<index].contains(where: { answer.follows($0) }) { send(answer.message) }
+        }
     }
 
     func answer(_ reminder: Reminder, _ press: Press) {
@@ -194,7 +228,7 @@ final class ReminderAlerts {
         answers.append(answer)
         drop([reminder.id])
         if let later = answer.applied(to: reminder) { give(later) }
-        send(answer.message)
+        sendReady(for: answer.issue)
     }
 
     /// Another account may sign in next: nothing of this one's is told, kept or sent. Which ones were told stays, for when it is the same.
@@ -202,6 +236,8 @@ final class ReminderAlerts {
         waiting?.cancel()
         list = nil
         drop(given)
+        if account == nil { told.removeAll { $0.hasPrefix("remind:") } }
+        account = nil
         answers = []
     }
 
@@ -216,8 +252,15 @@ final class ReminderAlerts {
         drop(given.subtracting(may ? current.map(\.id) : []))
         guard may else { return }
         // One less than a second away is given at once, so it counts as told already.
-        let date = now().addingTimeInterval(1), rang = given.union(told)
-        for reminder in current where reminder.date <= date && !rang.contains(reminder.id) { give(reminder) }
+        let date = now().addingTimeInterval(1), rang = given, past = Set(told)
+        for reminder in current where reminder.date <= date && !rang.contains(reminder.id) {
+            if past.contains(toldID(reminder.id)) { continue }
+            if account == nil {
+                let prefix = HomeLink.accountKey(reminder.id) + ":"
+                if past.contains(where: { $0.hasPrefix(prefix) }) { continue }
+            }
+            give(reminder)
+        }
         for reminder in current.filter({ $0.date > date }).sorted(by: { $0.at < $1.at }).prefix(Self.most) { give(reminder) }
     }
 
@@ -246,7 +289,8 @@ final class ReminderAlerts {
         guard !ids.isEmpty else { return }
         given.subtract(ids)
         let date = Int(now().timeIntervalSince1970 * 1000) + 1000
-        told += ids.subtracting(told).filter { id in id.split(separator: ":").last.flatMap { Int($0) }.map { $0 <= date } ?? false }.sorted()
+        let due = ids.filter { id in id.split(separator: ":").last.flatMap { Int($0) }.map { $0 <= date } ?? false }
+        told += Set(due.map { toldID($0) }).subtracting(told).sorted()
         remove(ids.sorted().map { Self.prefix + $0 })
     }
 }
