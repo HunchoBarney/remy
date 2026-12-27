@@ -8,6 +8,19 @@ type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_a
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
 
+export type CalendarRead = { checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
+
+export function googleCalendarEvidence(list: CalendarRead | undefined, calendars: { id: string; source: string }[],
+  read: { id: string }[], results: { check: CalendarRead }[]) {
+  if (!list || "error" in list) return {};
+  const pages = new Map(read.map((calendar, i) => [calendar.id, results[i].check]));
+  return { calendar_evidence: Object.fromEntries(calendars.filter(c => c.source === "googlecalendar").map(c => {
+    const page = pages.get(c.id);
+    return [c.id, { list_at: list.oldest_at ?? list.checked_at,
+      ...(page && !("error" in page) ? { events_from: page.oldest_at ?? page.read_at ?? page.checked_at, events_at: page.checked_at } : {}) }];
+  })) };
+}
+
 /** Where a check of a range or of the list is kept, next to what the window was shown, which later saves are compared with. */
 const checkOf = (key: string) => key.endsWith(":calendars") ? `${key}:today` : key.replace(/(\d+):(\d+)$/, "today:$1-$2");
 const daysOf = (key: string) => {

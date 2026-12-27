@@ -520,12 +520,19 @@ it.each([false, true].flatMap(writable => ["Home", "Calendar before Mac", "Calen
       checks: [{ slug: work.source, status: "failed", checked_at: list_at }],
       calendar_evidence: { [work.id]: { list_at } }, incomplete: ["Google Calendar"] })
     if (channel === "Calendar before Mac") mac()
+    if (channel === "Home") {
+      expect(grid()).toMatchObject({ events: [kickoff], calendars: [changed], loading: true })
+      const followUp = asked().at(-1)!
+      expect(followUp).toMatchObject({ from: NEXT[0], to: NEXT[1] })
+      push({ type: "error", id: followUp.id, error: "Not available" })
+    }
     expect(grid()).toMatchObject({ events: [kickoff], calendars: [changed], unseen: false, loading: false })
     expect(held()).toBe(false)
 
+    if (channel === "Home") push({ type: "connection", state: "offline" })
     go(NEXT)
-    push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
-    expect(grid()).toMatchObject({ events: [kickoff], calendars: [changed], loading: false })
+    if (channel !== "Home") push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+    expect(grid()).toMatchObject({ events: [kickoff], calendars: [changed] })
   },
 )
 

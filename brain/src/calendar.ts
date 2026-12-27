@@ -1,6 +1,6 @@
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { type Check, readPage } from "./calendar-behind.ts";
+import { type CalendarRead, type Check, googleCalendarEvidence, readPage } from "./calendar-behind.ts";
 import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
 import { type CardMadeItem, PlanCache, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, Undos } from "./calendar-store.ts";
@@ -158,7 +158,6 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
 type ProviderEvent = CalEvent & { feedTitle?: string };
-type CalendarRead = { checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
 type CachedPage<T> = CalendarPage<T> & { outdated?: true; row_origins?: number[] } | T[];
 
@@ -508,13 +507,6 @@ export class Calendar {
           return { events: [] as CalEvent[], check };
         });
     }));
-    const googleList = lists.get("googlecalendar");
-    const pages = new Map(read.map((calendar, i) => [calendar.id, results[i].check]));
-    const calendar_evidence = googleList && !("error" in googleList) ? Object.fromEntries(calendars.filter(c => c.source === "googlecalendar").map(c => {
-      const page = pages.get(c.id);
-      return [c.id, { list_at: googleList.oldest_at ?? googleList.checked_at,
-        ...(page && !("error" in page) ? { events_from: page.oldest_at ?? page.read_at ?? page.checked_at, events_at: page.checked_at } : {}) }];
-    })) : undefined;
     const key = google && lists.has("googlecalendar") ? await connectionKey("googlecalendar", google.account.id) : undefined;
     current();
     const checks: ReadCheck[] = [];
@@ -558,7 +550,7 @@ export class Calendar {
     const oldest_at = Math.min(...reads.map((read) => read.oldest_at ?? read.read_at ?? read.checked_at ?? NaN));
     return { age, ...(Number.isFinite(oldest_at) ? { oldest_at } : {}), ...(checkToday ? { incomplete: [...incomplete].sort() } : {}), ...(reads.some((check) => "behind" in check) ? { behind: true as const } : {}), ...(checks.length ? { checks } : {}), calendars: calendars.map(({ default: _, ...calendar }) =>
       calendar.source === "googlecalendar" && key ? { ...calendar, connection_key: key } : calendar),
-      ...(calendar_evidence ? { calendar_evidence } : {}), events: all.map(({ guests: _, ...event }) => (prep.get(event.id)?.length ? { ...event, prep: prep.get(event.id) } : event)) };
+      ...googleCalendarEvidence(lists.get("googlecalendar"), calendars, read, results), events: all.map(({ guests: _, ...event }) => (prep.get(event.id)?.length ? { ...event, prep: prep.get(event.id) } : event)) };
   }
 
   private async readEvents(calendar: CalendarSource & { default?: boolean }, run: Execute, from: number, to: number,
