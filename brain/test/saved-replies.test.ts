@@ -1409,6 +1409,59 @@ for (const enabled of [false, true]) for (const mode of ["immediate", "checked",
   });
 }
 
+for (const enabled of [false, true]) for (const mode of ["confirmed", "disputed", "unreadable", "two later", "new incoming"]) {
+  test("three reviewed questions with the same answer: " + JSON.stringify({ enabled, mode }), async (t) => {
+    let now = Math.floor(Date.now() / 1000) * 1000 + 100;
+    t.mock.method(Date, "now", () => now);
+    const { item, say, mine, composio, restart, replies, out, open, compose, desk } = await both(t, enabled);
+    await open();
+    const disputed = mode === "disputed";
+    const home = () => say(fromHome(item, "Yes"));
+    if (disputed) composio.fault = unclear("lost");
+    const first = await home();
+    assert.deepEqual(first.sent, disputed ? [] : [item]);
+    const original = mine.messages.find((one) => one.labels.includes("SENT"))!;
+    restart(true);
+    const ask = (id: string) => {
+      now += 120_000;
+      mine.add({ id, thread: "a", from: "Dana <dana@acme.example>", text: "What about " + id + "?", at: now - 1000 });
+      return mine.thread("a").map((one) => one.id);
+    };
+    const submit = async (key: string, shown: string[]) => {
+      const box = desk().outbox;
+      box.recheckMs = 0;
+      await say({ type: "mail.send", compose: compose("Yes", { key, shown }), hold: 0 });
+      await box.run();
+    };
+    const state = async (key: string, check?: string) => (await say({ type: "mail.outbox", check })).items.find((one: any) => one.key === key)?.state;
+    const second = "compose-2", third = "compose-3";
+    composio.fault = (tool) => disputed && tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+    await submit(second, ask("a2"));
+    const prior = disputed ? "unsure" : "sent";
+    assert.deepEqual([await state(second), replies().length, out()], [prior, 2, ["Yes", "Yes"]]);
+    restart(true);
+    const shown = ask("a3");
+    if (mode === "two later") for (const id of ["x", "y"]) mine.add({ ...original, id, at: now - 500 });
+    composio.fault = (tool, _account, args) => {
+      if (tool !== "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" || args.message_id !== original.id) return;
+      if (mode === "unreadable") return { status: 503 };
+      if (mode === "new incoming" && !mine.get("a4")) mine.add({ id: "a4", thread: "a", from: "dana@acme.example", text: "Wait", at: now + 1 });
+    };
+    const allowed = mode === "confirmed" || disputed;
+    const expected = allowed ? "sent" : mode === "new incoming" ? "failed" : "unsure";
+    const writes = allowed ? 3 : 2;
+    await submit(third, shown);
+    const before = await state(third);
+    restart(true);
+    const after = await state(third, third);
+    await submit(third, shown);
+    restart(true);
+    if (disputed) assert.equal((await home()).failed[0].maybe_sent, true);
+    assert.deepEqual([before, after, await state(third), await state(second, second), replies().length, out().length, composio.of("GMAIL_DELETE_DRAFT").length],
+      [expected, expected, expected, prior, writes, mode === "two later" ? 4 : writes, 0]);
+  });
+}
+
 for (const mode of ["competing", "new question", "same second", "other mailbox", "missing proof"]) {
   test("the first Mail approval still needs the right Home evidence: " + mode, async (t) => {
     const newer = mode === "new question" || mode === "same second";
