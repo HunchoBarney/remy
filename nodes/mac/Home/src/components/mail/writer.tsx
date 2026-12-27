@@ -66,7 +66,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const from = accounts.find((account) => account.key === composer.account && !account.error)
   const reply = composer.thread !== undefined && composer.kind !== "new"
   const edit = (change: Partial<Composer>) => desk.composer(key, { ...change, touched: true })
-  const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string, settled?: boolean) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }, !settled) })
+  const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
   /** The conversation opened by itself, so the keys aren't his reply's yet. */
   const passing = !card && desk.snapshot().open?.auto === true
   const typing = !passing && (composer.typing?.bcc ? "bcc" : composer.typing?.cc ? "cc" : composer.typing?.to ? "to" : undefined)

@@ -489,6 +489,63 @@ for (const mode of ["add", "last", "delayed", "retry", "close", "failed", "cance
   expect(of("mail.draft.discard")).toEqual([])
 })
 
+for (const mode of ["commit", "close", "ack", "queued", "stale", "cancel", "retry"]) it(`separates raw input from the edit being saved: ${mode}`, async () => {
+  const { desk, say, of, composers } = open("home-a", ["work"], false, true)
+  const file = { id: "a", key: "A", name: "A.pdf", mime: "application/pdf", size: 5 }
+  const read = async (seen: string[]) => {
+    const { thread } = inGmail({ text: "Friday", files: [file] })
+    await say("mail.thread", { type: "mail.thread", thread: { ...thread, seen, saved: 1, saved_draft: "d1" } })
+  }
+  const edit = (change: Partial<Composer>) => desk.composer("k1", change)
+  edit({ ...saved, opened: "m2", files: [file], base: 1 })
+  desk.go({ account: "work", id: "t1" })
+  await read(["m1"])
+  edit({ bcc: ["first@example.com"], touched: true })
+  await vi.advanceTimersByTimeAsync(1_500)
+  const saves = () => of("mail.draft.save")
+  const ack = () => say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m4", version: 2 })
+  const pending = ["ack", "queued", "cancel"].includes(mode)
+  if (!pending) {
+    edit({ typing: { cc: "before@example.com" } })
+    await say("mail.draft.save", { type: "error", error: CHECK_REPLY })
+  } else void desk.thread("work", "t1", true)
+  await read(["m1", "m3"])
+  const cc = "after@example.com"
+  edit({ typing: { cc } })
+  if (mode === "queued") {
+    edit({ cc: [cc], touched: true })
+    edit({ typing: {} })
+    await vi.advanceTimersByTimeAsync(1_500)
+  }
+  if (pending) {
+    await ack()
+    if (mode !== "queued") expect(composers().k1.saveShown).toBeUndefined()
+  }
+  void desk.thread("work", "t1", true)
+  await read(["m1", "m3", "m5"])
+  if (mode === "cancel") {
+    edit({ typing: {} })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(saves()).toHaveLength(1)
+    return
+  }
+  if (mode === "close") desk.close("k1")
+  else if (mode !== "queued") {
+    edit({ cc: [cc], touched: true })
+    edit({ typing: {} })
+    await vi.advanceTimersByTimeAsync(1_500)
+  }
+  if (mode === "retry" || mode === "stale") {
+    await say("mail.draft.save", { type: "error", error: mode === "retry" ? "Try later" : CHECK_REPLY })
+    if (mode === "stale") await read(["m1", "m3", "m5"])
+    await vi.advanceTimersByTimeAsync(5_000)
+  }
+  expect(saves()).toHaveLength(mode === "retry" ? 3 : 2)
+  for (const save of saves().slice(1)) expect(save.compose).toMatchObject({ cc: [cc], shown: ["m1", "m3"], opened: pending ? "m4" : "m2" })
+  if (mode === "stale") expect(composers().k1.trouble).toBe(CHECK_REPLY)
+  expect(of("mail.send")).toEqual([])
+})
+
 for (const mode of ["pause", "retry", "close", "queued"]) it(`reopens a parked PDF and pins the entered address through ${mode}`, async () => {
   const start = () => open("home-a", ["work"], false, true)
   const first = start()

@@ -11,6 +11,7 @@ export interface ComposerFile {
   size: number
   key?: string
   file?: File
+  review?: Composer["saveShown"]
   /** The Mac's name for the upload under way, and how many bytes have gone. */
   request?: string
   sent?: number
@@ -29,7 +30,8 @@ export interface Composer {
   thread?: string
   /** The messages its conversation had when he began. */
   shown?: string[]
-  saveShown?: string[]
+  saveShown?: { ids: string[]; order: number }
+  typedShown?: Composer["saveShown"]
   forward?: string
   draft?: string
   opened?: string
@@ -64,7 +66,7 @@ export interface Composer {
 }
 
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ drafting: _, trouble: __, shut: ___, opened: ____, cleared: _____, picked: ______, evidence: _______, saveShown: ________, ...composer }: Composer, pressed: boolean): Composer | undefined {
+function unsentOf({ drafting: _, trouble: __, shut: ___, opened: ____, cleared: _____, picked: ______, evidence: _______, saveShown: ________, typedShown: _________, ...composer }: Composer, pressed: boolean): Composer | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {

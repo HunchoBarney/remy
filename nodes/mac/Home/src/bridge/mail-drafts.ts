@@ -234,7 +234,7 @@ export class MailDrafts {
 
   /** Saves a message to Gmail. One save at a time for each, and only the latest words wait their turn. */
   save(compose: MailCompose): Promise<string | undefined> {
-    const shown = this.desk.composers()[compose.key]?.saveShown
+    const shown = this.desk.composers()[compose.key]?.saveShown?.ids
     if (shown) compose = { ...compose, shown }
     const held = this.saves.get(compose.key)
     if (held) {
@@ -291,14 +291,15 @@ export class MailDrafts {
           if (draft && opened) this.files.set(draft, { key: next.key, account: next.account, thread: next.thread, revision: opened, files: next.files ?? [] })
           else if (draft) this.files.delete(draft)
           this.failed.delete(key)
-          this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...((answer.version !== undefined || (old && draft && opened && old !== draft)) && { base: answer.version }) })
+          this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...(this.desk.composers()[key]?.saveShown?.ids === next.shown && { saveShown: undefined }), ...((answer.version !== undefined || (old && draft && opened && old !== draft)) && { base: answer.version }) })
         }
       } catch (error) {
         if ((error as Error).message === CHECK_REPLY && next.thread) {
           this.saves.delete(entry.key)
           const now = this.desk.composers()[entry.key]
-          if (now && JSON.stringify(now.saveShown) === JSON.stringify(next.shown)) {
-            this.desk.composer(entry.key, { saved: "failed", touched: true, shut: undefined, trouble: CHECK_REPLY })
+          const refused = JSON.stringify(next.shown)
+          if (now && JSON.stringify(now.saveShown?.ids) === refused) {
+            this.desk.composer(entry.key, { saved: "failed", touched: true, shut: undefined, trouble: CHECK_REPLY, ...(JSON.stringify(now.typedShown?.ids) === refused && { typedShown: undefined }) })
             this.desk.reread(next.account, next.thread)
           } else if (now) this.desk.composer(entry.key, { touched: true, saved: undefined })
           return

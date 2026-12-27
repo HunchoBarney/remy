@@ -63,13 +63,24 @@ export const theirs = ({ other }: Composer) => other?.version !== undefined || o
 
 export const additional = (value: string[], emails: string[]) => emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)
 
+let order = 0
+export const capture = (ids: string[] = []) => ({ ids, order: ++order })
+
+function apply(next: Composer, review: Composer["saveShown"]) {
+  if (review && review.order > (next.saveShown?.order ?? 0)) {
+    next.saveShown = review
+    if (next.trouble === CHECK_REPLY) delete next.trouble
+  }
+  return next
+}
+
 /** A message with the addresses he had typed but not yet entered. */
 export function withTyped(composer: Composer): Composer {
   const { typing, to, cc, bcc } = composer
   const more = (had: string[], text = "") => additional(had, readAddresses(text).found)
   const found = { to: more(to, typing?.to), cc: more(cc, typing?.cc), bcc: more(bcc, typing?.bcc) }
   if (!found.to.length && !found.cc.length && !found.bcc.length) return composer
-  return { ...composer, to: [...to, ...found.to], cc: [...cc, ...found.cc], bcc: [...bcc, ...found.bcc], typing: undefined, touched: true }
+  return apply({ ...composer, to: [...to, ...found.to], cc: [...cc, ...found.cc], bcc: [...bcc, ...found.bcc], typing: undefined, touched: true }, composer.typedShown)
 }
 
 /** Gmail's limit for everything attached to one message. */
@@ -96,15 +107,22 @@ export const sourceKey = (message: MailMessage | undefined, files?: number) => f
 
 export const reviewed = (message: MailMessage) => !!message.id && !message.more && !message.hidden && !message.clipped && !message.labels.includes("TRASH") && (message.text !== undefined || message.html !== undefined)
 
-export function edited(was: Composer | undefined, change: Partial<Composer>, viewed: (() => string[] | undefined) | null = null): Composer {
+export function edited(was: Composer | undefined, change: Partial<Composer>, viewed?: () => string[] | undefined): Composer {
   const next = { ...was, ...change, ...(was?.pressed && change.touched && { pressed: "changed" }) } as Composer
-  const address = (["to", "cc", "bcc"] as const).some((field) =>
-    change.typing?.[field] && !sameAddress(change.typing[field], was?.typing?.[field] ?? "") ||
-    change.touched && change[field] && was && !was.shut && !sameAddress(String(change[field]), String(was[field])) &&
-    !sameAddress(String(change[field]), String(withTyped(was)[field])))
-  if (viewed && was?.thread && (was.files || was.kept) && (address || change.touched && (change.text !== undefined && change.text !== was.text || change.opened && was.other?.review))) {
-    next.saveShown = viewed() ?? []
-    if (next.trouble === CHECK_REPLY) delete next.trouble
+  if (viewed && was?.thread && (was.files || was.kept)) {
+    const different = (a: Composer, b: Composer) => (["to", "cc", "bcc"] as const).find((field) => !sameAddress(String(a[field]), String(b[field])))
+    if (change.typing) {
+      const typed = withTyped(next)
+      if (different(typed, withTyped(was))) next.typedShown = typed === next ? undefined : capture(viewed())
+    }
+    if (change.files && was.trouble === CHECK_REPLY) next.trouble = CHECK_REPLY
+    if (change.touched) {
+      const field = !was.shut && different(next, was)
+      if (field && sameAddress(String(next[field]), String(withTyped(was)[field]))) apply(next, was.typedShown)
+      else if (field || next.text !== was.text || change.opened && was.other?.review ||
+        change.files && uploaded(next).length < uploaded(was).length) apply(next, capture(viewed()))
+      else if (change.files) apply(next, change.files.find((file) => file.key && !was.files?.includes(file))?.review)
+    }
   }
   if (written(next)) delete next.cleared
   else if (was && change.touched && written(was)) next.cleared = true

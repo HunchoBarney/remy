@@ -3,7 +3,7 @@ import { CHECK_REPLY, MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMa
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { composeOf, composerOf, edited, reviewed, FILES_MAX, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
+import { capture, composeOf, composerOf, edited, reviewed, FILES_MAX, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailAnswer, MailChange, MailCompose, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
 import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
 import { startWaits, subscribeMailFallback } from "@/lib/mail-fallback"
@@ -1424,13 +1424,13 @@ export class MailDesk {
 
   // Drafts
 
-  composer(key: string, change: Partial<Composer> | Composer | null, review = true) {
+  composer(key: string, change: Partial<Composer> | Composer | null) {
     const { [key]: was, ...rest } = this.state.composers
     if (!change) return this.set({ composers: rest })
     // A save still going when he pressed Send: Undo brings the message back on top of it.
     const sent = this.sentFrom.get(key)
     if (!was && !("kind" in change)) return void (sent && change.draft && change.opened && this.sentFrom.set(key, { ...sent, draft: change.draft, opened: change.opened, base: change.base }))
-    this.set({ composers: { ...this.state.composers, [key]: edited(was, change, review ? () => this.viewed(was) : null) } })
+    this.set({ composers: { ...this.state.composers, [key]: edited(was, change, () => this.viewed(was)) } })
   }
 
   saveDraft(compose: MailCompose) { return this.writing.save(compose) }
@@ -1528,7 +1528,7 @@ export class MailDesk {
     const fits = files.filter((file) => file.size <= room && (room -= file.size, true))
     const added = fits.map((file): ComposerFile => {
       const mime = file.type.split(";")[0].trim()
-      return { id: newKey(), name: file.name || "File", mime: /^[\w.+-]+\/[\w.+-]+$/.test(mime) ? mime : "application/octet-stream", size: file.size, file }
+      return { id: newKey(), name: file.name || "File", mime: /^[\w.+-]+\/[\w.+-]+$/.test(mime) ? mime : "application/octet-stream", size: file.size, file, review: capture(this.viewed(composer)) }
     })
     this.composer(key, { files: [...composer.files ?? [], ...added], trouble: fits.length < files.length ? "Gmail takes up to 20 MB of files" : undefined })
     for (const { id } of added) void this.upload(id)
@@ -1608,7 +1608,7 @@ export class MailDesk {
     if (!was) return
     if (this.writing.stopped(was.account)) return this.composer(key, { shut: true })
     const composer = withTyped(was)
-    if (composer !== was) this.composer(key, composer, false)
+    if (composer !== was) this.composer(key, composer)
     // He hasn't picked between the two, so both wait here.
     if (composer.trouble === CHECK_REPLY || composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
     if (!written(composer)) {
