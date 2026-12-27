@@ -1,4 +1,4 @@
-import { useContext, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
+import { useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
 import { ArrowUp, CircleDot, Clock, Cloud, Folder, Gauge, GitBranch, Monitor, Plus, Square, Users, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -90,12 +90,12 @@ export function useBoxBack(place: string) {
 
 /** The boxes on screen, by place. */
 const boxes = new Map<string, HTMLTextAreaElement>()
-let wanted: string | undefined
+let wanted: { place: string; defer: () => boolean } | undefined
 const atEnd = (box: HTMLTextAreaElement) => { box.focus(); box.setSelectionRange(box.value.length, box.value.length) }
-/** Puts the cursor in the box at `place`, now or as soon as it is on screen. */
-export function focusAsk(place: string) {
+/** Puts the cursor in the box at `place`, now or when it mounts if `defer` allows. */
+export function focusAsk(place: string, defer: () => boolean = () => true) {
   const box = boxes.get(place)
-  wanted = box ? undefined : place
+  wanted = !box && defer() ? { place, defer } : undefined
   if (box) atEnd(box)
 }
 
@@ -108,7 +108,8 @@ export function useBox(place: string, area: RefObject<HTMLTextAreaElement | null
     const box = area.current
     if (!box) return
     boxes.set(place, box)
-    if (wanted === place) { wanted = undefined; atEnd(box) }
+    if (wanted && !wanted.defer()) wanted = undefined
+    if (wanted?.place === place) { wanted = undefined; atEnd(box) }
     return () => { if (boxes.get(place) === box) boxes.delete(place) }
   }, [place, area])
 }
@@ -182,7 +183,7 @@ function useAskDraft(client: RemyClient, place: string) {
 }
 
 type AskProps = {
-  place: string; thread?: string; agent?: string; project?: string; about?: About; autoFocus?: boolean; quiet?: boolean; placeholder?: string
+  place: string; thread?: string; agent?: string; project?: string; about?: About; autoFocus?: boolean | ((box: HTMLTextAreaElement) => boolean); quiet?: boolean; placeholder?: string
   running?: boolean; stopping?: boolean; onStop?: () => void; onStarted?: (thread: Pick<Thread, "id" | "project">) => void; onAddDevice?: () => void
   /** Speech goes to another box on screen. */
   silent?: boolean
@@ -382,6 +383,10 @@ export function Ask(props: AskProps) {
     work, run, draft, sending, area, text, ready, attach, no, waits, send, gone, here, edit, guess,
     agent, splits, codes, coder, cannot, matches, choose, at, setAt, setMention,
   } = composer
+  const mountArea = useCallback((box: HTMLTextAreaElement | null) => {
+    area.current = box
+    if (box && typeof autoFocus === "function" && autoFocus(box)) box.focus()
+  }, [area, autoFocus])
   if (gone?.deleted) return <p className="px-4 py-2 text-center text-small text-muted-foreground">{gone.name} was deleted. This chat takes no more messages.</p>
 
   const buttons = <>
@@ -414,7 +419,7 @@ export function Ask(props: AskProps) {
         {no && <p role="status" className="px-4 pt-2 text-small text-coral">{no}</p>}
         <div className={cn("flex gap-1.5 py-1.5 pr-1.5 pl-4", bar ? "min-h-11 flex-col" : "items-end")}>
           <textarea
-            ref={area} onPaste={attach.paste} rows={1} autoFocus={autoFocus} value={text}
+            ref={typeof autoFocus === "function" ? mountArea : area} onPaste={attach.paste} rows={1} autoFocus={autoFocus === true} value={text}
             maxLength={splits ? 4000 : undefined}
             aria-label={thread ? "Reply" : splits ? "Goal" : "Ask " + (agent?.name ?? "Remy")}
             placeholder={placeholder ?? (thread ? "Reply" : "Ask, email, or build something")}
