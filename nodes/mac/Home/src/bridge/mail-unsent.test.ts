@@ -1452,3 +1452,22 @@ it.each([false, true])("only changes a restored reply key with confirmation of U
   expect(next.of("mail.commit")).toHaveLength(1)
   expect(next.desk.snapshot().outbox).toMatchObject([{ key, state: "failed" }])
 })
+
+it("keeps the original reply identity when an Undo times out and the list is empty", async () => {
+  const t = open()
+  t.desk.composer("k1", { ...words, kind: "reply", thread: "a", shown: ["a-1"] })
+  t.desk.submit("k1")
+  await flush()
+  const compose = t.of("mail.commit")[0].compose
+  await t.say("mail.commit", { type: "mail.outbox", items: [{ key: "k1", account: "work", state: "held", to: words.to, subject: words.subject, at: NOW, compose }] })
+  void t.desk.takeBack("k1")
+  await vi.advanceTimersByTimeAsync(20_000)
+  await t.say("mail.outbox", { type: "mail.outbox", items: [], spent: [] })
+  expect(t.composers().k1).toMatchObject({ pressed: "same", text: words.text })
+  expect(t.of("mail.prepare")).toHaveLength(1)
+  expect(t.of("mail.commit")).toHaveLength(1)
+  t.desk.submit("k1")
+  await flush()
+  expect(t.of("mail.prepare")[1]).toMatchObject({ resume: true, compose: { key: "k1" } })
+  expect(t.of("mail.commit")[1].compose.key).toBe("k1")
+})

@@ -7,6 +7,11 @@ export function reviewed(receive: (message: Inbound) => void) {
     if (frame.type === "feed.prepare" || frame.type === "mail.prepare") {
       const { type, id, ...body } = frame
       const permit = "check-" + id
+      if ("resume" in body) {
+        expect(type).toBe("mail.prepare")
+        expect(body.resume).toBe(true)
+        delete body.resume
+      }
       ready.set(permit, structuredClone(body))
       receive({ type: type === "feed.prepare" ? "ok" : "mail.ready", id, permit })
     }

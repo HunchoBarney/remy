@@ -233,7 +233,7 @@ export class RecentMails {
         return [];
       }
     }));
-    return { failed, rows: found.flat().sort((a, b) => b.at - a.at).map(({ ref: _ref, gmailAccount: _account, gmailMulti: _multi, outlookAccount: _outlook, outlookMulti: _outlookMulti, first: _first, text: _text, cut: _cut, known: _known, labels: _labels, ...row }) => row) };
+    return { failed, rows: found.flat().sort((a, b) => b.at - a.at).map(({ ref, gmailAccount: _account, gmailMulti: _multi, outlookAccount: _outlook, outlookMulti: _outlookMulti, first: _first, text: _text, cut: _cut, known: _known, labels: _labels, ...row }) => ({ ...row, ...(ref?.thread && { conversation: ref.thread }) })) };
   }
 
   /** What the two-week scan found worth his time in this mailbox that the newest page doesn't reach. */

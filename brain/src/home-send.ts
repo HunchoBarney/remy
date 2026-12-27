@@ -198,7 +198,7 @@ async function deliver(message: CardSend, host: Host, send: (frame: Record<strin
           if (earlier.text !== reply.text) earlierSent();
           continue;
         }
-        if (unsent && !reply.retry) { uncertain(); continue; }
+        if (mailbox && unsent && !reply.retry) { uncertain(); continue; }
         if (!competing && !independent) host.feed.sure(item.id);
       }
       if (checkOnly) { uncertain(); continue; }

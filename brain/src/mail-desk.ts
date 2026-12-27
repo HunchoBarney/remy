@@ -866,17 +866,26 @@ export class MailDesk {
         if (message.type === "mail.send" && session && reply) throw new Refusal(UPDATE_REPLY);
         if (message.type !== "mail.send" && (!reply || !session || !(mail.seen ?? mail.shown)?.length)) throw new Refusal(REVIEW_REPLY);
         if (mail.draft_files && message.compose.draft_evidence !== undefined) mail.draft_evidence = await draftEvidence(mail, message.compose.draft_evidence);
-        let approved = this.approval(mail);
         const mailbox = await sha256((await this.route(mail.account)).id);
+        let replacement: string | undefined;
+        if (message.type === "mail.prepare" && message.resume === true && this.outbox.undone(mail.key, mail.account)) {
+          if (message.retry || this.replies.overAs(mailbox, mail)) throw new Refusal(REVIEW_REPLY);
+          replacement = await sha256(JSON.stringify(["undo", mail.account, mail.key]));
+          if (!this.outbox.undone(mail.key, mail.account) || this.outbox.hasKey(replacement) || this.replies.ended(replacement)) throw new Refusal(REVIEW_REPLY);
+          mail.key = replacement;
+        }
+        let approved = this.approval(mail);
         const revision = () => {
           const row = mail.thread ? this.replies.find(mailbox, mail.thread) : undefined;
           return [this.revision, row?.version, row?.tracked, row?.draft, row?.state, row?.tried, this.replies.messageIn(mail.draft)];
         };
         const checked = JSON.stringify(revision());
-        const words = ["mail", message.compose, message.hold, message.type !== "mail.send" && message.retry === true, checked];
+        const words = ["mail", replacement ? { ...message.compose, key: replacement } : message.compose, message.hold, message.type !== "mail.send" && message.retry === true, checked];
         if (message.type === "mail.prepare") {
-          const permit = session!.prepare([mail.account + ":" + mail.thread, "key:" + mail.key], words);
-          return send({ type: "mail.ready", id, permit });
+          const scopes = [mail.account + ":" + mail.thread, "key:" + mail.key];
+          if (replacement) scopes.push("key:" + message.compose.key);
+          const permit = session!.prepare(scopes, words);
+          return send({ type: "mail.ready", id, permit, ...(replacement && { replacement }) });
         }
         const over = this.replies.overAs(mailbox, mail);
         if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);

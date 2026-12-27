@@ -810,8 +810,7 @@ export class Feed {
       return kept && current(key ? `${app}:${key}:` : app) && account?.allowed?.() !== false;
     });
     const items = active.flatMap(({ kept, key }) => kept ? readItems(kept).map((item) => key ? { ...item, connection_key: key } : item) : [])
-      .filter((item) => current(item.id))
-      .filter((item) => visible(item) && (!kinds?.length || kinds.includes(item.kind)))
+      .filter((item) => current(item.id) && visible(item) && (!kinds?.length || kinds.includes(item.kind)))
       .sort((a, b) => b.at - a.at).map((kept): FeedItem => {
         const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...item } = kept;
         const reason = why(item, now, timeZone);
@@ -850,6 +849,7 @@ export class Feed {
     const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...shown } = item;
     const account = gmailAccount ?? outlookAccount;
     if (account) shown.connection_key = await connectionKey(item.app, account);
+    if (item.app === "gmail" && ref?.thread) shown.conversation = ref.thread;
     const reason = why(item, now, timeZone);
     const base = (): FeedItem => ({ ...shown, ...(reason ? { why: reason } : {}), ...this.reply(item), ...(this.unsent(item.id) || this.legacyUnsent(item.id) ? { maybe_sent: true } : {}) });
     const read = SOURCES[item.app]?.detail;

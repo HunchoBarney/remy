@@ -174,7 +174,7 @@ export type MailRequest =
   | { type: "mail.body"; id: string; account: string; message: string }
   | { type: "mail.file"; id: string; account: string; message: string; file: MailFile; /** A small picture's bytes as a data: URL instead of a link. */ inline?: true }
   | { type: "mail.change"; id: string; account: string; threads: string[]; change: MailChange }
-  | { type: "mail.prepare"; id: string; compose: MailCompose; hold?: number; retry?: true }
+  | { type: "mail.prepare"; id: string; compose: MailCompose; hold?: number; retry?: true; resume?: true }
   | { type: "mail.commit"; id: string; compose: MailCompose; hold?: number; retry?: true; permit: string }
   | { type: "mail.send"; id: string; compose: MailCompose; /** How long Undo works, in ms. */ hold?: number }
   | { type: "mail.unsend"; id: string; key: string }
@@ -190,7 +190,7 @@ export type MailRequest =
 
 /** What the brain answers. A request that failed gets `{ type: "error", id, error }` like every other one. */
 export type MailAnswer =
-  | { type: "mail.ready"; id: string; permit: string }
+  | { type: "mail.ready"; id: string; permit: string; replacement?: string }
   | { type: "mail.accounts"; id: string; accounts: MailAccount[] }
   /** One per mailbox as it arrives, `left` counting down to 0. With no mailbox connected: one with no page. */
   | { type: "mail.page"; id: string; page?: MailPage; left: number }

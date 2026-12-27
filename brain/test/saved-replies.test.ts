@@ -4247,7 +4247,7 @@ for (const visible of [false, true]) test(`a card replaced between review and co
 });
 
 test("a Gmail question found only by search supplies its own reply route on the row and in detail", async (t) => {
-  const { mine, inside, wire, replies, out } = await both(t, false);
+  const { mine, inside, wire, replies, out, composio } = await both(t, false);
   mine.add({ id: "b1", thread: "b", from: "Dana Wu <dana@acme.example>", subject: "Bicycle", text: "Can I borrow the bicycle?", at: Date.now() - 45 * 24 * HOUR, labels: ["INBOX"] });
   const list = await wire({ type: "feed.get", mail: true });
   assert.ok(![...list.items, ...list.mail].some((one) => one.title === "Bicycle"));
@@ -4267,6 +4267,7 @@ test("a Gmail question found only by search supplies its own reply route on the 
   const commit = { type: "feed.commit", replies: displayed, permit };
   assert.deepEqual((await wire(commit)).sent, [row.id]);
   assert.match((await wire(commit)).error, /Check Sent/);
+  assert.deepEqual(composio.of("GMAIL_REPLY_TO_THREAD").map(({ args }) => [args.thread_id, args.recipient_email]), [["b", "dana@acme.example"]]);
   assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
 });
 

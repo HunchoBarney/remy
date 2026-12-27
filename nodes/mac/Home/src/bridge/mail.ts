@@ -4,7 +4,7 @@ import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, sendChecked, UPLOAD, WAIT } from "./mail-request"
+import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, notifyOutbox, sendChecked, unchanged, UPLOAD, WAIT } from "./mail-request"
 export { MailError } from "./mail-request"
 import { capture, composeOf, composerOf, edited, reviewed, FILES_MAX, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailChange, MailCompose, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
@@ -133,7 +133,7 @@ export class MailDesk {
   private unsent: UnsentMail
   private one = false
   private checked?: string[]
-  private preparing = new Set<string>()
+  private preparing = new Map<string, MailOut | undefined>()
   /** What he's writing, on its way to Gmail. */
   readonly writing = new MailDrafts({
     composers: () => this.state.composers,
@@ -315,7 +315,7 @@ export class MailDesk {
     const gone = new MailError("Signed out", "gone")
     this.fail(() => true, gone)
     this.session = crypto.getRandomValues(new Uint32Array(2)).join("-")
-    for (const map of [this.lists, this.known, this.threads, this.files, this.local, this.takingBack, this.unheard, this.unsent.told, this.scroll, this.retired, this.summaries, this.sentFrom, this.pressed, this.peeked]) map.clear()
+    for (const map of [this.lists, this.known, this.threads, this.files, this.local, this.preparing, this.takingBack, this.unheard, this.unsent.told, this.scroll, this.retired, this.summaries, this.sentFrom, this.pressed, this.peeked]) map.clear()
     this.writing.clear()
     this.ops = []
     this.settled = []
@@ -1177,7 +1177,7 @@ export class MailDesk {
   // Sending
 
   private takeOutbox(items: MailOut[], spent: string[] = []) {
-    const mine = items.filter((item) => this.allows(item.account))
+    const mine = items.filter((item) => this.allows(item.account) && !unchanged(this.preparing.get(item.key), item))
     for (const item of mine) {
       this.local.delete(item.key)
       const was = this.state.outbox.find((out) => out.key === item.key)
@@ -1205,21 +1205,16 @@ export class MailDesk {
   /** Says how a message he sent is getting on, wherever he is in Home by then. */
   private tell(was: MailOut | undefined, out: MailOut) {
     if (was?.state === out.state) return
-    const id = "mail-send-" + out.key
-    const to = out.to.length > 1 ? `${out.to[0]} +${out.to.length - 1}` : out.to[0]
     this.told.add(out.key)
-    if (out.state === "held" && out.due === out.at) toast.dismiss(id)
-    else if (out.state === "held") toast("Sending", { id, description: to, duration: (out.due ?? Date.now()) - Date.now(), action: { label: "Undo", onClick: () => { void this.takeBack(out.key) } } })
-    else if (out.state === "sent") toast("Sent", { id, description: to, duration: 2_500, action: undefined })
-    else if (out.state !== "sending") toast.error(out.state === "failed" ? "Not sent" : "Gmail didn’t say it was sent", { id, description: out.error ?? out.subject, duration: 12_000, action: { label: "Open", onClick: () => { this.reopen(out.key) } } })
+    notifyOutbox(out, this)
     if (out.state === "sent") this.sentFrom.delete(out.key)
   }
 
-  private hold(out: MailOut) {
+  private hold(out: MailOut, previous = out.key) {
     if (out.state === "held") this.pressed.set(out.key, out.at)
     this.tell(this.state.outbox.find((one) => one.key === out.key), out)
     this.local.set(out.key, out)
-    this.set({ outbox: [out, ...this.state.outbox.filter((one) => one.key !== out.key)] })
+    this.set({ outbox: [out, ...this.state.outbox.filter((one) => one.key !== previous)] })
     this.show()
   }
 
@@ -1236,7 +1231,7 @@ export class MailDesk {
       const back = unheard.filter(([key]) => this.unheard.delete(key) && this.takingBack.delete(key) && !arrived.has(key))
       for (const [key] of back) this.local.delete(key)
       this.takeOutbox(items, spent)
-      for (const [, compose] of back) if (this.allows(compose.account)) this.restore(compose, newKey())
+      for (const [, compose] of back) if (this.allows(compose.account)) this.restore(compose, compose.thread && !compose.forward ? compose.key : newKey())
       return arrived
     } catch { return undefined }
   }
@@ -1249,9 +1244,9 @@ export class MailDesk {
   async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false): Promise<void> {
     if (this.sends.has(compose.key)) return
     this.sends.add(compose.key)
-    const lost = this.state.outbox.find((one) => one.key === compose.key)?.state === "unsure" ? "unsure" : "failed"
+    const previous = this.stuck(compose.key), lost = previous?.state === "unsure" ? "unsure" : "failed"
     const at = Date.now()
-    const out: MailOut = { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []], subject: compose.subject, thread: compose.thread, at, due: at + hold, compose }
+    let out: MailOut = { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []], subject: compose.subject, thread: compose.thread, at, due: at + hold, compose }
     this.hold(out)
     const saving = this.writing.saving(compose.key)
     if (saving) saving.next = undefined
@@ -1264,9 +1259,23 @@ export class MailDesk {
         if (this.takingBack.has(compose.key)) return
         if (!current || this.writing.stopped(compose.account)) return this.hold({ ...out, state: lost, due: undefined, error: "Check the draft before sending" })
       }
+      const move = (key: string) => {
+        const from = this.sentFrom.get(compose.key)
+        if (from) this.sentFrom.set(key, { ...from, key })
+        this.sentFrom.delete(compose.key)
+        this.local.delete(compose.key)
+        toast.dismiss("mail-send-" + compose.key)
+      }
+      const replace = (next: MailCompose) => {
+        move(next.key)
+        this.sends.add(next.key)
+        out = { ...out, key: next.key, compose: next }
+        this.hold(out, compose.key)
+        compose = next
+      }
       const reply = compose.thread && !compose.forward
       const accepted = reply
-        ? await sendChecked(compose, hold, lost === "unsure", this.preparing, () => this.viewed(compose),
+        ? await sendChecked(compose, hold, before, previous, this.preparing, () => this.viewed(compose), replace,
           () => this.local.get(compose.key) === out && session === this.session && !this.takingBack.has(compose.key),
           () => !!checked && checked === this.checked, (message, type) => this.ask(message, type))
         : await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")
@@ -1277,11 +1286,8 @@ export class MailDesk {
       if (!this.local.has(compose.key)) return
       if (!reply && before && spent && !spent.includes(compose.key)) {
         // He took it back before the window closed, which used up its key.
-        const key = newKey(), from = this.sentFrom.get(compose.key)
-        if (from) this.sentFrom.set(key, { ...from, key })
-        this.sentFrom.delete(compose.key)
-        this.local.delete(compose.key)
-        toast.dismiss("mail-send-" + compose.key)
+        const key = newKey()
+        move(key)
         this.takeOutbox(items)
         return await this.sendMail({ ...compose, key }, hold)
       }
@@ -1356,6 +1362,7 @@ export class MailDesk {
     this.sentFrom.delete(compose.key)
     const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, opened: compose.opened, base: from.base ?? compose.base, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
     if (composer.thread && !composer.card) for (const other of Object.values(this.state.composers)) if (!other.card && other.thread === composer.thread && other.account === composer.account) this.close(other.key)
+    if (key === compose.key) { this.sends.delete(key); composer.pressed = "same" }
     this.composer(key, composer)
     if (composer.thread && !composer.card) openMail({ account: composer.account, thread: composer.thread })
     else showMail()

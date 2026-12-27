@@ -1865,13 +1865,15 @@ it.each(["older Brain", "Undo", "new session", "bare response"])("does not queue
 
 it.each(["same", "changed", "held", "sent", "Undo", "spent"])("a Mail retry sees an outbox refresh during preparation: %s", async (change) => {
   const t = setup(["work"], false)
-  const compose = { key: "old-failure", account: "work", thread: "a", text: "Yes", to: ["ana@example.com"], subject: "Re: A" }
+  const compose = { key: "old-failure", account: "work", thread: "a", shown: ["a-1"], text: "Yes", to: ["ana@example.com"], subject: "Re: A" }
   const old: MailOut = { ...compose, state: "failed", at: NOW - 20, compose, error: "No connection" }
   const another: MailOut = { ...old, key: "another", thread: "b", state: "sending", compose: undefined }
   void t.desk.loadOutbox()
   t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [old] })
   await flush()
   void t.desk.sendAgain(old.key)
+  await flush()
+  t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
   await flush()
   const ready = t.last("mail.prepare")
   expect(ready.compose.key).toBe(old.key)
