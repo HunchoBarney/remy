@@ -3,7 +3,7 @@ import { DRAFT_CHANGED, MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, show
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, missingFile, shownRevision, sourceRecipients, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { composeOf, composerOf, FILES_MAX, filesOf, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, savedDraft, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
+import { composeOf, composerOf, forReview, FILES_MAX, filesOf, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, savedDraft, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailCompose, MailFileOut, MailMessage, MailOut, MailRequest, MailThread } from "@/lib/mail"
 import { mailKey } from "@/lib/mail-rows"
 import { subscribeMailFallback } from "@/lib/mail-fallback"
@@ -492,6 +492,7 @@ export class MailDesk extends MailReader {
     if (copy) compose = { ...compose, draft: undefined, opened: undefined, draft_files: undefined, opened_cc: undefined, opened_people: undefined, opened_uploads: undefined, opened_files: undefined, opened_kept: undefined, updated_from: undefined, base: undefined }
     this.sentFrom.delete(compose.key)
     const composer: Composer = from ? { ...from, key, opened: compose.opened ?? from.opened, shown: compose.shown ?? from.shown, draft: compose.draft ?? from.draft, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
+    if (copy) composer.touched = false
     if (compose.thread && !compose.forward && (compose.draft || compose.base)) {
       const sameSave = !review && !compose.opened && compose.base !== undefined && from?.base === compose.base && from.draft === compose.draft && from.account === compose.account && from.thread === compose.thread
       if (!sameSave && (review || !from || from.draft !== compose.draft || (from.base ?? 0) <= (compose.base ?? 0))) {
@@ -556,7 +557,7 @@ export class MailDesk extends MailReader {
     const out = this.stuck(key)
     if (out?.state !== "failed" || !this.writable(out.account)) return
     const compose = this.wordsOf(out)
-    if (!compose) return void this.askWords(out).then((words) => { if (words) this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
+    if (!compose) return void this.askWords(out).then((words) => { if (words) void this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
     if (compose.thread && !compose.forward) return this.reopen(key)
     const { thread, shown, account } = compose, { open } = this.state
     const away = thread && shown && !(open && !open.auto && mailKey(open) === mailKey({ account, id: thread }))
@@ -996,10 +997,7 @@ export class MailDesk extends MailReader {
 
   forReview(composer: Composer, key: string) {
     const source = composer.sourceRecipients
-    const versioned = source && composer.base !== undefined && !composer.opened && !composer.reviewed && !source.reviewed
-      && Array.isArray(composer.sourceFiles?.original) && composer.sourceFiles.id === source.id
-    const compose = composeOf(versioned && source ? { ...composer, key, sourceRecipients: { ...source, people: undefined } } : { ...composer, key })
-    if (composer.kind === "new" && composer.thread) delete compose.thread
+    const compose = forReview(composer, key)
     const press = this.withShown(compose, composer.shown)
     if (press.shown && press.draft && source?.reviewed && source.id === press.opened) {
       press.opened_people = source.people

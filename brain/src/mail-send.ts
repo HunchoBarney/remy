@@ -1,12 +1,13 @@
 import { ComposioError, DraftNotStarted, unknownOutcome, UnconfirmedWrite } from "./apps.ts";
 import { Refusal } from "./calendar-store.ts";
 import { sha256 } from "./homes.ts";
+import { reviewConversation } from "./gmail-conversation.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { recordedReplies } from "./did.ts";
 import type { Sql } from "./memory.ts";
-import { AGENT_DRAFT, type SavedReplies } from "./saved-replies.ts";
+import { AGENT_DRAFT, reviewable, savedSource, sameBeside, sameNative, type SavedReply, type SavedReplies } from "./saved-replies.ts";
 import { DRAFT_CHANGED, DRAFT_INCOMING, OVER_ERROR, type MailChange, type MailCompose, type MailRequest, type MailThread, type MailUpload } from "./mail-contract.ts";
-import { addresses, ccProof, keptProof, draftMade, peopleProof, savedContent, couldBeHome, gmailId, jsonBytes, replyHeaders, mailBody, mailSubject, type MailRun, messageAt, messageId, messageThrough, onlyEarlierSent, type Raw, sender, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
+import { addresses, carries, draftIds, editingDraft, onlyTo, sameReplyDraft, threadMessages, type UnsentDraft, unseenIn, unsentDraft, ccProof, keptProof, draftMade, peopleProof, savedContent, couldBeHome, gmailId, jsonBytes, replyHeaders, mailBody, mailSubject, type MailRun, messageAt, messageId, messageThrough, onlyEarlierSent, type Raw, sender, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -219,6 +220,110 @@ const FILES_GONE = "The draft with these files was sent or deleted. Add the file
 export class DraftSaves extends Map<string, { id: Promise<string>; files: boolean; version?: number; uncertain?: string; uploads?: { scope: string; files: string[]; keys: string[]; original?: string; source: string } }> {
   constructor(private free: (mail: MailCompose, draft?: string) => string | undefined) { super(); }
 
+  async unchangedReply(run: MailRun, replies: SavedReplies, account: string, thread: string, draft: string, to: string | null, text: string, reviewed?: SavedReply["reviewed"]) {
+    const saved = replies.messageIn(draft);
+    const id = saved ?? reviewed?.id;
+    if (!gmailId(id)) return false;
+    const mailbox = await sha256(account);
+    return await sameReplyDraft(run, thread, draft, id, to, reviewed?.text ?? text)
+      && replies.messageIn(draft) === saved && !replies.threadOf(mailbox, draft);
+  }
+
+  async rewritten(run: MailRun, replies: SavedReplies, account: string, mail: MailCompose, updated?: string): Promise<boolean> {
+    const { thread, draft, base } = mail;
+    const opened = updated ?? mail.opened;
+    if (!thread) return false;
+    if (!draft || !opened) return true;
+    const mailbox = await sha256(account);
+    const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, "receipt"), draftIds(run)]).catch(() => { throw new Refusal(DRAFT_CHANGED); });
+    if (messages.some((one) => !messageId(one) || threadId(one) !== thread)) return true;
+    const unsent = mail.seen
+      ? await unseenIn(messages, mail.seen, undefined, (drafts) => replies.his(mailbox, thread, drafts))
+      : mail.shown && await unseenIn(messages, mail.shown, { after: "you opened this" });
+    if (unsent) throw new Refusal(mail.seen ? unsent.text : unsent.why);
+    const raw = messages.find((one) => messageId(one) === opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
+    if (!raw || ids.get(opened) !== draft || (updated && !mail.opened_kept)) return true;
+    const current = unsentDraft(raw);
+    if (updated) return !!current.bodyIssue || !await editingDraft(raw, mail.text, { ...mail, opened_cc: undefined, opened_people: undefined, opened_files: undefined });
+    const row = replies.find(mailbox, thread);
+    const uploaded = await this.uploaded(mail, opened);
+    if (carries(raw) && !mail.draft_files && !uploaded) return true;
+    if (row?.draft === draft && (uploaded || mail.draft_files || mail.shown || mail.opened_cc !== undefined || mail.opened_people !== undefined || mail.opened_files !== undefined) && !await editingDraft(raw, current.text, savedSource(row, mail, base) ?? mail, uploaded)) return true;
+    if (row?.draft === draft) return base !== row.version || row.state !== "saved" || !replies.tracked(row, current) || (!!row.to && current.plainTo !== row.to);
+    return !!current.bodyIssue || !await editingDraft(raw, current.text, mail, uploaded);
+  }
+
+  async checkDraft(run: MailRun, replies: SavedReplies, mailbox: string, thread: string, other: SavedReply, given: MailCompose, base?: number): Promise<{ changedDrafts?: UnsentDraft[]; beside?: UnsentDraft }> {
+    const check = new Refusal(given.draft_files ? "Open this draft again and check its files before saving." : "Check your draft in Gmail, then open the conversation again before saving.");
+    const messages = await threadMessages(run, thread, undefined, true).catch(() => { throw check; });
+    if (given.shown && await unseenIn(messages, given.shown, { after: "you opened this" })) throw new Refusal(DRAFT_INCOMING);
+    const drafts = messages.filter((one) => gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
+    const current = replies.active(mailbox, thread, drafts.map(unsentDraft));
+    const first = other.revisions?.[0];
+    const raw = drafts.find((one) => messageId(one) === first?.id);
+    if (!first?.id || !raw) return { changedDrafts: current };
+    const observed = unsentDraft(raw);
+    if (observed.bodyIssue || (given.draft_files && !carries(raw))) throw check;
+    if (other.state === "native" ? !sameNative(other, current) : !replies.tracked(other, observed)) return { changedDrafts: current };
+    const opened = given.draft && given.opened === first.id;
+    const inMail = given.draft_files ? check : new Refusal("Review your unsent reply in Mail before replacing it.");
+    const uploaded = await this.uploaded(given, first.id);
+    if (given.draft && carries(raw) && !given.draft_files && !uploaded) throw inMail;
+    const has = given.opened_cc !== undefined || given.opened_people !== undefined || given.opened_files !== undefined;
+    if ((has || ((given.shown || given.draft_files) && given.opened)) && !opened) throw inMail;
+    if (given.draft_files && !given.opened && base === other.version && given.draft === other.draft) given.opened = first.id;
+    const source = !given.draft && savedSource(other, given, base);
+    if ((source || uploaded || given.draft_files || (opened && given.shown) || has) && !await editingDraft(raw, observed.text, source || given, uploaded)) throw inMail;
+    const retry = other.state === "failed";
+    if (retry) {
+      if (!first.savedVersion || first.savedVersion !== base || other.composer !== given.key || !given.draft || given.draft !== other.draft
+        || other.copies[1] === undefined || !await editingDraft(raw, other.copies[1], given, uploaded)) throw inMail;
+    } else if (other.state === "native") {
+      if (!given.draft && current.some((one) => one.copied)) throw inMail;
+    } else if (other.to) {
+      if (observed.plainTo !== other.to) throw check;
+      if (!opened && !source && (base !== undefined || other.composer !== given.key) && (given.to.length !== 1 || given.to[0].toLowerCase() !== other.to)) throw inMail;
+    } else if (!opened && (base !== undefined || given.draft)) {
+      const kept = given.draft && (given.draft_files || given.cc?.length || given.bcc?.length || given.to.length > 1 || given.files?.length);
+      const continuing = other.state === "saved" && other.composer === given.key && base === other.version
+        && given.draft === other.draft && observed.plainTo && !other.text;
+      if ((!kept && !continuing) || !await editingDraft(raw, other.copies[0], given, uploaded)) throw inMail;
+    }
+    if (other.state === "native" && !given.draft && (current.length !== 1 || given.to.length !== 1 || !onlyTo(raw, given.to[0].toLowerCase()))) return {};
+    const ids = await draftIds(run).catch(() => { throw check; });
+    const draft = ids.get(first.id);
+    if (!draft || (first.draft && first.draft !== draft) || (given.draft && given.draft !== draft)) throw check;
+    if (other.state === "native") {
+      if (given.draft) {
+        if (!opened || current.length !== 1 || !await editingDraft(raw, other.copies[0], given, uploaded)) throw check;
+      } else if (!reviewable(other, given.to[0]) || current[0].plainTo !== given.to[0].toLowerCase()) throw check;
+    }
+    const beside = first.beside;
+    if (beside && (retry || (other.state === "saved" && base === other.version)) && given.draft === draft
+      && current.some((one) => sameBeside(one, beside)) && (!beside.draft || ids.get(beside.id) === beside.draft)) return { beside };
+    return {};
+  }
+
+  bind(mail: MailCompose, replies: SavedReplies, mailbox: string, known: () => boolean) {
+    const over = replies.overAs(mailbox, mail);
+    if (over && !(over === "sent" && known())) throw new Refusal(OVER_ERROR[over]);
+    const row = mail.thread && !mail.forward ? replies.find(mailbox, mail.thread) : undefined;
+    if (mail.thread && !mail.forward && mail.draft && !mail.opened && mail.base === undefined && !mail.draft_files && !over && replies.discarded(mailbox, mail.draft)) delete mail.draft;
+    if (over === "sent" && !row && mail.thread && mail.draft && !mail.opened && mail.base === undefined && !mail.draft_files) mail.opened = replies.sentRevision(mailbox, mail.thread, mail);
+    const revision = row?.revisions?.[0]?.id;
+    if (row?.state === "saved" && row.draft && revision && (!mail.draft || mail.draft === row.draft)) {
+      const own = row.composer === mail.key && this.get(mail.key)?.version === row.version;
+      const approved = mail.base === row.version && (mail.draft === row.draft || own);
+      const saved = mail.base === undefined && own && (mail.draft === row.draft
+        || (!mail.draft && row.copies[0] === mail.text && row.to && mail.to.length === 1 && row.to === mail.to[0].toLowerCase()));
+      if ((approved || saved) && (!mail.opened || mail.opened === revision) && replies.messageIn(row.draft) === revision) {
+        mail.base = row.version;
+        mail.draft = row.draft;
+        mail.opened = revision;
+      }
+    }
+  }
+
   uploadScope(mail: Pick<MailCompose, "account" | "thread">, draft: string, revision: string) {
     return sha256(JSON.stringify([mail.account, mail.thread, draft, revision]));
   }
@@ -400,6 +505,18 @@ export function replyHistory(sql: Sql, read: (account: string) => Promise<{ id: 
       return !await uniqueSent(rows.filter((row) => gmailLabels(row).has("SENT")), mail, 0, run);
     },
   };
+}
+
+export function reviewSource(run: MailRun, replies: SavedReplies, account: string, mailbox: string, thread: string, mail: MailCompose) {
+  const revision = () => {
+    const saved = replies.find(mailbox, thread);
+    return mail.draft ? [mail.draft, replies.messageIn(mail.draft), saved?.version, saved?.revisions?.[0]?.id]
+      : [saved?.version, saved?.draft, saved?.state, saved?.text];
+  };
+  return { account, thread, body: ["mail", { ...mail }] as const,
+    plain: mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length && !mail.files?.length && !mail.draft_files
+      ? [mail.to[0], mail.text] : undefined,
+    read: () => reviewConversation(run, thread, mail.to, revision, undefined, mail) };
 }
 
 export class StandaloneSaves extends Map<string, { saved: Promise<{ draft: string; opened?: string }>; files: boolean; account: string }> {

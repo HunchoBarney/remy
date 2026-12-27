@@ -134,9 +134,9 @@ test("Keep this one on Home: read a new question, then explicitly save the held 
   const before = reads().at(-1).seen
   const next = rig.services.deliver({ from: "Dana Wu <" + dana.to + ">", thread: dana.thread, subject: "Re: Contract redlines, need your OK", body: "Wait, can we set a new date?" })
   await open()
-  await reader.getByText(next.body).first().waitFor()
-  assert.ok(reads().at(-1).seen.includes(next.messageId))
   await resume(page)
+  await reader.getByText(next.body).first().waitFor()
+  await until("Mail didn't load the new message", () => reads().at(-1).seen.includes(next.messageId))
   const review = writer.getByRole("button", { name: "Save changes" })
   await review.waitFor()
   const [first] = frames("mail.draft.save")

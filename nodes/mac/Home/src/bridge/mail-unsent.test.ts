@@ -28,7 +28,7 @@ function open(key = "home-a", mailboxes = ["work", "home"], cached = false) {
     const compose = desk.forReview(desk.snapshot().composers[key], key)
     const checking = desk.reviewReply(compose)
     const { id } = sent.filter((frame) => frame.type === "mail.review").at(-1)!
-    desk.receive({ type: "mail.review", id, review: { ticket: crypto.randomUUID(), from: "me@example.com", to: compose.to, messages: [{ id: "a-1", from: "ana@example.com", text: "Dinner?", at: NOW, sent: false }] } })
+    desk.receive({ type: "mail.review", id, review: { ticket: crypto.randomUUID(), from: "me@example.com", to: compose.to, ...(compose.draft_files && { subject: compose.subject, files: desk.snapshot().composers[key].kept }), messages: [{ id: "a-1", from: "ana@example.com", text: "Dinner?", at: NOW, sent: false }] } })
     desk.submit(key, { compose, ticket: (await checking).ticket })
   }
   return { submit,
@@ -470,16 +470,19 @@ it.each(["plain", "file", "clipped"])("checks the restored phone reply before Se
   const files = kind === "file" ? [phoneFile] : []
   const read = inGmail({ text: "Saturday", files, clipped: kind === "clipped" })
   await next.say("mail.thread", { ...read, thread: { ...read.thread, saved: 2 } })
+  if (kind === "clipped") {
+    expect(next.composers().k1).toBeUndefined()
+    expect([...next.of("mail.submit"), ...next.of("mail.draft.save"), ...next.of("mail.draft.discard")]).toEqual([])
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(next.of("mail.thread").length).toBeGreaterThan(1)
+    const complete = inGmail({ text: "Saturday" })
+    await next.say("mail.thread", { ...complete, thread: { ...complete.thread, saved: 2 } })
+  }
   expect(next.composers().k1).toMatchObject({ draft: "d1", text: "Saturday", base: 2, ...(files.length && { kept: files }) })
   next.desk.composer("k1", { discardRevision: "discard-only" })
   await next.submit("k1")
   await vi.advanceTimersByTimeAsync(2_000)
   expect(next.of("mail.draft.save")).toEqual([])
-  if (kind === "clipped") {
-    expect(next.of("mail.submit")).toEqual([])
-    expect(next.composers().k1.other?.version).toBe(0)
-    return
-  }
   expect(next.of("mail.submit")).toHaveLength(1)
   const { compose } = next.of("mail.submit")[0]
   expect(compose).toMatchObject({ draft: "d1", opened: "m2", base: 2, text: "Saturday" })
@@ -544,6 +547,11 @@ for (const result of ["ok", "error", "timeout", "clipped"]) it(`discards only th
   await vi.advanceTimersByTimeAsync(5_000)
   const read = inGmail({ text: "Saturday, from my phone", clipped: result === "clipped" })
   await next.say("mail.thread", { ...read, thread: { ...read.thread, saved: 2 } })
+  if (result === "clipped") {
+    expect(next.composers().k1).toBeUndefined()
+    expect([...next.of("mail.submit"), ...next.of("mail.draft.save"), ...next.of("mail.draft.discard")]).toEqual([])
+    return
+  }
   const restored = next.composers().k1
   expect(restored).toMatchObject({ text: "Saturday, from my phone", draft: "d1", base: 2 })
   expect(restored.opened).toBeUndefined()
@@ -553,12 +561,9 @@ for (const result of ["ok", "error", "timeout", "clipped"]) it(`discards only th
   void next.desk.discard("k1")
   const success = () => vi.mocked(toast).mock.calls.filter(([text]) => text === "Draft discarded")
   expect(success()).toHaveLength(0)
-  if (result === "clipped") expect(next.of("mail.draft.discard")).toEqual([])
-  else {
-    expect(next.of("mail.draft.discard")).toMatchObject([{ draft: "d1", opened: "m2" }])
-    if (result === "timeout") await vi.advanceTimersByTimeAsync(30_000)
-    else await next.say("mail.draft.discard", result === "ok" ? { type: "ok" } : { type: "error", error: "Review it again" })
-  }
+  expect(next.of("mail.draft.discard")).toMatchObject([{ draft: "d1", opened: "m2" }])
+  if (result === "timeout") await vi.advanceTimersByTimeAsync(30_000)
+  else await next.say("mail.draft.discard", result === "ok" ? { type: "ok" } : { type: "error", error: "Review it again" })
   await flush()
   expect(success()).toHaveLength(result === "ok" ? 1 : 0)
   if (result !== "ok") {

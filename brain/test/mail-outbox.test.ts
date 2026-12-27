@@ -1095,8 +1095,10 @@ test("saving while he types keeps one draft, survives it being deleted elsewhere
   mine.drafts.clear();
   const third = await save("abc", { draft: first.draft });
   assert.deepEqual(mine.messages.map((one) => one.text), ["abc"]);
-  assert.equal((await ask({ type: "mail.draft.discard", account: work, draft: third.draft })).type, "ok");
-  assert.equal((await ask({ type: "mail.draft.discard", account: work, draft: third.draft })).type, "ok");
+  assert.equal((await ask({ type: "mail.draft.discard", account: work, draft: third.draft })).type, "error");
+  assert.equal(mine.messages.length, 1);
+  assert.equal((await ask({ type: "mail.draft.discard", account: work, draft: { id: third.draft, opened: third.opened } })).type, "ok");
+  assert.equal((await ask({ type: "mail.draft.discard", account: work, draft: { id: third.draft, opened: third.opened } })).type, "ok");
   assert.equal(mine.messages.length, 0);
   await send({}, 300);
   assert.equal((await save("late")).error, "It's already on its way");

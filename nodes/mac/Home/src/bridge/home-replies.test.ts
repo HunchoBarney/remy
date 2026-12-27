@@ -70,7 +70,7 @@ it("writes one message, whether he types on the card or in Mail", async () => {
 })
 
 it.each(["late", "expanded", "visible", "unchanged"])("pins the question at Send while a save is pending: %s", async (when) => {
-  const t = open({ features: [MAIL_CAPABILITY, ONE_DRAFT, "feed.send", "feed.detail"] })
+  const t = open({ features: [MAIL_CAPABILITY, ONE_DRAFT, "feed.send", "feed.detail", "gmail.review.v1"] })
   await flush()
   const messages = [{ from: ana.from!, at: 1, text: "Lunch?", app: "gmail" }, { from: ana.from!, at: 2, text: "Wait", app: "gmail" }]
   const detail = (count: number) => {
@@ -84,30 +84,30 @@ it.each(["late", "expanded", "visible", "unchanged"])("pins the question at Send
   expect(t.count("mail.draft.save")).toBe(1)
   if (when !== "late") detail(when === "visible" ? 2 : 1)
   const { key } = t.composers()[0]
-  const press = () => t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  const press = async () => t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send", await t.approve({ item: ana.id, text: "Noon works" }))
   let sending = press()
   await flush()
   const later = when === "late" || when === "expanded"
   if (later) detail(2)
-  expect(t.count("feed.send")).toBe(0)
+  expect(t.count("feed.submit")).toBe(0)
   t.push({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", version: 1 } as never)
   await flush()
   const seen = when === "late" ? [] : when === "visible" ? ["m1", "m2"] : ["m1"]
-  expect(t.count("feed.send")).toBe(1)
-  expect(t.last("feed.send").replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, seen }])
+  expect(t.count("feed.submit")).toBe(1)
+  expect(t.last("feed.submit").replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, ticket: expect.any(String), seen }])
   if (later) {
     const newer = { seen: ["m1", "m2"], messages: messages.slice(1) }
-    t.push({ type: "feed", id: t.last("feed.send").id, sent: [], failed: [{ item: ana.id, error: "Nothing was sent", newer }] })
+    t.push({ type: "feed", id: t.last("feed.submit").id, sent: [], failed: [{ item: ana.id, error: "Nothing was sent", newer }] })
     await sending
     expect(t.client.state.replyEdits[ana.id]).toBe("Noon works")
     expect(t.client.state.newerMail[ana.id].messages.map(({ text }) => text)).toContain("Wait")
     expect(t.composers()[0].pressed).toBeUndefined()
     sending = press()
     await flush()
-    expect(t.count("feed.send")).toBe(2)
-    expect(t.last("feed.send").replies[0]).toEqual({ item: ana.id, text: "Noon works", key, over: 1, seen: ["m1", "m2"] })
+    expect(t.count("feed.submit")).toBe(2)
+    expect(t.last("feed.submit").replies[0]).toEqual({ item: ana.id, text: "Noon works", key, over: 1, ticket: expect.any(String), seen: ["m1", "m2"] })
   }
-  t.push({ type: "feed", id: t.last("feed.send").id, sent: [ana.id] })
+  t.push({ type: "feed", id: t.last("feed.submit").id, sent: [ana.id] })
   await sending
   expect(t.composers()).toEqual([])
   expect(t.count("mail.draft.save")).toBe(1)
@@ -136,24 +136,24 @@ it.each(["clean", "bcc", "slow", "to", "words", "refused"])("keeps Mail edits ma
   await vi.advanceTimersByTimeAsync(2_000)
   const { key } = t.composers()[0]
   const save = t.last("mail.draft.save")
-  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send", await t.approve({ item: ana.id, text: "Noon works" }))
   await flush()
   const edit = mode === "words" ? { text: "After lunch" } : mode === "to" ? { to: ["bob@example.com"] } : { bcc: ["bob@example.com"] }
   if (mode !== "clean") t.client.mail.desk!.composer(key, { ...edit, touched: true })
   if (mode === "slow") await vi.advanceTimersByTimeAsync(2_000)
-  expect(t.count("feed.send")).toBe(0)
+  expect(t.count("feed.submit")).toBe(0)
   t.push({ type: "mail.draft", id: save.id, draft: "d1", version: 1, opened: "m1" } as never)
   await flush()
   expect(t.count("mail.draft.save")).toBe(1)
   if (mode === "words") {
     await sending
-    expect(t.count("feed.send")).toBe(0)
+    expect(t.count("feed.submit")).toBe(0)
     expect(t.composers()).toMatchObject([{ key, ...edit, draft: "d1", touched: true }])
     expect(t.composers()[0].pressed).toBeUndefined()
     return
   }
-  const sent = t.last("feed.send")
-  expect(sent.replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, seen: [] }])
+  const sent = t.last("feed.submit")
+  expect(sent.replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, ticket: expect.any(String), seen: [] }])
   const replied = { type: "mail.replied", account: "work", thread: "t1", draft: "d1", key } as never
   if (mode === "slow") {
     await vi.advanceTimersByTimeAsync(2_000)
@@ -469,14 +469,14 @@ it.each([
   await vi.advanceTimersByTimeAsync(2_000)
   const first = t.last("mail.draft.save")
   expect(first.compose).toMatchObject({ key, to: ["ana@example.com"], text: "Noon works" })
-  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send", await t.approve({ item: ana.id, text: "Noon works" }))
   await flush()
   if (when === "before") inWriter(t, field, close)
-  expect(t.count("feed.send")).toBe(0)
+  expect(t.count("feed.submit")).toBe(0)
   t.push({ type: "mail.draft", id: first.id, draft: "d1", version: 1, opened: "r1" } as never)
   await flush()
-  const sent = t.last("feed.send")
-  expect(sent.replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, seen: [] }])
+  const sent = t.last("feed.submit")
+  expect(sent.replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, ticket: expect.any(String), seen: [] }])
   if (when === "after") inWriter(t, field, close)
   const edit = field === "clean" ? {} : { [field]: ["bob@example.com"] }
   const changed = field !== "clean"
@@ -493,7 +493,7 @@ it.each([
   t.push({ type: "feed", id: sent.id, ...(refused ? { sent: [], failed: [{ item: ana.id, error: "No" }] } : { sent: [ana.id], items: [] }) } as never)
   await sending
   if (!refused && close === "open") t.push(replied)
-  expect(t.count("feed.send")).toBe(1)
+  expect(t.count("feed.submit")).toBe(1)
   expect(t.count("mail.draft.discard")).toBe(0)
   if (!refused && !changed) return expect(t.composers()).toEqual([])
   const left = t.composers()[0]
@@ -524,13 +524,13 @@ it.each(["spent", "saved"])("keeps a queued To after refusal and a late %s save"
   const key = desk.answer(thread(), "reply")!
   desk.composer(key, { text: "Noon works", touched: true })
   await t.saved({ draft: "d1", version: 1, opened: "r1" })
-  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send", await t.approve({ item: ana.id, text: "Noon works" }))
   await flush()
   desk.composer(key, { text: "Noon works ", touched: true })
   await vi.advanceTimersByTimeAsync(1_600)
   const pending = t.last("mail.draft.save")
   inWriter(t, "to", "open")
-  t.push({ type: "feed", id: t.last("feed.send").id, sent: [], failed: [{ item: ana.id, error: "No" }] })
+  t.push({ type: "feed", id: t.last("feed.submit").id, sent: [], failed: [{ item: ana.id, error: "No" }] })
   await sending
   desk.close(key)
   if (result === "spent") t.push({ type: "error", id: pending.id, error: OVER_ERROR.sent } as never)
@@ -556,14 +556,14 @@ it.each([
   const key = desk.answer(thread(), "reply")!
   desk.composer(key, { text: "Noon works", touched: true })
   await t.saved({ draft: "d1", version: 1, opened: "r1" })
-  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send", await t.approve({ item: ana.id, text: "Noon works" }))
   await flush()
   desk.composer(key, { text: result === "new" ? "Later" : "Noon works ", touched: true })
   await vi.advanceTimersByTimeAsync(1_600)
   const pending = t.last("mail.draft.save")
   expect(pending.compose).toMatchObject({ key, draft: "d1", opened: "r1" })
   inWriter(t, "to", "open")
-  t.push({ type: "feed", id: t.last("feed.send").id, sent: [ana.id], items: [] } as never)
+  t.push({ type: "feed", id: t.last("feed.submit").id, sent: [ana.id], items: [] } as never)
   await sending
   const fresh = t.composers()[0].key
   expect(fresh).not.toBe(key)
@@ -827,7 +827,7 @@ it.each(["close", "sent", "early", "across", "after", "body", "file"])("cancels 
   const ack = () => t.saved({ draft: "d1", version: 1, opened: "r1" })
   if (waiting) await vi.advanceTimersByTimeAsync(1_500)
   else await ack()
-  const sending = when !== "close" && t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  const sending = when !== "close" && t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send", await t.approve({ item: ana.id, text: "Noon works" }))
   await flush()
   const { el, unmount } = mountWriter(t)
   const type = (value: string) => act(() => {
@@ -837,8 +837,8 @@ it.each(["close", "sent", "early", "across", "after", "body", "file"])("cancels 
     box.dispatchEvent(new Event("input", { bubbles: true }))
   })
   const settle = () => act(async () => {
-    const sent = t.last("feed.send")
-    expect(sent.replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, seen: [] }])
+    const sent = t.last("feed.submit")
+    expect(sent.replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, ticket: expect.any(String), seen: [] }])
     t.push({ type: "feed", id: sent.id, sent: [ana.id], items: [] } as never)
     await sending
   })
@@ -948,7 +948,7 @@ it.each([
   const initial = ["existing", "duplicate", "mixed"].includes(action) ? ["bob@example.com"] : []
   desk.composer(key, { text: "Noon works", bcc: initial, touched: true })
   await first.saved({ draft: "d1", version: 1, opened: "r1" })
-  const sending = order === "restart" && first.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  const sending = order === "restart" && first.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send", await first.approve({ item: ana.id, text: "Noon works" }))
   await flush()
   const email = "bob@example.com"
   const value = action === "commit" ? email : "b"
@@ -965,7 +965,7 @@ it.each([
     if (action === "earlier") act(() => desk.composer(key, { text: "Later", touched: true }))
     if (order !== "before") await act(async () => {
       if (sending) {
-        first.push({ type: "feed", id: first.last("feed.send").id, sent: [ana.id], items: [] } as never)
+        first.push({ type: "feed", id: first.last("feed.submit").id, sent: [ana.id], items: [] } as never)
         await sending
       } else broadcast(first)
     })
@@ -1017,7 +1017,7 @@ it.each([
     unmount()
   }
   await vi.advanceTimersByTimeAsync(2_000)
-  expect(count("feed.send")).toBe(sending ? 1 : 0)
+  expect(count("feed.submit")).toBe(sending ? 1 : 0)
   expect(count("mail.send") + count("mail.draft.discard")).toBe(0)
   expect(count("mail.draft.save")).toBe(cancel ? 1 : 2)
   if (cancel) {
@@ -1049,7 +1049,7 @@ it.each([
   const key = desk.answer(thread(), "reply")!
   desk.composer(key, { text: "Noon works", touched: true })
   await first.saved({ draft: "d1", version: 1, opened: "r1" })
-  const sending = order === "restart" && first.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  const sending = order === "restart" && first.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send", await first.approve({ item: ana.id, text: "Noon works" }))
   await flush()
   const note = "Ask about parking"
   const input = (box: HTMLInputElement, text: string) => act(() => {
@@ -1069,7 +1069,7 @@ it.each([
     if (action === "body") act(() => desk.composer(key, { text: "Later", touched: true }))
     await act(async () => {
       if (sending) {
-        first.push({ type: "feed", id: first.last("feed.send").id, sent: [ana.id], items: [] } as never)
+        first.push({ type: "feed", id: first.last("feed.submit").id, sent: [ana.id], items: [] } as never)
         await sending
       } else first.push({ type: "mail.replied", account: "work", thread: "t1", draft: "d1", key: "elsewhere" } as never)
     })
@@ -1148,7 +1148,7 @@ it.each([
   }
   await vi.advanceTimersByTimeAsync(2_000)
   expect(count("mail.send") + count("mail.draft.discard")).toBe(0)
-  expect(count("feed.send")).toBe(sending ? 1 : 0)
+  expect(count("feed.submit")).toBe(sending ? 1 : 0)
   expect(count("mail.draft.save")).toBe(pick || action === "body" ? 2 : 1)
   if (pick || action === "body") expect(t.last("mail.draft.save")).toMatchObject({ base: 0, compose: pick ? { bcc: ["bob@example.com"], text: "Noon works" } : { text: "Later" } })
   if (action === "escape") {
@@ -1164,9 +1164,9 @@ it.each(["sent", "early", "refused"])("keeps focused Bcc text uncommitted throug
   const key = desk.answer(thread(), "reply")!
   desk.composer(key, { text: "Noon works", touched: true })
   await t.saved({ draft: "d1", version: 1, opened: "r1" })
-  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send", await t.approve({ item: ana.id, text: "Noon works" }))
   await flush()
-  const sent = t.last("feed.send")
+  const sent = t.last("feed.submit")
   const { el, unmount } = mountWriter(t)
   const refused = outcome === "refused"
   const email = "bob@example.com"
@@ -1192,7 +1192,7 @@ it.each(["sent", "early", "refused"])("keeps focused Bcc text uncommitted throug
     expect(t.client.words.get("mail:" + left.key)).toMatchObject({ typing: { bcc: email }, bcc: [] })
     expect(box().value).toBe(email)
     expect(t.count("mail.draft.save")).toBe(1)
-    expect(sent.replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, seen: [] }])
+    expect(sent.replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, ticket: expect.any(String), seen: [] }])
     expect(t.count("mail.send")).toBe(0)
     act(() => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
     expect(t.composers()[0].bcc).toEqual([email])
@@ -1207,7 +1207,7 @@ it.each(["sent", "early", "refused"])("keeps focused Bcc text uncommitted throug
 it.each([
   ["press", "to"], ["press", "bcc"], ["typing", "to"], ["late", "to"], ["missing", "bcc"], ["queued", "to"],
 ])("requires review of the conversation for a Home draft (%s, %s)", async (when, field) => {
-  const t = open({ features: [MAIL_CAPABILITY, ONE_DRAFT, "feed.send", "feed.detail"] })
+  const t = open({ features: [MAIL_CAPABILITY, ONE_DRAFT, "feed.send", "feed.detail", "gmail.review.v1"] })
   await flush()
   const desk = t.client.mail.desk!
   t.client.setReplyDraft(ana.id, "Noon")
@@ -1219,14 +1219,14 @@ it.each([
   await vi.advanceTimersByTimeAsync(1_600)
   const first = t.last("mail.draft.save")
   const press = when === "press" || when === "late" || when === "missing"
-  const sending = press && t.client.sendReplies([{ item: ana.id, text: "Noon" }], "send")
+  const sending = press && t.client.sendReplies([{ item: ana.id, text: "Noon" }], "send", await t.approve({ item: ana.id, text: "Noon" }))
   if (when === "late") detail()
   if (when === "queued") inWriter(t, field, "click")
   t.push({ type: "mail.draft", id: first.id, draft: "d1", version: 1, opened: "r1" } as never)
   await flush()
   if (press) {
-    const sent = t.last("feed.send")
-    expect(sent.replies).toEqual([{ item: ana.id, text: "Noon", key, over: 1, seen: when === "press" ? ["reviewed"] : [] }])
+    const sent = t.last("feed.submit")
+    expect(sent.replies).toEqual([{ item: ana.id, text: "Noon", key, over: 1, ticket: expect.any(String), seen: when === "press" ? ["reviewed"] : [] }])
     t.push({ type: "feed", id: sent.id, sent: [], failed: [{ item: ana.id, error: "No" }] })
     await sending
   }

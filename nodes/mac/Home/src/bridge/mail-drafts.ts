@@ -175,6 +175,7 @@ export class MailDrafts {
     if (this.typing(composer) || this.needsReview(composer)) return true
     if ((composer.kind === "reply" || composer.kind === "all") && composer.files?.some((file) => file.error)) return true
     if (this.saves.get(composer.key)?.pressing) return true
+    if (composer.kind === "new") return composer.pressed === "same"
     return !!composer.pressed && (composer.pressed === "same" || !composer.pressedTo || !plain(composer) || !sameAddress(composer.pressedTo, composer.to[0]))
   }
 
@@ -344,6 +345,7 @@ export class MailDrafts {
     const was = this.failed.get(key)
     const { times, refused } = was?.text === text ? was : { times: 0, refused: 0 }
     this.failed.set(key, { account, times: times + 1, text, refused: refused + Number(kind === "answer") })
+    if (message === DRAFT_INCOMING && composer?.thread && composer.base && !composer.draft && !times) this.desk.reread(account, composer.thread)
     const blocked = kind === "answer" && message !== DRAFT_INCOMING && refused + 1 >= REFUSED && typeof composer?.sourceFiles?.original === "string"
     this.desk.composer(key, { saved: "failed", touched: true, ...(blocked && { other: { version: 0 }, shut: undefined }) })
     const now = this.desk.composers()[key]
@@ -442,7 +444,9 @@ export class MailDrafts {
       if (!keep || !version || saved?.version !== version || saved.thread !== composer.thread || (composer.draft && !saved.gmail)) return
     } else if (version === 0 || (composer.draft && version !== undefined && text === undefined)) return keep ? this.separate(key) : undefined
     const prior = keep && !draft && composer.draft && composer.discardRevision ? { draft: composer.draft, opened: composer.discardRevision } : undefined
-    const chosen = { other: undefined, ...(version !== undefined && { base: version, draft, opened: undefined, discardRevision: undefined, discardOnly: prior }) }
+    if (keep && home && version && !draft && composer.thread) this.reread(composer.account, composer.thread, version)
+    const chosen = { other: undefined, ...(version !== undefined && { base: version, draft, opened: undefined, discardRevision: undefined, discardOnly: prior,
+      ...(!draft && { reviewed: undefined, sourceRecipients: undefined, sourceFiles: undefined }) }) }
     if (keep) return this.desk.composer(key, { ...chosen, touched: true })
     if (text !== undefined) return this.desk.composer(key, { ...chosen, text, touched: version === undefined, saved: version === undefined ? undefined : "saved" })
     this.desk.composer(key, null)

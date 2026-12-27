@@ -108,7 +108,16 @@ export const fileEdit = (source: Composer["sourceFiles"], files?: MailUpload[]) 
     const file = files[i]
     return !file || one.key !== file.key || one.name !== file.name || one.size !== file.size || one.mime !== file.mime
   })
-  return changed || files.length !== count ? { opened: id, opened_files: count, ...(original && { opened_uploads: original }), files } : {}
+  return !original || changed || files.length !== count ? { opened: id, opened_files: count, ...(original && { opened_uploads: original }), files } : {}
+}
+
+export function forReview(composer: Composer, key: string) {
+  const source = composer.sourceRecipients
+  const versioned = source && composer.base !== undefined && !composer.opened && !composer.reviewed && !source.reviewed
+    && Array.isArray(composer.sourceFiles?.original) && composer.sourceFiles.id === source.id
+  const compose = composeOf(versioned && source ? { ...composer, key, sourceRecipients: { ...source, people: undefined } } : { ...composer, key })
+  if (composer.kind === "new" && composer.thread) delete compose.thread
+  return compose
 }
 
 export const composeOf = (composer: Composer): MailCompose =>

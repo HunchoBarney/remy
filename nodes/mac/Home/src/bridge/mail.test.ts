@@ -1190,7 +1190,8 @@ describe("sending", () => {
     t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", opened: "m2" })
     await flush()
     expect(t.count("mail.draft.save")).toBe(2)
-    expect(t.last("mail.draft.discard")).toMatchObject({ draft: { id: "d1", opened: "m2" } })
+    expect(t.count("mail.draft.discard")).toBe(0)
+    expect(t.last("mail.send").compose.text).toBe("Three")
   })
 })
 
@@ -1514,17 +1515,25 @@ describe("writing", () => {
     }
     if (action === "saved") await ack()
     t.desk.composer(key, { cc: [], bcc: [bo], touched: true })
-    if (action === "queued") await vi.advanceTimersByTimeAsync(1_500)
+    if (action !== "pending") await vi.advanceTimersByTimeAsync(1_500)
     else await t.submitReply(key)
     if (action !== "saved") {
       expect(t.count("mail.submit")).toBe(0)
       await ack()
     }
     expect(t.count("mail.submit")).toBe(0)
-    if (action !== "queued") await t.submitReply(key)
-    const next = action === "queued" ? save().compose : t.last("mail.submit").compose
+    if (action === "pending") await vi.advanceTimersByTimeAsync(1_500)
+    const next = save().compose
     expect(next).toMatchObject({ ...kept, opened: "m2", bcc: [bo], opened_people: { to, bcc: [pat] }, opened_cc: [bo] })
     expect(next.cc).toBeUndefined()
+    await t.submitReply(key)
+    expect(t.count("mail.submit")).toBe(0)
+    t.say({ type: "mail.draft", id: save().id, draft: "d1", version: 9, opened: "m3" })
+    await flush()
+    expect(t.count("mail.submit")).toBe(0)
+    await t.submitReply(key)
+    expect(t.count("mail.submit")).toBe(1)
+    expect(t.last("mail.submit").compose).toMatchObject({ ...kept, draft: "d1", base: 9, opened: "m3", bcc: [bo] })
   })
 
   for (const secondary of [false, true]) for (const field of ["to", "bcc"]) for (const when of ["send", "save", "queued", "pending"]) it(`keeps the reviewed ${field} apart from a ${when} edit (secondary: ${secondary})`, async () => {
@@ -1706,7 +1715,7 @@ describe("writing", () => {
       }
       expect(t.count("mail.draft.save")).toBe(2)
       expect(t.count("mail.draft.discard")).toBe(1)
-      expect(t.last("mail.submit").compose).toMatchObject({ draft: "d2", base: 9, opened: "m2", text: "Mine", shown })
+      expect(t.last("mail.submit").compose).toMatchObject({ draft: "d2", base: 9, ...(action !== "pending" && { opened: "m2" }), text: "Mine", shown })
       expect(t.last("mail.submit").compose.files?.[0]?.key).toBe(upload ? "up" : undefined)
     })
   }
@@ -2132,24 +2141,29 @@ describe("writing", () => {
     expect(t.writer()).toMatchObject({ text: "", drafting: false })
   })
 
-  for (const before of [true, false]) it(`keeps a first reply autosave that lands ${before ? "before" : "after"} Undo`, async () => {
+  for (const before of [true, false]) it(`keeps a first reply autosave with Undo after ${before ? "one" : "two"} blocked presses`, async () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Yes" })
     void t.desk.saveDraft(composeOf(t.writer()!))
     const saved = async () => {
-      t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", version: 1 })
+      t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", version: 1, opened: "r1" })
       await flush()
       expect(t.count("mail.draft.discard")).toBe(0)
     }
     await t.submitReply(t.key)
-    expect(t.last("mail.submit").compose.draft).toBeUndefined()
+    if (!before) await t.submitReply(t.key)
+    expect(t.count("mail.submit")).toBe(0)
+    await saved()
+    expect(t.count("mail.submit")).toBe(0)
+    await t.submitReply(t.key)
+    expect(t.last("mail.submit").compose.draft).toBe("d1")
     t.say({ type: "mail.outbox", id: t.last("mail.submit").id, items: [out(t.key, "held", { thread: "a" })] })
     await flush()
-    if (before) await saved()
+    expect(t.count("mail.draft.discard")).toBe(0)
     const back = t.desk.takeBack(t.key)
     t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
     await back
-    if (!before) await saved()
+    expect(t.count("mail.submit")).toBe(1)
     expect(t.writer()).toMatchObject({ text: "Yes", kind: "reply" })
     expect(t.count("mail.draft.discard")).toBe(0)
   })
@@ -2807,7 +2821,7 @@ describe("files", () => {
       await t.submitReply(writer().key)
     }
     const sent = t.last("mail.submit").compose
-    expect(sent).toMatchObject({ draft: "d2", opened: "m3", shown: ["a-1"] })
+    expect(sent).toMatchObject({ draft: "d2", base: 9, shown: ["a-1"] })
     expect(sent.files ?? []).toEqual([])
     expect(sent.opened_files).toBeUndefined()
     expect(sent.draft_files).toBeUndefined()
@@ -2893,7 +2907,7 @@ describe("files", () => {
       await t.submitReply(writer().key)
     }
     const sent = t.last("mail.submit").compose
-    expect(sent).toMatchObject({ draft: "d2", opened: "m3", shown: ["a-1"] })
+    expect(sent).toMatchObject({ draft: "d2", ...(secondary ? { opened: "m3" } : { base: 9 }), shown: ["a-1"] })
     expect(sent.files ?? []).toEqual([])
     expect(sent.opened_files).toBeUndefined()
     expect(sent.draft_files).toBeUndefined()
@@ -2973,7 +2987,11 @@ describe("files", () => {
     const back = action === "undo" ? t.desk.takeBack(key) : undefined
     if (action !== "later") {
       expect(t.count("mail.submit") + t.count("mail.unsend")).toBe(0)
-      shown.push("a-2")
+      expect(shown).toEqual(["a-1"])
+      const reading = t.desk.thread("work", "a", true)
+      t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...conversation, seen: ["a-1", "a-2"], messages: [...conversation.messages, { ...conversation.messages[0], id: "a-2", text: "New question" }] } })
+      await reading
+      expect(writer().shown).toEqual(["a-1"])
       if (action === "removed") t.desk.removed("gmail", "work")
       if (action === "changed") {
         const loading = t.desk.loadOutbox()
@@ -2982,6 +3000,12 @@ describe("files", () => {
       }
       await vi.advanceTimersByTimeAsync(action === "expired" ? 8_500 : 500)
       await receipt()
+      if (action === "queued") {
+        expect(request().compose).toMatchObject(expected)
+        expect(t.count("mail.submit")).toBe(0)
+        t.say({ type: "mail.draft", id: request().id, draft: "d2", opened: "m4", ...(!secondary && { version: 10 }) })
+        await flush()
+      }
     }
     if (["removed", "missing", "stale", "expired", "changed"].includes(action)) {
       expect(t.count("mail.submit")).toBe(0)
@@ -3012,8 +3036,8 @@ describe("files", () => {
       await t.submitReply(writer().key)
     }
     const final = t.last("mail.submit").compose
-    expect(final).toMatchObject(expected)
-    expect(final.base).toBe(secondary ? undefined : 9)
+    expect(final).toMatchObject(action === "queued" ? { ...edit, draft: "d2", ...(secondary && { opened: "m4" }), shown: ["a-1"] } : expected)
+    expect(final.base).toBe(secondary ? undefined : action === "queued" ? 10 : 9)
     expect(final.files ?? []).toEqual([])
     expect(final.opened_files).toBeUndefined()
     expect(t.count("mail.submit")).toBe(action === "held" ? 2 : 1)
@@ -3444,7 +3468,7 @@ describe("files", () => {
 
   for (const after of ["queued", "missing", "sending", "paused", "removed"]) it(`only cleans up the reply upload this window saved: ${after}`, async () => {
     const t = await reply()
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["mail.v1", "mail.one_draft", "gmail.review.v1"] })
     t.desk.composer(t.key, { text: "Keep these words", draft: "d1", opened: "m1", discardRevision: "m1" })
     t.desk.attach(t.key, [file("Wrong.pdf")])
     await flush()
@@ -3472,7 +3496,7 @@ describe("files", () => {
     const replacement = t.last("mail.draft.save")
     expect(replacement).toMatchObject({ base: 1, compose: { draft: "d1", opened: "m2", opened_files: 1, opened_uploads: attached.compose.files, files: [], shown: ["a-1"] } })
     expect(replacement.compose.text).toBe("Keep these words")
-    if (after === "sending") t.desk.submit(t.key)
+    if (after === "sending") await t.submitReply(t.key)
     t.say({ type: "mail.draft", id: replacement.id, draft: "d2", opened: "m4", version: 2 })
     if (after === "paused") {
       const paused = gmail("work")
@@ -3484,7 +3508,11 @@ describe("files", () => {
     await flush()
     if (after === "queued") expect(t.writer()).toMatchObject({ draft: "d2", discardRevision: "m4", base: 2, files: [], saved: "saved" })
     expect(t.count("mail.draft.discard")).toBe(0)
-    if (after === "sending") expect(t.count("mail.send")).toBe(1)
+    if (after === "sending") {
+      expect(t.count("mail.submit") + t.count("mail.send")).toBe(0)
+      await t.submitReply(t.key)
+      expect(t.last("mail.submit").compose).toMatchObject({ draft: "d2", base: 2, text: "Keep these words" })
+    }
   })
 
   for (const index of [0, 1]) it(`saves native draft ${index + 1} of two without naming a primary`, async () => {

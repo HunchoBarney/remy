@@ -533,7 +533,7 @@ test("while Mail is saving, the older reply can't go from Home", async (t) => {
   const held = new Promise<void>((resolve) => { release = resolve; });
   composio.delay = (tool) => tool === "GMAIL_CREATE_EMAIL_DRAFT" ? held : undefined;
   const saving = say({ type: "mail.draft.save", compose: compose(NEW) });
-  while (!inside.feed.sql.exec("SELECT 1 FROM feed_saved").toArray().length) await new Promise((done) => setTimeout(done, 5));
+  await until(() => !!inside.feed.sql.exec("SELECT 1 FROM feed_saved").toArray().length);
   assert.match((await reply(OLD)).failed[0].error, /still saving/);
   release();
   await saving;
@@ -604,7 +604,7 @@ test("a reply he discards or sends in Mail, or whose mailbox he removes, is forg
   assert.deepEqual([rows(), (await row()).draft], [[], OLD]);
   await save(NEW, { key: "compose-2" });
   await say({ type: "mail.send", compose: compose(NEW, { key: "compose-2" }), hold: 0 });
-  while (!sent.some((answer) => answer.type === "mail.outbox" && answer.items?.some((one: any) => one.state === "sent"))) await new Promise((done) => setTimeout(done, 5));
+  await until(() => sent.some((answer) => answer.type === "mail.outbox" && answer.items?.some((one: any) => one.state === "sent")));
   assert.deepEqual(rows(), []);
   await save(NEW, { key: "compose-3" });
   assert.equal(rows().length, 1);
@@ -4973,18 +4973,18 @@ for (const via of ["Mail", "Home", "Home alone"]) test("an opened conversation w
   assert.deepEqual([first.count, again.count], [1, 1]);
 });
 
-test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {
+for (const mapped of [true, false]) test(`Home keeps a quoted draft replaced after the final review (mapping: ${mapped})`, async (t) => {
   const { say, mine, composio, replies, out, compose, item, inside } = await both(t);
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW) });
   const text = NEW + "\n\nOn Fri, Dec 25, 2026 Dana wrote:\n> Can you confirm?";
   mine.get(mine.drafts.get(draft)!)!.text = text;
-  inside.feed.sql.exec("DELETE FROM feed_made");
+  if (!mapped) inside.feed.sql.exec("DELETE FROM feed_made");
   composio.fault = (tool) => {
     if (tool === "GMAIL_REPLY_TO_THREAD") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: text, thread_id: "a", recipient_email: "dana@acme.example" });
     return undefined;
   };
   await say(fromHome(item, NEW, { key: "compose-1", saved: version }));
-  assert.deepEqual([replies(), out(), mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], [NEW], true, 0]);
+  assert.deepEqual([replies(), out(), mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [mapped ? [NEW] : [], mapped ? [NEW] : [], true, 0]);
 });
 
 for (const mode of ["file", "recipient", "identical", "same ID", "no full", "missing revision", "newer save", "flat full", "preview only", "corrupt", "unchanged"]) {
