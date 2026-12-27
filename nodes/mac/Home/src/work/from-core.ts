@@ -180,7 +180,7 @@ export function thread(t: CoreThread, every: Run[], results: Result[], live: Rea
   }
 }
 
-export const told = (i: Instruction): Told => ({ id: i.id, at: i.created_at, text: i.title, targets: i.targets })
+export const told = (i: Instruction): Told => ({ id: i.id, project: i.project, at: i.created_at, text: i.title, targets: i.targets })
 export const file = ({ id, name, type, size, text }: CoreFile): FileInfo => ({ id, name, type, size, ...(text && { text }) })
 export const plan = ({ id, created_at: at, title, goal, project, state, reason, thread, pieces }: CorePlan, files: CoreFile[] = []): Plan => ({ id, at, title, goal, project, state, reason, thread, ...(files.length && { files: files.map(file) }), pieces })
 
