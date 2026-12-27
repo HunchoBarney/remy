@@ -304,7 +304,7 @@ export class Work {
     const settled = thread.workspace?.runner === run.runner;
     const repo = settled ? thread.workspace!.repo : run.repo;
     const pin = settled ? undefined : thread.pin;
-    const blocked = pin && unavailable(store, pin, run.runner, thread.project);
+    const blocked = thread.pin && unavailable(store, thread.pin, run.runner, thread.project);
     if (blocked) return void this.moveRun(run.id, "failed", { reason: blocked });
     const folder = pin?.folder ?? folderOn(store, run.runner!, project, repo);
     const place = planPlace(store, thread, run, folder);

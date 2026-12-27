@@ -286,7 +286,8 @@ export class CoreRuns {
       const words = his.map(({ text }) => text);
       for (const one of more) words.push(await run.brought.bring(one));
       if (!this.mayGo(run)) return;
-      journal.save({ left: words, leftTurns: his.map(({ turnId }) => turnId), taken: unread.map(({ turnId }) => turnId) });
+      const leftFrom = Object.fromEntries(his.flatMap(({ turnId, from }) => from ? [[turnId, from] as const] : []));
+      journal.save({ left: words, leftTurns: his.map(({ turnId }) => turnId), leftFrom, taken: unread.map(({ turnId }) => turnId) });
     }
     this.host.take(threadId, journal.saved.taken ?? []);
     this.end(run, "stopped", CLOSED, false, true);
@@ -869,11 +870,12 @@ export class CoreRuns {
   }
 
   /** What the last run in a task left there, unless a turn has it already. `turns` are those of it that were messages in the task. */
-  left(threadId: string): { readonly run: string; readonly words: readonly string[]; readonly turns: ReadonlyArray<{ readonly turnId: string; readonly text: string }> } | undefined {
+  left(threadId: string): { readonly run: string; readonly words: readonly string[]; readonly from: readonly string[]; readonly turns: ReadonlyArray<{ readonly turnId: string; readonly text: string }> } | undefined {
     const run = [...this.runs.values()].findLast((one) => one.journal.saved.left?.length && this.look(one)?.threadId === threadId);
     if (!run || this.newest(run) !== run || this.look(run)?.carries === run.journal.runId) return undefined;
-    const { left: words = [], leftTurns = [] } = run.journal.saved;
-    return { run: run.journal.runId, words, turns: leftTurns.map((turnId, i) => ({ turnId, text: words[i]! })) };
+    const { left: words = [], leftTurns = [], leftFrom } = run.journal.saved;
+    const from = leftTurns.flatMap((id) => [...(leftFrom?.[id] ?? []), id]);
+    return { run: run.journal.runId, words, from, turns: leftTurns.map((turnId, i) => ({ turnId, text: words[i]! })) };
   }
 
   /** He took back the message that had this turn, so nothing takes it along. False when nothing would have. */

@@ -70,7 +70,7 @@ export interface Host {
   /** Settles what the engine was given and goes on with what waits. */
   advance(threadId: string): Promise<void>;
   /** Settles that without going on. What it never read stays with the task until `take`. Throws while the engine can't say. Undefined when he went on there himself. */
-  unread(threadId: string): Promise<ReadonlyArray<{ readonly turnId: string; readonly text: string }> | undefined>;
+  unread(threadId: string): Promise<ReadonlyArray<{ readonly turnId: string; readonly text: string; readonly from?: readonly string[] }> | undefined>;
   take(threadId: string, turnIds: readonly string[]): void;
   /** False when nobody waits for that answer any more, or it didn't arrive. */
   answer(params: { readonly turnId: string; readonly approvalId: string; readonly allow?: boolean; readonly answers?: Record<string, string[]> }): Promise<boolean>;

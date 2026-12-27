@@ -158,9 +158,9 @@ export class Runners {
       for (const run of work.activeRuns()) {
         if (run.runner !== runner || !run.sent) continue;
         const start = held.has(run.id) ? undefined : work.unanswered(run);
-        if (!run.stopping && (held.get(run.id) || start?.pinned)) {
+        if (!run.stopping && !run.merge && (held.get(run.id) || start)) {
           const thread = store.need("thread", run.thread);
-          const blocked = !thread.workspace && thread.pin && unavailable(store, thread.pin, runner, thread.project);
+          const blocked = thread.pin && unavailable(store, thread.pin, runner, thread.project);
           if (blocked) {
             work.moveRun(run.id, "failed", { reason: blocked });
             continue;
@@ -341,6 +341,10 @@ export class Runners {
     switch (report.type) {
       case "state":
         if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
+        if (report.state === "done" && !run.merge) {
+          const thread = store.need("thread", run.thread);
+          if (thread.pin && thread.pin.runner === run.runner && thread.workspace?.runner === run.runner) store.set("thread", thread, { pin: undefined });
+        }
         if (report.state === "done" && report.checkout && completedCheckout(store, run, report.checkout)) {
           store.set("run", store.need("run", run.id), { checkout: report.checkout });
         }

@@ -90,6 +90,38 @@ const left = (found, run) => trial(found, async (mac, again) => {
 });
 
 describe("words that a closed run left", () => {
+  for (const via of ["Code", "Brain"]) test(`keep the unread first turn pinned when he goes on from ${via}`, () =>
+    left({ task: { ...unread.task, pinned: true } }, async (first, again) => {
+      first.core.shut();
+      const mac = await again();
+      mac.ready();
+      if (via === "Brain") {
+        mac.next("Go on.");
+        await until(() => mac.saved("run_y").state === "failed");
+      } else {
+        await mac.say("Go on.", "swift-2");
+        await mac.rests();
+      }
+      assert.equal(mac.state.task("task").outcome, "failed");
+      assert.deepEqual(mac.sent, []);
+    }));
+
+  test("do not pin a later unread message after the first was read", () =>
+    left({ task: { ...unread.task, pinned: true, firstTurnId: "earlier" } }, async (mac) => {
+      await mac.say("Go on.", "swift-2");
+      await mac.rests();
+      assert.deepEqual(mac.sent, ["Words.\n\nGo on."]);
+    }));
+
+  test("do not carry a pin from a message he took back", () =>
+    left({ task: { ...unread.task, pinned: true } }, async (mac) => {
+      const { turnId } = (await mac.say("Words.", "swift-1")).result;
+      assert.equal((await mac.ask("turn.unqueue", { turnId })).result.removed, true);
+      await mac.say("Go on.", "swift-2");
+      await mac.rests();
+      assert.deepEqual(mac.sent, ["Go on."]);
+    }));
+
   test("go with his next message in Code, once, and never again with one from the Brain, also after another restart", () =>
     left(unread, async (mac, again) => {
       await mac.say("Go on.", "swift-2");

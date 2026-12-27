@@ -179,10 +179,38 @@ test("welcome stops a held tester before a downgraded helper can start it", asyn
   assert.deepEqual([retry.pinned, retry.base], [true, tester.base]);
   mac.report(retry.run, { type: "workspace", id: retry.run }, { type: "state", state: "running" });
   await it.until(() => it.object("run", retry.run).state === "running");
+  mac.report(retry.run, { type: "state", state: "done" });
+  await it.until(() => plan(made).pieces[1].state === "done");
+  await it.change({ op: "thread.send", thread: retry.thread, text: "Follow up" });
+  await it.until(() => mac.started.length === 4);
+  assert.equal(mac.started[3].workspace?.id, retry.run);
   mac.pins = false;
   mac.hello();
   await it.until(() => welcomes.length === 4);
   assert.deepEqual(welcomes[3], []);
+});
+
+for (const closed of [false, true]) test(`a reported workspace is not proof a tester read its first turn (closed: ${closed})`, async (t) => {
+  const { it, mac, device, plan, begin, end } = await office(t);
+  const made = await begin(piece("build", device), piece("test", device, ["build"]));
+  await it.until(() => mac.started.length === 1);
+  end("build");
+  await it.until(() => mac.started.length === 2);
+  const { run, thread } = mac.started[1];
+  mac.report(run, { type: "workspace", id: run });
+  await it.until(() => it.object("thread", thread).workspace?.id === run);
+  if (closed) {
+    mac.report(run, { type: "state", state: "stopped", cut: true });
+    await it.until(() => plan(made).pieces[1].state === "stopped");
+  }
+  mac.pins = false;
+  mac.hello();
+  await it.until(() => !it.object("runner", device).pins);
+  if (closed) await it.change({ op: "thread.send", thread, text: "Go on." });
+  else await it.until(() => mac.told.some((one) => one.op === "stop" && one.run === run));
+  await it.until(() => plan(made).pieces[1].state === "blocked");
+  assert.match(plan(made).pieces[1].reason!, /Update Remy/);
+  assert.equal(mac.started.length, 2);
 });
 
 test("a downgrade cannot replace his pending Stop with a blocked tester", async (t) => {

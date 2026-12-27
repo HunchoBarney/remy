@@ -581,7 +581,8 @@ export class Adapter extends TurnEngine {
     const left = asked.run || !this.core?.drives(threadId) ? this.core?.left(threadId) : undefined;
     // He may have said the same again.
     const prompt = [...((!asked.run && left?.words.filter((text) => text !== message.text)) || []), message.text].join("\n\n");
-    harness.resumed(threadId, { ...(left && { carries: left.run }), turnId: message.turnId, prompt, messageId: message.messageId, from: message.from, mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId);
+    const from = task.pinned && left?.from.includes(task.firstTurnId) ? [...(message.from ?? []), task.firstTurnId] : message.from;
+    harness.resumed(threadId, { ...(left && { carries: left.run }), turnId: message.turnId, prompt, messageId: message.messageId, from, mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId);
     this.waitNoMore(left);
     const turn = this.newTurn(threadId, cwd, mode, message.turnId, message.messageId);
     const ending = this.ending.get(threadId);

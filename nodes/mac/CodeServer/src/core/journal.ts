@@ -97,6 +97,7 @@ export interface Saved {
   readonly left?: readonly string[] | undefined;
   /** The turns that the first of those had, one each. */
   readonly leftTurns?: readonly string[];
+  readonly leftFrom?: Readonly<Record<string, readonly string[]>>;
   /** The turns those waited for in the task, which may still have them. */
   readonly taken?: readonly string[];
   /** What the agent was writing when this was last saved. */
