@@ -14,7 +14,16 @@ function open() {
   const read = () => sent.filter((m) => m.type === "feed.get").at(-1)!.id
   client.start()
   push({ type: "connection", state: "online" })
-  return { client, push, read, sent }
+  const approve = async (item: string, text: string) => {
+    push({ type: "features", types: ["gmail.review.v1"] } as Inbound)
+    const check = client.reviewReply({ item, text, seen: client.state.newerMail[item]?.seen ?? [] })
+    const request = sent.at(-1)!
+    expect(request.type).toBe("feed.review")
+    const ticket = "view-" + sent.filter((m) => m.type === "feed.review").length
+    push({ type: "feed.review", id: request.id, review: { ticket, from: "me@example.com", to: ["ana@example.com"], messages: [{ id: "1", from: "ana@example.com", text: "Lunch?", sent: false, at: 1 }] } })
+    return [await check]
+  }
+  return { approve, client, push, read, sent }
 }
 
 beforeEach(() => {
@@ -119,9 +128,9 @@ it("accepts the current draft result but not a replacement from a previous accou
 })
 
 it("reconciles a late send receipt without rolling back a newer queue", async () => {
-  const { client, push, sent } = open()
+  const { approve, client, push, sent } = open()
   push({ type: "feed", items: [reply] })
-  const sending = client.sendReplies([{ item: reply.id, text: "Yes" }], "send")
+  const sending = client.sendReplies([{ item: reply.id, text: "Yes" }], "send", await approve(reply.id, "Yes"))
   const id = sent.at(-1)!.id
   vi.advanceTimersByTime(75_000)
   expect(await sending).toBeUndefined()
@@ -200,13 +209,14 @@ const card = (id: string, at: number, who = "Dana", change: Partial<FeedItem> = 
 const words = (client: RemyClient, id: string) => client.state.newerMail[id]?.messages.map(({ from, text }) => [from.name, text])
 
 it("keeps his words when someone wrote since, shows what they said, and sends on the next press", async () => {
-  const { client, push, sent } = open()
+  const { approve, client, push, sent } = open()
   const first = card("1", 1, "Dana", { draft: "Yes" })
   push({ type: "feed", items: [first] })
-  const sends = () => sent.filter((m) => m.type === "feed.send")
-  const press = () => client.sendReplies([{ item: first.id, text: client.state.replyEdits[first.id] ?? "Yes" }], "send")
+  const sends = () => sent.filter((m) => m.type === "feed.submit")
+  let reviews = await approve(first.id, "Yes")
+  const press = () => client.sendReplies([{ item: first.id, text: client.state.replyEdits[first.id] ?? "Yes" }], "send", reviews)
   const held = press()
-  expect(sends()[0].replies).toEqual([{ item: first.id, text: "Yes", seen: [] }])
+  expect(sends()[0].replies).toEqual([{ item: first.id, text: "Yes", ticket: "view-1", seen: [] }])
   const newer = { seen: ["1", "2"], messages: [{ from: { name: "Priya" }, at: 2, text: "Wait", app: "gmail" }] }
   const error = "Priya wrote after you opened this, so nothing was sent"
   push({ type: "feed", id: sends()[0].id, items: [card("2", 2, "Priya")], sent: [], failed: [{ item: first.id, error, newer }] })
@@ -215,10 +225,11 @@ it("keeps his words when someone wrote since, shows what they said, and sends on
   expect(client.state.replyEdits[first.id]).toBe("Yes")
   expect(words(client, first.id)).toEqual([["Priya", "Wait"]])
   expect(client.state.feed.map(({ id }) => id)).toEqual([first.id, BOX + "2"])
+  reviews = await approve(first.id, "Yes")
   const again = press()
   void press()
   expect(sends()).toHaveLength(2)
-  expect(sends()[1].replies).toEqual([{ item: first.id, text: "Yes", seen: ["1", "2"] }])
+  expect(sends()[1].replies).toEqual([{ item: first.id, text: "Yes", ticket: "view-2", seen: ["1", "2"] }])
   push({ type: "feed", id: sends()[1].id, items: [], sent: [first.id] })
   await again
   expect(client.state.feed).toEqual([])
@@ -240,11 +251,11 @@ it("puts on the card what its conversation says came after it, before counting t
 })
 
 it("keeps his words when the conversation couldn't be read, and says nothing new came", async () => {
-  const { client, push, sent } = open()
+  const { approve, client, push, sent } = open()
   const first = card("1", 1)
   push({ type: "feed", items: [first] })
   client.setReplyDraft(first.id, "Mine")
-  const held = client.sendReplies([{ item: first.id, text: "Mine" }], "send")
+  const held = client.sendReplies([{ item: first.id, text: "Mine" }], "send", await approve(first.id, "Mine"))
   const error = "That conversation couldn't be read, so nothing was sent"
   push({ type: "feed", id: sent.at(-1)!.id, items: [first], sent: [], failed: [{ item: first.id, error }] })
   await held

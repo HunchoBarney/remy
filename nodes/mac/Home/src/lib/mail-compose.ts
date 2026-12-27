@@ -117,9 +117,10 @@ export const composeOf = (composer: Composer): MailCompose =>
 const messageOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,
   ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
-  ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.draft && (composer.opened || composer.reviewed) && { opened: composer.opened ?? composer.reviewed ?? undefined }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),
-  ...(composer.draft && composer.thread && recipientEdit(composer.sourceRecipients, composer)),
-  ...(composer.draft && composer.thread && fileEdit(composer.sourceFiles, composer.files?.every((file) => file.key) ? uploaded(composer) : undefined)),
+  ...(composer.kind !== "new" && composer.thread && { thread: composer.thread, ...(composer.base !== undefined && { base: composer.base }) }),
+  ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.draft && (composer.opened || composer.reviewed) && { opened: composer.opened ?? composer.reviewed ?? undefined }),
+  ...(composer.kind !== "new" && composer.draft && composer.thread && recipientEdit(composer.sourceRecipients, composer)),
+  ...(composer.kind !== "new" && composer.draft && composer.thread && fileEdit(composer.sourceFiles, composer.files?.every((file) => file.key) ? uploaded(composer) : undefined)),
   ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const,
     ...(composer.thread && composer.kind !== "new" && { opened_kept: composer.kept.length ? composer.kept : composer.keptProof ?? [],
       opened: composer.opened ?? composer.reviewed ?? composer.sourceRecipients?.id }),
@@ -129,9 +130,9 @@ const messageOf = (composer: Composer): MailCompose => ({
 /** His words back on screen from what the brain still holds of them. */
 export const composerOf = (compose: MailCompose, key: string): Composer => ({
   key, account: compose.account, kind: compose.forward ? "forward" : compose.thread ? "reply" : "new", to: compose.to, cc: compose.cc ?? [], bcc: compose.bcc ?? [],
-  subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, card: !compose.thread, touched: true, files: filesOf(compose.files), ...(compose.draft_files && { kept: Array.isArray(compose.opened_kept) ? compose.opened_kept : [], ...(typeof compose.opened_kept === "string" && { keptProof: compose.opened_kept }) }),
+  subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, opened: compose.opened, card: !compose.thread, touched: true, files: filesOf(compose.files), ...(compose.draft_files && { kept: Array.isArray(compose.opened_kept) ? compose.opened_kept : [], ...(typeof compose.opened_kept === "string" && { keptProof: compose.opened_kept }) }),
 })
 
 /** Whether there's anything in it worth keeping. */
-export const written = (composer: Composer) => composer.text.trim() !== "" || Boolean(composer.files?.length || composer.kept) || (composer.kind === "new" && (composer.subject.trim() !== "" || composer.to.length > 0))
+export const written = (composer: Composer) => composer.text.trim() !== "" || Boolean(composer.files?.length || composer.kept) || (composer.kind === "new" && (composer.subject.trim() !== "" || composer.to.length + composer.cc.length + composer.bcc.length > 0))
 export const ready = (composer: Composer) => composer.to.length > 0 && (composer.files ?? []).every((file) => file.key) && (composer.kind === "forward" || Boolean(composer.files?.length || composer.kept) || composer.text.trim() !== "")

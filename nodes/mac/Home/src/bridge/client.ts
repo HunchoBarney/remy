@@ -3,7 +3,7 @@ import { clock } from "@/lib/clock"
 import { rsvpTarget } from "@/lib/invite"
 import { replyOf } from "@/lib/reply"
 import { toast } from "sonner"
-import type { FoundEvent, BotCommand, WaitingOn } from "./types"
+import type { ReviewReply, GmailReview, FoundEvent, BotCommand, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
 import { EventEdits, type Said } from "./event-edits"
 import { HeldDeletes } from "./held-deletes"
@@ -85,6 +85,7 @@ export class RemyClient {
     stopReading: () => this.cancelReads("load-grid"),
     fail: (error) => this.fail("load-grid", error),
     today: () => this.session.todayRead,
+    readingToday: () => !!this.session.todayRead && this.session.pending.get(this.session.todayRead.id) === "load-calendar",
     checkToday: (quiet) => {
       const { from, to } = this.state.calendar!
       this.loadCalendar(from, to, true, false, quiet && "now")
@@ -492,7 +493,7 @@ export class RemyClient {
     const was = this.state
     this.state = { ...was, ...patch }
     keepReplies(this.words, was, this.state)
-    if (patch.connection || patch.features || patch.apps || was.stale.apps !== this.state.stale.apps || patch.settings || patch.feed || patch.mail || patch.foundMail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
+    if (patch.connection || patch.features || patch.featuresCurrent !== undefined || patch.apps || was.stale.apps !== this.state.stale.apps || patch.settings || patch.feed || patch.mail || patch.foundMail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
     this.replies.follow()
     this.listeners.forEach((listener) => listener())
     this.session.saveTimer ??= setTimeout(() => { this.session.saveTimer = undefined; this.save() }, SAVE_MS)
@@ -562,7 +563,7 @@ export class RemyClient {
           return resolve(undefined)
         }
         if (response?.type === "error") this.session.reviewRequests.delete(id)
-        const timedOutSend = !response && message.type === "feed.send"
+        const timedOutSend = !response && (message.type === "feed.send" || message.type === "feed.submit")
         if (response) this.session.feedWrites.delete(id)
         if (timedOutSend) for (const { item } of message.replies) if (!this.session.sentReplies.has(item)) this.session.unsureReplies.add(item)
         const error = response?.type === "error" ? response.error : !response ? timedOutSend
@@ -594,7 +595,7 @@ export class RemyClient {
     })
   }
 
-  cardWrite(message: Extract<Write, { type: "calendar.create" | "tasks.create" | "undo" | "activity.undo" }>, timeout = ANSWER_MS): Promise<Inbound | undefined> {
+  cardWrite(message: Extract<Write, { type: "calendar.create" | "tasks.create" | "undo" | "activity.undo" | "feed.review" }>, timeout = ANSWER_MS): Promise<Inbound | undefined> {
     const id = `card-home-${this.state.homeGeneration}-${nextId()}`
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
@@ -613,7 +614,23 @@ export class RemyClient {
     return this.write({ type: "suggestion.act", suggestion, action: "accept", mail_action }, `suggestion-${suggestion}`, "suggestions", 120_000)
   }
 
-  async sendReplies(replies: Extract<Write, { type: "feed.send" }>["replies"], target: string) {
+  private canReviewGmail() {
+    return this.state.featuresCurrent && this.state.features.includes("gmail.review.v1")
+  }
+
+  async reviewReply(reply: ReviewReply): Promise<GmailReview> {
+    if (!this.canReviewGmail()) throw new Error("Reconnect or update Remy to send Gmail replies.")
+    if (this.state.connection !== "online") throw new Error("Reconnect to review this reply.")
+    const result = await this.cardWrite({ type: "feed.review", reply }, 45_000)
+    if (result?.type !== "feed.review") throw new Error(result?.type === "error" ? result.error : "Couldn’t check this conversation.")
+    return result.review
+  }
+
+  async sendReplies(replies: ReviewReply[], target: string, approvals?: GmailReview[]) {
+    const gmail = (reply: ReviewReply) => reply.item.startsWith("gmail:") || [this.state.feed, this.state.mail ?? [], this.state.foundMail].flat().some((i) => i.id === reply.item && i.app === "gmail")
+    const required = replies.filter(gmail).length
+    if (required && !this.canReviewGmail()) return this.fail(target, "Update Remy to send Gmail replies.")
+    if (required && approvals?.length !== required) return this.fail(target, "Review the conversation before sending.")
     if (this.state.writing[target]) return
     if (replies.some((reply) => this.session.sentReplies.has(reply.item))) return this.fail(target, "A reply was already sent.")
     if (replies.some((reply) => this.session.sending.has(reply.item))) return this.fail(target, "A reply is already being sent.")
@@ -629,8 +646,14 @@ export class RemyClient {
     const pressed = pressing instanceof Promise ? await pressing : pressing
     if (generation !== this.state.homeGeneration) return
     if (!pressed) return done(), this.replies.follow(), this.fail(target, "Your reply changed in Mail. Check it, then send.")
-    const shown = pressed.map((reply) => seen.has(reply.item) ? { ...reply, seen: seen.get(reply.item) } : reply)
-    const result = await this.write({ type: "feed.send", replies: shown }, target, "feed", 60_000 * replies.length + 15_000)
+    let i = 0
+    const shown = pressed.map((reply) => gmail(reply) ? { ...reply, seen: seen.get(reply.item) ?? [], ticket: approvals?.[i++]?.ticket } : reply)
+    if (i !== required || required && (!this.canReviewGmail() || this.state.connection !== "online")) {
+      done()
+      this.replies.settled(pressed, new Set(), this.session.unsureReplies)
+      return this.fail(target, "Review the conversation again before sending.")
+    }
+    const result = await this.write({ type: required ? "feed.submit" : "feed.send", replies: shown }, target, "feed", 60_000 * replies.length + 15_000)
     if (generation !== this.state.homeGeneration) return
     done()
     const sent = new Set(result?.sent ?? [])
@@ -688,6 +711,7 @@ export class RemyClient {
   send(message: Write, target?: string) {
     const request = message.type === "apps.connect" ? "apps-connect-" + appRequestId() : nextId()
     const id = message.id ?? (HOME_SCOPED.test(message.type) ? `home-${this.state.homeGeneration}-${request}` : request)
+    if (message.type === "feed.review.cancel" && !this.canReviewGmail()) return id
     if (this.heldForStale(message)) return id
     if (message.type === "apps.connect") {
       target ??= "connect-" + message.slug
@@ -732,7 +756,7 @@ export class RemyClient {
       }
     }
     if ((target || this.session.writes.has(id)) &&
-        (message.type === "feed.act" || message.type === "feed.send" || message.type === "feed.draft" || message.type === "feed.unmute")) {
+        (message.type === "feed.act" || message.type === "feed.send" || message.type === "feed.submit" || message.type === "feed.draft" || message.type === "feed.unmute")) {
       this.session.feedWrites.add(id)
       if (message.type === "feed.act") this.session.feedActs.set(id, message.item)
     }

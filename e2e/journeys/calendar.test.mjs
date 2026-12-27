@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { after, before, beforeEach, test } from "node:test"
-import { setClock } from "../lib/clock.mjs"
+import { setClock, shiftDate } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -153,4 +153,72 @@ test("an event he deletes just before quitting Remy stays", async () => {
   await me.go("Calendar")
   await inGrid("Evening walk").waitFor()
   assert.deepEqual(writes(), [])
+})
+
+test("a strict week read still fails, but the saved event reflects Google’s independently confirmed permissions", async () => {
+  const MIN = 60_000
+  rig.services.calendarRole = "reader"
+  add("planning-access", "Planning access", Date.parse(day(tuesday() + 7) + "T20:00:00Z"))
+  await rig.cloud.aged(rig.account, 2 * HOUR)
+  await me.reopen()
+  await me.go("Calendar")
+  await me.page.getByRole("button", { name: /^Next week$/i }).first().click()
+
+  const bar = inGrid("Planning access"), { page } = me
+  const grid = ({ id }) => id?.startsWith("grid-")
+  const initial = () => rig.mac.frames.findLast(({ to, message }) =>
+    to === "mac" && message.type === "calendar" && grid(message) && message.events?.some(e => e.title === "Planning access"))?.message
+  await until("the Brain supplied the week", initial)
+  await bar.waitFor()
+  const drawn = await bar.getAttribute("aria-label")
+  const calendar = initial().calendars.find(c => initial().events.some(e => e.title === "Planning access" && e.calendar === c.id))
+  assert.equal(calendar.writable, false)
+  const before = initial().calendar_evidence[calendar.id].list_at
+  const shown = async (writable) => {
+    await bar.click()
+    const edit = page.getByRole("button", { name: "Edit", exact: true })
+    if (writable) {
+      await edit.waitFor()
+      assert.ok(await edit.isEnabled())
+    } else await edit.waitFor({ state: "hidden" })
+    await page.keyboard.press("Escape")
+  }
+  const wake = () => page.evaluate(() => {
+    for (const visible of [false, true]) {
+      window.dispatchEvent(new CustomEvent("remy:window", { detail: { visible, key: visible } }))
+    }
+  })
+
+  const clear = rig.fault("GOOGLECALENDAR_EVENTS_LIST", { status: 400 })
+  try {
+    await page.evaluate(shiftDate, 6 * MIN)
+    let previous = before
+    for (const writable of [true, false]) {
+      rig.services.calendarRole = writable ? "owner" : "reader"
+      await rig.cloud.aged(rig.account, MIN)
+      const from = rig.mac.frames.length, pageFrom = rig.mac.pageFrames.length
+      await wake()
+      const frames = () => rig.mac.frames.slice(from)
+      const request = () => frames().find(({ to, message }) => to === "brain" && message.type === "calendar.get" &&
+        grid(message) && message.check_today && message.from === initial().from)?.message
+      const reply = () => frames().find(({ to, message }) => to === "mac" && request() && message.id === request().id)?.message
+      await until("the same week’s strict read reaches the Brain and fails", reply)
+      const answer = reply()
+      assert.equal(answer.type, "error")
+      assert.match(answer.error, /Couldn't load your calendar/)
+      assert.ok(answer.checks.some(c => c.key === calendar.connection_key && c.status === "failed"))
+      const permission = answer.calendar_permissions.find(c => c.id === calendar.id)
+      assert.deepEqual(permission, { id: calendar.id, source: "googlecalendar", connection_key: calendar.connection_key, writable, list_at: permission.list_at })
+      assert.ok(permission.list_at > previous)
+      previous = permission.list_at
+      for (const key of ["events", "calendars", "calendar_evidence", "age", "oldest_at"]) assert.ok(!(key in answer), key)
+      assert.deepEqual(rig.mac.pageFrames.slice(pageFrom).find(({ to, message }) => to === "page" && message.type === "error" && message.id === answer.id)?.message, answer)
+      assert.equal(await bar.getAttribute("aria-label"), drawn)
+      await shown(writable)
+    }
+    assert.deepEqual(writes(), [])
+  } finally {
+    clear()
+    rig.services.calendarRole = "owner"
+  }
 })

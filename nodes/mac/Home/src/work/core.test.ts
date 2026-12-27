@@ -3502,6 +3502,21 @@ it("removes a file here and there, and says on its message that he did", async (
   expect(h.core.store.all("file")).toEqual([])
 })
 
+it("drops an unconfirmed attachment notice with its home, even if the old update repeats", async () => {
+  const h = await open()
+  await h.connect([CORE, FILES])
+  const file = await upload(h, "guide.txt", "Sample"), id = await h.start("Review", { files: [file] })
+  h.source.open(id)
+  await vi.waitFor(() => expect(h.source.entries(id)?.length).toBe(1))
+  const { revision, changes } = h.elsewhere({ op: "file.delete", file: file.id })
+  const update = { type: "core.changed", revision: revision + 1, changes, events: [], removals: { [id]: [1] } }
+  h.push(update)
+  expect(h.source.entries(id)?.[0]).toHaveProperty("removing", true)
+  h.push({ type: "snapshot.clear" })
+  h.push(update)
+  expect(h.source.entries(id)).toBeUndefined()
+})
+
 it("doesn't say that he removed a file when all that is gone is this window's copy of what changed", async () => {
   const h = await open()
   await h.connect([CORE, FILES])

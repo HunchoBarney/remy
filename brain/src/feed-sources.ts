@@ -2,7 +2,7 @@ import { type AppRead, automated, DAY, type Detail, endOfDay, type Execute, feed
   type Kept, line, list, mailbox, type Message, own, person, type Proof, recipient, type Related, same, sender, type SlackMatch, type SlackSearch, slackUser, time } from "./feed-core.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, marketingAddress } from "./gmail-metadata.ts";
 import { gmailMailKind } from "./mail-kind.ts";
-import { gmailId, messageId, type Raw, sentProof, threadMessages, type UnsentDraft, unsentDraft } from "./mail-read.ts";
+import { DisputedCopy, gmailId, messageAt, messageId, messageThrough, type Raw, sentRows, uniqueSent, sentReceipt, type UnsentDraft, unsentDraft } from "./mail-read.ts";
 import { type IncomingMail, mailBody, MAIL_HISTORY_DAYS, mailSettled, type MailSource } from "./mail-source.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 
@@ -180,7 +180,7 @@ export const SOURCES: Record<string, {
   /** Sends `text` as the person's reply in the item's own thread, to whoever wrote it, and says whether the app showed it landed. */
   reply?(run: Execute, item: Kept, text: string): Promise<Proof>;
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
-  sent?(run: Execute, item: Kept, text: string, since: number, inspect?: (all: Raw[]) => void): Promise<Proof | undefined>;
+  sent?(run: Execute, item: Kept, text: string, since: number, disputed?: (through: number, at: number, other?: string) => boolean, reviewed?: string[], inspect?: (all: Raw[]) => void): Promise<Proof | undefined>;
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
   detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** The unsent drafts in the conversation. */ drafts?: UnsentDraft[] }>;
 }> = {
@@ -219,21 +219,30 @@ export const SOURCES: Record<string, {
     async reply(run, item, text) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
       const sent = await run("GMAIL_REPLY_TO_THREAD", { thread_id: item.ref.thread, recipient_email: item.from.handle, message_body: text, is_html: false, include_signature: false }) as Raw | null;
-      const thread = String(sent?.threadId ?? item.ref.thread);
-      return { verified: list([sent]).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")),
+      const thread = item.ref.thread;
+      return { verified: sentReceipt(sent, thread),
         ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
     },
-    async sent(run, item, text, since, inspect) {
+    async sent(run, item, text, since, disputed, reviewed, inspect) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
-      const thread = item.ref.thread;
-      const data = inspect ? { messages: await threadMessages(run, thread, undefined, "receipt") }
-        : await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: thread }) as MessagePage;
-      if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
-      const copies = list(data.messages).filter((message: Raw) => labelled(message, "SENT") && same(message.messageText ?? message.preview?.body, text));
-      const found = sentProof(copies, { to: [item.from.handle] }, since, item.at, (message) => time(message.messageTimestamp, 0));
-      if (found) return { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
-      if (inspect && data.messages.some((message: Raw) => !messageId(message))) throw new Error("Gmail didn't identify every message.");
-      inspect?.(data.messages);
+      const rows = await sentRows(run, { thread: item.ref.thread });
+      const copies = rows.filter((message) => labelled(message, "SENT"));
+      let other: string | null | undefined;
+      const found = await uniqueSent(copies, { key: item.id, account: item.gmailAccount ?? "", thread: item.ref.thread, subject: "", text, to: [item.from.handle] }, since, run, item.at, (message) => time(message.messageTimestamp, 0), undefined, undefined, (text) => { other = other === undefined ? text : null; });
+      if (!found) {
+        if (inspect && rows.some((row) => !messageId(row))) throw new Error("Gmail did not identify every message.");
+        inspect?.(rows);
+        return;
+      }
+      const through = messageThrough(found);
+      const seen = new Set(reviewed ?? [item.ref.message]);
+      for (const row of rows) {
+        if (labelled(row, "SENT") || labelled(row, "DRAFT")) continue;
+        const id = messageId(row), at = messageAt(row);
+        if (!id || !at || (!seen.has(id) && messageThrough(row) >= (seen.size ? Math.min(item.at, since) : since) && at <= through)) throw new DisputedCopy("Another message could have been answered");
+      }
+      if (disputed?.(through, messageAt(found), other ?? undefined)) throw new DisputedCopy("Another send could match this copy");
+      return { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) };
     },
     async detail(run, item) {
       const threadId = item.ref?.thread;

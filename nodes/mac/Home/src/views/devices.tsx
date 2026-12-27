@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState, type ReactNode } from "react"
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react"
 import { motion } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
 import { ChevronLeft, ChevronRight, Minus, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume1, Volume2, VolumeX } from "lucide-react"
@@ -343,8 +343,26 @@ function tvEntry(tv: TvSettings, state: DeviceState | undefined, offline: boolea
 export function DevicesView({ more, computers, adding: given }: { more?: (device: Device) => ReactNode; computers?: Computers; /** Kept by the new app, so another screen can open it. */ adding?: { on: boolean; set: (on: boolean) => void } }) {
   const seen = useDevices()
   const client = useClient()
-  const { settings, deviceStates, features, connection, errors } = useRemyState()
+  const { settings, deviceStates, features, connection, errors, stale } = useRemyState()
   const [chosen, setChosen] = useState<string | null>(null)
+  const deviceList = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const list = deviceList.current
+    if (!list || typeof ResizeObserver === "undefined") return
+    let height = list.clientHeight
+    const observer = new ResizeObserver(() => {
+      const previous = height
+      height = list.clientHeight
+      if (height >= previous) return
+      const focused = list.querySelector(":scope > button:focus")?.getBoundingClientRect()
+      if (!focused || focused.height > height) return
+      const top = list.getBoundingClientRect().top + list.clientTop
+      if (focused.top < top) list.scrollTop += focused.top - top
+      else if (focused.bottom > top + height) list.scrollTop += focused.bottom - top - height
+    })
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [])
   const own = useState(false)
   const [adding, setAdding] = given ? [given.on, given.set] : own
   const offline = connection === "offline"
@@ -355,7 +373,7 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
     ...(seen ?? []).map((s): Entry => {
       const codes = both.get(s.d.id)
       const separate = !codes && s.d.kind === "windows" && coders.some((c) => c.pc && c.name.toLowerCase() === s.d.computer?.toLowerCase())
-      return { id: s.d.id, separate, kind: kindOf(s.d), name: labels.get(s.d.id)!, status: codes?.online && !s.runs.length ? codes.status : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
+      return { id: s.d.id, separate, kind: kindOf(s.d), name: labels.get(s.d.id)!, status: codes?.online && !s.online ? "Coding online" : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
     }),
     ...coders.filter((c) => ![...both.values()].includes(c)).map((c): Entry => ({ id: c.id, kind: "windows", name: labels.get(c.id)!, status: c.status, dim: !c.online, stuck: false, runs: [], codes: c })),
   ]
@@ -373,11 +391,11 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   useEffect(() => { if (!keepsAdding) close() }, [keepsAdding])
   const show = (id: string) => { setAdding(false); setChosen(id) }
   return (
-    <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] group-data-[room~=760]/view:grid-cols-[292px_minmax(0,1fr)]">
-      <aside className="flex min-h-0 flex-col px-3 pt-1 pb-4">
-        {links && <NewButton label="Add a device" className="mb-3" disabled={adding || connection !== "online"} aria-pressed={adding} onClick={() => setAdding(true)} />}
-        <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{offline || !seen || listError ? "" : onlineWords(seen, coders)}</p>
-        <nav aria-label="Your devices" className="-m-1 min-h-0 flex-1 p-1 space-y-0.5 overflow-y-auto">
+    <div data-above-notices className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,clamp(40%,10.75rem,65%))_minmax(0,1fr)] group-data-[room~=580]/view:grid-rows-1 group-data-[room~=580]/view:grid-cols-[232px_minmax(0,1fr)] group-data-[room~=760]/view:grid-cols-[292px_minmax(0,1fr)]">
+      <aside className="grid min-h-0 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] items-center gap-x-2 px-3 pt-1 pb-2 group-data-[room~=580]/view:grid-cols-1 group-data-[room~=580]/view:grid-rows-[auto_auto_minmax(0,1fr)] group-data-[room~=580]/view:pb-4">
+        {links && <NewButton label="Add a device" className="mb-2 w-auto group-data-[room~=580]/view:mb-3 group-data-[room~=580]/view:w-full" disabled={adding || connection !== "online"} aria-pressed={adding} onClick={() => setAdding(true)} />}
+        <p className={cn("mb-2 h-5 truncate px-2 text-small text-muted-foreground tabular", links && "text-right group-data-[room~=580]/view:text-left")}>{connection !== "online" || !seen || listError || stale.devices !== undefined || (computers && !computers.ready) ? "" : onlineWords(seen, coders)}</p>
+        <nav ref={deviceList} aria-label="Your devices" className="-m-1 col-span-full row-start-2 min-h-0 self-stretch p-1 space-y-0.5 overflow-y-auto group-data-[room~=580]/view:row-start-3">
           {!offline && listError && <div className="mb-2 rounded-lg bg-card wrap-anywhere"><InlineError message={listError} onRetry={() => client.loadDevices()} /></div>}
           {!seen && [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />)}
           {entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => show(e.id)} />)}

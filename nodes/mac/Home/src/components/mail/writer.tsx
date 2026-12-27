@@ -8,7 +8,8 @@ import { Spinner } from "@/components/ui/spinner"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import type { Composer, ComposerFile } from "@/bridge/mail"
 import type { MailThread } from "@/lib/mail"
-import { changesRecipients, ready } from "@/lib/mail-compose"
+import { GmailCheck, useGmailReview } from "@/components/gmail-check"
+import { changesRecipients, newKey, ready } from "@/lib/mail-compose"
 import { fileSize } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { Act } from "./act"
@@ -74,9 +75,16 @@ export function Writer({ composer, thread, onClose }: { composer: Composer; thre
   const half = (field: "to" | "cc" | "bcc") => ({ keepQuery: composer.kind === "reply" || composer.kind === "all", text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
   /** The conversation opened by itself, so the keys aren't his reply's yet. */
   const passing = !card && desk.snapshot().open?.auto === true
+  const [replacement] = useState(newKey)
+  const needsReview = reply && !composer.forward
   const seen = thread && thread.account === composer.account && thread.id === composer.thread ? thread.seen : undefined
-  const check = desk.writing.needsReview(composer, seen)
-  const able = !check && ready(composer) && online && !composer.other && !paused
+  const needsSave = desk.writing.needsReview(composer, seen)
+  const able = !needsSave && ready(composer) && online && !composer.other && !paused
+  const compose = desk.forReview(composer, composer.pressed === "changed" ? replacement : key)
+  const checking = needsReview && able && composer.saved !== "saving" && !Object.values(composer.typing ?? {}).some(Boolean)
+  const reviewable = useMail((state) => state.reviewable)
+  const check = useGmailReview(checking ? [compose] : [], JSON.stringify([online, key, reviewable]),
+    (value) => desk.reviewReply(value), (ticket) => desk.cancelReply(ticket))
 
   useLayoutEffect(() => {
     const el = area.current
@@ -102,10 +110,14 @@ export function Writer({ composer, thread, onClose }: { composer: Composer; thre
     drafting.current = composer.drafting === true
   }, [composer.drafting, card])
 
+  const kept = check.reviews?.[0]?.files ?? composer.kept
   const send = () => {
-    if (check || ![to, cc, bcc].every((line) => line.current?.settle() ?? true)) return
+    if (needsSave || ![to, cc, bcc].every((line) => line.current?.settle() ?? true)) return
     const now = desk.snapshot().composers[key]
-    if (now && online && ready(now)) desk.submit(key)
+    if (!now || !online || !ready(now)) return
+    if (!needsReview) return desk.submit(key)
+    const review = checking && check.take()?.[0]
+    if (review) desk.submit(key, { compose, ticket: review.ticket })
   }
   return (
     <div ref={box} role="group" aria-label={card ? undefined : "Reply"} data-clear data-mail-writer={key}
@@ -134,7 +146,7 @@ export function Writer({ composer, thread, onClose }: { composer: Composer; thre
           {(paused || accounts.length > 1) && (
             <div className="flex h-8 items-center gap-2">
               <label htmlFor={key + "-from"} className="w-9 shrink-0 text-small text-muted-foreground">From</label>
-              {paused || composer.forward || composer.thread ? <span className="truncate">{desk.address(composer.account) ?? "Mailbox unavailable"}</span> : (
+              {paused || composer.forward || composer.thread || composer.kept ? <span className="truncate">{desk.address(composer.account) ?? "Mailbox unavailable"}</span> : (
                 <select id={key + "-from"} value={composer.account} onChange={(e) => desk.from(key, e.target.value)} className="h-6 min-w-0 rounded bg-transparent text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
                   {accounts.filter((account) => !account.error).map((account) => <option key={account.key} value={account.key}>{account.address}</option>)}
                 </select>
@@ -145,9 +157,9 @@ export function Writer({ composer, thread, onClose }: { composer: Composer; thre
         </>
       )}
       <textarea ref={area} aria-label="Message" dir="auto" value={composer.text} onChange={(e) => edit({ text: e.target.value })} className="mt-2 w-full resize-none overflow-hidden bg-transparent text-lead leading-[1.5] tracking-normal outline-none" />
-      {from?.signature && <p className="mt-1 text-body whitespace-pre-wrap text-faint">{from.signature}</p>}
+      {!needsReview && from?.signature && <p className="mt-1 text-body whitespace-pre-wrap text-faint">{from.signature}</p>}
       {composer.forward && <p className="mt-3 flex items-center gap-2 text-small text-muted-foreground"><Forward className="size-3.5 shrink-0" /><span className="truncate">{composer.subject.replace(/^\s*fwd?\s*:\s*/i, "")}</span></p>}
-      {composer.kept && composer.kept.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{composer.kept.map((file) => { const Icon = fileIcon(file); return <li key={file.id} title={file.name} className="flex h-8 max-w-64 min-w-0 items-center gap-2 rounded-lg bg-foreground/[0.05] px-2 text-small"><Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} /><span className="truncate">{file.name}</span><span className="shrink-0 text-muted-foreground">{fileSize(file.size)}</span></li> })}</ul>}
+      {kept && kept.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{kept.map((file) => { const Icon = fileIcon(file); return <li key={file.id} title={file.name} className="flex h-8 max-w-64 min-w-0 items-center gap-2 rounded-lg bg-foreground/[0.05] px-2 text-small"><Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} /><span className="truncate">{file.name}</span><span className="shrink-0 text-muted-foreground">{fileSize(file.size)}</span></li> })}</ul>}
       {composer.files && composer.files.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{composer.files.map((file) => <Attached key={file.id} composer={composer} file={file} />)}</ul>}
       {composer.other && (
         <div role="status" className="mt-3 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
@@ -159,15 +171,16 @@ export function Writer({ composer, thread, onClose }: { composer: Composer; thre
           {(!review || composer.draft) && <Button disabled={paused} size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => review ? void desk.useGmailDraft(key) : desk.writing.settle(key, false)}>{review ? "Use Gmail draft" : "Use the other one"}</Button>}
         </div>
       )}
-      {check && !composer.other && (
+      {needsSave && !composer.other && (
         <div role="status" className="mt-3 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
           <p className="min-w-0 flex-1 basis-48 text-muted-foreground">{seen?.length ? "Check the conversation above before saving." : "Reopen the conversation to check it before saving."}</p>
           {thread && !!seen?.length && <Button disabled={paused || !!composer.pressed} size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => desk.writing.review(key, thread)}>Save changes</Button>}
         </div>
       )}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />
+      {checking && <GmailCheck review={check.reviews?.[0]} error={check.error} refresh={check.refresh} />}
       <div className="mt-3 flex items-center gap-2">
-        <Button variant="primary" size="sm" className="rounded-full pr-1.5 pl-3.5" disabled={!able} onClick={send}>Send <Kbd className="h-4.5 bg-background/20 text-inherit">⌘↩</Kbd></Button>
+        <Button variant="primary" size="sm" className="rounded-full pr-1.5 pl-3.5" disabled={!able || (needsReview && (!checking || !check.ready))} onClick={send}>Send <Kbd className="h-4.5 bg-background/20 text-inherit">⌘↩</Kbd></Button>
         {reply ? <RemyLine composer={composer} /> : <span className="flex-1" />}
         {composer.before !== undefined && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => edit({ text: composer.before, before: undefined })}><Undo2 /> Mine</Button>}
         <span role="status" className={cn("shrink-0 text-small text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : paused ? "Saving paused" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>

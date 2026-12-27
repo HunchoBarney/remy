@@ -17,6 +17,7 @@ const OVER_MS = 100 * 24 * 60 * 60_000;
 export const AGENT_DRAFT = "agent-";
 
 export interface SavedReply {
+  reviewed?: UnsentDraft;
   /** When it was last saved. Never the same twice for one conversation. */
   version: number;
   /** His words, when they go to one person with nothing attached; "" for a reply only Mail can show. */
@@ -30,13 +31,15 @@ export interface SavedReply {
   replaced?: true;
   /** The feed item Home sent this reply for without Gmail saying whether it went, whatever he has written since. */
   tried?: string;
-  triedHere?: true;
+  triedHere?: boolean;
   /** What Gmail's copy may say while it is still this one, his last words first. None for a row from before they were kept. */
   copies: string[];
   revisions?: (Omit<UnsentDraft, "text"> & { beside?: UnsentDraft; savedVersion?: number; updated?: boolean })[];
   /** The message in Mail it was saved from. */
   composer?: string;
 }
+
+export const UNSURE_AGE = 7 * 24 * 60 * 60_000;
 
 /** Why a reply is over, as feed_over's `refused` counts them. */
 const WHY = ["sent", "refused", "discarded"] as const;
@@ -71,6 +74,10 @@ export function staleReply(reply: HomeReply, saved: SavedReply | undefined, show
 const words = (text: string) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 /** The email a reply answers, quoted under a dated line to the very end: anything he wrote below that isn't part of it. */
 const QUOTED = /\n *On (?=[^\n]*\d)[^\n]{1,300}wrote: *(?:\n *(?:>[^\n]*)?)*$/;
+export const quotedDraft = (copy: string, text: string) => {
+  const body = copy.replace(/\r\n/g, "\n");
+  return QUOTED.test(body) && body.replace(QUOTED, "").replace(/\n+$/, "") === text.replace(/\r\n/g, "\n");
+};
 /** Whether a draft in Gmail still says exactly what was saved, also with the email it answers quoted under it. */
 export const unchanged = (copy: unknown, text: string) => typeof copy === "string" && [copy, copy.replace(/\r/g, "").replace(/&gt;/g, ">").replace(QUOTED, "")].some((one) => words(one) === words(text));
 export function sameNative({ revisions, copies }: SavedReply, drafts: UnsentDraft[]): boolean {
@@ -172,16 +179,19 @@ export class SavedReplies {
     const row = this.sql.exec("SELECT version, text, person, draft, composer, state, since, tried, tried_here, copies, revisions FROM feed_saved WHERE mailbox = ? AND thread = ?", mailbox, thread).toArray()[0];
     if (!row) return undefined;
     const state = row.state === "saving" && this.now() - Number(row.since) >= SAVING_MS ? "failed" : row.state as SavedReply["state"];
+    const tried = row.tried == null ? undefined : String(row.tried);
     return { version: Number(row.version), text: state === "failed" ? "" : String(row.text), ...(row.person == null ? {} : { to: String(row.person) }),
       ...(row.draft == null ? {} : { draft: String(row.draft) }), state,
       ...(row.revisions == null ? {} : { revisions: JSON.parse(String(row.revisions)) as SavedReply["revisions"] }),
-      ...(state === "native" && row.composer != null ? { replaced: true as const } : {}), ...(row.tried == null ? {} : { tried: String(row.tried) }), ...(row.tried_here ? { triedHere: true as const } : {}),
+      ...(state === "native" && row.composer != null ? { replaced: true as const } : {}),
+      ...(tried ? { tried: tried.replace(/^=/, ""), triedHere: !!row.tried_here || tried.startsWith("=") } : {}),
       ...(row.composer ? { composer: String(row.composer) } : {}), copies: row.copies != null ? JSON.parse(String(row.copies)) as string[] : row.text ? [String(row.text)] : [] };
   }
 
   /** Mail is about to save this reply: from here on it's what he wrote last. Returns its version, for `saved`. */
   saving(mailbox: string, thread: string, mail: MailCompose): number {
-    this.sql.exec("DELETE FROM feed_saved WHERE version < ?", this.now() - KEPT_MS);
+    const oldest = this.now() - KEPT_MS;
+    this.sql.exec("DELETE FROM feed_saved WHERE version < ?", oldest);
     const plain = mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length && !mail.files?.length && !mail.draft_files && mail.text.length <= TEXT_MAX && mail.text.trim();
     const before = this.find(mailbox, thread);
     const prior = before && before.state !== "native" && (before.composer === mail.key || (mail.draft && mail.draft === before.draft)) ? before.revisions : undefined;
@@ -200,10 +210,12 @@ export class SavedReplies {
   /** Gmail didn't take what was saved over `row` as `version`, so he still has that one. With `text`, its draft may say that by now. */
   restore(row: Record<string, unknown>, version: number, text?: string): void {
     const mailbox = String(row.mailbox), thread = String(row.thread);
-    const { copies = [], version: now } = this.find(mailbox, thread) ?? {};
+    const { copies = [], version: now, tried } = this.find(mailbox, thread) ?? {};
     if (now !== version) return;
     const names = Object.keys(row);
     const kept = { ...row, ...(text === undefined ? {} : { copies: JSON.stringify([...copies.slice(1), text]) }) } as Record<string, string | number | null>;
+    if (!tried) kept.tried = kept.tried_here = null;
+    else if (tried !== String(row.tried).replace(/^=/, "")) { kept.tried = tried; kept.tried_here = null; }
     this.sql.exec(`INSERT OR REPLACE INTO feed_saved (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...names.map((name) => kept[name]));
   }
 
@@ -370,6 +382,16 @@ export class SavedReplies {
     return row && WHY[Number(row.refused)];
   }
 
+  draftHistory(mailbox: string, mail: MailCompose): "retired" | "active" | undefined {
+    if (!mail.thread) return;
+    const current = this.find(mailbox, mail.thread);
+    if (current && (current.composer === mail.key || (mail.draft && current.draft === mail.draft))) return "active";
+    const rows = this.sql.exec("SELECT copies, refused FROM feed_over WHERE mailbox = ? AND thread = ? AND (? IS NULL OR draft = ?) AND composer = ? AND person = ? ORDER BY id DESC LIMIT 2",
+      mailbox, mail.thread, mail.draft ?? null, mail.draft ?? null, mail.key, mail.to[0].toLowerCase()).toArray();
+    if (rows.length === 1 && WHY[Number(rows[0].refused)] === "sent" && JSON.parse(String(rows[0].copies))[0] === mail.text) return "retired";
+    return current ? "active" : undefined;
+  }
+
   /** Home sent this version for `item` and nobody said whether it went. */
   tried(mailbox: string, thread: string, version: number, item: string, here = true): void {
     this.sql.exec("UPDATE feed_saved SET tried = ?, tried_here = ? WHERE mailbox = ? AND thread = ? AND version = ?", item, Number(here), mailbox, thread, version);
@@ -377,7 +399,7 @@ export class SavedReplies {
 
   /** It's settled whether that one went. */
   sure(item: string): void {
-    this.sql.exec("UPDATE feed_saved SET tried = NULL, tried_here = NULL WHERE tried = ?", item);
+    this.sql.exec("UPDATE feed_saved SET tried = NULL, tried_here = NULL WHERE tried IN (?, ?)", item, "=" + item);
   }
 
   /** A mailbox was removed, or Gmail altogether. */
@@ -392,8 +414,9 @@ export class SavedReplies {
   private put(mailbox: string, thread: string, reply: Omit<SavedReply, "version">): number {
     const now = this.now(), before = this.find(mailbox, thread);
     const version = Math.max(now, (before?.version ?? 0) + 1);
+    const tried = before?.tried;
     this.sql.exec("INSERT OR REPLACE INTO feed_saved (mailbox, thread, version, text, person, draft, composer, state, since, tried, copies, revisions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      mailbox, thread, version, reply.text, reply.to ?? null, reply.draft ?? null, reply.composer ?? null, reply.state, now, before?.tried ?? null, JSON.stringify(reply.copies), reply.revisions ? JSON.stringify(reply.revisions) : null);
+      mailbox, thread, version, reply.text, reply.to ?? null, reply.draft ?? null, reply.composer ?? null, reply.state, now, tried ?? null, JSON.stringify(reply.copies), reply.revisions ? JSON.stringify(reply.revisions) : null);
     return version;
   }
 }

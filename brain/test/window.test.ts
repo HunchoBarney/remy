@@ -1,3 +1,4 @@
+import { reviewing } from "./reviewing.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
@@ -79,7 +80,8 @@ test("a forget reaches words kept only in an answer's Markdown, such as a link's
 
 const NOW = Date.UTC(2026, 10, 25, 18);
 const DATA: Record<string, unknown> = {
-  GMAIL_FETCH_MESSAGE_BY_THREAD_ID: { messages: [{ messageId: "m1", threadId: "t1", labelIds: ["INBOX"] }] },
+  GMAIL_GET_PROFILE: { emailAddress: "me@example.com" },
+  GMAIL_FETCH_MESSAGE_BY_THREAD_ID: { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", labelIds: ["INBOX"], messageTimestamp: new Date(NOW - HOUR).toISOString() }] },
   GMAIL_FETCH_EMAILS: { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Dinner Friday?", preview: { body: "Are we\nstill on?" }, messageTimestamp: new Date(NOW - HOUR).toISOString(),
     payload: { headers: [{ name: "From", value: "Priya Shah <priya@example.com>" }] } }] },
   SLACK_WHO_AM_I: { data: { user_id: "UME" } },
@@ -389,6 +391,7 @@ function home(env: Record<string, unknown> = {}) {
     let attachment: unknown = { home: "owner" };
     const sent: any[] = [];
     const ws = {
+      readyState: 1,
       serializeAttachment: (value: unknown) => { attachment = structuredClone(value); },
       deserializeAttachment: () => structuredClone(attachment),
       send: (message: string) => { sent.push(JSON.parse(message)); },
@@ -398,7 +401,16 @@ function home(env: Record<string, unknown> = {}) {
       await instance.webSocketMessage(ws as never, JSON.stringify(message));
       while (work.length) await work.shift();
     };
-    return { ws, sent, say };
+    const press = reviewing(async (frame) => {
+      await say(frame);
+      return sent.findLast((item) => item.id === frame.id);
+    });
+    const twice = async (reply: { item: string; text: string }) => {
+      await say({ type: "feed.review", id: "show", reply });
+      const { ticket } = sent.find((frame) => frame.id === "show").review;
+      await Promise.all(["s1", "s2"].map((id) => say({ type: "feed.submit", id, replies: [{ ...reply, ticket }] })));
+    };
+    return { ws, sent, say, press, twice };
   };
   return { instance, sql, stored, ...connect(), work, connect };
 }
@@ -635,7 +647,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["gmail.review.v1", "feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -1130,7 +1142,7 @@ test("feed.send sends exactly the person's words in each item's own thread, push
     return Response.json({ error: { message: "unexpected" } }, { status: 500 });
   }) as typeof fetch;
   try {
-    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    const { sent, say, press } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "feed.get", id: "f1" });
     assert.deepEqual(sent.pop().items.map((item: { id: string }) => item.id), [`gmail:${gmailFixtureKey}:m1`, `slack:C1:${ts}`]);
     executed.length = 0;
@@ -1140,10 +1152,16 @@ test("feed.send sends exactly the person's words in each item's own thread, push
     await say({ type: "feed.send", id: "duplicate", replies: [reply, reply] });
     assert.deepEqual(sent.pop(), { type: "error", id: "duplicate", error: "Choose each reply only once." });
     assert.deepEqual(executed, []);
-    await say({ type: "feed.send", id: "s1", replies: [
+    await press({ type: "feed.send", id: "s1", replies: [
       { item: `gmail:${gmailFixtureKey}:m1`, text: "  Yes, still on!\nSee you at 7. " }, { item: `slack:C1:${ts}`, text: "Looking now" }, { item: "gmail:gone", text: "hi" },
     ] });
     assert.deepEqual(executed, [
+      { tool_slug: "GMAIL_LIST_SEND_AS", arguments: {} },
+      { tool_slug: "GMAIL_GET_PROFILE", arguments: {} },
+      { tool_slug: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "t1" } },
+      { tool_slug: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "t1" } },
+      { tool_slug: "GMAIL_LIST_SEND_AS", arguments: {} },
+      { tool_slug: "GMAIL_GET_PROFILE", arguments: {} },
       { tool_slug: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "t1" } },
       { tool_slug: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "t1", recipient_email: "priya@example.com", message_body: "Yes, still on!\nSee you at 7.", is_html: false, include_signature: false } },
       { tool_slug: "SLACK_SEND_MESSAGE", arguments: { channel: "C1", markdown_text: "Looking now", thread_ts: "111.000" } },
@@ -1180,7 +1198,7 @@ test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device
     return Response.json({ error: { message: "unexpected" } }, { status: 500 });
   }) as typeof fetch;
   try {
-    const { instance, sent, say, ws } = home({ COMPOSIO_API_KEY: "key", DEVICE_KEYS: "approvals" });
+    const { instance, sent, say, press, ws } = home({ COMPOSIO_API_KEY: "key", DEVICE_KEYS: "approvals" });
     await say({ type: "feed.get", id: "f1" });
     executed.length = 0;
     const refused = [
@@ -1209,7 +1227,7 @@ test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device
     for (const message of [{ type: "memory.list", id: "o1" }, { type: "history.get", id: "o2" }, { type: "feed.act", id: "o3", item: "gmail:other", action: "snooze", until: Date.now() + 3_600_000 }]) await say(message);
     assert.deepEqual(sent.filter((message) => message.error === "device_key_required"), [], "reads and local changes stay open");
     ws.serializeAttachment({ ...ws.deserializeAttachment(), keyed: true });
-    await say({ type: "feed.send", id: "s6", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] });
+    await press({ type: "feed.send", id: "s6", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] });
     assert.ok(executed.includes("GMAIL_REPLY_TO_THREAD"), "a keyed socket still sends");
   } finally {
     globalThis.fetch = original;
@@ -1268,13 +1286,10 @@ test("feed.send sends one reply once however fast Send is tapped, and a send the
     return Response.json({ error: { message: "unexpected" } }, { status: 500 });
   }) as typeof fetch;
   try {
-    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    const { sent, say, twice } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "feed.get", id: "f1" });
     executed.length = 0;
-    await Promise.all([
-      say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] }),
-      say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] }),
-    ]);
+    await twice({ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" });
     assert.equal(executed.filter((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD").length, 1);
     assert.deepEqual(sent.find((message) => message.id === "s2"), { type: "error", id: "s2", error: "That reply is already being sent." });
     sent.length = 0;
@@ -1773,13 +1788,13 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     return Response.json({ error: { message: "unexpected" } }, { status: 500 });
   }) as typeof fetch;
   try {
-    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    const { sent, say, press } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "feed.get", id: "f1" });
     executed.length = 0;
-    await say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on!" }, { item: "slack:C1:" + ts, text: "Looking now" }] });
-    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
-    assert.deepEqual(executed[5].arguments.channel, "C1");
-    assert.deepEqual(executed[5].arguments.ts, "111.000");
+    await press({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on!" }, { item: "slack:C1:" + ts, text: "Looking now" }] });
+    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_LIST_SEND_AS", "GMAIL_GET_PROFILE", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_LIST_SEND_AS", "GMAIL_GET_PROFILE", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
+    assert.deepEqual(executed[11].arguments.channel, "C1");
+    assert.deepEqual(executed[11].arguments.ts, "111.000");
     const receipts = sent.filter((message) => message.type === "activity").map((message) => message.item);
     assert.deepEqual(receipts.map((item) => [item.app, item.verified, item.proof?.url]), [["slack", true, receipts[0].proof.url]]);
     assert.match(receipts[0].proof.url, /^https:\/\/acme\.slack\.com\/archives\/C1\/p\d+\?thread_ts=111\.000&cid=C1$/);
@@ -1790,17 +1805,17 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     assert.deepEqual(answer.items.map((item: any) => [item.id, item.maybe_sent]), [[`gmail:${gmailFixtureKey}:m1`, true]]);
 
     executed.length = 0;
-    await say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on!" }] });
-    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+    await press({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on!" }] });
+    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_LIST_SEND_AS", "GMAIL_GET_PROFILE", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
     answer = sent.pop();
     assert.deepEqual(answer.failed, [{ item: `gmail:${gmailFixtureKey}:m1`, error: "It may already have sent. Check Gmail before sending again.", maybe_sent: true }]);
 
-    answers.GMAIL_FETCH_MESSAGE_BY_THREAD_ID = () => ({ messages: [{ messageId: "m1", threadId: "t1", labelIds: ["INBOX"], messageTimestamp: new Date().toISOString(), messageText: "Yes, still on!" }] });
+    answers.GMAIL_FETCH_MESSAGE_BY_THREAD_ID = () => ({ messages: [{ messageId: "m1", threadId: "t1", sender: "Priya <priya@example.com>", labelIds: ["INBOX"], messageTimestamp: new Date(NOW).toISOString(), messageText: "Yes, still on!" }] });
     answers.GMAIL_REPLY_TO_THREAD = () => ({ id: "m9", threadId: "t1", labelIds: ["SENT"] });
     executed.length = 0;
-    await say({ type: "feed.send", id: "s3", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on! See you at 7." }] });
-    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD"]);
-    assert.equal(executed[2].arguments.message_body, "Yes, still on! See you at 7.");
+    await press({ type: "feed.send", id: "s3", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on! See you at 7." }] });
+    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_LIST_SEND_AS", "GMAIL_GET_PROFILE", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_LIST_SEND_AS", "GMAIL_GET_PROFILE", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD"]);
+    assert.equal(executed[8].arguments.message_body, "Yes, still on! See you at 7.");
     answer = sent.pop();
     assert.deepEqual([answer.type, answer.items, answer.failed], ["feed", [], undefined]);
   } finally {
@@ -1823,9 +1838,9 @@ test("a send the app refused is a plain failure, not a maybe", async () => {
     return Response.json({ error: { message: "unexpected" } }, { status: 500 });
   }) as typeof fetch;
   try {
-    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    const { sent, say, press } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "feed.get", id: "f1" });
-    await say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
+    await press({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
     assert.deepEqual(sent.pop(), { type: "error", id: "s1", error: "That didn't send: the app refused it." });
     await say({ type: "feed.get", id: "f2" });
     assert.equal(sent.pop().items[0].maybe_sent, undefined);
@@ -1843,7 +1858,7 @@ test("a reply Slack stored with its escapes still counts as the same reply", () 
 test("a send that timed out keeps its item locked until the app answers, so a second Send can't post it again", async () => {
   const executed: string[] = [];
   let finish: (() => void) | undefined;
-  let thread: unknown[] = [{ messageId: "m1", labelIds: ["INBOX"] }];
+  let thread: unknown[] = (DATA.GMAIL_FETCH_MESSAGE_BY_THREAD_ID as { messages: unknown[] }).messages;
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string, init: RequestInit) => {
     const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
@@ -1863,26 +1878,26 @@ test("a send that timed out keeps its item locked until the app answers, so a se
     return Response.json({ error: { message: "unexpected" } }, { status: 500 });
   }) as typeof fetch;
   try {
-    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    const { sent, say, press } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "feed.get", id: "f1" });
     executed.length = 0;
     mock.timers.enable({ apis: ["setTimeout"] });
-    const first = say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
+    const first = press({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
     while (!finish) await new Promise((resolve) => setImmediate(resolve));
     mock.timers.tick(20_000);
     await first;
     assert.deepEqual(sent.pop().failed, [{ item: `gmail:${gmailFixtureKey}:m1`, error: "Gmail didn't say whether it sent. Check Gmail before sending again.", maybe_sent: true }]);
 
-    await say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
+    await press({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
     assert.deepEqual(sent.pop(), { type: "error", id: "s2", error: "That reply is already being sent." });
-    assert.deepEqual(executed, ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+    assert.deepEqual(executed, ["GMAIL_LIST_SEND_AS", "GMAIL_GET_PROFILE", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_LIST_SEND_AS", "GMAIL_GET_PROFILE", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
 
     thread = [{ labelIds: ["SENT"], messageTimestamp: new Date().toISOString(), messageText: "Yes" }];
     finish!();
     await new Promise((resolve) => setImmediate(resolve));
     executed.length = 0;
-    await say({ type: "feed.send", id: "s3", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
-    assert.deepEqual(executed, ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+    await press({ type: "feed.send", id: "s3", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
+    assert.deepEqual(executed, ["GMAIL_LIST_SEND_AS", "GMAIL_GET_PROFILE", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
     assert.deepEqual(sent.pop().failed, undefined);
   } finally {
     mock.timers.reset();
@@ -2643,7 +2658,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["gmail.review.v1", "feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] });
     await say({ type: "feed.get", id: "f1" });
     const pushed = sent.pop();
     const answered = sent.pop();
@@ -2702,10 +2717,10 @@ test("a nudge to a waiting thread goes once, as he wrote it, to the person he's 
     if (!path.endsWith("/execute")) return Response.json({ error: { message: "unexpected" } }, { status: 500 });
     executed.push(body);
     if (body.tool_slug === "GMAIL_REPLY_TO_THREAD") await new Promise((resolve) => setTimeout(resolve, 20));
-    const data = body.tool_slug === "GMAIL_REPLY_TO_THREAD" ? { id: "n1", threadId: "t9", labelIds: ["SENT"] }
+    const data = body.tool_slug === "GMAIL_GET_PROFILE" ? DATA.GMAIL_GET_PROFILE : body.tool_slug === "GMAIL_REPLY_TO_THREAD" ? { id: "n1", threadId: "t9", labelIds: ["SENT"] }
       : String(body.arguments?.query ?? "").startsWith("newer_than:14d") ? { messages: [
         { messageId: "s9", threadId: "t9", sender: "Me <me@example.com>", to: "Lee <lee@example.com>", subject: "Contract", preview: { body: "Could you sign the contract?" }, labelIds: ["SENT"], messageTimestamp: at(3 * DAY) },
-      ] } : { messages: body.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? [{ messageId: "s9", labelIds: ["SENT"] }] : [] };
+      ] } : { messages: body.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? [{ messageId: "s9", threadId: "t9", to: "Lee <lee@example.com>", sender: "Me <me@example.com>", messageTimestamp: new Date(NOW).toISOString(), labelIds: ["SENT"] }] : [] };
     return Response.json({ result_type: "completed", data });
   }) as typeof fetch;
   let models = 0;
@@ -2719,16 +2734,13 @@ test("a nudge to a waiting thread goes once, as he wrote it, to the person he's 
       usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
   } };
   try {
-    const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
+    const { sent, say, twice } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "feed.get", id: "f1" });
     assert.equal(models, 1);
     await Promise.all([say({ type: "feed.get", id: "f2" }), say({ type: "feed.draft", id: "r1", items: [`gmail:${gmailFixtureKey}:s9`] })]);
     assert.equal(models, 2);
     executed.length = 0;
-    await Promise.all([
-      say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:s9`, text: "Hi Lee, just checking in on this." }] }),
-      say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:s9`, text: "Hi Lee, just checking in on this." }] }),
-    ]);
+    await twice({ item: `gmail:${gmailFixtureKey}:s9`, text: "Hi Lee, just checking in on this." });
     assert.deepEqual(executed.filter((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD").map((call) => call.arguments),
       [{ thread_id: "t9", recipient_email: "lee@example.com", message_body: "Hi Lee, just checking in on this.", is_html: false, include_signature: false }]);
     assert.deepEqual(sent.find((message) => message.id === "s2"), { type: "error", id: "s2", error: "That reply is already being sent." });
@@ -6053,7 +6065,8 @@ test("Home reads both active Gmail accounts independently of the default session
       sender: "Sender <sender@example.test>", subject: "Message from " + account,
       payload: { headers: [{ name: "From", value: "Sender <sender@example.test>" }] },
     }] : [] });
-    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return done({ messages: [{ messageId: "same-message-id", sender: "Sender <sender@example.test>", messageText: "Thread from " + account }] });
+    if (tool === "GMAIL_GET_PROFILE") return done(DATA.GMAIL_GET_PROFILE);
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return done({ messages: [{ messageId: "same-message-id", threadId: "same-thread-id", messageTimestamp: new Date(now).toISOString(), sender: "Sender <sender@example.test>", messageText: "Thread from " + account }] });
     if (tool === "GMAIL_REPLY_TO_THREAD") return done({ threadId: "same-thread-id", labelIds: ["SENT"] });
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "calendar", summary: "Calendar", primary: true, accessRole: "owner" }] });
     if (tool === "GOOGLECALENDAR_EVENTS_LIST") {
@@ -6064,7 +6077,7 @@ test("Home reads both active Gmail accounts independently of the default session
     throw new Error("Unexpected fixture tool: " + tool);
   });
   try {
-    const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+    const { say, press, sent } = home({ COMPOSIO_API_KEY: "fixture" });
     await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
     await say({ type: "feed.get", id: "multi-feed", kinds: ["reply"] });
     const feed = sent.find((frame) => frame.id === "multi-feed");
@@ -6077,7 +6090,7 @@ test("Home reads both active Gmail accounts independently of the default session
     const detail = sent.find((frame) => frame.id === "second-thread");
     assert.equal(detail?.item.thread[0].text, "Thread from ca-second");
     assert.ok(!("gmailAccount" in detail.item));
-    await say({ type: "feed.send", id: "send-second", replies: [{ item: second.id, text: "Fixture reply." }] });
+    await press({ type: "feed.send", id: "send-second", replies: [{ item: second.id, text: "Fixture reply." }] });
     assert.deepEqual(sent.find((frame) => frame.id === "send-second")?.sent, [second.id]);
     assert.deepEqual(provider.calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD"), [
       { tool: "GMAIL_REPLY_TO_THREAD", account: "ca-second" },
@@ -6307,7 +6320,9 @@ test("a non-default Calendar is read-only and its ids and cache cannot write thr
     assert.notEqual(alternate.id, "googlecalendar:shared-event");
     assert.equal(alternate.attendees, undefined);
     assert.deepEqual(alternate.guest_list.map((one: any) => one.email), ["calendar@example.test", "organizer@example.test"]);
-    assert.deepEqual(sql.exec("SELECT key FROM plan_cache WHERE key LIKE 'cal:googlecalendar:%'").toArray().map(({ key }) => String(key).split(":")[2]), ["view", "view"]);
+    const stored = sql.exec("SELECT key, value FROM plan_cache WHERE key GLOB 'cal:googlecalendar:*'").toArray();
+    assert.deepEqual(stored.map(({ key }) => String(key).split(":").slice(2).filter((_, i) => i !== 1)), [["view", "calendars"]]);
+    assert.doesNotMatch(JSON.stringify(stored), /shared-event|Fixture meeting/);
     await say({ type: "calendar.show", id: "hide", calendar: alternate.calendar, shown: false });
     assert.deepEqual(frame("hide")?.events, []);
     await say({ type: "calendar.show", id: "show", calendar: alternate.calendar, shown: true });
@@ -6346,11 +6361,16 @@ test("switching the default Calendar separates overlapping IDs and never reroute
     const done = (data: unknown) => Response.json({ result_type: "completed", data });
     if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "same-calendar", primary: true, accessRole: "owner" }] });
-    if (tool === "GOOGLECALENDAR_EVENTS_LIST") return done({ items: [{ id: "same-event", status: "confirmed", summary: account === "ca-cal" ? "Account A" : "Account B",
+    const event = { id: "same-event", status: "confirmed", summary: account === "ca-cal" ? "Account A" : "Account B",
       created: new Date(now - 1000).toISOString(), start: { dateTime: new Date(now + HOUR).toISOString() },
       end: { dateTime: new Date(now + 2 * HOUR).toISOString() }, organizer: { email: "owner@example.test" },
       attendees: [{ email: "owner@example.test", organizer: true }, { email: "guest@example.test", self: true, responseStatus: "needsAction" }],
-    }] });
+    };
+    if (tool === "GOOGLECALENDAR_EVENTS_LIST") return done({ items: [event] });
+    if (tool === "GOOGLECALENDAR_EVENTS_GET") {
+      assert.deepEqual([account, args.calendar_id, args.event_id], ["ca-b", "same-calendar", "same-event"]);
+      return done({ response_data: event });
+    }
     writes.push({ tool, account, calendar: args.calendar_id, event: args.event_id });
     return done({ response_data: { id: "made" } });
   }, "ca-cal", "ca-b");
@@ -6415,6 +6435,131 @@ test("switching the default Calendar separates overlapping IDs and never reroute
   assert.deepEqual(writes.at(-1), { tool: "GOOGLECALENDAR_PATCH_EVENT", account: "ca-b", calendar: "same-calendar", event: "same-event" });
 });
 
+test("reconnecting only replays an RSVP while its original calendar read is current", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const { instance, ws, sent, connect } = home();
+  const { calendar } = instance;
+  const route = { key: "account", account: { app: "googlecalendar", id: "fixture" }, writable: true, run: async (tool: string) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "primary", primary: true, accessRole: "owner" }] };
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    return { items: [{ id: "invite", summary: "Review", start: { dateTime: new Date(now + 2 * HOUR).toISOString() },
+      end: { dateTime: new Date(now + 3 * HOUR).toISOString() }, attendees: [{ self: true, email: "me@example.test", responseStatus: "needsAction" }] }] };
+  } };
+  const peer = { home: "owner", node: "same-mac" };
+  ws.serializeAttachment(peer);
+  const [event] = (await calendar.get(["googlecalendar"], route.run, now, now + 4 * HOUR, "UTC", true, route)).events;
+  t.mock.timers.tick(HOUR - 1000);
+  instance.ask(ws as never, await calendar.rsvp(["googlecalendar"], route.run, event.id, "yes", "UTC", route, true));
+  const card = sent.find((frame) => frame.type === "confirm");
+  assert.equal(card.expires_at, now + HOUR);
+  const reconnect = async () => {
+    const other = connect();
+    other.ws.serializeAttachment(peer);
+    await other.say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    return other.sent.filter((frame) => frame.type === "confirm");
+  };
+  assert.deepEqual(await reconnect(), [card]);
+  t.mock.timers.tick(2000);
+  assert.deepEqual(await reconnect(), []);
+});
+
+test("a cold Feed decline checks the whole displayed title before offering a confirmation", async (t) => {
+  const summary = "A  " + "B".repeat(198);
+  const { instance, ws, invite, event, say, sent, writes } = await invited(t, { summary });
+  assert.equal(invite.title, "A " + "B".repeat(198));
+  const decline = (id: string) => say({ type: "feed.act", id, item: invite.id, action: "rsvp", answer: "no" });
+  instance.calendar.invalidate("googlecalendar");
+  event.summary = summary.slice(0, -1) + "C";
+  await decline("changed");
+  assert.equal(sent.find((frame) => frame.id === "changed")?.type, "error");
+  assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+  assert.equal(instance.waiting(ws as never), false);
+  assert.deepEqual(writes, []);
+
+  instance.calendar.invalidate("googlecalendar");
+  event.summary = summary;
+  await decline("same");
+  const card = sent.find((frame) => frame.type === "confirm");
+  assert.match(card?.prompt, /decline/);
+  await say({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+  assert.deepEqual(writes.map((row) => row.rsvp_response), ["declined"]);
+});
+
+test("the same window can ask again at the original RSVP cutoff without reviving the old card", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+  const { instance, ws, say, sent, invite, writes } = await invited(t, { start: at(3), end: at(4) });
+  const ask = (id: string, answer: string) => say({ type: "feed.act", id, item: invite.id, action: "rsvp", answer });
+  await say({ type: "calendar.get", id: "first", from: now, to: now + DAY });
+  t.mock.timers.tick(HOUR - 1000);
+  await ask("decline", "no");
+  const first = sent.findLast((frame) => frame.type === "confirm");
+  assert.equal(first.expires_at, now + HOUR);
+  assert.equal(instance.waiting(ws as never), true);
+  await ask("blocked", "yes");
+  assert.match(sent.find((frame) => frame.id === "blocked").error, /Answer the open confirmation/);
+  t.mock.timers.tick(1000);
+  assert.equal(instance.waiting(ws as never), false);
+  await say({ type: "feed.get", id: "fresh" });
+  await ask("accept", "yes");
+  const next = sent.findLast((frame) => frame.type === "confirm");
+  assert.notEqual(next.id, first.id);
+  assert.match(next.prompt, /accept/);
+  await say({ type: "confirm.answer", id: first.id, yes: true, source: "tap" });
+  assert.equal(sent.findLast((frame) => frame.id === first.id).error, "confirmation_changed");
+  assert.equal(instance.waiting(ws as never), true);
+  assert.deepEqual(writes, []);
+  await say({ type: "confirm.answer", id: next.id, yes: true, source: "tap" });
+  assert.deepEqual(writes.map((row) => row.rsvp_response), ["accepted"]);
+});
+
+test("an Outlook press keeps its original read through connection lookup, live comparison and dispatch", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  for (const expires of ["lookup", "read", "dispatch", "later", "other calendar"]) {
+    const { instance, sent, say } = home();
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    const now = Date.now();
+    const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+    const row = { id: "event", subject: "Review", start: at(3), end: at(4) };
+    const read = async (tool: string) => tool === "OUTLOOK_LIST_CALENDARS" ? { value: [{ id: "main", name: "Work" }] } : { value: [row] };
+    const [event] = (await instance.calendar.get(["outlook"], read, now, now + DAY, "UTC")).events;
+    t.mock.timers.tick(HOUR - 1000);
+    const writes: string[] = [];
+    t.mock.method(instance, "cloudReads", async (_home: unknown, _check: boolean, canDispatch?: () => boolean) => {
+      if (expires === "lookup") t.mock.timers.tick(1000);
+      return { apps: ["outlook"], run: async (tool: string, args: Record<string, unknown>) => {
+        if (tool === "OUTLOOK_GET_CALENDAR_VIEW") {
+          assert.equal(args.calendar_id, event.calendar.slice("outlook:".length));
+          if (expires === "read") t.mock.timers.tick(1000);
+          return { value: [row] };
+        }
+        if (expires === "dispatch" || expires === "other calendar") t.mock.timers.tick(1000);
+        if (canDispatch?.() === false) throw new Error("Stopped before dispatch");
+        writes.push(tool);
+        return {};
+      } };
+    });
+    t.mock.method(instance, "calendarNow", async () => ({}));
+    if (expires === "other calendar") event.calendar = "outlook:other";
+    await say({ type: "calendar.delete", id: "press", event, seen: [] });
+    const success = expires === "later" || expires === "other calendar";
+    assert.deepEqual(writes, success ? ["OUTLOOK_DELETE_CALENDAR_EVENT"] : [], expires);
+    assert.equal(sent.find((frame) => frame.id === "press")?.type, success ? "calendar" : "error", expires);
+    assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+  }
+});
+
+test("a legacy Outlook delete needs a current read to warn about guests", async () => {
+  const { sent, say } = home();
+  const start = Date.now() + HOUR;
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await say({ type: "calendar.delete", id: "cold", event: { id: "outlook:event", calendar: "outlook:main", title: "Review", start, end: start + HOUR } });
+  assert.equal(sent.find((frame) => frame.id === "cold")?.type, "error");
+  assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+});
+
 test("an invite retains its source calendar when another calendar in the same account has the same event ID", async (t) => {
   const now = Date.now();
   const writes: { account?: string; calendar: unknown; event: unknown }[] = [];
@@ -6465,9 +6610,9 @@ test("an invite retains its source calendar when another calendar in the same ac
 });
 
 /** A home with one unanswered invite, and what Remy sent Google about it. */
-async function invited(t: { after: (done: () => void) => void }, given: { start?: { date: string } | { dateTime: string }; end?: { date: string } | { dateTime: string }; zone?: string } = {}) {
+async function invited(t: { after: (done: () => void) => void }, given: { summary?: string; start?: { date: string } | { dateTime: string }; end?: { date: string } | { dateTime: string }; zone?: string } = {}) {
   const now = Date.now(), at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
-  const event = { summary: "Board  prep", start: given.start ?? at(1), end: given.end ?? at(2), organizer: { email: "host@example.test" }, status: "needsAction" };
+  const event = { summary: given.summary ?? "Board  prep", start: given.start ?? at(1), end: given.end ?? at(2), organizer: { email: "host@example.test" }, status: "needsAction" };
   const google: { answers: boolean; down: boolean; silent: boolean; full?: boolean; says?: string; hold?: Promise<void>; read?: () => void } = { answers: true, down: false, silent: false }, writes: Record<string, unknown>[] = [];
   const provider = homeReadProvider(async (tool, args) => {
     const done = (data: unknown) => Response.json({ result_type: "completed", data });
@@ -7354,7 +7499,7 @@ test("dismissing a stale Gmail card cannot clear its unresolved pre-upgrade send
     throw new Error("Unexpected fixture tool: " + tool);
   });
   try {
-    const { say, sent, sql } = home({ COMPOSIO_API_KEY: "fixture" });
+    const { say, press, sent, sql } = home({ COMPOSIO_API_KEY: "fixture" });
     sql.exec("INSERT INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", "gmail:m1", now, "Fixture reply.");
     for (const action of ["done", "snooze"]) {
       await say({ type: "feed.act", id: action, item: "gmail:m1", action, until: now + HOUR });
@@ -7364,7 +7509,7 @@ test("dismissing a stale Gmail card cannot clear its unresolved pre-upgrade send
     await say({ type: "feed.get", id: "feed" });
     const items = sent.find((frame) => frame.id === "feed").items as FeedItem[];
     assert.equal(items.length, 2);
-    await say({ type: "feed.send", id: "retry", replies: [{ item: items[0].id, text: "Fixture reply." }] });
+    await press({ type: "feed.send", id: "retry", replies: [{ item: items[0].id, text: "Fixture reply." }] });
     assert.equal(provider.calls.some(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD"), false);
     assert.equal(items[0].maybe_sent, true);
     assert.deepEqual(sent.find((frame) => frame.id === "retry")?.failed, [{

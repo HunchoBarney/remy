@@ -59,6 +59,11 @@ it("keeps a notice off the message box, and gives the place back when it goes", 
   // A list of what waits for him ends above it meanwhile.
   const under = () => document.documentElement.style.getPropertyValue("--notice-under")
   expect(under()).toBe(74 + 54 + 12 + "px")
+  const matches = HTMLElement.prototype.matches
+  vi.spyOn(HTMLElement.prototype, "matches").mockImplementation(function (this: HTMLElement, selector) { return selector === ":hover" || matches.call(this, selector) })
+  ref.current!.querySelector("ol")!.insertAdjacentHTML("beforeend", "<li data-sonner-toast></li>")
+  act(() => { dispatchEvent(new Event("resize")) })
+  expect([folded, edge(), under()]).toEqual([false, "74px", 74 + 2 * 54 + 14 + 12 + "px"])
   ref.current!.innerHTML = ""
   act(() => { dispatchEvent(new Event("resize")) })
   expect(edge() + under()).toBe("")

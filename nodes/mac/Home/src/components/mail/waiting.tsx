@@ -23,7 +23,7 @@ export function Waiting() {
       <Rows>
         {confirms.map((confirm) => <div key={confirm.id} className={ROW_CARD}><ConfirmCard confirm={confirm} row /></div>)}
         {stuck.map((out) => (
-          <Row key={out.key} lead={<PersonAvatar person={{ name: out.to[0] ?? "" }} />} title={out.subject || "(No subject)"} about={["To " + out.to.join(", ")]} onPress={() => desk.reopen(out.key)}>
+          <Row key={out.key} lead={<PersonAvatar person={{ name: out.to[0] ?? "" }} />} title={out.subject || "(No subject)"} about={["To " + out.to.join(", ")]} onPress={() => out.state === "unsure" ? void desk.checkSent(out.key) : desk.reopen(out.key)}>
             <p className="text-small text-pretty text-coral">{whyStuck(out)}</p>
             <div className="-ml-2 pt-0.5" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}><StuckActions out={out} /></div>
           </Row>

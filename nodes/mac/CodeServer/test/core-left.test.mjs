@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { bundle } from "../build.mjs";
 import { Journal } from "../src/core/journal.ts";
+import { existsSync, linkSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { SentFiles } from "../src/core/files.ts";
 
 const outfile = join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), `remy-core-left-${process.pid}.mjs`);
 let harness;
@@ -686,3 +688,76 @@ test("words that a working run took aren't said again when only that couldn't be
     await until(() => journal.saved.said[0].given || journal.saved.said[0].queue);
     assert.deepEqual([failed, steered, journal.saved.said[0].given], [true, ["From him."], true]);
   }));
+
+test("a returning Mac applies the stop for its prior run before delivering any more work", () =>
+  trial(unread, async (mac, again) => {
+    const reconnect = (host) => {
+      host.core.connect("Mac", [], false, false, "opening-2");
+      host.core.receive(JSON.stringify({ type: "runner.ready", acked: {}, commands: [
+        { command: "old-message", op: "message", run: "run_x", text: "No longer wanted" },
+        { command: "stop-old", op: "stop", run: "run_x" },
+      ] }), false);
+    };
+    reconnect(mac);
+    await until(() => mac.saved().state === "stopped");
+    assert.deepEqual(mac.sent, []);
+    assert.equal(mac.saved().said.some((word) => word.key === "old-message"), false);
+    mac.core.shut();
+    const fresh = await again();
+    reconnect(fresh);
+    await fresh.rests();
+    assert.equal(fresh.saved().state, "stopped");
+    assert.deepEqual(fresh.sent, []);
+  }));
+
+for (const kind of ["unrelated", "hardlink", "symlink", "foreign", "interrupted", "missing"]) {
+  test("ordinary helper startup respects a pending journal path: " + kind, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "remy-startup-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const base = join(root, "base");
+    const runId = "run_00000000-0000-4000-8000-000000000001";
+    const file = { id: "fil_00000000-0000-4000-8000-000000000002", name: "a.txt", size: 1, type: "text/plain" };
+    const journal = Journal.create(join(base, "harness", "runs"), runId, { runId, prompt: "A", ...SPEC, files: [file] });
+    const files = join(base, "harness", "files");
+    const store = new SentFiles({ root: files, shown: join(base, "userdata", "attachments"), journal: () => journal,
+      ask: (part) => queueMicrotask(() => store.got({ ...part, data: "AQ==" })) });
+    await store.bring({ runId, work: runId, text: "", files: [file], signal: new AbortController().signal });
+    journal.save({ state: "done" });
+    assert.ok(journal.saved.localCopies?.[file.id]);
+    rmSync(join(files, runId, file.id, file.name));
+    const record = join(base, "harness", "runs", runId, "run.json");
+    const staged = record + ".next";
+    const neighbor = join(root, "neighbor");
+    const original = readFileSync(record);
+    writeFileSync(neighbor, "keep", { mode: 0o600 });
+    const pending = kind === "foreign" ? original.toString().replace(runId, runId.slice(0, -1) + "9") : "keep";
+    if (kind === "unrelated" || kind === "foreign") writeFileSync(staged, pending, { mode: 0o600 });
+    if (kind === "hardlink") linkSync(neighbor, staged);
+    if (kind === "symlink") symlinkSync(neighbor, staged);
+    if (kind === "interrupted") writeFileSync(staged, original.subarray(0, 72), { mode: 0o600 });
+    const mac = await open(root);
+    t.after(() => mac.core.shut());
+    if (kind === "interrupted" || kind === "missing") {
+      assert.ok(!mac.saved(runId).localCopies && !JSON.parse(readFileSync(record, "utf8")).localCopies);
+      assert.equal(existsSync(staged), false);
+    } else {
+      assert.ok(readFileSync(neighbor, "utf8") === "keep");
+      assert.ok(existsSync(staged) && readFileSync(staged, "utf8") === pending);
+      assert.ok(original.equals(readFileSync(record)) && mac.saved(runId).localCopies?.[file.id]);
+    }
+  });
+}
+
+test("an older helper shuts down without changing the next helper's record", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "remy-cut-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const mac = await open(root, { task: {} });
+  mac.core.host.look = () => ({ threadId: "task", active: true, sent: true });
+  const runs = join(root, "base", "harness", "runs");
+  Journal.all(runs)[0].save({ app: "opening-2" });
+  const record = join(runs, "run_x", "run.json");
+  const before = readFileSync(record);
+  mac.core.shut();
+  assert.ok(readFileSync(record).equals(before));
+  assert.equal(existsSync(record + ".next"), false);
+});

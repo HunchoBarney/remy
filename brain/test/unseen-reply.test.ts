@@ -1,3 +1,4 @@
+import { reviewing } from "./reviewing.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
@@ -45,25 +46,27 @@ async function kay(t: TestContext) {
   sockets.push(ws);
   const settle = async () => { while (pending.length) await pending.shift(); };
   let asked = 0;
-  const say = async (message: Record<string, unknown>) => {
-    const id = String(++asked);
+  const wire = async (message: Record<string, unknown>) => {
+    const id = String(message.id ?? ++asked);
     await inside.webSocketMessage(ws as never, JSON.stringify({ id, ...message }));
     await settle();
     return sent.filter((answer) => answer.id === id).at(-1);
   };
+  const say = reviewing(wire);
   const writes = (id: string, from: string, text: string, more: Partial<FakeMessage> = {}) =>
     mine.add({ id, thread: "a", from, subject: "Contract", text, at: Date.now() - 1_000, labels: ["INBOX", "UNREAD"], ...more });
   writes("a1", DANA, "Can you confirm the 60 day exit?", { at: Date.now() - HOUR });
   const rows = async () => (await say({ type: "feed.get", mail: true })).mail.filter((one: any) => one.title === "Contract");
   const [{ id: item }] = await rows();
   return {
-    composio, mine, inside, item, logged, say, writes, rows, sent,
+    composio, mine, inside, item, logged, say, wire, writes, rows, sent,
     /** Home hears of new mail, as it does when Gmail tells it. */
     arrives: async (...message: Parameters<typeof writes>) => { writes(...message); inside.mailChanged("owner"); await settle(); },
     card: (seen?: string[], of = item, text = YES) => say({ type: "feed.send", replies: [{ item: of, text, ...(seen && { seen }) }] }),
     mail: async (key: string, shown?: string[], more: Record<string, unknown> = {}) => {
       const from = sent.length;
-      await say({ type: "mail.send", compose: { key, account: work, to: ["dana@acme.example"], subject: "Re: Contract", text: YES, thread: "a", ...(shown && { shown }), ...more }, hold: 0 });
+      const answer = await say({ type: "mail.send", compose: { key, account: work, to: ["dana@acme.example"], subject: "Re: Contract", text: YES, thread: "a", ...(shown && { shown }), ...more }, hold: 0 });
+      if (answer?.type === "error") return answer;
       const last = () => sent.slice(from).flatMap((one) => one.type === "mail.outbox" ? one.items ?? [] : []).filter((one: any) => one.key === key && ["sent", "failed", "unsure"].includes(one.state)).at(-1);
       await until(() => Boolean(last()));
       await settle();
@@ -98,7 +101,7 @@ test("Mail: a conversation that can't be read sends nothing, and the same reply 
 });
 
 test("Mail: new mail, a forward and a reply from an older Home are sent without reading the conversation", async (t) => {
-  const { writes, mail, reads, composio } = await kay(t);
+  const { writes, mail, reads, composio, wire } = await kay(t);
   writes("a2", PRIYA, "Please hold off.");
   const before = reads();
   assert.equal((await mail("new-0001", undefined, { thread: undefined, subject: "Lunch" })).state, "sent");
@@ -106,7 +109,11 @@ test("Mail: new mail, a forward and a reply from an older Home are sent without 
   await mail("forward-0001", undefined, { thread: undefined, forward: "a1", subject: "Fwd: Contract" });
   assert.equal(composio.of("GMAIL_FORWARD_MESSAGE").length, 1);
   assert.equal(reads(), before);
-  assert.equal((await mail("reply-0001")).state, "sent");
+  const old = await wire({ type: "mail.send", compose: { key: "reply-0001", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text: YES, thread: "a" }, hold: 0 });
+  assert.match(old.error, /update remy/i);
+  assert.equal(composio.of("GMAIL_REPLY_TO_THREAD").length, 0);
+  assert.equal((await mail("reply-0001", ["a1", "a2"])).state, "sent");
+  assert.equal(composio.of("GMAIL_REPLY_TO_THREAD").length, 1);
 });
 
 for (const where of ["Mail", "Home"] as const) {
@@ -142,8 +149,8 @@ for (const where of ["Mail", "Home"] as const) {
       if (!String(url).endsWith("/execute") || JSON.parse(String(init.body)).tool_slug !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return real(url, init);
       return Response.json({ result_type: "completed", data: answer(++page) });
     }) as typeof fetch);
-    assert.equal(await send(it), "sent");
-    assert.deepEqual(it.replies(), [YES]);
+    assert.equal(await send(it), "failed");
+    assert.deepEqual(it.replies(), []);
     assert.equal(it.logged.some((line) => line.includes("gmail_thread_unproven")), !what.startsWith("messages"));
   });
 
@@ -152,8 +159,8 @@ for (const where of ["Mail", "Home"] as const) {
     const real = globalThis.fetch;
     t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => String(url).endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"
       ? Response.json({ result_type: "completed", data: { historyId: "7" } }) : real(url, init)) as typeof fetch);
-    assert.equal(await send(it), where === "Mail" ? "sent" : "failed");
-    assert.deepEqual(it.replies(), where === "Mail" ? [YES] : []);
+    assert.equal(await send(it), "failed");
+    assert.deepEqual(it.replies(), []);
   });
 }
 
@@ -269,7 +276,12 @@ for (const [which, seen] of [["the new", ["a1"]], ["an older", undefined]] as co
   assert.equal(held.failed?.[0].error ?? held.error, HIS);
   assert.deepEqual([it.replies(), it.mine.drafts.size, (await it.rows()).length], [[], 1, 1]);
   it.mine.run("GMAIL_DELETE_DRAFT", { draft_id: id });
-  await it.card(seen && [...seen]);
+  if (!seen) {
+    const old = await it.wire({ type: "feed.send", replies: [{ item: it.item, text: YES }] });
+    assert.match(old.error, /update remy/i);
+    assert.deepEqual(it.replies(), []);
+  }
+  await it.card(["a1"]);
   assert.deepEqual(it.replies(), [YES]);
 });
 

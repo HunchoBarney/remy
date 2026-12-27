@@ -61,6 +61,17 @@ export class Files {
     return row && { name: String(row.name), type: String(row.type), size: Number(row.size), got: Number(row.got), text: Boolean(row.text), claimed: Boolean(row.claimed) };
   }
 
+  removals(logs: readonly string[]): Record<string, number[]> {
+    const threads = logs.filter((id) => id.startsWith("thr_"));
+    const pending: Record<string, number[]> = Object.fromEntries(threads.map((id) => [id, []]));
+    const { sql } = this.store;
+    if (!threads.length || !sql.exec("SELECT 1 FROM core_commands WHERE op = 'forget' LIMIT 1").toArray().length) return pending;
+    const rows = sql.exec(`SELECT DISTINCT e.log, e.seq FROM core_events e, json_each(e.body, '$.files') f
+      WHERE e.log IN (${threads.map(() => "?").join(",")}) AND f.value IN (SELECT run FROM core_commands WHERE op = 'forget')`, ...threads);
+    for (const { log, seq } of rows.toArray()) pending[String(log)].push(Number(seq));
+    return pending;
+  }
+
   /** How many more bytes of files the home takes. */
   room(): number {
     const kept = Number(this.store.sql.exec("SELECT coalesce(sum(size), 0) AS kept FROM core_files").toArray()[0].kept);

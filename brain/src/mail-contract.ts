@@ -176,6 +176,19 @@ export type MailHelp =
   | { kind: "event"; event: MailEventDraft | null }
   | { kind: "task"; task: MailTaskDraft };
 
+export type GmailReview = {
+  subject?: string;
+  checkOnly?: true;
+  cc?: string[];
+  bcc?: string[];
+  files?: MailFile[];
+  signature?: string;
+  ticket: string;
+  from: string;
+  to: string[];
+  messages: { id: string; from: string; text: string; sent: boolean; at: number }[];
+};
+
 export type MailRequest =
   | { type: "mail.accounts"; id: string; checks?: { account: string; label: string }[] }
   | { type: "mail.list"; id: string; accounts?: string[]; view: MailView; /** By account: only the mailboxes named here are read, each from its cursor. */ cursors?: Record<string, string> }
@@ -184,20 +197,24 @@ export type MailRequest =
   | { type: "mail.file"; id: string; account: string; message: string; file: MailFile; /** A small picture's bytes as a data: URL instead of a link. */ inline?: true }
   | { type: "mail.label"; id: string; account: string; address: string; edit: LabelEdit }
   | { type: "mail.change"; id: string; account: string; threads: string[]; change: MailChange }
+  | { type: "mail.review"; id: string; compose: MailCompose; draftHeaders?: true }
+  | { type: "mail.submit"; id: string; compose: MailCompose; ticket: string; hold?: number }
+  | { type: "mail.review.cancel"; id: string; ticket: string }
   | { type: "mail.send"; id: string; compose: MailCompose; /** How long Undo works, in ms. */ hold?: number }
   | { type: "mail.unsend"; id: string; key: string }
   /** `keys`: messages he pressed Send on that Home never heard about. */
-  | { type: "mail.outbox"; id: string; keys?: string[]; /** Messages he's writing, by key or Gmail draft, to hear which are over. */ writing?: string[] }
+  | { type: "mail.outbox"; id: string; keys?: string[]; check?: string; /** Messages he's writing, by key or Gmail draft, to hear which are over. */ writing?: string[] }
   | { type: "mail.outbox.item"; id: string; key: string }
   | { type: "mail.outbox.clear"; id: string; key: string }
   /** `base`: the version of the conversation's reply these words build on, 0 when there was none. With another there by now, nothing is saved. */
-  | { type: "mail.draft.save"; id: string; compose: MailCompose; base?: number }
-  | { type: "mail.draft.discard"; id: string; account: string; draft: string; opened?: string }
+  | { type: "mail.draft.save"; id: string; compose: MailCompose; base?: number; replaces?: { draft: string; opened: string } }
+  | { type: "mail.draft.discard"; id: string; account: string; draft: string | { id: string; opened: string }; opened?: string }
   | { type: "mail.upload"; id: string; account: string; name: string; mime: string; md5: string; size: number }
   | { type: "mail.help"; id: string; account: string; thread: string; kind: MailHelp["kind"]; /** What he wants the reply to say, in his words. */ note?: string };
 
 /** What the brain answers. A request that failed gets `{ type: "error", id, error }` like every other one. */
 export type MailAnswer =
+  | { type: "mail.review"; id: string; review: GmailReview }
   | { type: "mail.accounts"; id: string; accounts: MailAccount[] }
   /** One per mailbox as it arrives, `left` counting down to 0. With no mailbox connected: one with no page. */
   | { type: "mail.page"; id: string; page?: MailPage; left: number }
@@ -210,7 +227,7 @@ export type MailAnswer =
   /** A draft was discarded. */
   | { type: "ok"; id: string }
   /** Answers a send, an undo, a mail.outbox or a mail.outbox.clear; pushed without an id whenever a message moves on. Newest first. */
-  | { type: "mail.outbox"; id?: string; items: MailOut[]; /** Which of the `keys` asked about, or the one just sent, are used up: that message went before, or he dealt with it elsewhere. */ spent?: string[]; /** Which of `writing` are over: he sent them, or another reply instead. */ over?: string[] }
+  | { type: "mail.outbox"; id?: string; items: MailOut[]; checked?: string; /** Which of the `keys` asked about, or the one just sent, are used up: that message went before, or he dealt with it elsewhere. */ spent?: string[]; /** Which of `writing` are over: he sent them, or another reply instead. */ over?: string[] }
   | { type: "mail.outbox.item"; id: string; item: MailOut }
   /** Pushed, never an answer: a reply he sent from Home is in this conversation now, or, with no `thread`, a new email of his went or was thrown away. `draft` is the one that is over with it, which it was saved as or took the place of, and `key` the message in Mail that was. */
   | { type: "mail.replied"; id?: undefined; account: string; thread: string; draft?: string; key?: string }

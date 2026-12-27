@@ -7,6 +7,7 @@ import { MockBrain } from "@/bridge/mock"
 import { withMailDesk } from "@/bridge/mock-mail-desk"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { GmailCheck } from "@/components/gmail-check"
 import { toInbox } from "@/components/mail/actions"
 import type { MailRow } from "@/lib/mail"
 import { composeOf, withTyped } from "@/lib/mail-compose"
@@ -282,6 +283,7 @@ test.each(["Enter", "Tab"])("%s rechecks a pending name when only a delayed Mail
     else say()
   })
   const { client, paste, preview, field, writer, selected, east, west, key, of } = await openRecipients("Lunch?", setup)
+  await vi.waitFor(() => expect(client.state.feedCurrent).toBe(true))
   const desk = client.mail.desk!
   const accounts = desk.snapshot().accounts!
   const account = accounts[0].key
@@ -1063,4 +1065,14 @@ test("a partial removal stays visible as confirmed rows leave the label folder",
   await act(async () => { desk.receive({ type: "mail.labelled", id: of("mail.label")[0].id, label: "Label_shared", done: [rows[0].id] }) })
   expect(desk.snapshot().selected.size).toBe(1)
   expect(document.querySelector("[role=dialog]")?.textContent).toContain("Gmail confirmed 1 of 2 conversations")
+})
+
+test.each(["AW: Contract", ""])("the Gmail check shows the reviewed sender and draft subject: %s", async (subject) => {
+  page = document.body.appendChild(document.createElement("div"))
+  root = createRoot(page)
+  const review = { ticket: "ticket", from: "alias@work.example", to: ["dana@acme.example"], subject, messages: [] }
+  await act(async () => root!.render(<GmailCheck review={review} refresh={() => {}} />))
+  const shown = page.querySelector('[aria-label="Gmail reply review"]')?.textContent
+  expect(shown).toContain("From alias@work.example")
+  expect(shown).toContain("Subject: " + (subject || "(no subject)"))
 })

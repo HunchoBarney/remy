@@ -162,13 +162,19 @@ export async function handleCalendarWindow(host: WindowCalendarHost, ctx: Window
     case "calendar.update":
       return handleCalendarWrite(host, ctx, message);
     case "calendar.delete": {
-      const googleTarget = String(message.event?.calendar ?? "").startsWith("googlecalendar:");
-      const { google, run } = googleTarget || message.seen ? await host.cloudReads(home) : {};
+      const target = String(message.event?.calendar ?? "");
+      const googleTarget = target.startsWith("googlecalendar:");
+      const pressed = Array.isArray(message.seen) && target.startsWith("outlook:") ? host.calendar.remove(message.event, timeZone, undefined, true) : undefined;
+      const current = pressed && "prompt" in pressed ? host.calendar.deleteCheck(pressed.action) : undefined;
+      const stopped = () => ws.readyState >= 2 || admission?.live() === false;
+      const { google, run } = googleTarget || message.seen ? await host.cloudReads(home, true, current && (() => !stopped() && current())) : {};
       if (ws.readyState >= 2) return;
       if (admission?.live() === false) throw new Refusal("Stopped before deleting the event.");
       if (googleTarget && !google?.writable) throw new Refusal("Refresh the calendar first.");
-      const asked = host.calendar.remove(message.event, timeZone, google);
-      const done = Array.isArray(message.seen) && "prompt" in asked ? await deletePressed(host.calendar, asked, message as unknown as PressedDelete, run, timeZone, () => ws.readyState >= 2 || admission?.live() === false) : asked;
+      if (current && !current()) throw new Refusal("Refresh the calendar first.");
+      const asked = pressed ?? host.calendar.remove(message.event, timeZone, google);
+      const done = Array.isArray(message.seen) && "prompt" in asked ? await deletePressed(host.calendar, asked, message as unknown as PressedDelete, run, timeZone, stopped, current) : asked;
+      if ("prompt" in done && done.action.tool === "OUTLOOK_DELETE_CALENDAR_EVENT" && !host.calendar.reviews.has(done.action)) throw new Refusal("Refresh the calendar first.");
       if ("prompt" in done) host.ask(ws, done);
       else host.didWrite(message, done);
       send({ type: "calendar", id: message.id, ...(await host.calendarNow(home, timeZone)), ...("prompt" in done ? {} : { deleted: true }) });

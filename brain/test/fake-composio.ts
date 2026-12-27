@@ -99,7 +99,7 @@ export function fakeComposio(accounts: FakeAccount[], user = "owner") {
       if (account.delay) await wait(account.delay, init.signal);
       if (account.fail) return Response.json({ error: { message: "stand-in failure" } }, { status: account.fail });
       if (account.reads === false && !body.arguments?.ids_only) return Response.json({ error: { message: "stand-in failure" } }, { status: 503 });
-      const set = account.tools?.[body.tool_slug];
+      const set = account.tools?.[body.tool_slug] ?? (account.app === "gmail" && body.tool_slug === "GMAIL_GET_PROFILE" ? { emailAddress: "me@example.test" } : undefined);
       const data = set !== undefined ? (typeof set === "function" ? set(body.arguments) : set)
         : account.app === "gmail" ? gmail(account, body.tool_slug, body.arguments) : { items: [], issues: [], user: { id: "me" }, messages: { matches: [] }, data: { user_id: "me" } };
       return Response.json({ result_type: "completed", data });

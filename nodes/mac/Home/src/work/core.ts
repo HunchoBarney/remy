@@ -703,8 +703,11 @@ export class CoreSource implements WorkSource {
   }
 
   private async watch() {
-    const { to: talk, aim } = this
-    await this.ask({ type: "core.watch", logs: [...this.shown.keys()].slice(-MAX_LOGS), talk, aim }).then(() => { this.told = aim }, () => undefined)
+    const { to: talk, aim, copy, starting } = this
+    await this.ask({ type: "core.watch", logs: [...this.shown.keys()].slice(-MAX_LOGS), talk, aim }).then(({ revision, removals }) => {
+      this.told = aim
+      if (removals && copy === this.copy && starting === this.starting && copy.removals(revision, removals)) this.changed()
+    }, () => undefined)
   }
 
   talk = (to: string | Open | null) => {
@@ -868,6 +871,7 @@ export class CoreSource implements WorkSource {
     switch (message.type) {
       case "core.changed":
         if (!this.synced) return void this.early.push(message)
+        if (message.removals) this.copy.removals(message.revision, message.removals)
         return this.take(message, true)
       case "core.live": {
         const now = this.lives.get(message.run)

@@ -30,6 +30,10 @@ const choose = async (t, scenario) => {
   const reads = () => frames("mail.thread").map(({ thread }) => thread).filter((one) => one?.id === dana.thread)
   const open = async () => {
     await me.go("Mail")
+    if (scenario === "incoming" && reads().length) {
+      await page.getByRole("button", { name: /^Drafts/ }).first().click()
+      await page.getByRole("button", { name: /^Inbox/ }).first().click()
+    }
     await page.locator("[aria-label=Conversations] [role=listitem]").filter({ hasText: "Contract redlines" }).first().click()
     await reader.getByRole("heading", { name: /Contract redlines/ }).waitFor()
   }
@@ -72,7 +76,7 @@ const choose = async (t, scenario) => {
   const dialog = page.getByRole("dialog"), input = dialog.getByRole("textbox").first()
   let seed
   if (other) {
-    const item = await until("Home hasn't loaded the question", () => frames("feed.detail").map(({ item }) => item).findLast((one) => one?.conversation === dana.thread && one.seen?.length))
+    const item = await until("Home hasn't loaded the question", () => frames("feed.detail").map(({ item }) => item).findLast((one) => one?.connection_key && one.seen?.some((id) => rig.services.world.gmail.all.some((message) => message.messageId === id && message.threadId === dana.thread))))
     await input.fill(mine)
     seed = await rig.mac.ask({ type: "mail.draft.save", base: 0,
       compose: { key: "compose-other", account: item.connection_key, thread: dana.thread, text: BEGUN, subject: "Re: Contract redlines", to: [dana.to] } })
@@ -104,7 +108,7 @@ for (const scenario of ["first read", "copy", "bound"]) test(`Keep this one on H
     await writer.getByLabel("Bcc", { exact: true }).fill("ben@example.com,")
   }
   await writer.getByRole("button", { name: /^Send/ }).first().click()
-  const sent = await until("Mail never handed off the chosen words", () => frames("mail.send").find(({ compose }) => compose.thread === dana.thread)?.compose)
+  const sent = await until("Mail never handed off the chosen words", () => frames("mail.submit").find(({ compose }) => compose.thread === dana.thread)?.compose)
   const current = reads().at(-1)
   const gmail = rig.services.world.gmail.all.find((one) => one.threadId === dana.thread && one.labelIds.includes("DRAFT"))
   assert.deepEqual([current.saved, sent.base, sent.draft, sent.opened, sent.text], [choice.version, choice.version, current.saved_draft, gmail.messageId, mine])
@@ -146,7 +150,7 @@ test("Keep this one on Home: read a new question, then explicitly save the held 
   assert.ok(saved.opened && second.compose.shown.includes(next.messageId))
   await until("the reviewed words weren't saved", () => dana.drafts().join() === mine)
   assert.equal(await box.inputValue(), mine)
-  assert.equal(frames("mail.send").length, 0)
+  assert.equal(frames("mail.send").length + frames("mail.submit").length, 0)
   t.diagnostic(JSON.stringify({ scenario: "incoming", base: choice.version, refused: first.compose.shown, approved: second.compose.shown, saved: saved.version, writes: changes(rig).map(({ tool }) => tool) }))
   assert.deepEqual(me.errors, [])
 })
@@ -175,7 +179,7 @@ for (const cache of ["warm", "cold", "stale"]) for (const action of ["save", "se
   let compose
   if (send) {
     await writer.getByRole("button", { name: /^Send/ }).first().click()
-    compose = await until("Mail never handed off the edited reply", () => frames("mail.send").at(-1)?.compose)
+    compose = await until("Mail never handed off the edited reply", () => frames("mail.submit").at(-1)?.compose)
     assert.deepEqual([compose.base, compose.draft, frames("mail.draft.save").length], [choice.version, choice.draft, 0])
     if (stale) {
       revise()

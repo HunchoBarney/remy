@@ -202,7 +202,7 @@ export abstract class MailReader {
     const account = "account" in message ? message.account : "compose" in message ? message.compose.account : undefined
     if (!this.state.on) return Promise.reject(new MailError("Mail isn't available", "gone"))
     if (account && !this.allows(account)) return Promise.reject(new MailError("Mailbox removed", "gone"))
-    if (account && (message.type === "mail.draft.save" || message.type === "mail.draft.discard" || message.type === "mail.send" || message.type === "mail.attach") && !this.writable(account)) return Promise.reject(new MailError("Mailbox unavailable", "gone"))
+    if (account && (message.type === "mail.draft.save" || message.type === "mail.draft.discard" || message.type === "mail.send" || message.type === "mail.submit" || message.type === "mail.review" || message.type === "mail.attach") && !this.writable(account)) return Promise.reject(new MailError("Mailbox unavailable", "gone"))
     if (!this.state.online) return Promise.reject(new MailError("Offline", "offline"))
     return new Promise((resolve, reject) => {
       const end = () => {

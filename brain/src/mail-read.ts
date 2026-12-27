@@ -96,12 +96,25 @@ const line = (value: string, max: number) => unescape(value).replace(/[\p{Cc}\p{
 export const messageId = (raw: Raw) => [raw.messageId, raw.message_id, raw.id].find(gmailId);
 export const threadId = (raw: Raw) => [raw.threadId, raw.thread_id].find(gmailId);
 
+export function sentReceipt(raw: unknown, expected?: string): raw is Raw {
+  if (!isGmailRow(raw)) return false;
+  const thread = threadId(raw);
+  if (expected && thread && thread !== expected) return false;
+  return raw.labelIds == null ? Boolean(messageId(raw) && thread) : gmailLabels(raw).has("SENT");
+}
+
 function header(raw: Raw, name: string): unknown {
   const headers = list(raw.payload?.headers ?? raw.headers);
   return headers.find((one) => text(one.name).toLowerCase() === name)?.value;
 }
 
 export const messageAt = (raw: Raw) => when(raw.messageTimestamp ?? raw.internalDate) || when(header(raw, "date"));
+export function messageThrough(raw: Raw) {
+  const stamp = raw.messageTimestamp ?? raw.internalDate;
+  const at = messageAt(raw);
+  return at && /^\d{10}$/.test(String(stamp)) ? at + 999 : at;
+}
+
 const subject = (raw: Raw) => headerText(raw.subject ?? raw.preview?.subject ?? header(raw, "subject")).slice(0, 500);
 export const sender = (raw: Raw): MailAddress => addresses(raw.sender ?? raw.from ?? header(raw, "from"))[0]
   ?? { name: headerText(raw.sender ?? raw.from ?? header(raw, "from")).slice(0, 200) || "Unknown", email: "" };
@@ -171,15 +184,15 @@ const attached = (raw: Raw): MailFile[] => list(raw.attachmentList).filter((file
 const PART = /^part:(\d{1,4}(?:\.\d{1,4}){0,12})$/;
 const partAt = (raw: Raw, path: string): Raw | undefined => path.split(".").slice(1).reduce<Raw | undefined>((part, n) => list(part?.parts)[Number(n)], raw.payload);
 
-interface Body { html?: string; text?: string; files: MailFile[]; inline: Record<string, MailFile> }
+interface Body { unreadable?: boolean; html?: string; text?: string; files: MailFile[]; inline: Record<string, MailFile> }
 
 /** The parts a mail app shows: the richest body, the files beside it, and the pictures its HTML points at. */
-function parts(raw: Raw): Body {
+function parts(raw: Raw, strict: boolean): Body {
   const draft = gmailLabels(raw).has("DRAFT");
   let incomplete = false;
   const found: Body = { files: [], inline: {} };
   const walk = (part: Raw, depth: number, path: string) => {
-    if (depth > 12) { incomplete = true; return; }
+    if (depth > 12) { found.unreadable = true; return; }
     const mime = text(part.mimeType).toLowerCase();
     const of = (name: string) => text(list(part.headers).find((one) => text(one.name).toLowerCase() === name)?.value);
     const name = headerText(part.filename);
@@ -188,28 +201,29 @@ function parts(raw: Raw): Body {
     if (words && !name && attachment) incomplete = true;
     if ((name || attachment) && !mime.startsWith("multipart/")) {
       const size = Number(part.body?.size);
+      if (strict && gmailLabels(raw).has("SENT") && (!name || !mime || !attachment || !Number.isSafeInteger(size) || size <= 0)) found.unreadable = true;
       const file = { id: attachment || `part:${path}`, name: name.slice(0, 255) || "Attachment", mime: mime || "application/octet-stream", ...(size > 0 ? { size } : {}) };
       const cid = of("content-id").replace(/^<|>$/g, "").trim();
       if (cid && mime.startsWith("image/") && !/^\s*attachment/i.test(of("content-disposition"))) found.inline[cid] = file;
       else found.files.push(file);
       return;
     }
-    const data = part.body?.data;
-    if (words && (draft || text(data))) {
+    if (mime === "text/html" || mime === "text/plain") {
+      const data = part.body?.data;
+      const decoded = typeof data === "string" ? bytes(data) : undefined;
+      if (!decoded || (!decoded.length && data !== "") || (part.body?.size !== undefined && Number(part.body.size) !== decoded.length)) {
+        found.unreadable = true;
+        return;
+      }
       const key = mime === "text/html" ? "html" : "text";
       const charset = /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1];
-      const decoded = typeof data === "string" ? bytes(data) : undefined;
       let body: string;
-      if (draft) {
-        if (!decoded || (part.body?.size !== undefined && part.body.size !== decoded.length)) { incomplete = true; return; }
-        try {
-          body = new TextDecoder(charset || "utf-8", { fatal: true, ignoreBOM: false }).decode(decoded);
-        } catch {
-          incomplete = true;
-          return;
-        }
-        if (!body && data !== "") { incomplete = true; return; }
-      } else body = decode(decoded, charset);
+      try {
+        body = strict ? new TextDecoder(charset || "utf-8", { fatal: true, ignoreBOM: false }).decode(decoded) : decode(decoded, charset);
+      } catch {
+        found.unreadable = true;
+        return;
+      }
       found[key] = found[key] === undefined ? body : `${found[key]}${key === "html" ? "<br>" : "\n\n"}${body}`;
     }
     const children = list(part.parts);
@@ -217,7 +231,7 @@ function parts(raw: Raw): Body {
     children.forEach((inner, n) => walk(inner, depth + 1, `${path}.${n}`));
   };
   if (raw.payload && typeof raw.payload === "object") walk(raw.payload, 0, "0");
-  if (draft && (incomplete || (!found.text && !found.html && (raw.messageText || raw.preview?.body)))) return { files: found.files, inline: {} };
+  if (draft && (incomplete || (!found.text && !found.html && (raw.messageText || raw.preview?.body)))) return { files: found.files, inline: {}, unreadable: true };
   const html = found.html;
   if (html !== undefined) {
     for (const [cid, file] of Object.entries(found.inline)) {
@@ -232,14 +246,19 @@ function parts(raw: Raw): Body {
   return found;
 }
 
-const hasParts = (raw: Raw) => Boolean(raw.payload && (text(raw.payload.body?.data) || list(raw.payload.parts).length || (raw.payload.body?.data === "" && gmailLabels(raw).has("DRAFT"))));
+const hasParts = (raw: Raw) => Boolean(raw.payload && (text(raw.payload.body?.data) || list(raw.payload.parts).length || (typeof raw.payload.body?.data === "string" && (gmailLabels(raw).has("DRAFT") || ["text/plain", "text/html"].includes(text(raw.payload.mimeType).toLowerCase())))));
 
 function message(raw: Raw, whole: boolean): MailMessage | undefined {
   const id = messageId(raw);
   if (!id) return;
   const labels = [...gmailLabels(raw)];
-  const body: Body = hasParts(raw) ? parts(raw) : { files: attached(raw), inline: {} };
-  if (whole && !labels.includes("DRAFT") && body.html === undefined && body.text === undefined && typeof raw.messageText === "string") {
+  const draft = labels.includes("DRAFT");
+  const strict = draft || (!whole && labels.includes("SENT"));
+  const mime = hasParts(raw);
+  const body: Body = mime ? parts(raw, strict) : { files: attached(raw), inline: {} };
+  if (strict && (body.unreadable || (mime && !body.text && !body.html && text(raw.messageText).trim()))) {
+    body.text = body.html = undefined;
+  } else if (whole && body.html === undefined && body.text === undefined && (!draft || (!mime && !raw.payload?.body && text(raw.messageText).trim()))) {
     const said = text(raw.messageText);
     body[HTML.test(said) ? "html" : "text"] = said;
   }
@@ -683,6 +702,267 @@ export async function draftIds(run: MailRun, signal?: AbortSignal): Promise<Map<
     seen.add(draft.id);
   }
   return ids;
+}
+
+const agrees = (raw: Raw, files: MailFile[]) => {
+  if (raw.attachmentList === undefined) return true;
+  const list = attached(raw);
+  return Array.isArray(raw.attachmentList) && raw.attachmentList.length === files.length && list.length === files.length
+    && list.every((file, i) => file.name === files[i].name && file.mime.toLowerCase() === files[i].mime
+      && (!file.id || file.id === files[i].id) && (file.size === undefined || file.size === files[i].size));
+};
+
+async function exactMessage(run: MailRun, id: string, mail: MailCompose, sent?: Raw): Promise<boolean> {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+  return matchesMessage(raw, id, mail, sent) === true;
+}
+
+export class DisputedCopy extends Error {}
+
+export async function sentEvidence(run: MailRun, id: string) {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+  if (!raw || messageId(raw) !== id || !gmailLabels(raw).has("SENT")) return;
+  const matches = (mail: MailCompose) => {
+    if (mail.forward) {
+      const title = subject(raw);
+      return !title || /^\s*fwd?\s*:/i.test(title);
+    }
+    if (mail.thread && !threadId(raw)) return true;
+    const match = matchesMessage(raw, id, mail, raw);
+    return match !== false && match !== "other recipients";
+  };
+  return { thread: threadId(raw), matches };
+}
+
+function matchingRecipients(raw: Raw, mail: Pick<MailCompose, "to" | "cc" | "bcc">, partial = false): boolean | undefined {
+  for (const field of ["to", "cc", "bcc"] as const) {
+    const fields = headerValues(raw, (key) => key.trim().toLowerCase() === field);
+    if (partial && !fields.length) continue;
+    const expected = (mail[field] ?? []).map((email) => email.toLowerCase());
+    const actual = fields.flatMap(named).map((email) => email.toLowerCase());
+    if (actual.some((email) => !EMAIL.test(email))) return;
+    if (actual.some((email) => !expected.includes(email))) return false;
+    if (expected.some((email) => !actual.includes(email))) return;
+  }
+  return true;
+}
+
+const plain = (value: string) => value.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
+
+export type KeptReply = { opened: string; from: string; subject: string; files: MailFile[] };
+export const inFlightDraft = Symbol("Gmail draft at dispatch");
+
+function draftHeaders(raw: Raw, full: boolean) {
+  const values = (field: string) => headerValues(raw, (key) => key.trim().toLowerCase() === field);
+  const senders = [...values("from"), ...values("sender")].map((value) => draftAddress(text(value).trim()));
+  const titles = values("subject");
+  const from = senders[0], subject = headerText(titles[0]);
+  if (full && (typeof header(raw, "from") !== "string" || typeof header(raw, "subject") !== "string")) return;
+  if (!from || senders.some((address) => address !== from) || !titles.length
+    || titles.some((title) => typeof title !== "string" || headerText(title) !== subject)) return;
+  return { from, subject };
+}
+
+function agreesWithDraft(raw: Raw, kept: KeptReply) {
+  const headers = draftHeaders(raw, false);
+  return headers?.from === kept.from && headers.subject === kept.subject && agrees(raw, kept.files)
+    && (!hasParts(raw) || JSON.stringify(message(raw, false)?.files) === JSON.stringify(kept.files));
+}
+
+export function reviewedDraftRow(raw: Raw, kept: KeptReply, mail: MailCompose) {
+  if (!agreesWithDraft(raw, kept)) return false;
+  if (hasParts(raw)) return !!raw.payload && matchingRecipients(raw.payload, mail) === true
+    && matchesMessage(raw, kept.opened, { ...mail, opened: kept.opened, subject: kept.subject }) === true;
+  return matchingRecipients(raw, mail, true) === true;
+}
+
+export async function readKeptReply(run: MailRun, mail: MailCompose, opened: string) {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: opened, format: "full" }));
+  if (!raw || !mail.draft || threadId(raw) !== mail.thread || gmailLabels(raw).has("SENT")) return;
+  const headers = draftHeaders(raw, true);
+  if (!headers || matchesMessage(raw, opened, { ...mail, opened, subject: headers.subject }) !== true) return;
+  const files = message(raw, false)?.files;
+  if (!files?.length || files.some((file) => !file.id || file.id.startsWith("part:"))) return;
+  const ids = [...await draftIds(run)].filter(([, draft]) => draft === mail.draft);
+  if (ids.length !== 1 || ids[0][0] !== opened) return;
+  const kept = { opened, ...headers, files };
+  const latest = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: opened, format: "full" }));
+  if (latest && threadId(latest) === mail.thread && !gmailLabels(latest).has("SENT") && hasParts(latest)
+    && draftHeaders(latest, true) && reviewedDraftRow(latest, kept, mail)) return kept;
+}
+
+function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose & { [inFlightDraft]?: KeptReply }, sent?: Raw): boolean | "other recipients" | "possible" | undefined {
+  const flat = sent && raw && mail.thread && !hasParts(raw) && !raw.payload?.body && !raw.payload?.parts && typeof raw.messageText === "string" && !!raw.messageText.trim();
+  const current = raw && message(raw, !!flat);
+  if (!raw || !current || current.more || current.id !== id || !current.labels.includes(sent ? "SENT" : "DRAFT") || current.labels.includes("TRASH")
+    || (!flat && !hasParts(raw)) || current.clipped || !agrees(raw, current.files) || (sent && !agrees(sent, current.files))) return;
+  if (sent && messageAt(raw) !== messageAt(sent)) return;
+  if (sent && threadId(sent) && threadId(raw) && threadId(sent) !== threadId(raw)) return;
+  if (sent && mail.thread && threadId(raw) && threadId(raw) !== mail.thread) return false;
+  const body = current.text === undefined ? undefined : deliveryText(current.text);
+  const expected = deliveryText(mail.text);
+  const possibleQuote = sent && mail.thread && body?.startsWith(expected) && /^[ \t]*\n/.test(body.slice(expected.length));
+  if (body !== undefined && body !== expected && !possibleQuote) return false;
+  if (current.html !== undefined || current.inline) {
+    if (!sent) return;
+    if (matchingRecipients(raw, mail) === false) return current.text === undefined ? false : "other recipients";
+    if (!mail.thread || !body || current.inline || current.files.length || mail.files?.length || mail.draft_files) return;
+  }
+  if (flat && current.files.length) return;
+  if (mail.draft_files) {
+    if (sent && mail.thread) {
+      const kept = mail[inFlightDraft];
+      if (!kept || flat || kept.opened !== id || current.labels.includes("DRAFT") || threadId(raw) !== mail.thread
+        || !draftHeaders(raw, true) || !agreesWithDraft(raw, kept) || !agreesWithDraft(sent, kept)) return;
+    } else if (mail.opened !== id || !current.files.length) return false;
+  } else {
+    const files = mail.files ?? [];
+    if (current.files.length !== files.length || files.some((file, i) => current.files[i].name !== file.name || current.files[i].mime !== file.mime.toLowerCase()
+      || current.files[i].size !== file.size || (sent && current.files[i].id !== file.key))) return false;
+  }
+  if (body === undefined) return;
+  if (!sent || !mail.thread) {
+    const value = header(raw, "subject") ?? raw.subject;
+    if (sent && typeof value !== "string") return;
+    const title = headerText(value);
+    if (sent && mail.forward) {
+      if (!/^\s*fwd?\s*:/i.test(title) || plain(title) !== plain(mail.subject)) return false;
+    } else if (title !== mail.subject) return false;
+  }
+  const recipients = matchingRecipients(raw, mail);
+  if (recipients === false) return "other recipients";
+  if (body === expected && current.html === undefined) return recipients;
+  return recipients && threadId(raw) === mail.thread ? "possible" : undefined;
+}
+
+export const deliveryText = (text: string) => text.replace(/\r\n/g, "\n");
+
+export function replyHeaders(raw: Raw) {
+  return header(raw, "in-reply-to") != null || header(raw, "references") != null;
+}
+
+export function couldBeHome(mail: MailCompose) {
+  return !mail.forward && !mail.files?.length && !mail.draft_files && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length;
+}
+
+export async function sentRows(run: MailRun, scope: { thread: string } | { to: string }) {
+  const thread = "thread" in scope;
+  const tool = thread ? "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" : "GMAIL_FETCH_EMAILS";
+  const args = thread ? { thread_id: scope.thread } : { query: `in:sent to:${scope.to}`, max_results: 20, include_payload: false, verbose: true };
+  const rows: Raw[] = [];
+  const seen = new Set<string>();
+  let cursor = "";
+  for (let page = 0; page < 5; page++) {
+    const data = await run(tool, { ...args, ...(cursor && { page_token: cursor }) }) as Raw | null;
+    const tokens = [data?.nextPageToken, data?.next_page_token].filter((value) => value != null && value !== "");
+    const next = tokens[0] ?? "";
+    if (typeof next !== "string" || (next && !next.trim()) || tokens.some((value) => value !== next)) break;
+    if (!Array.isArray(data?.messages)) {
+      if (!thread && !page && !next && (data?.resultSizeEstimate ?? data?.result_size_estimate) === 0) return [];
+      break;
+    }
+    for (const row of data.messages) {
+      if (!isGmailRow(row) || (!thread && !gmailLabels(row).has("SENT"))) throw new Error("Gmail didn't identify that message");
+      rows.push(row);
+    }
+    if (!next) return rows;
+    if (seen.has(next)) break;
+    seen.add(next);
+    cursor = next;
+  }
+  throw new Error("Gmail didn't list all matching messages");
+}
+
+async function verifiedSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, forwarded?: string, other?: (text: string) => void) {
+  const earliest = Math.max(0, since - SLACK_MS);
+  const near = copies.filter((copy) => {
+    const stamped = stamp(copy);
+    const at = stamped && stamped < Date.now() + 86_400_000 ? stamped : messageAt(copy);
+    return !at || at >= earliest;
+  });
+  if (near.length > 100) throw new Error("Too many Sent messages to check");
+  let earlier = false, otherRecipients = false;
+  const verified = new Map<string, { copy: Raw; exact: boolean }>();
+  for (const copy of near) {
+    const at = stamp(copy);
+    const seconds = /^\d{10}$/.test(String(copy.messageTimestamp));
+    const id = messageId(copy);
+    if (!id || !at || at >= Date.now() + 86_400_000) throw new Error("Gmail didn't identify that copy");
+    if (copy.payload && hasParts(copy) && matchingRecipients(copy.payload, mail) === false && matchesMessage(copy, id, mail, copy) === "other recipients") {
+      otherRecipients = true;
+      continue;
+    }
+    const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+    let match = matchesMessage(raw, id, mail, copy);
+    if (match === false && forwarded !== undefined) match = matchesMessage(raw, id, { ...mail, text: forwarded }, copy);
+    if (match === "other recipients") {
+      otherRecipients = true;
+      continue;
+    }
+    if (match === false) {
+      if (other && raw && at <= since && at >= after && threadId(raw) === mail.thread) {
+        const text = message(raw, true)?.text;
+        if (text && matchesMessage(raw, id, { ...mail, text }, copy) === true) other(deliveryText(text));
+      }
+      continue;
+    }
+    if (!match || verified.has(id)) throw new Error("Gmail did not identify a single matching copy");
+    sentProof([copy], mail, earliest, 0, stamp);
+    if (match === "possible") {
+      verified.set(id, { copy, exact: false });
+      continue;
+    }
+    if (at < (seconds ? Math.floor(since / 1000) * 1000 : since) || at < after) {
+      earlier = true;
+      continue;
+    }
+    if (eligible) {
+      const thread = threadId(raw!);
+      if (!thread || (threadId(copy) && threadId(copy) !== thread)) throw new Error("Gmail didn't identify the conversation");
+      if (!mail.thread && at <= since && couldBeHome(mail) && (thread !== id || replyHeaders(raw!) || replyHeaders(copy))) continue;
+      if (!await eligible(thread, at)) continue;
+    }
+    verified.set(id, { copy: eligible || messageThrough(raw!) > messageThrough(copy) ? raw! : copy, exact: true });
+  }
+  if (!verified.size && mail.thread && otherRecipients) throw new DisputedCopy("The same reply went to someone else");
+  if (!verified.size && earlier) throw new DisputedCopy("That copy could belong to an earlier send");
+  return [...verified.values()];
+}
+
+export async function uniqueSent(...args: Parameters<typeof verifiedSent>) {
+  const found = await verifiedSent(...args);
+  if (found.some(({ exact }) => !exact)) throw new Error("Gmail did not identify a single matching copy");
+  if (found.length > 1) throw new DisputedCopy("More than one Sent copy matches this reply");
+  return found.at(0)?.copy;
+}
+
+export async function onlyEarlierSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, later: (raw: Raw) => boolean) {
+  const found = await verifiedSent(copies, mail, since, run);
+  return found.some(({ exact }) => exact) && found.every(({ copy }) => !later(copy));
+}
+
+export async function sameReplyDraft(run: MailRun, thread: string, draft: string, id: string, to: string | null, text: string): Promise<boolean> {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+  const current = raw && message(raw, true);
+  if (!raw || !current || current.id !== id || threadId(raw) !== thread || !current.labels.includes("DRAFT") || current.labels.includes("TRASH")
+    || (!hasParts(raw) && (raw.payload?.body || raw.payload?.parts || !current.text?.trim()))
+    || current.more || current.clipped || current.inline || current.html !== undefined || current.files.length || !agrees(raw, current.files)
+    || current.text === undefined || deliveryText(current.text) !== deliveryText(text) || (to !== null && !matchingRecipients(raw, { to: [to] }))) return false;
+  const ids = [...await draftIds(run)].filter(([, value]) => value === draft);
+  return ids.length === 1 && ids[0][0] === id;
+}
+
+export async function sameDraft(run: MailRun, draft: string, mail: MailCompose): Promise<boolean> {
+  return !!mail.opened && mail.draft === draft && await exactMessage(run, mail.opened, mail) && (await draftIds(run)).get(mail.opened) === draft;
+}
+
+export async function draftFiles(run: MailRun, draft: string, opened?: string): Promise<string | undefined> {
+  if (!opened) return;
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: opened, format: "full" }));
+  const current = raw && message(raw, false);
+  if (!raw || !current || current.more || current.clipped || current.id !== opened || !current.labels.includes("DRAFT") || current.labels.includes("TRASH") || !hasParts(raw)
+    || current.inline || !current.files.length || !agrees(raw, current.files) || current.files.some((file) => !file.id || file.id.startsWith("part:"))) return;
+  if ((await draftIds(run)).get(opened) === draft) return JSON.stringify(current.files);
 }
 
 /** The draft Gmail says it has just written, and the message in it, when it names both. */
