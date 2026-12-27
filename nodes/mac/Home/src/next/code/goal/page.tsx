@@ -33,7 +33,7 @@ export function Create({ route }: { route: Route }) {
     <Open key={goal.id} goal={goal} agent={agent} tab={tab} route={route} />
   )
   if (place.id && work.loading) return <div role="status" aria-label="Loading" className="flex"><div className="flex min-w-0 flex-1 flex-col px-4"><div className="flex h-9 items-center"><Skeleton className="h-5 w-72" /></div><div className="mx-auto w-full max-w-[728px] flex-1 space-y-2.5 pt-3"><Skeleton className="ml-auto h-9 w-48 rounded-2xl" /><Skeleton className="h-14" /></div></div>{beside && <div className={PANE} />}</div>
-  if (place.id) return <div className="grid place-items-center text-body text-muted-foreground"><span>This work is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "code" })}>New goal</Button></span></div>
+  if (place.id) return <div className="grid place-items-center text-body text-muted-foreground"><span>This work is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "code" })}>{work.subscription?.problem ? "ChatGPT setup" : "New goal"}</Button></span></div>
   return <Start goals={goals} route={route} />
 }
 

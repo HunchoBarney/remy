@@ -57,6 +57,24 @@ it.each(["code", "bots"] as const)("locks %s even on a deep link and opens real 
   expect(run).not.toHaveBeenCalled()
 })
 
+it.each(["code", "bots"] as const)("explains missing setup and retries an attached helper on %s", async (area) => {
+  const { run } = open(area)
+  view.client.connected = () => false
+  await act(async () => view.push({ codex: "unavailable", offline: true }))
+  expect(view.text()).toContain("Create → Connect ChatGPT")
+  expect(view.find("Engine")).toBeUndefined()
+  expect(view.find("Connect ChatGPT")).toBeUndefined()
+  view.client.connected = () => true
+  await act(async () => view.push({ codex: "unavailable", offline: false }))
+  await view.click("Check again")
+  expect(view.asked()).toContainEqual({ type: "refresh" })
+  await act(async () => view.push({ codex: "ready", threads: [] }))
+  await view.click("Disconnect ChatGPT")
+  expect(view.asked()).toContainEqual({ type: "disconnect" })
+  locked()
+  expect(run).not.toHaveBeenCalled()
+})
+
 it("uses one supported Mac, not a team plan; closes again when access is lost", async () => {
   const { run, change } = open("code")
   await change("managed")

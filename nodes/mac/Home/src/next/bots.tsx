@@ -44,7 +44,7 @@ const startsAt = (agent: Agent, now: number, on: boolean) => (on && !agent.pause
 function idleLine(agent: Agent, now: number, on: boolean) {
   if (agent.paused) return "Paused"
   const next = startsAt(agent, now, on)
-  return next ? "Next " + (dayLabel(next, now) === "Today" ? "at " : dayLabel(next, now).toLowerCase() + " at ") + timeOf(next) : "Free"
+  return next ? "Next " + (dayLabel(next, now) === "Today" ? "at " : dayLabel(next, now).toLowerCase() + " at ") + timeOf(next) : "Idle"
 }
 
 /** In a conversation, the bot it is with. */
@@ -155,8 +155,8 @@ function Accounts({ agent }: { agent: Agent }) {
   const mine = work.connections.filter((c) => c.allowed[agent.id])
   const others = work.connections.filter((c) => !c.allowed[agent.id])
   return (
-    <section aria-label="Accounts">
-      <h3 className="mb-1 flex h-6 items-center justify-between text-small font-semibold">Accounts
+    <section aria-label="App accounts">
+      <h3 className="mb-1 flex h-6 items-center justify-between text-small font-semibold">App accounts
         {others.length > 0 && <Pick label="Let it use" align="end" choices={others.map((c) => ({ value: c.id, label: c.app, icon: <AppMark slug={c.slug} />, hint: c.account }))} onPick={(id) => void run({ type: "connection.allow", connection: id, agent: agent.id, access: "read" })}><Button size="icon-xs" variant="ghost" aria-label="Add an account"><Plus /></Button></Pick>}
       </h3>
       {mine.map((c) => (
@@ -166,7 +166,7 @@ function Accounts({ agent }: { agent: Agent }) {
           <Pick label="Access" align="end" value={c.allowed[agent.id]} choices={accessChoices} onPick={(v) => void run({ type: "connection.allow", connection: c.id, agent: agent.id, access: (v || undefined) as Access | undefined })}><Button size="xs" variant="ghost" className="text-muted-foreground">{c.allowed[agent.id] === "act" ? "Read and act" : "Read only"}</Button></Pick>
         </div>
       ))}
-      {!mine.length && <p className="text-body text-muted-foreground">None</p>}
+      {!mine.length && <p className="text-body text-muted-foreground">No apps added</p>}
     </section>
   )
 }
@@ -279,12 +279,12 @@ function When({ agent }: { agent: Agent }) {
         {on && <Pick label="When it runs" align="end" value={value} choices={choices} onPick={pick}><Button size="xs" variant="ghost" className="text-muted-foreground">{choices.find((c) => c.value === value)?.label}</Button></Pick>}
         {on && schedule && <input type="time" aria-label="Time" value={time.text} readOnly={time.saving} onChange={(e) => time.type(e.target.value)} onFocus={time.focus} onBlur={() => { time.blur(); void time.save() }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} className="rounded-md bg-transparent px-1 text-small text-muted-foreground tabular outline-none hover:bg-muted/60 focus:bg-muted/70" />}
       </div>
-      <p className="text-small text-muted-foreground">
+      {(schedule || !on) && <p className="text-small text-muted-foreground">
         {!schedule ? "Only runs when you ask."
           : !on ? "Bot schedules are off, so it only runs when you ask."
           : agent.paused ? "Paused, so it won’t run until you resume it."
           : next && "Next run " + (day === "Today" || day === "Tomorrow" ? day.toLowerCase() : "on " + day) + " at " + timeOf(next) + "."}
-      </p>
+      </p>}
       {on && time.changed && schedule && <Elsewhere now={scheduleWords(schedule)} onReplace={() => void time.save(true)} onDrop={time.drop} />}
       {on && time.left && schedule && <Unsaved onSave={() => void time.save()} onDrop={time.drop} />}
     </section>
@@ -327,7 +327,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
           <Face agent={agent} size={76} className={working ? "face-work" : undefined} />
           <div className="min-w-0 flex-1">
             <h2 className="text-display font-semibold">{bot ? <Words place={"bot:" + agent.id + ":name"} label="name" value={agent.name} onSave={async (name, was) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { name }, was: { name: was } }))} /> : agent.name}</h2>
-            <p className="text-body text-muted-foreground">{agent.role}</p>
+            <p className="text-body text-muted-foreground">{agent.role}{work.subscription && bot && !blocked && " · Runs on your ChatGPT plan"}</p>
           </div>
           {bot && <>
             <Button size="sm" className="rounded-full" disabled={Boolean(first) || starting} title={first} onClick={() => void runNow()}><Zap className="fill-current" /> Run now</Button>
