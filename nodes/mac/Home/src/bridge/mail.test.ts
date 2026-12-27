@@ -1641,6 +1641,71 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
 })
 
 describe("label deletion", () => {
+  it.each([
+    { search: false, order: "read first" }, { search: true, order: "read first" },
+    { search: false, order: "receipt first" }, { search: true, order: "receipt first" },
+    { search: true, order: "both lost" }, { search: false, order: "reverse writes" },
+    { search: true, order: "incomplete" }, { search: false, order: "different profile" },
+  ])("keeps each delete's receipt and verification separate (%o)", async ({ search, order }) => {
+    const t = setup(["work"])
+    const account = "work"
+    const address = "work@example.com"
+    const [a, b] = ["Label_A", "Label_B"]
+    const labels = [a, b].map((id) => ({ id, name: id, kind: "user" as const }))
+    const load = t.desk.accounts(true)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: account, labelsFor: address, labels }] })
+    await load
+    t.desk.open({ label: a }, account)
+    if (search) t.desk.search("trip", true)
+    const start = (label: string) => {
+      const result = t.desk.editLabel(account, address, { kind: "delete", label, before: label })
+      const { id } = t.last("mail.label")
+      return {
+        lost: async () => {
+          t.say({ type: "error", id, error: "Gmail didn’t confirm the change." })
+          await expect(result).rejects.toThrow()
+        },
+        confirm: async () => {
+          t.say({ type: "mail.labelled", id, label, done: [] })
+          await expect(result).resolves.toBe(0)
+        },
+      }
+    }
+    const first = start(a)
+    const reverse = order === "reverse writes"
+    const second = reverse ? start(b) : undefined
+    if (second) await second.confirm()
+    await first.lost()
+    const read = t.last("mail.accounts")
+    expect(read.checks).toEqual([{ account, label: a }])
+    const other = second ?? start(b)
+    const proof = async () => {
+      t.say({ type: "mail.accounts", id: read.id, accounts: [{ key: account, labelsFor: address, labels: second ? [] : [labels[1]], absentLabels: [a] }] })
+      await flush()
+    }
+    if (order === "read first" || second) await proof()
+    if (!second) {
+      if (order === "both lost") await other.lost()
+      else await other.confirm()
+      const latest = t.last("mail.accounts")
+      const unresolved = order === "read first" ? [] : order === "both lost" ? [a, b] : [a]
+      expect(latest.checks).toEqual(unresolved.length ? unresolved.map((label) => ({ account, label })) : undefined)
+      if (order !== "read first") await proof()
+      t.say({ type: "mail.accounts", id: latest.id, accounts: [{ key: account, labels: [],
+        labelsFor: order === "different profile" ? "new@example.com" : address,
+        absentLabels: order === "incomplete" ? undefined : unresolved }] })
+      await flush()
+    }
+    if (search) {
+      expect(t.desk.snapshot().list.view).toEqual({ query: "trip" })
+      t.desk.search("")
+    }
+    const stay = order === "incomplete" || order === "different profile"
+    expect(t.desk.snapshot().list.view).toEqual({ label: stay ? a : "INBOX" })
+    expect(t.desk.snapshot().list.account).toBe(stay ? account : undefined)
+    expect(t.count("mail.label")).toBe(2)
+  })
+
   const overlap = async (search: boolean) => {
     const t = setup()
     const label = "Label_1"
@@ -1649,7 +1714,7 @@ describe("label deletion", () => {
     const labels = [{ id: label, name: "Trips", kind: "user" as const }]
     const read = (labelsFor: string | null, absent = false) => {
       t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [
-        { key: account, labelsFor, labels: absent ? [] : labels, ...(absent && { absentLabel: label }) },
+        { key: account, labelsFor, labels: absent ? [] : labels, ...(absent && { absentLabels: [label] }) },
       ] })
     }
     const answer = () => t.say({ type: "mail.labelled", id: t.last("mail.label").id, label, done: [] })
@@ -1663,7 +1728,7 @@ describe("label deletion", () => {
     expect(t.desk.labelName(account, label)).toBe("Travel")
     if (search) t.desk.search("travel", true)
     const deleted = t.desk.editLabel(account, address, { kind: "delete", label, before: "Travel" })
-    expect(t.last("mail.accounts").check).toBeUndefined()
+    expect(t.last("mail.accounts").checks).toBeUndefined()
     read(null)
     await flush()
     expect(t.desk.snapshot().accounts?.[0].labelsFor).toBeNull()
@@ -1683,12 +1748,12 @@ describe("label deletion", () => {
       await vi.advanceTimersByTimeAsync(50_000)
       await failed
     }
-    expect(t.last("mail.accounts").check).toEqual({ account: t.account, label: t.label })
+    expect(t.last("mail.accounts").checks).toEqual([{ account: t.account, label: t.label }])
     t.read(null, true)
     await flush()
     expect(t.desk.snapshot().list.view).toEqual(search ? { query: "travel" } : { label: t.label })
     const healthy = t.desk.accounts(true)
-    expect(t.last("mail.accounts").check).toEqual({ account: t.account, label: t.label })
+    expect(t.last("mail.accounts").checks).toEqual([{ account: t.account, label: t.label }])
     t.read(t.address, true)
     await healthy
     if (search) {
@@ -1713,7 +1778,7 @@ describe("label deletion", () => {
     await failed
     t.desk.open({ label: t.label }, t.account)
     const healthy = t.desk.accounts(true)
-    expect(t.last("mail.accounts").check).toBeUndefined()
+    expect(t.last("mail.accounts").checks).toBeUndefined()
     t.read(t.address, true)
     await healthy
     expect(t.desk.snapshot().list.view).toEqual({ label: t.label })
@@ -1741,7 +1806,7 @@ describe("label deletion", () => {
     await failed
     t.desk.open({ label: t.label }, t.account)
     const healthy = t.desk.accounts(true)
-    expect(t.last("mail.accounts").check).toBeUndefined()
+    expect(t.last("mail.accounts").checks).toBeUndefined()
     t.read(t.address, true)
     await healthy
     expect(t.desk.snapshot().list.view).toEqual({ label: t.label })
@@ -1771,11 +1836,11 @@ describe("label deletion", () => {
     await vi.advanceTimersByTimeAsync(50_000)
     await failed
     const request = t.last("mail.accounts")
-    expect(request.check).toEqual({ account: "work", label })
+    expect(request.checks).toEqual([{ account: "work", label }])
     t.say({ type: "mail.accounts", id: request.id, accounts: [
       { key: "work", labels: [], labelsFor: evidence === "changed" ? "new@example.com" : labelsFor,
-        absentLabel: evidence === "unknown" ? undefined : label, error: evidence === "error" ? "Unavailable" : undefined },
-      evidence === "unknown" ? { ...home, labels: [], absentLabel: label } : home,
+        absentLabels: evidence === "unknown" ? undefined : [label], error: evidence === "error" ? "Unavailable" : undefined },
+      evidence === "unknown" ? { ...home, labels: [], absentLabels: [label] } : home,
     ] })
     await flush()
     if (search) {

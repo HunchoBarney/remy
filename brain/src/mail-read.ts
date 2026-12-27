@@ -607,11 +607,12 @@ function mailLabels(data: unknown): MailLabel[] {
 }
 
 /** One mailbox: its labels with what's unread, and who he is there. Only the labels have to answer. */
-export async function mailAccount(run: MailRun, key: string, signal?: AbortSignal, check?: string): Promise<MailAccount> {
-  const read = (raw: unknown) => ({
-    labels: mailLabels(raw),
-    ...(userLabelId(check) && labelIndex(raw)?.has(check) === false ? { absentLabel: check } : {}),
-  });
+export async function mailAccount(run: MailRun, key: string, signal?: AbortSignal, checks: string[] = []): Promise<MailAccount> {
+  const read = (raw: unknown) => {
+    const index = checks.length ? labelIndex(raw) : undefined;
+    const absentLabels = index && checks.filter((id) => userLabelId(id) && !index.has(id));
+    return { labels: mailLabels(raw), ...(absentLabels?.length ? { absentLabels } : {}) };
+  };
   const [result, me] = await Promise.all([
     run("GMAIL_LIST_LABELS", { include_details: true }, signal).then(read).catch(async (error) => {
       if (signal?.aborted) throw error;

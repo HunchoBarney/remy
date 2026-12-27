@@ -26,7 +26,7 @@ export interface MailAccount {
   signature?: string;
   labels: MailLabel[];
   labelsFor?: string | null;
-  absentLabel?: string;
+  absentLabels?: string[];
   error?: string;
 }
 
@@ -168,7 +168,7 @@ export type MailHelp =
   | { kind: "task"; task: MailTaskDraft };
 
 export type MailRequest =
-  | { type: "mail.accounts"; id: string; check?: { account: string; label: string } }
+  | { type: "mail.accounts"; id: string; checks?: { account: string; label: string }[] }
   | { type: "mail.list"; id: string; accounts?: string[]; view: MailView; /** By account: only the mailboxes named here are read, each from its cursor. */ cursors?: Record<string, string> }
   | { type: "mail.thread"; id: string; account: string; thread: string }
   | { type: "mail.body"; id: string; account: string; message: string }

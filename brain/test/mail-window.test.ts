@@ -319,9 +319,12 @@ test("a lost deletion is not retried; only a complete Gmail list can confirm abs
   const [answer] = await say({ type: "mail.label", account: work, address: mine.address, id: "1", edit: { kind: "delete", label, before: "Work/Clients" } });
   assert.equal(answer.type, "error");
   assert.deepEqual(mine.get("a")?.labels, ["INBOX"]);
-  const read = async () => (await say({ type: "mail.accounts", id: "2", check: { account: work, label } }))[0].accounts;
+  const read = async (ids = [label]) => (await say({ type: "mail.accounts", id: "2", checks: ids.map((label) => ({ account: work, label })) }))[0].accounts;
   const accounts = await read();
-  assert.deepEqual(accounts.map((box: { absentLabel?: string }) => box.absentLabel).filter(Boolean), [label]);
+  assert.deepEqual(accounts.map((box: { absentLabels?: string[] }) => box.absentLabels).filter(Boolean), [[label]]);
+  const batch = await read([label, "Label_2", "INBOX"]);
+  assert.deepEqual(batch.find((box: { key: string }) => box.key === work).absentLabels, [label, "Label_2"]);
+  assert.equal(batch.find((box: { key: string }) => box.key !== work).absentLabels, undefined);
   assert.equal(accounts.find((box: { key: string }) => box.key === work).labelsFor, mine.address);
   assert.ok(other.labels.some((item) => item.id === label));
   const original = mine.run.bind(mine);
@@ -329,7 +332,7 @@ test("a lost deletion is not retried; only a complete Gmail list can confirm abs
     { labels: [...mine.labels, null] }, { labels: [] }, { labels: mine.labels, nextPageToken: "more" }]) {
     mine.run = (tool, args) => tool === "GMAIL_LIST_LABELS" ? raw : original(tool, args);
     const box = (await read()).find((item: { key: string }) => item.key === work);
-    assert.equal(box.absentLabel, undefined);
+    assert.equal(box.absentLabels, undefined);
   }
   assert.equal(composio.of("GMAIL_DELETE_LABEL").length, 1);
 });
