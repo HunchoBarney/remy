@@ -60,7 +60,12 @@ export class MailDrafts {
   private asked = new Map<string, number>()
   private items: FeedItem[] = []
   /** What each draft saved from here carries, so more can be added to it. */
-  readonly files = new Map<string, MailUpload[]>()
+  private files = new Map<string, { account: string; revision: string; files: MailUpload[] }>()
+
+  uploads(account: string, draft: string, revision?: string) {
+    const cached = this.files.get(draft)
+    return cached?.account === account && cached.revision === revision ? cached.files : undefined
+  }
 
   constructor(private desk: Desk) {}
 
@@ -178,7 +183,7 @@ export class MailDrafts {
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
         const editing = this.desk.composers()[entry.key]
-        const removed = draft && (this.files.get(draft)?.length ?? editing?.files?.length === 0)
+        const removed = draft && (this.uploads(next.account, draft, opened)?.length ?? editing?.files?.length === 0)
         const old: string | undefined = removed && !next.files?.length && !next.draft_files ? draft : undefined
         const revision = old ? undefined : opened
         const answer = await this.desk.save({ ...next, draft: old ? undefined : draft, opened: revision }, old ? undefined : editing?.base, revision)
@@ -197,7 +202,8 @@ export class MailDrafts {
           if (draft) this.desk.discard(next.account, draft, opened)
           draft = opened = undefined
         } else {
-          if (draft) this.files.set(draft, next.files ?? [])
+          if (draft && opened) this.files.set(draft, { account: next.account, revision: opened, files: next.files ?? [] })
+          else if (draft) this.files.delete(draft)
           this.failed.delete(key)
           this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
         }
@@ -338,7 +344,7 @@ export class MailDrafts {
     if (!composer?.other) return
     const { version, text, draft } = composer.other
     const base = version ?? composer.base
-    if (keep) return this.desk.composer(key, { other: undefined, base, touched: true })
+    if (keep) return this.desk.composer(key, { cleared: !written(composer), other: undefined, base, touched: true })
     if (text !== undefined) return this.desk.composer(key, { other: undefined, base, text, touched: version === undefined, saved: version === undefined ? undefined : "saved", ...(draft && { draft }) })
     this.desk.composer(key, null)
     if (composer.thread) this.desk.reread(composer.account, composer.thread)

@@ -214,7 +214,7 @@ function message(raw: Raw, whole: boolean): MailMessage | undefined {
   if (!id) return;
   const labels = [...gmailLabels(raw)];
   const body: Body = hasParts(raw) ? parts(raw) : { files: attached(raw), inline: {} };
-  if (whole && body.html === undefined && body.text === undefined) {
+  if (whole && typeof raw.messageText === "string" && body.html === undefined && body.text === undefined) {
     const said = text(raw.messageText);
     body[HTML.test(said) ? "html" : "text"] = said;
   }
@@ -419,7 +419,7 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
   const messages = await Promise.all(raws.map(async (raw) => {
     if (open.has(messageId(raw))) return mailBody(run, messageId(raw)!, signal).catch((error) => {
       if (error instanceof Refusal) throw error;
-      return message(raw, true);
+      return message(raw, !gmailLabels(raw).has("DRAFT"));
     });
     return message(raw, hasParts(raw));
   }));

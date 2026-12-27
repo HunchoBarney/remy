@@ -8,7 +8,7 @@ import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { type ApprovedDraft, MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
 import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, plainDraft, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
-import { changeOf, changeThread, checkDraft, composeOf, deliver, fileOf, saveDraft, saveDraftCopy, sentCopy } from "./mail-send.ts";
+import { changeOf, changeThread, checkDraft, composeOf, deliver, fileOf, saveDraft, saveDraftCopy, sentCopy, type WrittenDraft } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
@@ -127,7 +127,7 @@ export class MailDesk {
     this.replies = host.replies ?? new SavedReplies(host.sql);
     this.outbox = new MailOutbox(host.sql, {
       deliver: (mail, written) => this.deliver(mail, written),
-      sent: async (mail, since, pressed) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed),
+      sent: async (mail, since, pressed, written) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed, written),
       gone: async (mail, approved) => {
         if (mail.thread && !mail.forward) this.host.replied?.();
         this.drafts.delete(mail.key);
@@ -234,7 +234,7 @@ export class MailDesk {
     return (messages) => mailSort(messages, { sent, judged, timeZone }, whole);
   }
 
-  private async deliver(mail: MailCompose, written: (revision: string) => void): Promise<string | undefined> {
+  private async deliver(mail: MailCompose, written: (draft: WrittenDraft) => void): Promise<string | undefined> {
     const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
     const { thread, seen, shown } = mail;
     if (thread && seen) {
@@ -436,7 +436,10 @@ export class MailDesk {
     if (over) throw new Refusal(OVER_ERROR[over]);
     const his = this.replies.find(mailbox, thread);
     // Another of the drafts he has in this conversation, not the one kept here.
-    if (base === undefined && given.draft && his?.draft && his.draft !== given.draft && his.composer !== given.key && !this.replies.ended(given.draft)) return this.saveDraft(this.writer(route), given, true);
+    if (base === undefined && given.draft && his?.draft && his.draft !== given.draft && his.composer !== given.key && !this.replies.ended(given.draft)) {
+      await checkDraft(this.reader(route), given.draft, opened);
+      return this.saveDraft(this.writer(route), given, true);
+    }
     const before = base === undefined ? undefined : his;
     // One he pressed Send on is a message in the outbox by now, and these words come after it.
     const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
@@ -687,7 +690,9 @@ export class MailDesk {
         const route = await this.route(message.account), mailbox = await sha256(route.id);
         if (this.replies.discarded(mailbox, draft, opened)) return send({ type: "ok", id });
         const run = this.reader(route);
-        const text = this.replies.threadOf(mailbox, draft) ? undefined : await mailBody(run, opened).then((body) => body.text, () => undefined);
+        const body = await mailBody(run, opened).catch(() => undefined);
+        if (!body?.labels.includes("DRAFT") || body.labels.includes("TRASH") || body.more || body.hidden || body.clipped) throw new Refusal("Gmail couldn't verify this draft. Open it again before discarding it");
+        const text = this.replies.threadOf(mailbox, draft) ? undefined : body.text;
         await checkDraft(run, draft, opened);
         const settle = this.replies.discarding(mailbox, draft, (key) => this.outbox.items().some((item) => item.key === key));
         try {

@@ -48,6 +48,20 @@ async function open(change = (message: Inbound) => message, scene: Parameters<ty
 const see = (check: () => void) => vi.waitFor(async () => { await act(async () => { await new Promise((done) => setTimeout(done, 20)) }); check() }, 5_000)
 const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button")].find((one) => one.textContent === name || one.getAttribute("aria-label") === name || one.getAttribute("title") === name)
 
+test("From stays with the mailbox holding Gmail's files even on a standalone card", async () => {
+  const { client } = await open()
+  await see(() => expect(client.mail.desk?.snapshot().accounts).toHaveLength(2))
+  const desk = client.mail.desk!
+  act(() => { desk.write({ to: "ana@example.com", subject: "Lease", text: "Attached" }) })
+  const selector = "[data-mail-writer] select[id$='-from']"
+  await see(() => expect(document.querySelector(selector)).toBeTruthy())
+  const [writer] = Object.values(desk.snapshot().composers)
+  const address = desk.snapshot().accounts!.find((one) => one.key === writer.account)!.address!
+  act(() => desk.composer(writer.key, { draft: "d1", opened: "v1", kept: [] }))
+  await see(() => expect(document.querySelector(selector)).toBeNull())
+  expect(document.querySelector("[data-mail-writer]")?.textContent).toContain(address)
+})
+
 test("⌘Enter sends to the address still being typed, and never without one that isn't finished", async () => {
   const { client, of } = await open()
   await see(() => expect(client.mail.desk?.snapshot().accounts).toBeTruthy())

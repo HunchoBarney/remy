@@ -1,6 +1,6 @@
 import { toast } from "sonner"
 import type { MailFile, MailMessage, MailOut, MailThread } from "@/lib/mail"
-import { savedDraft, written } from "@/lib/mail-compose"
+import { reviewed, savedDraft, written } from "@/lib/mail-compose"
 import type { Words } from "./words"
 
 /** A file on a message he's writing. With a `key` it's ready to send. */
@@ -50,6 +50,7 @@ export interface Composer {
   other?: { version?: number; text?: string; draft?: string }
   /** Changed since it was last saved to Gmail. */
   touched?: boolean
+  cleared?: boolean
   /** Remy is writing it. */
   drafting?: boolean
   trouble?: string
@@ -60,7 +61,7 @@ export interface Composer {
 }
 
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ drafting: _, trouble: __, shut: ___, opened: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
+function unsentOf({ drafting: _, trouble: __, shut: ___, opened: ____, cleared: _____, ...composer }: Composer, pressed: boolean): Composer | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {
@@ -210,13 +211,14 @@ export class UnsentMail {
 
   private async asSaved(composer: Composer, message: MailMessage, subject: string): Promise<Partial<Composer>> {
     const whole = message.more ? await this.desk.body(composer.account, message.id) : message
+    if (whole.id !== message.id || !reviewed(whole) || !whole.labels.includes("DRAFT")) throw new Error("Gmail didn't return the whole draft")
     const text = whole.text ?? (whole.html ? (await import("@/lib/mail-html")).mailText(whole.html) : "")
     const plain = (words: string) => words.replace(/\s+/g, " ").trim()
     const files = whole.files
     return {
-      text: plain(text) === plain(composer.text) ? composer.text : text, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
-      bcc: message.bcc?.map((one) => one.email) ?? composer.bcc, ...(!composer.thread && { subject }),
-      ...(files.length !== (composer.files ?? composer.kept ?? []).length && { files: undefined, kept: files.length ? files : undefined }),
+      text: plain(text) === plain(composer.text) ? composer.text : text, to: whole.to.map((one) => one.email), cc: whole.cc.map((one) => one.email),
+      bcc: whole.bcc?.map((one) => one.email) ?? [], ...(!composer.thread && { subject }),
+      opened: whole.id, files: undefined, kept: files.length ? files : undefined,
     }
   }
 }

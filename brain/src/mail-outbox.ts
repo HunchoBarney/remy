@@ -1,6 +1,7 @@
 import { Refusal } from "./calendar.ts";
 import { type MailCompose, type MailOut, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "./mail-contract.ts";
 import { FRAME_BYTES, jsonBytes } from "./mail-read.ts";
+import type { WrittenDraft } from "./mail-send.ts";
 import type { Sql } from "./memory.ts";
 import { unchanged } from "./saved-replies.ts";
 
@@ -25,9 +26,9 @@ type Pending = MailCompose & { approved?: ApprovedDraft; repeat?: boolean };
 
 export interface MailCourier {
   /** Sends it, once. */
-  deliver(mail: MailCompose, written: (revision: string) => void): Promise<string | undefined>;
+  deliver(mail: MailCompose, written: (draft: WrittenDraft) => void): Promise<string | undefined>;
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
-  sent(mail: MailCompose, since: number, asked?: number): Promise<{ thread?: string } | undefined>;
+  sent(mail: MailCompose, since: number, asked?: number, written?: WrittenDraft): Promise<{ thread?: string } | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
   gone(mail: MailCompose, approved?: ApprovedDraft): Promise<void>;
   /** Whether a send that failed may have gone through all the same. */
@@ -282,13 +283,13 @@ export class MailOutbox {
     const started = this.now();
     this.sql.exec("UPDATE mail_outbox SET state = 'sending', tried = ? WHERE key = ?", started, mail.key);
     this.courier.changed();
-    let thread: string | undefined, written: string | undefined;
+    let thread: string | undefined, written: WrittenDraft | undefined;
     try {
-      thread = await this.courier.deliver(mail, (revision) => { written = revision; });
+      thread = await this.courier.deliver(mail, (draft) => { written = draft; });
     } catch (error) {
-      if (this.courier.unclear(error)) return this.settle(mail, started);
+      if (this.courier.unclear(error)) return this.settle(mail, started, written);
       if (written && !mail.thread && mail.draft_files && mail.opened) {
-        this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ? AND state = 'sending'", JSON.stringify({ ...mail, opened: written }), mail.key);
+        this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ? AND state = 'sending'", JSON.stringify({ ...mail, opened: written.revision }), mail.key);
       }
       return this.set(mail.key, "failed", this.courier.reason(error));
     }
@@ -296,10 +297,10 @@ export class MailOutbox {
   }
 
   /** Nobody confirmed it: look in Sent, twice, since Gmail can still be filing it. Only finding it proves it went. */
-  private async settle(mail: MailCompose, since: number): Promise<void> {
+  private async settle(mail: MailCompose, since: number, written?: WrittenDraft): Promise<void> {
     for (let i = 0; i < 2; i++) {
       if (i) await new Promise((resolve) => setTimeout(resolve, this.recheckMs));
-      const copy = await this.courier.sent(mail, since).catch(() => undefined);
+      const copy = await this.courier.sent(mail, since, undefined, written).catch(() => undefined);
       if (copy) return this.sent(mail, copy.thread);
     }
     this.set(mail.key, "unsure", NO_ANSWER);

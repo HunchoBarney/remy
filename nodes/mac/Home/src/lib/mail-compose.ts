@@ -90,6 +90,15 @@ export const composerOf = (compose: MailCompose, key: string): Composer => ({
   subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, opened: compose.opened, base: compose.base, card: !compose.thread, touched: true, ...(compose.files?.length && { files: filesOf(compose.files) }), ...(compose.draft_files && { kept: [] }),
 })
 
+export const reviewed = (message: MailMessage) => !!message.id && !message.more && !message.hidden && !message.clipped && !message.labels.includes("TRASH") && (message.text !== undefined || message.html !== undefined)
+
+export function edited(was: Composer | undefined, change: Partial<Composer>): Composer {
+  const next = { ...was, ...change, ...(was?.pressed && change.touched && { pressed: "changed" }) } as Composer
+  if (written(next)) delete next.cleared
+  else if (was && change.touched && written(was)) next.cleared = true
+  return next
+}
+
 /** Whether there's anything in it worth keeping. */
-export const written = (composer: Composer) => composer.text.trim() !== "" || Boolean(composer.files?.length || composer.kept) || (composer.kind === "new" && (composer.subject.trim() !== "" || composer.to.length > 0))
+export const written = (composer: Composer) => composer.text.trim() !== "" || Boolean(composer.files?.length || composer.kept || (composer.draft && (composer.cc.length || composer.bcc.length))) || (composer.kind === "new" && (composer.subject.trim() !== "" || composer.to.length > 0))
 export const ready = (composer: Composer) => composer.to.length > 0 && (composer.files ?? []).every((file) => file.key) && (composer.kind === "forward" || Boolean(composer.files?.length || composer.kept) || composer.text.trim() !== "")
