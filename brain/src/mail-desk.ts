@@ -111,6 +111,7 @@ function viewOf(view: unknown): MailView {
 export class MailDesk {
   private routes?: Promise<Route[]>;
   private revision = 0;
+  get mailboxRevision() { return this.revision; }
   /** The Gmail draft each message he's writing was last saved as, and whether with files, so saves of one message follow each other. */
   private readonly drafts = new Map<string, { id: Promise<string>; files: boolean; version?: number; uploads?: string }>();
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */

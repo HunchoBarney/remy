@@ -1873,6 +1873,37 @@ test("a reply that may have gone isn't sent again from her next email, also when
   }
 });
 
+for (const change of ["question", "saved and question", "draft", "removed", "mailbox", "unknown"]) {
+  test(`Home checks the conversation that ruled out an earlier delivery: ${change}`, async (t) => {
+    const { save, say, mine, inside, composio, asksAgain, item, row, out, settle } = await both(t);
+    const draft = ["saved and question", "draft", "removed"].includes(change) && await save(NEW);
+    const over = (await row()).saved_reply?.version;
+    composio.fault = unclear({ status: 500 });
+    assert.ok((await say(fromHome(item, NEW, { over }))).failed[0].maybe_sent);
+    composio.fault = undefined;
+    const next = await asksAgain(Date.now()), before = mutations(composio);
+    let reads = 0;
+    composio.delay = async (tool) => {
+      if (tool !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" || ++reads !== 2) return;
+      if (change === "draft") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
+      else if (change === "removed") mine.run("GMAIL_DELETE_DRAFT", { draft_id: draft });
+      else if (change === "mailbox") await inside.mailDesk.desk.forget();
+      else if (change === "unknown") throw new Error("offline");
+      else mine.add({ id: "a3", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "What about May?", at: Date.now() + 100, labels: ["INBOX", "UNREAD"] });
+    };
+    const result = await say(fromHome(next.id, NEW, { over }));
+    assert.ok(reads >= 2 && result.failed?.length);
+    assert.deepEqual([result.sent, out(), mutations(composio)], [[], [], before]);
+    if (!change.endsWith("question")) return;
+    assert.ok(result.failed[0].newer.seen.includes("a3"));
+    inside.mailChanged("owner");
+    await settle();
+    const fresh = await row();
+    assert.deepEqual((await say(fromHome(fresh.id, NEW, { over, seen: ["a1", "a2", "a3"] }))).sent, [fresh.id]);
+    assert.deepEqual(out(), [NEW]);
+  });
+}
+
 test("a reply that may have gone but isn't in Sent goes from her next email", async (t) => {
   for (const drafted of [false, true]) {
     const { save, say, composio, asksAgain, item, row, out } = await both(t);

@@ -10,7 +10,8 @@ import { sha256 } from "../homes.ts";
 import { RANK, type Rank } from "../line.ts";
 import { OVER_ERROR } from "../mail-contract.ts";
 import type { MailDesk } from "../mail-desk.ts";
-import { gmailId, messageAt, unseen } from "../mail-read.ts";
+import { gmailLabels } from "../gmail-metadata.ts";
+import { gmailId, type Held, messageAt, messageId as gmailMessageId, type Raw, unseen, unseenIn } from "../mail-read.ts";
 import type { MailSource } from "../mail-source.ts";
 import type { MailTaught } from "../mail-taught.ts";
 import type { OpenMail, RecentMails } from "../recent-mail.ts";
@@ -255,9 +256,12 @@ async function precheckFeedReply(
   answered: (proof: Proof, text: string, used: SavedReply | undefined, recorded?: boolean, done?: boolean) => void,
 ): Promise<{ stop: true; refused: boolean } | { stop: false; mailbox?: string; thread?: string; used?: ReturnType<Feed["savedFor"]> }> {
   const unsent = host.feed.unsent(item.id), before = host.feed.savedFor(item);
+  const revision = desk?.mailboxRevision;
+  let snapshot: Raw[] | undefined;
+  const inspect = (all: Raw[]) => { snapshot = all; };
   const earlier = unsent ?? (host.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
   if (earlier) {
-    const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+    const found = await within(source.sent!(run, item, earlier.text, earlier.at, inspect), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
     if (!found) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
@@ -275,40 +279,51 @@ async function precheckFeedReply(
   }
   const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
   const thread = item.ref?.thread;
-  const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
-    { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at, draft: before?.state === "native" || before?.state === "saved" }, (drafts) => host.feed.hisDrafts(item, reply, drafts)) : undefined;
+  const seen = [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])];
+  const his = { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at, draft: before?.state === "native" || before?.state === "saved" };
+  const incoming = () => item.app !== "gmail" || !thread ? undefined : snapshot
+    ? unseenIn(snapshot, seen, his, (drafts) => host.feed.hisDrafts(item, reply, drafts))
+    : unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, seen, undefined, his, (drafts) => host.feed.hisDrafts(item, reply, drafts));
+  const unshown = await incoming();
   const saved = host.feed.savedFor(item);
   const shown = saved && host.feed.reply(item).draft;
   const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
   const outdated = () => {
+    if (item.app === "gmail" && desk?.mailboxRevision !== revision) return "Check your mailbox before sending.";
+    const opened = before?.revisions?.[0]?.id;
+    if (snapshot && his.draft && opened && !snapshot.some((raw) => gmailMessageId(raw) === opened && gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH"))) return "Review your unsent reply in Mail before sending.";
     const over = mine && host.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), now = host.feed.savedFor(item);
     if (now?.version !== before?.version || now?.revisions?.[0]?.id !== before?.revisions?.[0]?.id) return "Your reply changed in Mail. Check it, then send.";
     return over ? OVER_ERROR[over] : mailbox && staleReply(reply, now, now && host.feed.reply(item).draft, host.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined, item.from?.handle);
   };
-  const stale = outdated();
-  if (stale) {
-    failed.push({ item: item.id, error: stale });
-    return { stop: true, refused: true };
-  }
-  if (unshown) {
-    if (unshown.drafts && reply.shows && (saved || reply.text !== host.feed.draft(item)?.trim())) host.feed.heldForDraft(item, unshown.drafts);
-    if (unshown.drafts && unsent) {
-      // Nothing went this time, but the one before it still may have.
-      host.feed.unsure(item.id, unsent.text, unsent.at);
-      if (before?.tried === item.id) host.feed.saved.tried(before.mailbox, before.thread, before.version, item.id, !!before.triedHere);
-      failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again. ${unshown.why}.`, maybe_sent: true });
+  const check = (unshown?: Held): { stop: true; refused: boolean } | undefined => {
+    const stale = outdated();
+    if (stale) {
+      failed.push({ item: item.id, error: stale });
+      return { stop: true, refused: true };
+    }
+    if (unshown) {
+      if (unshown.drafts && reply.shows && (saved || reply.text !== host.feed.draft(item)?.trim())) host.feed.heldForDraft(item, unshown.drafts);
+      if (unshown.drafts && unsent) {
+        // Nothing went this time, but the one before it still may have.
+        host.feed.unsure(item.id, unsent.text, unsent.at);
+        if (before?.tried === item.id) host.feed.saved.tried(before.mailbox, before.thread, before.version, item.id, !!before.triedHere);
+        failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again. ${unshown.why}.`, maybe_sent: true });
+        return { stop: true, refused: reply.shows };
+      }
+      if (reply.shows && unshown.newer.length) host.feed.heldBack(item, Math.max(...unshown.newer.map(messageAt)));
+      failed.push({ item: item.id, error: totalReplies > 1 ? `${unshown.why}, so that reply wasn't sent` : unshown.text, ...(unshown.newer.length ? { newer: { seen: unshown.seen, messages: unshown.newer.slice(-5).map((raw) => mailMessage(raw)) } } : {}) });
       return { stop: true, refused: reply.shows };
     }
-    if (reply.shows && unshown.newer.length) host.feed.heldBack(item, Math.max(...unshown.newer.map(messageAt)));
-    failed.push({ item: item.id, error: totalReplies > 1 ? `${unshown.why}, so that reply wasn't sent` : unshown.text, ...(unshown.newer.length ? { newer: { seen: unshown.seen, messages: unshown.newer.slice(-5).map((raw) => mailMessage(raw)) } } : {}) });
-    return { stop: true, refused: reply.shows };
-  }
+  };
+  const held = check(unshown);
+  if (held) return held;
   const used = shown !== undefined || reply.over !== undefined ? saved : undefined;
   const tried = used?.tried ? host.feed.unsent(used.tried) : undefined;
   const unsure = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", reply.text) : undefined;
   const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
   if (doubt) {
-    const found = await within(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+    const found = await within(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at, inspect), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
     if (!found) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
@@ -322,11 +337,8 @@ async function precheckFeedReply(
       failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
       return { stop: true, refused: true };
     }
-    const since = outdated();
-    if (since) {
-      failed.push({ item: item.id, error: since });
-      return { stop: true, refused: true };
-    }
+    const stopped = check(await incoming());
+    if (stopped) return stopped;
   }
   return { stop: false, mailbox, thread, used };
 }
