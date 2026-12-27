@@ -6,7 +6,7 @@ import UserNotifications
 @MainActor
 struct ReminderAlertsTests {
     private final class Harness {
-        var added: [(id: String, text: String, date: Date?)] = []
+        var added: [(id: String, text: String, date: Date?, body: String)] = []
         var removed: [String] = []
         var sent: [[String: Any]] = []
         var date = Date(timeIntervalSince1970: 4_000_000_000)
@@ -34,7 +34,7 @@ struct ReminderAlertsTests {
         alerts.now = { harness.date }
         alerts.allowed = { $0() }
         alerts.add = { id, content, trigger, added in
-            harness.added.append((id, content.title, (trigger as? UNCalendarNotificationTrigger)?.dateComponents.date))
+            harness.added.append((id, content.title, (trigger as? UNCalendarNotificationTrigger)?.dateComponents.date, content.body))
             added(true)
         }
         alerts.remove = { harness.removed += $0 }
@@ -238,6 +238,132 @@ struct ReminderAlertsTests {
         restarted.fromBrain(frame())
         await settle()
         #expect(harness.added.isEmpty && harness.sent.count == 3)
+    }
+
+    @Test func anExpiredSnoozeReceiptRequiresAFreshChoiceOnTheBrainsReminder() async throws {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        alerts.identify("one")
+        let task = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.fromBrain(frame(task))
+        await settle()
+        alerts.answer(task, .snooze(minutes: 10))
+        let snooze = try #require(harness.sent.first?["id"] as? String)
+        harness.date += 600
+        let later = Reminder(issue: task.issue, text: task.text, at: harness.at)
+        alerts.send = { _ in }
+        alerts.answer(later, .done)
+        harness.clear()
+        harness.date += 8 * 86_400
+
+        let (awake, _) = make(saved, harness)
+        awake.identify("one")
+        let current = Reminder(issue: task.issue, text: "Water the new fern", at: later.at)
+        awake.fromBrain(frame(current))
+        await settle()
+        #expect(harness.sent.count == 1 && harness.sent.first?["id"] as? String == snooze)
+        #expect(harness.added.isEmpty)
+        #expect(awake.fromBrain(["type": "error", "id": snooze, "code": "conflict"]))
+        harness.clear()
+        awake.fromBrain(frame(current))
+        await settle()
+        #expect(harness.commands.isEmpty)
+        #expect(harness.added.map(\.text) == [current.text])
+        #expect(harness.added.first?.body == "Couldn’t confirm your last action. Choose again.")
+        awake.fromBrain(frame(current))
+        await settle()
+        #expect(harness.added.count == 1 && harness.sent.isEmpty)
+        awake.answer(current, .done)
+        #expect(harness.commands.count == 1)
+        #expect(harness.commands.first?["was"] as? Int == current.at)
+        #expect(harness.commands.first?["op"] as? String == "issue.update")
+    }
+
+    @Test func anInterruptedSignOutKeepsProofOfTheDeliveredOccurrence() async throws {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let due = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.identify("profile-one")
+        alerts.fromBrain(frame(due))
+        await settle()
+        let entries = try #require(saved.stringArray(forKey: ReminderAlerts.givenKey))
+        #expect(entries.count == 1 && !entries[0].contains("profile-one"))
+        let intent = SignOutIntent(defaults: saved) { _ in .unconfirmed }
+        #expect(await intent.begin() == .unconfirmed)
+        harness.clear()
+
+        let (restarted, _) = make(saved, harness)
+        let resumed = SignOutIntent(defaults: saved) { _ in .signedOut }
+        restarted.held = { resumed.pending }
+        #expect(resumed.pending)
+        #expect(await resumed.finish() == .signedOut)
+        resumed.end()
+        restarted.forget()
+        #expect(harness.removed == ["remy-reminder-" + due.id])
+        restarted.identify("profile-one")
+        restarted.fromBrain(frame(due))
+        await settle()
+        #expect(harness.added.isEmpty)
+        restarted.forget()
+        restarted.identify("profile-two")
+        restarted.fromBrain(frame(due))
+        await settle()
+        #expect(harness.added.map(\.text) == [due.text])
+    }
+
+    @Test func aReconnectResolvesAnUnknownProfileWithoutClaimingLegacyHistory() async {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let due = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        let legacy = Reminder(issue: "TODO-2", text: "Feed the fish", at: harness.at)
+        alerts.identify("one")
+        alerts.fromBrain(frame(due))
+        await settle()
+        alerts.forget()
+        harness.clear()
+        let told = saved.stringArray(forKey: ReminderAlerts.toldKey) ?? []
+        saved.set(told + [legacy.id], forKey: ReminderAlerts.toldKey)
+        let (restarted, _) = make(saved, harness)
+        var attempts = 0
+        restarted.resolveAccount = { [weak restarted] in
+            attempts += 1
+            if attempts == 2 { restarted?.identify("two") }
+        }
+        restarted.fromBrain(frame(due, legacy))
+        await settle()
+        #expect(attempts == 1 && harness.ids == ["remy-reminder-" + legacy.id])
+        restarted.retryAccount()
+        await settle()
+        #expect(attempts == 2 && harness.added.map(\.text) == [legacy.text, due.text])
+        restarted.retryAccount()
+        restarted.fromBrain(frame(due, legacy))
+        await settle()
+        #expect(attempts == 2 && harness.added.count == 2)
+        #expect(saved.stringArray(forKey: ReminderAlerts.toldKey) == told)
+    }
+
+    @Test func identityIsRetriedAtTheNextLookIfReconnectAlsoFails() async {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let due = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.identify("one")
+        alerts.fromBrain(frame(due))
+        await settle()
+        alerts.forget()
+        harness.clear()
+        let (restarted, _) = make(saved, harness)
+        var attempts = 0
+        restarted.resolveAccount = { [weak restarted] in
+            attempts += 1
+            if attempts == 3 { restarted?.identify("two") }
+        }
+        restarted.fromBrain(frame(due))
+        await settle()
+        restarted.retryAccount()
+        #expect(attempts == 2 && harness.added.isEmpty)
+        harness.wake()
+        await settle()
+        #expect(attempts == 3 && harness.added.map(\.text) == [due.text])
     }
 
     @Test func aRejectedSnoozeCannotCompleteAReplacement() async throws {

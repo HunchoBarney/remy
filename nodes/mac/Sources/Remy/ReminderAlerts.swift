@@ -103,29 +103,60 @@ final class ReminderAlerts {
     private var list: [Reminder]?
     private var waiting: Task<Void, Never>?
     /// The ids macOS was given, to come or told.
-    private var given: Set<String> {
-        get { Set(defaults.stringArray(forKey: Self.givenKey) ?? []) }
-        set { defaults.set(newValue.sorted(), forKey: Self.givenKey) }
+    private var deliveries: [String: String] {
+        get {
+            var saved = [String: String]()
+            for entry in defaults.stringArray(forKey: Self.givenKey) ?? [] {
+                let parts = entry.components(separatedBy: "|")
+                saved[parts[0]] = parts.count == 2 ? parts[1] : "legacy"
+            }
+            return saved
+        }
+        set {
+            let entries = newValue.map { id, owner in owner == "legacy" ? id : id + "|" + owner }
+            defaults.set(entries.sorted(), forKey: Self.givenKey)
+        }
     }
+    private var given: Set<String> { Set(deliveries.keys) }
     /// The ids that were told and have left the list, so one that comes back, as when he takes back Done, isn't told again.
     private var told: [String] {
         get { defaults.stringArray(forKey: Self.toldKey) ?? [] }
         set { defaults.set(Array(newValue.suffix(Self.remembered)), forKey: Self.toldKey) }
     }
     private var account: String?
+    private var awaitingAccount = false
+    var resolveAccount: () -> Void = {}
+
+    func retryAccount() {
+        if awaitingAccount && !held() { resolveAccount() }
+    }
 
     func identify(_ key: String) {
         guard account != key else { return }
         if account != nil { forget() }
         account = key
-        told = told.map { $0.hasPrefix("remind:") ? toldID($0) : $0 }
+        awaitingAccount = false
+        told = told.compactMap { entry in
+            if entry.hasPrefix("remind:") { return nil }
+            if entry.hasPrefix("pending:") { return toldID(String(entry.dropFirst("pending:".count))) }
+            return entry
+        }
+        var saved = deliveries
+        for (id, owner) in saved where owner.isEmpty { saved[id] = ownerID(id) }
+        deliveries = saved
         if list != nil { Task { await keep() } }
     }
 
-    private func toldID(_ id: String) -> String {
-        guard let account else { return id }
-        return HomeLink.accountKey(id) + ":" + HomeLink.accountKey(account + ":" + id)
+    private func ownerID(_ id: String) -> String {
+        account.map { HomeLink.accountKey($0 + ":" + id) } ?? ""
     }
+
+    private func toldID(_ id: String, owner: String = "") -> String {
+        let proof = owner.isEmpty ? ownerID(id) : owner
+        return proof.isEmpty ? "pending:" + id : HomeLink.accountKey(id) + ":" + proof
+    }
+
+    private func reviewID(_ id: String) -> String { "review:" + HomeLink.accountKey(id) }
 
     private var answers: [Answer] {
         get { defaults.data(forKey: Self.answersKey).flatMap { try? JSONDecoder().decode([Answer].self, from: $0) } ?? [] }
@@ -195,6 +226,12 @@ final class ReminderAlerts {
             var failed = answer
             while let next = pending.firstIndex(where: { $0.follows(failed) }) {
                 failed = pending.remove(at: next)
+                if code == "conflict" {
+                    let id = "remind:\(failed.issue):\(failed.was)"
+                    let review = reviewID(id)
+                    let prior = toldID(id)
+                    told = told.filter { $0 != prior && $0 != review } + [review]
+                }
             }
         } else {
             list = list?.compactMap { answer.applied(to: $0) }
@@ -236,7 +273,8 @@ final class ReminderAlerts {
         waiting?.cancel()
         list = nil
         drop(given)
-        if account == nil { told.removeAll { $0.hasPrefix("remind:") } }
+        awaitingAccount = false
+        told.removeAll { $0.hasPrefix("remind:") || $0.hasPrefix("pending:") || $0.hasPrefix("review:") }
         account = nil
         answers = []
     }
@@ -253,14 +291,22 @@ final class ReminderAlerts {
         guard may else { return }
         // One less than a second away is given at once, so it counts as told already.
         let date = now().addingTimeInterval(1), rang = given, past = Set(told)
+        var deferred = false
         for reminder in current where reminder.date <= date && !rang.contains(reminder.id) {
-            if past.contains(toldID(reminder.id)) { continue }
-            if account == nil {
+            let review = past.contains(reviewID(reminder.id))
+            if !review && past.contains(toldID(reminder.id)) { continue }
+            if !review && account == nil {
                 let prefix = HomeLink.accountKey(reminder.id) + ":"
-                if past.contains(where: { $0.hasPrefix(prefix) }) { continue }
+                if past.contains(where: { $0.hasPrefix(prefix) }) {
+                    deferred = true
+                    continue
+                }
             }
-            give(reminder)
+            give(reminder, review: review)
         }
+        let firstWait = deferred && !awaitingAccount
+        awaitingAccount = deferred
+        if firstWait { retryAccount() }
         for reminder in current.filter({ $0.date > date }).sorted(by: { $0.at < $1.at }).prefix(Self.most) { give(reminder) }
     }
 
@@ -272,25 +318,34 @@ final class ReminderAlerts {
         waiting = Task { [weak self, wait = self.wait] in
             try? await wait(min(max(next, 1), Self.hour))
             guard !Task.isCancelled else { return }
+            self?.retryAccount()
             self?.refresh()
         }
     }
 
     /// Giving one to come again replaces it, with the to-do's name as it is now.
-    private func give(_ reminder: Reminder) {
-        given.insert(reminder.id)
-        add(Self.prefix + reminder.id, Self.content(reminder), Self.trigger(reminder.date, now: now())) { [weak self] taken in
+    private func give(_ reminder: Reminder, review: Bool = false) {
+        if account != nil || deliveries[reminder.id] == nil { deliveries[reminder.id] = ownerID(reminder.id) }
+        let content = Self.content(reminder)
+        if review { content.body = "Couldn’t confirm your last action. Choose again." }
+        add(Self.prefix + reminder.id, content, Self.trigger(reminder.date, now: now())) { [weak self] taken in
             guard let self else { return }
-            if !taken { self.given.remove(reminder.id) } else if !self.given.contains(reminder.id) { self.remove([Self.prefix + reminder.id]) }
+            if !taken { self.deliveries.removeValue(forKey: reminder.id) } else if !self.given.contains(reminder.id) { self.remove([Self.prefix + reminder.id]) }
         }
     }
 
     private func drop(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
-        given.subtract(ids)
+        let saved = deliveries
         let date = Int(now().timeIntervalSince1970 * 1000) + 1000
         let due = ids.filter { id in id.split(separator: ":").last.flatMap { Int($0) }.map { $0 <= date } ?? false }
-        told += Set(due.map { toldID($0) }).subtracting(told).sorted()
+        let past = Set(due.compactMap { id -> String? in
+            guard let owner = saved[id], owner != "legacy" else { return nil }
+            return toldID(id, owner: owner)
+        })
+        let reviewed = Set(due.map { reviewID($0) })
+        told = told.filter { !reviewed.contains($0) } + past.subtracting(told).sorted()
+        deliveries = saved.filter { !ids.contains($0.key) }
         remove(ids.sorted().map { Self.prefix + $0 })
     }
 }
