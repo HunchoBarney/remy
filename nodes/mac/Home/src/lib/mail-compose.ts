@@ -116,7 +116,7 @@ function recipients({ to, cc, bcc }: Composer) {
 
 export function edited(was: Composer | undefined, change: Partial<Composer>, viewed?: () => string[] | undefined): Composer {
   const next = { ...was, ...change, ...(was?.pressed && change.touched && { pressed: "changed" }) } as Composer
-  if (viewed && was?.thread && (was.files || was.kept)) {
+  if (viewed && was?.thread && was.kind !== "new" && (was.files || was.kept)) {
     if (next.typing !== was.typing) {
       const typed = withTyped(next)
       if (typed === next) delete next.typedShown

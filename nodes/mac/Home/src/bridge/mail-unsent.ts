@@ -197,9 +197,11 @@ export class UnsentMail {
     const current = composers[key]
     if (this.desk.saving(key) || !current || current.account !== composer.account || current.draft !== draft || current.other?.review !== null) return
     if (now) {
-      const sameReply = current.other.version === undefined && current.thread && now.base && now.base === current.base && now.opened && current.to.length === 1 && now.to?.length === 1 && current.to[0] === now.to[0] &&
+      const standalone = current.kind === "new"
+      const sameReply = !standalone && current.other.version === undefined && current.thread && now.base && now.base === current.base && now.opened && current.to.length === 1 && now.to?.length === 1 && current.to[0] === now.to[0] &&
         !current.cc.length && !current.bcc.length && !now.cc?.length && !now.bcc?.length && !current.kept && !now.kept && !current.files
-      const change = sameReply ? { opened: now.opened, other: undefined } : { other: { text: now.text, review: now, upload: sourceKey(message, now.kept?.length) } }
+      const upload = standalone ? message?.standalone_key : sourceKey(message, now.kept?.length)
+      const change = sameReply ? { opened: now.opened, other: undefined } : { other: { text: now.text, review: now, upload } }
       this.desk.show({ ...composers, [key]: { ...current, ...change } })
       return
     }
@@ -226,6 +228,7 @@ export class UnsentMail {
       const { places, more } = composer.thread ? { places: [composer.thread], more: false } : await this.desk.places(composer)
       for (const place of places) {
         const thread = await this.desk.thread(composer.account, place, last)
+        if (thread && (thread.account !== composer.account || thread.id !== place)) throw new Error("Wrong draft")
         const message = thread?.messages.find((one) => one.draft === composer.draft)
         if (message) return { message, now: { ...await this.asSaved(composer, message, thread!.subject), ...(composer.thread && thread!.saved !== undefined && savedDraft(thread!) === composer.draft && { base: thread!.saved }) } }
         if (!thread || thread.messages.some((one) => one.draft === "")) throw new Error("Gmail didn't say")
@@ -243,7 +246,7 @@ export class UnsentMail {
     const files = whole.files
     return {
       text: plain(text) === plain(composer.text) ? composer.text : text, to: whole.to.map((one) => one.email), cc: whole.cc.map((one) => one.email),
-      bcc: whole.bcc?.map((one) => one.email) ?? [], ...(!composer.thread && { subject }),
+      bcc: whole.bcc?.map((one) => one.email) ?? [], ...((composer.kind === "new" || !composer.thread) && { subject }),
       opened: whole.id, files: undefined, kept: files.length ? files : undefined,
     }
   }

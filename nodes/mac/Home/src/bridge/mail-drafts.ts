@@ -458,7 +458,7 @@ export class MailDrafts {
     if (!fresh?.opened || (fresh.subject !== undefined && fresh.subject !== composer.subject)) return false
     if (!(["to", "cc", "bcc"] as const).every((key) => JSON.stringify(composer[key]) === JSON.stringify(fresh[key]))) return false
     if (composer.thread && composer.files) return composer.other?.upload === composer.key &&
-      fresh.base === composer.base && composer.files.every((file) => !!file.key)
+      (composer.kind === "new" ? !fresh.kept : fresh.base === composer.base) && composer.files.every((file) => !!file.key)
     return JSON.stringify(composer.kept) === JSON.stringify(fresh.kept)
   }
 

@@ -1546,7 +1546,7 @@ export class MailDesk {
       if (!now?.files?.some(mine)) return
       if (composer.account !== now.account) throw new MailError("Attach it again", "answer")
       const { account, thread, draft, opened } = now
-      const source = thread && draft && opened ? { thread, draft, opened } : undefined
+      const source = now.kind !== "new" && thread && draft && opened ? { thread, draft, opened } : undefined
       const { key } = await this.ask({ type: "mail.attach", account, source, name: file.name, mime: file.mime, data }, "mail.attached", undefined, request)
       this.finish(this.mark(mine, { key, request: undefined, file: undefined, review: undefined }))
     } catch (error) {

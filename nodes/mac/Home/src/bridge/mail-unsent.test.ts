@@ -369,7 +369,7 @@ for (const mode of ["To to Cc", "To to Bcc", "Cc to Bcc", "typed", "remove", "pr
   expect(of("mail.send")).toEqual([])
 })
 
-for (const mode of ["first", "cancel", "replace", "remove", "phone", "cold", "other", "reply", "subject", "to", "cc", "bcc", "missing", "incomplete"]) it(`restarts a file edit from a standalone Drafts item: ${mode}`, async () => {
+for (const mode of ["first", "cancel", "replace", "remove", "phone", "cold", "other", "reply", "account", "thread", "subject", "to", "cc", "bcc", "missing", "incomplete"]) it(`restarts a file edit from a standalone Drafts item: ${mode}`, async () => {
   const start = () => open("home-a", ["work"], false, true)
   const first = start()
   const draft = (extra: object = {}) => {
@@ -382,17 +382,21 @@ for (const mode of ["first", "cancel", "replace", "remove", "phone", "cold", "ot
   expect(first.composers()[key]).toMatchObject({ kind: "new", thread: "t1", draft: "d1", opened: "m0" })
   const prior = mode === "replace" || mode === "remove"
   const pdf = { id: "old", name: "old.pdf", size: 5, mime: "application/pdf" }
-  first.desk.composer(key, { text: "Friday", touched: true, ...(prior && { files: [{ ...pdf, key: "old" }] }) })
+  const upload = async (name: string, id: string) => {
+    const count = first.of("mail.attach").length
+    first.desk.attach(key, [new File(["first"], name, { type: pdf.mime })])
+    await vi.waitFor(() => expect(first.of("mail.attach")).toHaveLength(count + 1))
+    if (mode !== "incomplete") await first.say("mail.attach", { type: "mail.attached", key: id })
+  }
+  first.desk.composer(key, { text: "Friday", touched: true })
+  if (prior) await upload(pdf.name, "old")
   await vi.advanceTimersByTimeAsync(2_000)
   expect(first.of("mail.draft.save")[0].compose).toMatchObject({ draft: "d1", text: "Friday", opened: "m0" })
   await first.say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m2" })
-  if (prior) first.desk.unattach(key, "old")
-  if (mode !== "remove") {
-    first.desk.attach(key, [new File(["first"], "A.pdf", { type: "application/pdf" })])
-    await vi.waitFor(() => expect(first.of("mail.attach")).toHaveLength(1))
-    if (mode !== "incomplete") await first.say("mail.attach", { type: "mail.attached", key: "A" })
-    if (mode === "cancel") first.desk.unattach(key, first.composers()[key].files![0].id)
-  }
+  const remove = () => first.desk.unattach(key, first.composers()[key].files![0].id)
+  if (prior) remove()
+  if (mode !== "remove") await upload("A.pdf", "A")
+  if (mode === "cancel") remove()
   const text = mode === "first" ? "Friday" : "Friday at seven"
   if (mode !== "first") first.desk.composer(key, { text, touched: true })
   first.desk.dispose()
@@ -405,19 +409,28 @@ for (const mode of ["first", "cancel", "replace", "remove", "phone", "cold", "ot
   })
   if (mode === "subject") thread.subject = "Lunch"
   if (mode === "missing") thread.messages[0].draft = "d2"
+  if (mode === "account") thread.account = "home"
+  if (mode === "thread") thread.id = "t2"
   await vi.advanceTimersByTimeAsync(5_000)
   await next.say("mail.thread", { type: "mail.thread", thread })
   next.desk.go({ account: "work", id: "t1" })
   await vi.advanceTimersByTimeAsync(5_000)
+  if (mode === "missing") {
+    await next.say("mail.thread", { type: "mail.thread", thread })
+    expect(next.composers()[key].other?.missing).toBe(true)
+  }
   const local = next.composers()[key]
   const files = mode === "remove" || mode === "cancel" ? [] : mode === "incomplete" ? [{ name: "A.pdf" }] : [{ key: "A" }]
   expect(local).toMatchObject({ text, files, draft: "d1" })
   expect(next.of("mail.draft.save")).toEqual([])
   const ok = mode === "first" || mode === "cancel"
   expect(next.desk.writing.canKeep(local)).toBe(ok)
+  next.desk.submit(key)
+  expect(next.of("mail.send")).toEqual([])
   next.desk.writing.settle(key, true)
   await vi.advanceTimersByTimeAsync(2_000)
   if (ok) {
+    expect(next.of("mail.draft.save")).toHaveLength(1)
     const [{ compose }] = next.of("mail.draft.save")
     expect(compose).toMatchObject({ draft: "d1", opened: "m2", subject: "Dinner", text })
     expect([compose.thread, compose.shown, compose.files?.[0].key, first.of("mail.attach")[0].source]).toEqual([undefined, undefined, mode === "first" ? "A" : undefined, undefined])
@@ -427,6 +440,13 @@ for (const mode of ["first", "cancel", "replace", "remove", "phone", "cold", "ot
     expect(next.composers()[key]).toBe(local)
   }
   expect(next.of("mail.send")).toEqual([])
+  if (mode === "first") {
+    next.desk.submit(key)
+    await flush()
+    const [{ compose }] = next.of("mail.send")
+    expect(compose).toMatchObject({ draft: "d1", opened: "m4", text, files: [{ key: "A" }] })
+    expect([compose.thread, compose.shown]).toEqual([undefined, undefined])
+  }
   expect(next.of("mail.draft.discard")).toEqual([])
 })
 
