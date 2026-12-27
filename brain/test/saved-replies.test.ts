@@ -3464,3 +3464,56 @@ for (const field of ["to", "cc", "bcc"] as const) test("a new " + field + " duri
   assert.deepEqual(["GMAIL_SEND_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_REPLY_TO_THREAD"].map((tool) => composio.of(tool).length), [0, 0, 0, 0]);
   assert.deepEqual([state, out(), mine.drafts.get(draft)], ["failed", [], version.id]);
 });
+
+for (const whole of [true, false]) for (const field of ["none", "to", "cc", "bcc", "body", "from", "subject", "file"] as const) test("last thread evidence after the full Gmail check: " + field + ", whole: " + whole, async (t) => {
+  const { wire, send, mail, version, composio, out, mine, draft } = await keptReply(t);
+  mine.whole = whole;
+  version.cc = "copy@work.example";
+  version.bcc = "private@work.example";
+  Object.assign(mail, { cc: [version.cc], bcc: [version.bcc] });
+  const { review } = await wire({ type: "mail.review", compose: mail, draftHeaders: true });
+  assert.deepEqual([review.cc, review.bcc], [[version.cc], [version.bcc]]);
+  const run = mine.run.bind(mine);
+  let checked = false, changed = false;
+  t.mock.method(mine, "run", (tool: string, args: any) => {
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === version.id) checked = true;
+    if (checked && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && field !== "none") {
+      if (field === "body") version.text = OLD;
+      else if (field === "file") version.files = [{ id: "changed", name: "Lease.pdf", mime: "application/pdf", size: 10 }];
+      else version[field] = "another@work.example";
+      changed = true;
+    }
+    const result = run(tool, args) as any;
+    const summary = result?.messages?.find((row: any) => row.messageId === version.id);
+    if (summary && changed && !whole && (field === "cc" || field === "bcc")) summary[field] = version[field];
+    return result;
+  });
+  const ok = field === "none";
+  assert.equal(await send(review.ticket), ok ? "sent" : "failed");
+  assert.deepEqual([changed, out(), mine.drafts.has(draft)], [!ok, ok ? [NEW] : [], !ok]);
+  assert.deepEqual(["GMAIL_SEND_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_REPLY_TO_THREAD"].map((tool) => composio.of(tool).length), [Number(ok), 0, 0, 0, 0]);
+});
+
+test("an uncertain Gmail attachment and its newer edit survive a separate text draft", async (t) => {
+  const { wire, review, send, mail, version, composio, mine, draft, restart, out, file } = await keptReply(t);
+  const shown = await review();
+  composio.fault = (tool) => tool === "GMAIL_SEND_DRAFT" ? { status: 503 } : undefined;
+  assert.equal(await send(shown.ticket), "unsure");
+  composio.fault = undefined;
+  version.text = "I changed this in Gmail.";
+  assert.equal((await wire({ type: "mail.outbox", check: mail.key })).items[0].state, "unsure");
+  restart();
+  await wire({ type: "mail.outbox.clear", key: mail.key });
+  const counts = () => ["GMAIL_SEND_DRAFT", "GMAIL_REPLY_TO_THREAD", "GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT"].map((tool) => composio.of(tool).length);
+  assert.deepEqual(counts(), [1, 0, 0, 0, 0]);
+  const copy = { key: "new-copy-1", account: mail.account, to: mail.to, thread: mail.thread, subject: mail.subject, text: mail.text };
+  const saved = await wire({ type: "mail.draft.save", compose: copy });
+  assert.ok(saved.draft && saved.draft !== draft);
+  assert.deepEqual(counts(), [1, 0, 1, 0, 0]);
+  restart();
+  const edited = await wire({ type: "mail.draft.save", compose: { ...copy, draft: saved.draft, text: "Edited the copy." }, base: saved.version });
+  assert.equal(edited.draft, saved.draft);
+  assert.deepEqual(counts(), [1, 0, 1, 1, 0]);
+  assert.equal(composio.of("GMAIL_UPDATE_DRAFT")[0].args.draft_id, saved.draft);
+  assert.deepEqual([mine.drafts.get(draft), mine.get(version.id)?.text, mine.get(version.id)?.files, out()], [version.id, "I changed this in Gmail.", [file], []]);
+});

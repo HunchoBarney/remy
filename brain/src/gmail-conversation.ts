@@ -3,7 +3,7 @@ import { gmailLabels } from "./gmail-metadata.ts";
 import type { MailCompose } from "./mail-contract.ts";
 import { REVIEW_REPLY } from "./gmail-review.ts";
 import { sha256 } from "./homes.ts";
-import { addresses, agreesWithDraft, draftIds, FRAME_BYTES, jsonBytes, type KeptReply, type MailRun, mailSender, messageAt, messageId, readKeptReply, sender, sentRows, threadId } from "./mail-read.ts";
+import { addresses, draftIds, FRAME_BYTES, jsonBytes, type KeptReply, type MailRun, mailSender, messageAt, messageId, readKeptReply, reviewedDraftRow, sender, sentRows, threadId } from "./mail-read.ts";
 
 export async function reviewConversation(run: MailRun, thread: string, to: string[], revision: () => unknown, question?: string, mail?: MailCompose) {
   const draftId = mail?.draft;
@@ -43,14 +43,14 @@ export async function reviewConversation(run: MailRun, thread: string, to: strin
     const opened = versions[0]?.[0];
     if (!opened || versions.length !== 1 || !draftId) throw new Refusal(REVIEW_REPLY);
     kept = await readKeptReply(run, mail, opened);
-    if (!kept || !agreesWithDraft(rows.find((row) => messageId(row) === opened)!, kept)) throw new Refusal(REVIEW_REPLY);
+    if (!kept || !reviewedDraftRow(rows.find((row) => messageId(row) === opened)!, kept, mail)) throw new Refusal(REVIEW_REPLY);
   }
   if (drafts.length) {
     const latest = await sentRows(run, { thread });
     if (latest.length !== rows.length || latest.some((raw, i) => {
       const was = rows[i], labels = gmailLabels(raw), before = gmailLabels(was);
       return messageId(raw) !== messageId(was) || threadId(raw) !== thread || messageAt(raw) !== messageAt(was)
-        || (kept && messageId(raw) === kept.opened && !agreesWithDraft(raw, kept))
+        || (kept && messageId(raw) === kept.opened && (!mail || !reviewedDraftRow(raw, kept, mail)))
         || sender(raw).email !== sender(was).email || raw.messageText !== was.messageText || raw.preview?.body !== was.preview?.body
         || ["SENT", "DRAFT", "TRASH"].some((label) => labels.has(label) !== before.has(label));
     })) throw new Refusal(REVIEW_REPLY);

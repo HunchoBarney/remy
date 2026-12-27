@@ -632,10 +632,12 @@ export async function sentEvidence(run: MailRun, id: string) {
   return { thread: threadId(raw), matches };
 }
 
-function matchingRecipients(raw: Raw, mail: Pick<MailCompose, "to" | "cc" | "bcc">): boolean | undefined {
+function matchingRecipients(raw: Raw, mail: Pick<MailCompose, "to" | "cc" | "bcc">, partial = false): boolean | undefined {
   for (const field of ["to", "cc", "bcc"] as const) {
+    const fields = headerValues(raw, (key) => key.trim().toLowerCase() === field);
+    if (partial && !fields.length) continue;
     const expected = (mail[field] ?? []).map((email) => email.toLowerCase());
-    const actual = shown(raw, field).map((email) => email.toLowerCase());
+    const actual = fields.flatMap(named).map((email) => email.toLowerCase());
     if (actual.some((email) => !EMAIL.test(email))) return;
     if (actual.some((email) => !expected.includes(email))) return false;
     if (expected.some((email) => !actual.includes(email))) return;
@@ -659,10 +661,17 @@ function draftHeaders(raw: Raw, full: boolean) {
   return { from, subject };
 }
 
-export function agreesWithDraft(raw: Raw, kept: KeptReply) {
+function agreesWithDraft(raw: Raw, kept: KeptReply) {
   const headers = draftHeaders(raw, false);
   return headers?.from === kept.from && headers.subject === kept.subject && agrees(raw, kept.files)
     && (!hasParts(raw) || JSON.stringify(message(raw, false)?.files) === JSON.stringify(kept.files));
+}
+
+export function reviewedDraftRow(raw: Raw, kept: KeptReply, mail: MailCompose) {
+  if (!agreesWithDraft(raw, kept)) return false;
+  if (hasParts(raw)) return matchingRecipients(raw.payload, mail) === true
+    && matchesMessage(raw, kept.opened, { ...mail, opened: kept.opened, subject: kept.subject }) === true;
+  return matchingRecipients(raw, mail, true) === true;
 }
 
 export async function readKeptReply(run: MailRun, mail: MailCompose, opened: string) {
@@ -673,7 +682,11 @@ export async function readKeptReply(run: MailRun, mail: MailCompose, opened: str
   const files = message(raw, false)?.files;
   if (!files?.length || files.some((file) => !file.id || file.id.startsWith("part:"))) return;
   const ids = [...await draftIds(run)].filter(([, draft]) => draft === mail.draft);
-  if (ids.length === 1 && ids[0][0] === opened) return { opened, ...headers, files };
+  if (ids.length !== 1 || ids[0][0] !== opened) return;
+  const kept = { opened, ...headers, files };
+  const latest = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: opened, format: "full" }));
+  if (latest && threadId(latest) === mail.thread && !gmailLabels(latest).has("SENT") && hasParts(latest)
+    && draftHeaders(latest, true) && reviewedDraftRow(latest, kept, mail)) return kept;
 }
 
 function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose & { [inFlightDraft]?: KeptReply }, sent?: Raw): boolean | "other recipients" | "possible" | undefined {

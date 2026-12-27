@@ -430,9 +430,10 @@ export class MailDesk extends MailReader {
   }
 
   /** His words, when the brain left them out of a long list. */
-  private async askWords(out: MailOut) {
+  private async askWords(out: MailOut, opening = false) {
     if (!out.more) return
     const { item } = await this.ask({ type: "mail.outbox.item", key: out.key }, "mail.outbox.item")
+    if (opening && (item.key !== out.key || item.state !== out.state || !this.state.outbox.includes(out))) return
     this.set({ outbox: this.state.outbox.map((one) => one.key === out.key ? { ...one, more: undefined, compose: item.compose } : one) })
     return item.compose
   }
@@ -462,8 +463,9 @@ export class MailDesk extends MailReader {
     }
   }
 
-  private restore(compose: MailCompose, key: string) {
-    const from = this.sentFrom.get(compose.key)
+  private restore(compose: MailCompose, key: string, copy = false) {
+    const from = copy ? undefined : this.sentFrom.get(compose.key)
+    if (copy) compose = { ...compose, draft: undefined, opened: undefined, draft_files: undefined, base: undefined }
     this.sentFrom.delete(compose.key)
     const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, opened: compose.opened ?? from.opened, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
     if (composer.thread && !composer.card) for (const other of Object.values(this.state.composers)) if (!other.card && other.thread === composer.thread && other.account === composer.account) this.close(other.key)
@@ -538,14 +540,25 @@ export class MailDesk extends MailReader {
   }
 
   /** Opens a message that didn't go. The old one is dealt with then and its key is spent, so what he sends from here is a new one. */
-  reopen(key: string) {
+  reopen(key: string, textOnly?: MailCompose) {
     const out = this.stuck(key)
     if (!out) return
-    const compose = this.wordsOf(out)
-    if (!compose) return void this.askWords(out).then((words) => { if (words) this.reopen(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t open it", { description: error.message }) })
+    const compose = out.more && !out.compose ? undefined : this.wordsOf(out)
+    if (!compose) return void this.askWords(out, true).then((words) => {
+      const current = this.stuck(key)
+      if (words && current?.state === out.state && current.compose === words) this.reopen(key)
+    }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t open it", { description: error.message }) })
+    if (textOnly && textOnly !== out.compose) return
+    const copy = out.state === "unsure" || Boolean(compose.thread && !compose.forward && compose.draft)
+    if (copy && compose.draft_files && (!textOnly || !compose.text.trim())) {
+      return void toast("Files can’t be copied", { description: "Check Sent and Drafts in Gmail. Only the text can go in a new draft." })
+    }
+    if (copy && compose.thread && Object.values(this.state.composers).some((other) => !other.card && other.account === compose.account && other.thread === compose.thread)) {
+      return void toast("Finish the open reply first")
+    }
     const next = newKey()
     this.clearOut(key)
-    this.restore(compose, next)
+    this.restore(compose, next, copy)
     return next
   }
 

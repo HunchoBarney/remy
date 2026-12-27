@@ -1631,6 +1631,34 @@ describe("writing", () => {
     expect(t.count("mail.submit")).toBe(2)
   })
 
+  it.each([false, true])("does not restore the cached provider draft or file list into a new text draft (compact: %s)", async (compact) => {
+    const t = await reply()
+    const original = { id: "f", name: "Lease.pdf", mime: "application/pdf", size: 10 }
+    t.desk.composer(t.key, { draft: "original", kept: [original], text: "My answer", base: 10 })
+    await t.submitReply(t.key)
+    const request = t.last("mail.submit")
+    expect(request.compose.draft_files).toBe(true)
+    const item = out(t.key, "unsure", { thread: "a", compose: request.compose })
+    t.say({ type: "mail.outbox", id: request.id, items: [compact ? { ...item, more: true, compose: undefined } : item] })
+    await flush()
+    t.desk.reopen(t.key)
+    if (compact) {
+      t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item })
+      await flush()
+    }
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.count("mail.draft.save") + t.count("mail.outbox.clear")).toBe(0)
+    t.desk.reopen(t.key, t.desk.snapshot().outbox[0].compose)
+    await vi.advanceTimersByTimeAsync(1_500)
+    const next = t.last("mail.draft.save")
+    expect(next.compose.key).not.toBe(t.key)
+    expect(next.compose.text).toBe("My answer")
+    expect(next.compose.draft ?? next.compose.opened ?? next.compose.draft_files ?? next.base ?? next.replaces).toBeUndefined()
+    expect(t.writer()!.kept).toBeUndefined()
+    expect(t.count("mail.draft.discard")).toBe(0)
+    expect(t.count("mail.submit")).toBe(1)
+  })
+
   it("opens a message that didn't go as a new one, since the brain never sends one again that he has dealt with", async () => {
     for (const state of ["failed", "unsure"] as const) {
       const t = await reply()
@@ -2250,6 +2278,46 @@ describe("sending again", () => {
     expect(request.base).toBeUndefined()
     expect(request.replaces).toBeUndefined()
     expect(t.count("mail.draft.discard") + t.count("mail.submit")).toBe(0)
+  })
+
+  it.each(["debounce", "close", "restart", "compact"])("starts an independent text draft only by choice: %s", async (when) => {
+    const words = new Words()
+    const t = setup(["work"], words)
+    const saved = compose({ thread: "a", draft: "d1", draft_files: true, base: 7, shown: ["a-1"] })
+    const item: MailOut = { key: saved.key, account: saved.account, state: "unsure", thread: saved.thread, to: saved.to, at: NOW, subject: saved.subject, compose: saved }
+    void t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [when === "compact" ? { ...item, more: true, compose: undefined } : item] })
+    await flush()
+    if (when === "compact") {
+      t.desk.reopen(saved.key)
+      t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item })
+      await flush()
+    }
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.count("mail.draft.save") + t.count("mail.outbox.clear")).toBe(0)
+    const key = t.desk.reopen(saved.key, t.desk.snapshot().outbox[0].compose)!
+    expect(key).not.toBe(saved.key)
+    const writer = t.desk.snapshot().composers[key]
+    expect(writer.text).toBe(saved.text)
+    expect(writer.kept ?? writer.draft ?? writer.opened ?? writer.base).toBeUndefined()
+    expect(t.count("mail.outbox.clear")).toBe(1)
+    if (when === "close") t.desk.close(key)
+    if (when === "restart") t.desk.dispose()
+    const next = when === "restart" ? setup(["work"], words) : t
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(next.count("mail.draft.save")).toBe(1)
+    const request = next.last("mail.draft.save")
+    expect(request.compose).toEqual({ key, account: "work", to: saved.to, subject: saved.subject, text: saved.text, thread: "a" })
+    expect(request.base ?? request.replaces).toBeUndefined()
+    next.say({ type: "mail.draft", id: request.id, draft: "copy", version: 10 })
+    await flush()
+    if (when !== "close") {
+      next.desk.composer(key, { touched: true, text: "My edits" })
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(next.last("mail.draft.save").compose).toMatchObject({ key, draft: "copy", text: "My edits" })
+      expect(next.count("mail.draft.save")).toBe(2)
+    }
+    for (const desk of new Set([t, next])) expect(desk.count("mail.draft.discard") + desk.count("mail.submit") + desk.count("mail.send")).toBe(0)
   })
 
   it("checks an unsure key once without sending or clearing, even with an older brain", async () => {
