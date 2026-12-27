@@ -42,6 +42,29 @@ const type = (name: string, text: string) => act(async () => {
 const answered = () => act(() => new Promise<void>((done) => setTimeout(done, 60)))
 const saved = (id: string) => source.read().issues.find((i) => i.id === id)!
 
+it("keeps a returned draft readable but out of a replacement's composer actions", async () => {
+  let target = 1
+  Object.assign(source, { commentTarget: () => target })
+  await open("i218")
+  const submit = () => act(async () => { field("Comment")!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+  await type("Comment", "Original only")
+  source.failing = true
+  await submit()
+  target++
+  await answered()
+  source.failing = false
+  expect(field("Comment")?.value).toBe("Original only")
+  expect(field("Comment")?.readOnly).toBe(true)
+  expect(button("Start with Patch")?.disabled).toBe(true)
+  await submit()
+  await answered()
+  expect(saved("i218").comments ?? []).toEqual([])
+  await press("Clear draft")
+  expect(field("Comment")?.value).toBe("")
+  expect(field("Comment")?.readOnly).toBe(false)
+  expect(button("Start with Patch")?.disabled).toBe(false)
+})
+
 it("keeps Start off while a correction is dirty, including after a failed save, until Save or Cancel", async () => {
   await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Deploy now." }) })
   await open("i218")

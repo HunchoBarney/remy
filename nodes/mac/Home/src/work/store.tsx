@@ -9,6 +9,7 @@ import { chosenFor, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type Ab
 export interface WorkSource {
   readonly generation?: number
   commentTarget?(id: string): number | undefined
+  observePost?(command: Extract<Command, { type: "issue.comment" }>): PostWatch
   read(): Work
   subscribe(listener: () => void): () => void
   /** Rejects with a message a person can read. */
@@ -51,7 +52,8 @@ export interface WorkSource {
   older?(): (() => Promise<void>) | undefined
 }
 
-interface Pending { command: Command; at: number; post?: { id: string; target?: number; seen: Set<string> }; /** Whether it was taken. */ done?: Promise<boolean> }
+interface PostWatch { echoes: Set<string>; confirmed?: string; stop(): void }
+interface Pending { command: Command; at: number; post?: { id: string; target?: number; seen: Set<string>; live?: PostWatch }; /** Whether it was taken. */ done?: Promise<boolean> }
 
 function matching(work: Work, command: Extract<Command, { type: "issue.comment" }>) {
   const comments = work.issues.find(i => i.id === command.issue)?.comments ?? []
@@ -217,7 +219,7 @@ export class WorkStore {
         const { command, post } = pending
         if (post && command.type === "issue.comment") {
           if (post.target !== this.source.commentTarget?.(command.issue)) return work
-          const echo = matching(base, command).find(id => !post.seen.has(id) && !claimed.has(id))
+          const echo = matching(base, command).find(id => (!post.live || post.live.echoes.has(id)) && !post.seen.has(id) && !claimed.has(id))
           if (echo) { claimed.add(echo); return work }
         }
         return ahead(work, pending)
@@ -258,10 +260,11 @@ export class WorkStore {
     const unsaved = drafts.filter(({ draft, text, value, field }) => !draft.sending && text !== value && text !== draft.was.trim() && (text || field === "body"))
     const going = [...drafts.map(({ draft }) => draft.sending), ...this.pending.map(({ command: c, done }) => ((c.type === "issue.comment" || c.type === "issue.comment.update") && c.issue === issue?.id ? done : undefined))].filter((save) => save !== undefined)
     const target = issue && this.source.commentTarget?.(issue.id)
-    const comment = issue && lineAt(words, "comment:" + issue.id)
+    const comment = issue && lineAt(words, "comment:" + issue.id, target)
     if (!going.length && !unsaved.length && !comment?.read().trim()) return undefined
     const stop = (why = "") => { throw new Error(("Nothing started, because what you wrote isn’t saved yet. " + why).trim()) }
     return (async () => {
+      if (comment?.conflict(true)) stop("Check your comment draft before starting work.")
       const torn = unsaved.find((at) => at.value !== at.draft.was && !at.partial)
       if (torn) stop(torn.of + " was changed somewhere else too. Open it and choose which to keep.")
       let why: string | undefined
@@ -277,6 +280,7 @@ export class WorkStore {
       const rest = Promise.all(going)
       while (comment?.read().trim()) going.push(comment.send(async (text, key) => !(await rest).includes(false) && this.source.commentTarget?.(issue!.id) === target && save({ type: "issue.comment", key, issue: issue!.id, text })))
       if ((await Promise.all(going)).includes(false)) stop(why)
+      if (issue && this.source.commentTarget?.(issue.id) !== target) stop("The issue changed. Check it and try again.")
     })()
   }
 
@@ -313,7 +317,7 @@ export class WorkStore {
 
   private send(command: Command, fail: (message: string) => void): Promise<Answer | undefined> {
     const entry: Pending = { command, at: this.now() }
-    if (command.type === "issue.comment") entry.post = { id: command.key ?? crypto.randomUUID(), target: this.source.commentTarget?.(command.issue), seen: new Set(matching(this.source.read(), command)) }
+    if (command.type === "issue.comment") entry.post = { id: command.key ?? crypto.randomUUID(), target: this.source.commentTarget?.(command.issue), seen: new Set(matching(this.source.read(), command)), live: this.source.observePost?.(command) }
     const kept = command.type === "request.answer" && "yes" in command && command.yes ? "request:" + command.request : undefined
     // His sign-in may change before the answer; these words stay with the home they were for.
     const home = this.words(), words = kept && home.get<Edited>(kept)
@@ -326,8 +330,8 @@ export class WorkStore {
       if (kept) home.set(kept, undefined)
       const at = this.pending.indexOf(entry)
       if (at >= 0 && entry.post && command.type === "issue.comment") {
-        const { seen } = entry.post
-        const echo = matching(this.source.read(), command).find(id => !seen.has(id))
+        const { seen, live } = entry.post
+        const echo = live ? live.confirmed : matching(this.source.read(), command).find(id => !seen.has(id))
         if (echo) for (const pending of this.pending) pending.post?.seen.add(echo)
       }
       this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })
@@ -339,6 +343,7 @@ export class WorkStore {
       fail(error instanceof Error && error.message ? error.message : "That didn’t go through. Try again.")
       return undefined
     } finally {
+      entry.post?.live?.stop()
       this.pending = this.pending.filter((p) => p !== entry)
       this.base = undefined
       this.tell()

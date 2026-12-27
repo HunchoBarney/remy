@@ -99,6 +99,12 @@ export class CoreSource implements WorkSource {
     const issue = this.copy.get("issue", id)
     return issue?.source ? this.discussions.get(issue) ?? issue.revision : issue && 0
   }
+  private posts = new Set<{ command: Extract<Command, { type: "issue.comment" }>; echoes: Set<string>; confirmed?: string }>()
+  observePost = (command: Extract<Command, { type: "issue.comment" }>) => {
+    const post = { command, echoes: new Set<string>(), stop: () => this.posts.delete(post) }
+    this.posts.add(post)
+    return post
+  }
   private hydrating?: Promise<void>
   /** Where the conversations that aren't here yet go on from. */
   private past?: { cursor?: string }
@@ -688,18 +694,19 @@ export class CoreSource implements WorkSource {
     this.bridge.send({ type: "core.watch", id: "core-" + uuid(), logs: [], talk: next, aim: this.aim } as unknown as Outbound)
   }
 
-  private apply(changes: Reply["changes"] = [], fresh = false, reading?: string) {
+  private apply(changes: Reply["changes"] = [], fresh = false, reading?: string, continued?: Set<string>) {
     const previous = new Map<string, Issue | undefined>()
     for (const log of this.shown.keys()) if (log !== reading && !log.startsWith("thr_")) previous.set(log, this.copy.get("issue", log))
     if (fresh) this.copy.clear()
     this.copy.apply(changes)
     for (const [log, issue] of previous) {
       const next = this.copy.get("issue", log)
-      if (issue?.source && next?.source && (next.revision === issue.revision || (this.synced && next.revision === issue.revision + 1))) {
+      const follows = this.synced && issue && (next?.revision === issue.revision + 1 || continued?.has(log))
+      if (issue?.source && next?.source && (next.revision === issue.revision || follows)) {
         this.discussions.set(next, this.discussions.get(issue) ?? issue.revision)
       }
       if (next?.revision === issue?.revision) continue
-      if (next && this.copy.logs.has(log) && (!next.source || (this.synced && issue?.source && next.revision === issue.revision + 1))) continue
+      if (next && this.copy.logs.has(log) && (!next.source || (issue?.source && follows))) continue
       const first = this.copy.logs.get(log)?.events[0]?.seq
       if (first) this.issueStarts.set(log, first)
       this.forget(log)
@@ -807,15 +814,29 @@ export class CoreSource implements WorkSource {
     }
   }
 
-  private take({ changes = [], events = [], revision }: Pick<Reply, "changes" | "events"> & { revision?: number }) {
+  private take({ changes = [], events = [], revision }: Pick<Reply, "changes" | "events"> & { revision?: number }, intent?: Command, pushed = false) {
     if (revision !== undefined && events.length) {
       const starts = new Map<string, number>()
       events.forEach(({ log, seq }, i) => { if (seq === 1 && !log.startsWith("thr_")) starts.set(log, i) })
       events = events.filter(({ log }, i) => log.startsWith("thr_") ||
         (i >= (starts.get(log) ?? 0) && revision > this.syncedAt && revision >= (this.copy.get("issue", log)?.revision ?? 0)))
     }
+    const continued = new Set<string>()
+    for (const { log, seq, body } of events) {
+      if (body.type !== "message" || body.from !== "me" || body.edited !== undefined) continue
+      for (const post of this.posts) {
+        if (log !== post.command.issue || body.text !== post.command.text) continue
+        const id = body.comment ?? log + ":" + seq
+        post.echoes.add(id)
+        if (intent === post.command) post.confirmed = id
+        const known = Math.max(this.revision ?? 0, this.copy.get("issue", log)?.revision ?? 0)
+        if (pushed || (intent === post.command && revision !== undefined && revision <= known + 2)) continued.add(log)
+      }
+    }
+    for (const { log, seq } of events) if (seq === 1) continued.delete(log)
+    if (pushed && revision !== undefined) this.revision = Math.max(this.revision ?? 0, revision)
     this.spend(changes, (id) => this.copy.has("runner", id))
-    this.apply(changes)
+    this.apply(changes, false, undefined, continued)
     for (const change of changes) if (change.kind === "file" && "gone" in change) this.carrier.forget(change.gone)
     for (const change of changes) if (change.kind === "issue" && "object" in change) {
       const { id, body_at } = change.object as Issue
@@ -839,8 +860,7 @@ export class CoreSource implements WorkSource {
     switch (message.type) {
       case "core.changed":
         if (!this.synced) return void this.early.push(message)
-        this.revision = Math.max(this.revision ?? 0, message.revision)
-        return this.take(message)
+        return this.take(message, undefined, true)
       case "core.live": {
         const now = this.lives.get(message.run)
         const had = now?.text ?? "", { text, from: at = had.length } = message
@@ -897,7 +917,7 @@ export class CoreSource implements WorkSource {
       try {
         const reply = await this.ask(op, limit, Boolean(outbox), intent && chatReceipts.has(intent) ? intent : undefined)
         if (copy !== this.copy || (outbox && !outbox.active)) throw new Refused("That was for another home.")
-        this.take(reply)
+        this.take(reply, intent)
         return reply
       } catch (error) {
         if (!outbox?.active || !transient(error)) throw error

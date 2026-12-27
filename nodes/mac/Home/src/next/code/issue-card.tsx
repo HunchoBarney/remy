@@ -7,6 +7,7 @@ import { Row, Rows } from "@/components/row"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useWords } from "@/hooks/use-words"
+import { lineAt } from "@/lib/line"
 import { sendDraft, type Draft } from "@/lib/draft"
 import { ago, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
 import { appTitle } from "@/lib/tool-words"
@@ -41,14 +42,17 @@ function IssueDetails({ id, route, container, onClose }: CardProps) {
   const client = useClient()
   const { tasks } = useRemyState()
   const now = useMinute()
-  const [text, setText, sendText] = useLine("comment:" + id)
+  const { source } = useStore()
+  const target = id ? source.commentTarget?.(id) : undefined
+  const comment = lineAt(client.words, "comment:" + id, target)
+  useSyncExternalStore(client.words.subscribe, comment.snapshot)
+  const text = comment.read()
   const composer = useRef<HTMLInputElement>(null)
   const [drafts, setDrafts] = useState(new Map<string, CommentDraft>())
   const dirtyComments = [...drafts].filter(([, draft]) => dirty(draft)).map(([key]) => key)
-  const blocked = dirtyComments.length > 0
-  const beforeStart = "Save or cancel your comment changes before starting work."
+  const blocked = dirtyComments.length > 0 || comment.conflict(true)
+  const beforeStart = comment.conflict(true) ? "Check your comment draft before starting work." : "Save or cancel your comment changes before starting work."
   const [sub, setSub, sendSub] = useLine("smaller:" + id)
-  const { source } = useStore()
   useEffect(() => (id ? source.open(id) : undefined), [source, id])
   const issue = work.issues.find((i) => i.id === id)
   const close = onClose ?? (() => { const { id: _, ...page } = route.read(); route.go(page) })
@@ -131,7 +135,7 @@ function IssueDetails({ id, route, container, onClose }: CardProps) {
       {(result || startable) && <div className="mt-3 flex flex-wrap gap-2">
         {result && <Button size="sm" className="rounded-full px-3.5" onClick={() => route.go(threadPlace(result))}>See the result</Button>}
         {startable && <Button size="sm" disabled={blocked} variant={result ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => set({ assignee: startable.id, state: "doing" })}><Play className="size-3! fill-current" /> Start {result && "again "}with {startable.name}</Button>}
-        {startable && blocked && <p role="status" className="self-center text-small text-muted-foreground">{beforeStart}</p>}
+        {startable && dirtyComments.length > 0 && <p role="status" className="self-center text-small text-muted-foreground">{beforeStart}</p>}
       </div>}
       {threads.length > 0 && <section aria-label="Work" className="mt-5">
         <Rows>
@@ -151,8 +155,9 @@ function IssueDetails({ id, route, container, onClose }: CardProps) {
       </section>
       {own && <section aria-label="Comments" className="mt-5 border-t pt-4">
         {[...rows].map(key => row(key, comments.get(key)))}
-        <form onSubmit={(e) => { e.preventDefault(); void sendText((text, key) => run({ type: "issue.comment", key, issue: issue.id, text })) }}>
-          <input ref={composer} aria-label="Comment" placeholder="Comment" value={text} onChange={(e) => setText(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
+        {comment.conflict() && <p role="status" className="mb-2 text-small text-muted-foreground">A draft may be for another discussion. Copy what you need before clearing it. <button type="button" className="underline" onClick={() => comment.write("")}>Clear draft</button></p>}
+        <form onSubmit={(e) => { e.preventDefault(); if (target === source.commentTarget?.(issue.id)) void comment.send((text, key) => run({ type: "issue.comment", key, issue: issue.id, text })) }}>
+          <input ref={composer} aria-label="Comment" placeholder="Comment" readOnly={comment.conflict()} value={text} onChange={(e) => comment.write(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>
       </section>}
     </DetailCard>

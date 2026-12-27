@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { Words } from "@/bridge/words"
+import { lineAt } from "@/lib/line"
 import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece, Request, Result, Run } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
 import { atWork, type Entry } from "./model"
@@ -1782,6 +1783,89 @@ it("recovers a native discussion after both reads time out and a new post succee
   await settle()
   expect(reads).toBe(3)
   expect(h.read().issues[0].comments?.map(c => c.text)).toEqual(["Earlier", "Later"])
+})
+
+it.each(["assignment", "start", "unchanged"])("keeps an unanswered composer draft with its discussion before %s", async action => {
+  const h = await open()
+  await h.connect()
+  const store = new WorkStore(h.source, h.error, undefined, () => h.client.words)
+  const draft = { key: "BUG-16", source: { app: "tracker", id: "16" }, created_at: 1000 }
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ ...draft, title: "Original" }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  const comment = () => lineAt(h.client.words, "comment:" + issue, h.source.commentTarget(issue))
+  comment().write("Original only")
+  h.hold()
+  const sent = comment().send((text, key) => store.run({ type: "issue.comment", key, issue, text }))
+  h.take()
+  h.release()
+  h.drop()
+  if (action !== "unchanged") {
+    h.elsewhere({ op: "issue.delete", issue })
+    h.elsewhere({ op: "issue.import", issues: [{ ...draft, title: "Replacement" }] })
+  }
+  await settle()
+  await h.connect()
+  const same = action === "unchanged"
+  expect(await sent).toBe(same)
+  expect(comment().read()).toBe(same ? "" : "Original only")
+  if (same) comment().write("Before starting")
+  const before = h.mac.sent.length
+  const result = action === "start"
+    ? await store.run({ type: "thread.start", issue, agent: "remy", text: "Start" })
+    : await store.run({ type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } })
+  expect(Boolean(result?.id)).toBe(same)
+  const writes = h.mac.sent.slice(before).filter(m => m.type === "core.change")
+  if (!same) expect(writes).toEqual([])
+  expect(comment().read()).toBe(same ? "" : "Original only")
+  expect(store.read().issues.find(i => i.id === issue)?.comments?.map(c => c.text)).toEqual(same ? ["Original only", "Before starting"] : [])
+  expect(h.core.store.all("run", { issue })).toHaveLength(same ? 1 : 0)
+})
+
+it.each([0, 1])("keeps both pending posts across an unrelated revision (press %i first)", async first => {
+  const h = await open()
+  await h.connect()
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ title: "Review", source: { app: "tracker", id: "17" } }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  h.elsewhere({ op: "issue.create", issue: { title: "Unrelated" } })
+  h.hold()
+  const sent = [1, 2].map(() => h.store.run({ type: "issue.comment", issue, text: "Thanks" }))
+  const deliver = h.take()
+  h.release()
+  const both = () => expect(h.read().issues.find(i => i.id === issue)?.comments?.map(c => c.text)).toEqual(["Thanks", "Thanks"])
+  both()
+  for (const i of [first, 1 - first]) {
+    deliver[i]()
+    expect(await sent[i]).toEqual({})
+    both()
+    await settle()
+    both()
+  }
+})
+
+it("never counts an older own comment in a late first read as an echo", async () => {
+  const h = await open()
+  await h.connect()
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Review" } }).made!
+  h.elsewhere({ op: "issue.comment", issue, text: "Thanks" })
+  await settle()
+  h.hold()
+  h.source.open(issue)
+  const initial = h.take()
+  const sent = [1, 2].map(() => h.store.run({ type: "issue.comment", issue, text: "Thanks" }))
+  const deliver = h.take()
+  h.release()
+  const count = () => h.read().issues.find(i => i.id === issue)?.comments?.length
+  expect(count()).toBe(2)
+  initial.forEach(send => send())
+  await settle()
+  expect(count()).toBe(3)
+  for (const i of [0, 1]) {
+    deliver[i]()
+    expect(await sent[i]).toEqual({})
+    expect(count()).toBe(3)
+  }
 })
 
 it("does not show or replay an unanswered post on a replacement with the same source", async () => {
