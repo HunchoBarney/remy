@@ -22,7 +22,8 @@ import { WHOOP_FEATURE, WhoopLink } from "./whoop"
 import { toast } from "sonner"
 import type { KeptBase, NewerMail, SourceCheck, TaughtSender } from "./types"
 import { active, added, appName, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
-import { clearSnapshot, freshParts, homeKey, readSnapshot, setHomeKey, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
+import { isNative } from "./native"
+import { CALENDAR_MAX_AGE_MS, clearSnapshot, freshParts, homeKey, readSnapshot, setHomeKey, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
@@ -373,6 +374,8 @@ export class RemyClient {
   private linking?: string
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
+  private calendarAt: Partial<Record<Part, number>> = {}
+  private calendarTimer?: ReturnType<typeof setTimeout>
   private todayRead?: TodayRead
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
   private unsubscribe = () => {}
@@ -437,7 +440,12 @@ export class RemyClient {
     const merged = <T, K extends keyof T>(halves: Partial<Record<Part, T>>, keys: K[]) =>
       Object.fromEntries(keys.map((key) => [key, [halves.mac, halves.brain].flatMap((half) => (half?.[key] as unknown[]) ?? [])])) as { [P in K]: T[P] }
     if (snap.tasks) this.taskParts = snap.tasks.parts
-    if (snap.calendar) this.calParts = snap.calendar.parts
+    if (snap.calendar) {
+      this.calParts = snap.calendar.parts
+      for (const part of ["mac", "brain"] as const) {
+        if (this.calParts[part]) this.calendarAt[part] = snap.calendar.at
+      }
+    }
     return {
       stale,
       loaded: { ...initial.loaded, feed: Boolean(snap.feed), tasks: Boolean(snap.tasks), apps: Boolean(snap.apps) },
@@ -458,7 +466,7 @@ export class RemyClient {
     if (now.every((value, i) => value === this.saved[i])) return
     this.saved = now
     const at = this.freshAt
-    const snap: Snapshot = { v: 2, key: this.key }
+    const snap: Snapshot = { v: 3, key: this.key }
     if (at.feed) snap.feed = { at: at.feed, items: s.feed, ...(s.mail ? { mail: s.mail } : {}), ...(s.mailMore ? { more: true as const } : {}), partial: s.partial, checks: s.checks }
     if (at.suggestions) snap.suggestions = { at: at.suggestions, items: s.suggestions, used: s.suggestionsUsed }
     if (at.tasks) snap.tasks = { at: at.tasks, parts: this.taskParts }
@@ -466,6 +474,44 @@ export class RemyClient {
     if (at.apps) snap.apps = { at: at.apps, items: s.apps }
     if (at.devices && s.devices) snap.devices = { at: at.devices, items: s.devices }
     writeSnapshot(snap)
+  }
+
+  private watchCalendar() {
+    clearTimeout(this.calendarTimer)
+    const { calendar } = this.state
+    if (!calendar) return
+    const now = Date.now()
+    const expired = (["mac", "brain"] as const).filter(part => {
+      const at = this.calendarAt[part]
+      return at !== undefined && (at > now || now - at >= CALENDAR_MAX_AGE_MS)
+    })
+    for (const part of expired) {
+      delete this.calendarAt[part]
+      delete this.calParts[part]
+      this.grid.expireBorrowed(part)
+    }
+    const oldest = Math.min(this.calendarAt.mac ?? Infinity, this.calendarAt.brain ?? Infinity)
+    if (Number.isFinite(oldest)) {
+      this.calendarTimer = setTimeout(() => this.watchCalendar(), oldest + CALENDAR_MAX_AGE_MS - now)
+      if (this.freshAt.calendar !== undefined) this.freshAt.calendar = oldest
+    } else delete this.freshAt.calendar
+    if (!expired.length) return
+
+    const stale = { ...this.state.stale }, macFresh = { ...this.state.macFresh }
+    if (expired.includes("mac")) delete macFresh.calendar
+    if (expired.includes("brain")) this.waitingForMac.delete("calendar")
+    if (expired.includes("mac") && this.waitingForMac.delete("calendar")) {
+      delete stale.calendar
+      this.freshAt.calendar = this.calendarAt.brain
+    }
+    const parts = [this.calParts.mac, this.calParts.brain].filter(p => p !== undefined)
+    if (!parts.length || (expired.includes("brain") && macFresh.calendar)) delete stale.calendar
+    this.set({
+      stale, macFresh,
+      calendar: parts.length ? { ...calendar, calendars: parts.flatMap(p => p.calendars), events: parts.flatMap(p => p.events) }
+        : this.state.connection === "online" && this.todayRead ? { from: calendar.from, to: calendar.to, calendars: [], events: [], loading: false } : null,
+    })
+    this.save()
   }
 
   private markFresh(message: Inbound) {
@@ -553,6 +599,8 @@ export class RemyClient {
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
     clearTimeout(this.feedTimer)
+    clearTimeout(this.calendarTimer)
+    this.calendarAt = {}
     this.freshAt = {}
     this.waitingForMac.clear()
     this.taskParts = {}
@@ -608,6 +656,7 @@ export class RemyClient {
     this.unsubscribe()
     this.unsubscribe = this.bridge.subscribe((message) => this.receive(message))
     this.awaitingHello = true
+    this.watchCalendar()
     if (this.state.connection === "connecting") this.waitForConnection()
     this.send({ type: "hello" })
   }
@@ -1070,6 +1119,7 @@ export class RemyClient {
     this.whoop.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
+    clearTimeout(this.calendarTimer)
   }
 
   subscribe = (listener: () => void) => {
@@ -1613,10 +1663,17 @@ export class RemyClient {
     if (!refresh && c && c.from <= from && c.to >= to && !this.state.errors["load-calendar"]) return
     const changed = !c || c.from !== from || c.to !== to
     if (changed) {
+      if (c) {
+        this.grid.expireBorrowed("mac")
+        this.grid.expireBorrowed("brain")
+      }
       this.calParts = {}
+      this.calendarAt = {}
+      clearTimeout(this.calendarTimer)
+      delete this.freshAt.calendar
       this.waitingForMac.delete("calendar")
     }
-    if (!quiet) this.set({ calendar: { from, to, calendars: c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
+    if (!quiet || changed) this.set({ calendar: { from, to, calendars: changed ? [] : c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
     this.cancelReads("load-calendar")
     const id = "calendar-load-" + nextId()
     this.todayRead = new TodayRead(id, !!quiet, this.todayRead?.gap)
@@ -1801,7 +1858,8 @@ export class RemyClient {
     if (message.type === "calendar" && !id && message.part === "mac") this.grid.fromMac(message)
     const refresh = message.type === "calendar" && !id && this.state.connection === "online" &&
       (this.state.calendarGrid || this.state.calendarYear || this.state.calendar?.checkedAt || (this.state.calendar && (message.from !== this.state.calendar.from || message.to !== this.state.calendar.to)))
-    if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings))) {
+    if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings)) ||
+        (message.type === "home.key" && typeof window !== "undefined" && isNative() && this.words.key && this.words.key !== message.key)) {
       this.forgetSaved()
     }
     if (message.type === "apps" && !listed(message)) {
@@ -1881,6 +1939,13 @@ export class RemyClient {
     this.apply(message)
     if (message.type === "error" && id) this.retireAttempt(id)
     this.markFresh(message)
+    if (message.type === "calendar" && (wholeMacPart(message, this.state.calendar) || freshParts(message, this.state.calendar).length)) {
+      const now = Date.now()
+      const checks = (message.checks ?? []).map(check => check.checked_at)
+      const asOf = checks.length ? Math.min(now, Math.max(...checks)) : now
+      this.calendarAt[message.part ?? "brain"] = Math.min(asOf - Math.max(0, message.age ?? 0), ...checks)
+      this.watchCalendar()
+    }
     // The Mac answers for its own calendars each time, so its changes leave the days read of the others as they are
     if (refresh) this.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")
     if (this.refreshOnSignIn && message.type === "settings" && (message.settings.account_key || message.settings.account?.home)) {
