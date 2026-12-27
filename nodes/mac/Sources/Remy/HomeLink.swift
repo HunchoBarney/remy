@@ -1028,7 +1028,11 @@ final class HomeLink {
             sendCalendar(id: id)
             Task { await sendAgenda() }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String) && message["dedupe"] as? Bool == true:
-            Task { await addReminder(id, task: task, epoch: epoch, key: key) }
+            Task { [owner = issuedHomeKey] in
+                await addReminder(id, epoch: epoch, key: key, owner: owner, load: eventKit.openReminders) { open in
+                    try self.eventKit.addTaskMade(task ?? [:], open: open)
+                }
+            }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String):
             write(id, app: "Reminders") { try self.eventKit.addTask(task ?? [:]) }
         case "tasks.update" where HomeEventKit.isMac(task?["id"] as? String):
