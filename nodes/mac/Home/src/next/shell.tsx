@@ -37,6 +37,7 @@ import { Bots, BotsSide, newBot } from "./bots"
 import { Bar } from "./bar"
 import { Issues } from "./code/issues"
 import { boxAt } from "./code/goal/goals"
+import { Divider, goalsWidth, SIDE } from "./code/goal/panes"
 import { GoalSide } from "./code/goal/side"
 import { IssueCard } from "./code/issue-card"
 import { Origin } from "./code/origin"
@@ -83,9 +84,6 @@ const land = (work: Work, place: Place) => {
   if (box) focusAsk(box)
 }
 
-const SIDE = 236
-/** How far the page's name in the bar moves to make room for the sidebar. */
-const TITLE = SIDE - 122
 const sideChoice = keptChoice<boolean>("remy.side", true, (v): v is boolean => typeof v === "boolean")
 
 function Code({ route, container, native }: { route: Route; container: HTMLElement | null; native: boolean }) {
@@ -154,8 +152,12 @@ function makeNew(route: Route, work: Work, client: RemyClient, mail: boolean) {
 
 function useShellSidebar(route: Route, place: Place, native: boolean, mail: MailSlot | undefined, root: HTMLElement | null) {
   const wide = sideChoice.use()
+  const goals = goalsWidth.use()
   const layout = layoutChoice.use()
   const narrow = useMediaQuery("(max-width: 940px)")
+  const adjustable = !narrow && place.area === "code" && !["issues", "pulls", "local"].includes(place.page ?? "")
+  const width = adjustable ? goals : SIDE
+  const title = width - 122
   const [peek, setPeek] = useState(false)
   const reduce = Boolean(useReducedMotionConfig())
   const dither = useDither()
@@ -175,13 +177,13 @@ function useShellSidebar(route: Route, place: Place, native: boolean, mail: Mail
     was.current = { open: sideOpen, area: place.area, narrow }
     if (before.open === sideOpen) return
     if (reduce || before.area !== place.area || before.narrow !== narrow) return slide.jump(0)
-    slide.jump(slide.get() + (sideOpen ? -SIDE : SIDE))
+    slide.jump(slide.get() + (sideOpen ? -width : width))
     animate(slide, 0, spring)
-  }, [sideOpen, place.area, narrow, reduce, slide])
-  const sideX = useTransform(slide, (x) => (sideOpen ? x : x - SIDE))
+  }, [sideOpen, place.area, narrow, reduce, slide, width])
+  const sideX = useTransform(slide, (x) => (sideOpen ? x : x - width))
   const pageX = useTransform(slide, (x) => (narrow ? 0 : x))
-  const titleX = useTransform(slide, (x) => (narrow ? 0 : (x * TITLE) / SIDE))
-  return { wide, narrow, peek, setPeek, dither, sides, hasSide, sideOpen, toggleSide, sideX, pageX, titleX }
+  const titleX = useTransform(slide, (x) => (narrow ? 0 : (x * title) / width))
+  return { adjustable, width, title, wide, narrow, peek, setPeek, dither, sides, hasSide, sideOpen, toggleSide, sideX, pageX, titleX }
 }
 
 function useShellCommands(route: Route, native: boolean, mail: MailSlot | undefined, toggleSide: () => void) {
@@ -271,7 +273,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const [visited, setVisited] = useState<Area[]>([place.area])
   if (!visited.includes(place.area)) setVisited([...visited, place.area])
   const mail = slot?.useOn() ? slot : undefined
-  const { wide, narrow, peek, setPeek, dither, sides, hasSide, sideOpen, toggleSide, sideX, pageX, titleX } =
+  const { adjustable, width, title, wide, narrow, peek, setPeek, dither, sides, hasSide, sideOpen, toggleSide, sideX, pageX, titleX } =
     useShellSidebar(route, place, native, mail, root)
   const { palette, setPalette, dock, setDock, stop, toBox } = useShellCommands(route, native, mail, toggleSide)
   const openMail = useAsked(slot?.useOpen(), dock)
@@ -332,7 +334,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         <Button variant="ghost" size="icon-sm" aria-label={sideOpen ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOpen} title="Sidebar (⌃⌘S)" disabled={!hasSide} onClick={toggleSide} className="text-muted-foreground"><PanelLeft /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Back" title="Back (⌘[)" onClick={() => route.step(-1)} className="text-muted-foreground"><ChevronLeft /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Forward" title="Forward (⌘])" onClick={() => route.step(1)} className="-ml-2 text-muted-foreground"><ChevronRight /></Button>
-        <motion.div style={{ x: titleX, marginLeft: 4 + (sideOpen && !narrow ? TITLE : 0) }} data-title className="pointer-events-none min-w-0 flex-1"><Title route={route} /></motion.div>
+        <motion.div style={{ x: titleX, marginLeft: 4 + (sideOpen && !narrow ? title : 0) }} data-title className="pointer-events-none min-w-0 flex-1"><Title route={route} /></motion.div>
         <Bar route={route} search={() => setPalette(true)} stop={stop} dock={panel} setDock={(on) => { if (!on || !toBox()) setDock(on) }} />
       </header>
       <ConnectionProgress />
@@ -340,12 +342,13 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       <div className="flex min-h-0 flex-1">
         <Rail route={route} unread={{ mail: waiting }} />
         {hasSide && narrow && peek && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={() => setPeek(false)} />}
-        <div className={cn("shrink-0", narrow ? "absolute top-[52px] bottom-0 left-[72px] z-20" : "relative")} style={{ width: sideOpen && !narrow ? SIDE : 0 }}>
-          <div className="pointer-events-none absolute inset-y-0 left-0 [clip-path:inset(0_-40px_0_0)]" style={{ width: SIDE }}>
+        <div className={cn("shrink-0", narrow ? "absolute top-[52px] bottom-0 left-[72px] z-20" : "relative")} style={{ width: sideOpen && !narrow ? "var(--drag, " + width + "px)" : 0 }}>
+          <div className="pointer-events-none absolute inset-y-0 left-0 [clip-path:inset(0_-40px_0_0)]" style={{ width: sideOpen && !narrow ? "100%" : width }}>
           <motion.div inert={!sideOpen} style={{ x: sideX }} className={cn("pointer-events-auto h-full", narrow && "rounded-r-xl bg-background", narrow && sideOpen && "shadow-xl")}>{visited.map((a) => sides[a] && <Activity key={a} mode={a === place.area ? "visible" : "hidden"}><InPlace><div className="h-full">{sides[a]}</div></InPlace></Activity>)}</motion.div>
           </div>
+          {sideOpen && adjustable && <Divider left />}
         </div>
-        <main className="relative mb-(--notice-room) min-w-0 flex-1 outline-none [clip-path:inset(0_0_0_-236px)]" data-page>
+        <main className="relative mb-(--notice-room) min-w-0 flex-1 outline-none" style={{ clipPath: "inset(0 0 0 -" + width + "px)" }} data-page>
           <motion.div style={{ x: pageX }} className="absolute inset-0">
           {visited.map((a) => (
             <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>

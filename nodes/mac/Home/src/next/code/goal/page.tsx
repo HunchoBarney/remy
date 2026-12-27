@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { FolderGit2 } from "lucide-react"
 import { Group, Row } from "@/components/row"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useWords } from "@/hooks/use-words"
-import { cn } from "@/lib/utils"
 import type { Project, Thread } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
 import { Ask, useBoxFiles, useBoxWords } from "../../ask"
@@ -20,6 +19,7 @@ import { agentPlace, agentRows, alone, goalPlace, goalsOf, drafted, made, openAt
 import { AgentTalk } from "./agent"
 import { Talk } from "./talk"
 import { Work } from "./work"
+import { Details, workspaceRoom } from "./panes"
 
 /** Create: a new goal, or one goal with the talk about it and the team at work. */
 export function Create({ route }: { route: Route }) {
@@ -31,16 +31,17 @@ export function Create({ route }: { route: Route }) {
   if (goal) return (
     <Open key={goal.id} goal={goal} agent={agent} tab={tab} route={route} />
   )
-  if (place.id && work.loading) return <div role="status" aria-label="Loading" className="flex"><div className="flex min-w-0 flex-1 flex-col px-4"><div className="flex h-9 items-center"><Skeleton className="h-5 w-72" /></div><div className="mx-auto w-full max-w-[728px] flex-1 space-y-2.5 pt-3"><Skeleton className="ml-auto h-9 w-48 rounded-2xl" /><Skeleton className="h-14" /></div></div>{beside && <div className={PANE} />}</div>
+  if (place.id && work.loading) return <div role="status" aria-label="Loading" ref={workspaceRoom} className={workspace}><div className="flex min-w-0 flex-1 flex-col px-4"><div className="flex h-9 items-center"><Skeleton className="h-5 w-72" /></div><div className="mx-auto w-full max-w-[728px] flex-1 space-y-2.5 pt-3"><Skeleton className="ml-auto h-9 w-48 rounded-2xl" /><Skeleton className="h-14" /></div></div>{beside && <Details />}</div>
   if (place.id) return <div className="grid place-items-center text-body text-muted-foreground"><span>This work is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "code" })}>New goal</Button></span></div>
   return <Start goals={goals} route={route} />
 }
 
-const PANE = "flex w-[42%] max-w-[460px] min-w-[300px] shrink-0"
+const workspace = "group/panes flex flex-col data-[room~=640]:flex-row"
 /** A goal with its lead, or one of its team at full size, and beside it what that one has to show. */
 function Open({ goal, agent, tab = "live", route }: { goal: Goal; agent?: Thread; tab?: Tab; route: Route }) {
   const kept = sideOpen.use()
   const box = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => workspaceRoom(box.current), [])
   /** The line he pressed, which has the keyboard again when he comes back to the list. */
   const pressed = useRef<string>(undefined)
   const other = agent && agent !== goal.lead ? agent : undefined, opened = other?.id
@@ -72,9 +73,9 @@ function Open({ goal, agent, tab = "live", route }: { goal: Goal; agent?: Thread
   }
   const beside = { open: shown, toggle }
   return (
-    <div ref={box} className="flex" onClickCapture={(e) => { const row = (e.target as Element).closest<HTMLElement>("aside [data-row]"); if (row && !opened) pressed.current = row.dataset.row }}>
+    <div ref={box} className={workspace} onClickCapture={(e) => { const row = (e.target as Element).closest<HTMLElement>("aside [data-row]"); if (row && !opened) pressed.current = row.dataset.row }}>
       {other ? <AgentTalk key={other.id} goal={goal} thread={other} tab={tab} beside={beside} route={route} /> : <Talk goal={goal} beside={beside} route={route} />}
-      {shown && <div className={cn(PANE, drafted(goal) && "w-1/2 max-w-none")}><Work goal={goal} agent={agent} tab={tab} route={route} /></div>}
+      {shown && <Details draft={drafted(goal)}><Work goal={goal} agent={agent} tab={tab} route={route} /></Details>}
     </div>
   )
 }

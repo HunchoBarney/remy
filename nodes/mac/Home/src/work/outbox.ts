@@ -1,5 +1,5 @@
 import type { CoreInbound } from "../../../../../brain/src/core-contract"
-import type { Command, Work } from "./model"
+import type { Command, IssuePatch, Work } from "./model"
 import { OFFLINE, Refused, UNSURE } from "./refused"
 import { ahead } from "./store"
 
@@ -107,9 +107,21 @@ export class Outbox {
 
   project(base: Work): Work {
     if (!this.count) return { ...base, pendingCount: 0 }
-    const projected = this.entries.reduce((work, entry) =>
-      ahead(work, { command: entry.intent, at: entry.createdAt }), base)
-    return { ...projected, pendingCount: this.count }
+    const patches = new Map<string, IssuePatch & { remind_at?: number }>()
+    let work = base
+    for (const { intent, createdAt } of this.entries) {
+      if (intent.type === "issue.update" || intent.type === "issue.remind") {
+        const patch = intent.type === "issue.update" ? intent.patch : { remind_at: intent.at }
+        patches.set(intent.issue, { ...patches.get(intent.issue), ...patch })
+      } else {
+        work = ahead(work, { command: intent, at: createdAt })
+      }
+    }
+    const issues = patches.size ? work.issues.map(issue => {
+      const patch = patches.get(issue.id)
+      return patch ? { ...issue, ...patch } : issue
+    }) : work.issues
+    return { ...work, issues, pendingCount: this.count }
   }
 
   close(wipe = false) {
