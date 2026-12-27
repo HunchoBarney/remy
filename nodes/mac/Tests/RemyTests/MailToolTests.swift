@@ -13,7 +13,9 @@ struct MailToolTests {
     private func drafting(_ sent: Sent, _ people: [ContactsLookup.Person]) -> ChatTools {
         let tools = ChatTools(consent: LocalConsent())
         tools.contactsRefused = { false }
-        tools.mailContacts = { _ in people }
+        tools.mailContacts = { name, recent, reachable in
+            ContactsLookup.match(name, among: people, recent: recent, reachable: reachable)
+        }
         tools.mailAccess = { .notAsked }
         let describe = MailTool.describeScript
         tools.script = { source, arguments, _ in
@@ -32,14 +34,16 @@ struct MailToolTests {
         let tools = drafting(sent, [work, home])
         let args: [String: JSONValue] = ["to": .string("Alex")]
         let first = await tools.run("mail_draft", args, run: "first")
-        #expect(first.error == "I found Alex (home.example) or Alex (work.example). Which full email address should I use?")
-        tools.mailContacts = { _ in [home, work] }
+        #expect(first.error == "Which full email address should I use?")
+        tools.mailContacts = { name, recent, reachable in
+            ContactsLookup.match(name, among: [home, work], recent: recent, reachable: reachable)
+        }
         let again = await tools.run("mail_draft", args, run: "again")
         #expect(again.error == first.error)
         #expect(sent.arguments == nil)
 
         tools.contactsRefused = { true }
-        tools.mailContacts = { _ in Issue.record("An address needs no lookup"); return [] }
+        tools.mailContacts = { _, _, _ in Issue.record("An address needs no lookup"); return [] }
         let chosen: [String: JSONValue] = ["to": .string("alex@home.example"), "subject": .string("Lunch"), "body": .string("Noon?")]
         let draft = await tools.run("mail_draft", chosen, run: "chosen")
         #expect(draft.ok)
@@ -53,7 +57,7 @@ struct MailToolTests {
         let sent = Sent()
         let tools = drafting(sent, [alex("alex.work@example.test", "alex.home@example.test")])
         let result = await tools.run("mail_draft", ["to": .string("Alex")], run: "r")
-        #expect(result.error == "I found Alex (alex.h… at example.test) or Alex (alex.w… at example.test). Which full email address should I use?")
+        #expect(result.error == "Which full email address should I use?")
         #expect(sent.arguments == nil)
     }
 
@@ -63,6 +67,17 @@ struct MailToolTests {
         let result = await tools.run("mail_draft", ["to": .string("Alex")], run: "r")
         #expect(result.ok)
         #expect(sent.arguments == ["", "", "alex+tag@example.test"])
+    }
+
+    @Test func exactAddressWinsOverAShorterNameInEitherOrder() async {
+        let exact = ContactsLookup.Person(display: "Alex Chen", names: ["Alex Chen"], phones: [], emails: ["chen@example.test"])
+        let other = alex("other@example.test")
+        for people in [[exact, other], [other, exact]] {
+            let sent = Sent()
+            let result = await drafting(sent, people).run("mail_draft", ["to": .string("Alex Chen")], run: "r")
+            #expect(result.ok)
+            #expect(sent.arguments == ["", "", "chen@example.test"])
+        }
     }
 
     @Test func missingOrIndistinguishableAddressesNeverPickOne() async {

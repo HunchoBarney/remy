@@ -483,6 +483,37 @@ struct ChatToolsTests {
         #expect(mail.sources.isEmpty)
     }
 
+    @Test func ambiguousOrMissingMailDestinationsStayOutOfTheWireReply() async throws {
+        func contact(_ name: String, _ emails: String...) -> ContactsLookup.Person {
+            ContactsLookup.Person(display: name, names: [name], phones: [], emails: emails)
+        }
+        let other = contact("Alex", "other@example.test")
+        let cases = [
+            ("Alex Chen", [contact("Alex Chen"), other]),
+            ("Alex Chen", [contact("Alex Chen", "  "), other]),
+            ("Alex", [contact("Alex"), other]),
+            ("Alex", [contact("Alex", "alex1@example.test", "alex2@example.test")]),
+            ("Alex", [contact("Alex Chen", "shared@home.example"), contact("Alex Lee", "shared@home.example", "lee@work.example")]),
+        ]
+        for (name, rows) in cases {
+            for people in [rows, Array(rows.reversed())] {
+                let mail = Mail()
+                let tools = tools(mail: mail, access: .notAsked)
+                tools.mailContacts = { query, recent, reachable in
+                    ContactsLookup.match(query, among: people, recent: recent, reachable: reachable)
+                }
+                let (link, wire) = link(tools)
+                call(link, "c", "mail_draft", ["to": .string(name)])
+                await wait { wire.result("c") != nil }
+                let result = try #require(wire.result("c"))
+                #expect(result["ok"] as? Bool == false)
+                #expect(result["error"] as? String == "Which full email address should I use?")
+                #expect(Set(result.keys) == ["type", "id", "ok", "error"])
+                #expect(mail.sources.isEmpty)
+            }
+        }
+    }
+
     @Test func anEmailToANameSaysWhenContactsIsOff() async {
         let mail = Mail()
         let tools = tools(mail: mail)

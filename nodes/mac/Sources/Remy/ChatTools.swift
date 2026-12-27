@@ -25,7 +25,7 @@ final class ChatTools {
         await AppIntegrations.runAppleScriptOutcome($0, arguments: $1, timeout: $2)
     }
     var mailAccess: () -> Automation.Status = { Automation.status(of: "com.apple.mail") }
-    var mailContacts: (String) async -> [ContactsLookup.Person] = MailTool.emailContacts
+    var mailContacts = ContactsLookup.people
     var contactsRefused: () -> Bool = { [.denied, .restricted].contains(CNContactStore.authorizationStatus(for: .contacts)) }
     var reader = MessagesReadback.messages
     var recipient: (String) async -> MessagesTool.Recipient? = { await MessagesTool.recipient($0, onScreen: nil, recent: []) }
@@ -142,7 +142,7 @@ final class ChatTools {
             }
             return nil
         }
-        let result = await MailTool.run(tool, args, scripted, localContacts: mailContacts) { ask($0, $1) }
+        let result = await MailTool.run(tool, args, scripted, contacts: mailContacts) { ask($0, $1) }
         guard !result.ok, result.consent == nil else { return result }
         let how = ended.withLock { $0 }
         if how != .wrote && how != .idle {
