@@ -579,3 +579,61 @@ test("an unresolved or changed directory stays unconfirmed without keeping a fin
   restart().clear();
   assert.equal(readFileSync(path, "utf8"), "new");
 });
+
+function siblings(t: TestContext) {
+  const one = fixture(t);
+  const { root, run, work, begin, id, saved } = one;
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  const others = ["second", "third", "fourth"].map((text) => {
+    const key = "fil_" + randomUUID();
+    const dir = join(root, "files", work, key), path = join(dir, "task.txt");
+    mkdirSync(dir);
+    const next = download(run, key, dir + ".1.2", path);
+    next.append(Buffer.from(text));
+    next.publish();
+    next.close();
+    return { key, path, text };
+  });
+  const before = saved();
+  const expected = { ...before };
+  delete expected[id];
+  const check = () => {
+    assert.deepEqual(saved(), expected);
+    for (const { path, text } of others) assert.equal(readFileSync(path, "utf8"), text);
+  };
+  return { ...one, before, expected, others, check };
+}
+
+for (const state of ["same", "missing", "edited"]) {
+  for (const stage of ["empty", "torn"]) {
+    test(`a ${stage} write leaves only sibling proof after checking a ${state} copy`, (t) => {
+      const { root, id, path, record, restart, before, check, others, saved, expected } = siblings(t);
+      const torn = stage === "empty" ? "" : JSON.stringify(before).slice(0, 45);
+      writeFileSync(record + ".next", torn);
+      if (state === "missing") rmSync(path);
+      if (state === "edited") writeFileSync(path, "mine");
+      const remove = () => restart().forget([id]);
+      if (state === "edited") assert.throws(remove, /confirm/);
+      else remove();
+      check();
+      if (state === "edited") {
+        assert.equal(readFileSync(path, "utf8"), "mine");
+        assert.throws(remove, /confirm/);
+        rmSync(path);
+      }
+      remove();
+      assert.equal(existsSync(path), false);
+      check();
+      const second = others[0]!;
+      restart().forget([second.key]);
+      delete expected[second.key];
+      assert.deepEqual(saved(), expected);
+      assert.equal(existsSync(second.path), false);
+      for (const { path, text } of others.slice(1)) assert.equal(readFileSync(path, "utf8"), text);
+      if (stage === "torn") assert.equal(readFileSync(record + ".next", "utf8"), torn);
+      else assert.equal(retireProofs(root), true);
+    });
+  }
+}
