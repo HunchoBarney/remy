@@ -230,8 +230,12 @@ final class HomeLink {
     /// The brain says which account this Mac is signed in to: a saved Home from
     /// another account is forgotten before it could show.
     func savedHome(account: String) {
-        if let saved = defaults.string(forKey: Self.savedHomeAccountName), saved != account { forgetSavedHome() }
-        if let key = savedHomeKey() { window.sendHomeKey(key) }
+        let replacing = defaults.string(forKey: Self.savedHomeAccountName).map { $0 != account } ?? false
+        if replacing { forgetSavedHome() }
+        if let key = savedHomeKey() {
+            window.sendHomeKey(key)
+            if replacing, brain.connected, features != nil { sendHandshake() }
+        }
         defaults.set(account, forKey: Self.savedHomeAccountName)
         window.codeAccountChanged()
         brain.runner?.accountChanged()

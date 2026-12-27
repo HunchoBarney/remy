@@ -518,7 +518,7 @@ export class RemyClient {
   }
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
-  private forgetSaved() {
+  private forgetSaved(featuresCurrent = false) {
     this.words = forgetWords(this.words)
     this.files = this.files.forget()
     this.cancelSignIns()
@@ -539,7 +539,7 @@ export class RemyClient {
     this.known.clear()
     this.waitingRevision = -1
     this.cancelReads("load-feed")
-    this.set({ bots: undefined, waitingOn: undefined })
+    this.set({ bots: undefined, waitingOn: undefined, featuresCurrent })
     this.key = null
     // What reads the key by itself keeps nothing more either, until the Mac says whose home it is.
     setHomeKey(null)
@@ -1798,7 +1798,7 @@ export class RemyClient {
       (this.state.calendarGrid || this.state.calendarYear || this.state.calendar?.checkedAt || (this.state.calendar && (message.from !== this.state.calendar.from || message.to !== this.state.calendar.to)))
     if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings)) ||
         (message.type === "home.key" && typeof window !== "undefined" && isNative() && this.words.key && this.words.key !== message.key)) {
-      this.forgetSaved()
+      this.forgetSaved(message.type === "home.key" && this.state.featuresCurrent)
     }
     if (message.type === "apps" && !listed(message)) {
       const removed = message.removed
@@ -2111,7 +2111,8 @@ export class RemyClient {
         return this.set({ suggestions: list(message.suggestions, s.suggestions).filter(row => this.contacts.mailVisible(row.id)), suggestionsUsed: message.used ?? 0 })
       case "features": {
         const scans = !s.features.includes("scan.connect")
-        this.set({ features: list(message.types, s.features), featuresCurrent: true })
+        if (!Array.isArray(message.types)) return
+        this.set({ features: message.types, featuresCurrent: true })
         if (!s.features.includes(PHONE_FEATURE)) this.loadPhone()
         if (!s.features.includes(WHOOP_FEATURE)) this.loadWhoop()
         if (this.state.features.includes("billing.test")) this.loadUsage()

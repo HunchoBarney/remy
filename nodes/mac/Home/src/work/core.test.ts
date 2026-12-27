@@ -1649,6 +1649,9 @@ it("waits for the next native home after sign-out and tags only that home's read
   expect(h.read().loading).toBe(true)
   expect(h.owners).toEqual([])
   h.push({ type: "home.key", key: "b" })
+  expect(h.owners).toEqual([])
+  h.push({ type: "features", types: [CORE] })
+  h.push({ type: "connection", state: "online" })
   await settle()
   await h.start("Next home")
   expect(new Set(h.owners)).toEqual(new Set(["b"]))
@@ -1716,6 +1719,37 @@ it("does not start an issue with older bot instructions when the issue save succ
   expect(await store.run(start)).toMatchObject({ id: expect.any(String) })
   expect(h.bot().instructions).toBe(draft.text)
   expect(creates()).toHaveLength(1)
+})
+
+it.each([
+  { failed: "issue", first: true }, { failed: "issue", first: false },
+  { failed: "bot", first: true }, { failed: "bot", first: false },
+])("keeps the new draft and starts nothing after a failed dependency: %o", async ({ failed, first }) => {
+  const h = await sharedBot()
+  const words = new Words()
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const issue = (await store.run({ type: "issue.create", title: "Fares" }))!.id!
+  const title = "issue:" + issue + ":title", instructions = "bot:" + h.id + ":instructions"
+  words.set(title, { text: "Train fares", was: "Fares" })
+  words.set(instructions, { text: "Check trains.", was: h.bot().instructions })
+  h.hold()
+  const started = store.run({ type: "issue.update", issue, patch: { assignee: h.id, state: "doing" } })
+  const requests = h.mac.sent.slice(-2)
+  expect(requests).toMatchObject([{ type: "core.get", query: { op: "read", id: issue } }, { type: "core.change", command: { op: "agent.update" } }])
+  const deliveries = h.take()
+  h.release()
+  const index = failed === "issue" ? 0 : 1
+  const place = index === 0 ? title : instructions
+  const replacement = { text: "Newer words", was: index === 0 ? "Fares" : h.bot().instructions }
+  words.set(place, replacement)
+  const refuse = () => h.push({ type: "error", id: requests[index].id, error: "Not saved." })
+  if (first) refuse()
+  deliveries[1 - index]()
+  await vi.waitFor(() => expect(words.get(index === 0 ? instructions : title)).toBeUndefined())
+  if (!first) refuse()
+  expect(await started).toBeUndefined()
+  expect(words.get(place)).toEqual(replacement)
+  expect(h.mac.sent.some(m => m.type === "core.change" && m.command.op === "thread.create")).toBe(false)
 })
 
 it("opens once when features precede online, and waits for fresh features after a drop", async () => {
