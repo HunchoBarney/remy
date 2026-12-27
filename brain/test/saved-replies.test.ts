@@ -2557,6 +2557,40 @@ for (const enabled of [false, true]) test("a rejected edit while Home is checkin
     [[NEW], saved.version, undefined, saved.version, true, 0, 0]);
 });
 
+for (const enabled of [false, true]) for (const later of ["sent", "held"]) {
+  test("an earlier review when another answer takes the draft: " + JSON.stringify({ enabled, later }), async (t) => {
+    const { now, sent, saved, compose, say, desk, inside, mine, sql, replies, restart, settle, composio, asksAgain, mailbox } = await resolvedSave(t, enabled, true);
+    const key = "compose-2";
+    const next = compose(OLD, { key, draft: saved.draft, shown: ["a1", sent.id] });
+    const kept = await say({ type: "mail.draft.save", compose: next, base: saved.version });
+    assert.equal(kept.draft, saved.draft);
+    if (later === "held") {
+      const newer = await asksAgain(now - 1000);
+      composio.fault = unclear("lost");
+      assert.equal((await say(fromHome(newer.id, OLD, { key, saved: kept.version, seen: ["a1", sent.id] }))).failed[0].maybe_sent, true);
+      composio.fault = undefined;
+      assert.ok(inside.feed.unsent(newer.id));
+    } else {
+      await say({ type: "mail.send", compose: { ...next, base: kept.version }, hold: 0 });
+      await desk().outbox.run();
+      await settle();
+      assert.equal(desk().replies.find(mailbox, "a"), undefined);
+    }
+    assert.deepEqual(replies(), [NEW, OLD]);
+    const revision = mine.drafts.get(saved.draft);
+    const deletes = composio.of("GMAIL_DELETE_DRAFT").length;
+    mine.messages.splice(mine.messages.indexOf(sent), 1);
+    restart(true);
+    const old = compose(NEW, { shown: ["a1"] });
+    await say({ type: "mail.send", compose: old, hold: 0 });
+    await desk().outbox.run();
+    await settle();
+    assert.deepEqual([replies(), mine.drafts.get(saved.draft), composio.of("GMAIL_DELETE_DRAFT").length,
+      sql.exec("SELECT 1 FROM mail_outbox WHERE key = ? AND (tried IS NOT NULL OR state = 'sent')", old.key).toArray().length],
+      [[NEW, OLD], revision, deletes, 0]);
+  });
+}
+
 test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {
   const { say, mine, composio, replies, out, compose, item, inside } = await both(t);
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW) });
