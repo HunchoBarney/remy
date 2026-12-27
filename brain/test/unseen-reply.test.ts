@@ -437,8 +437,8 @@ for (const extra of [{ mimeType: "text/html", body: {} }, { body: { data: "SGk" 
   const payload = extra && { mimeType: "multipart/alternative", parts: [{ mimeType: "text/plain", body: { data: extra.mimeType ? "Tm90IGZpbmlzaGVk" : "" } }, extra] };
   answering(t, { messages: [{ messageId: "a1", threadId: "a", sender: DANA, labelIds: ["INBOX"], messageText: "Can you confirm?", messageTimestamp: new Date(Date.now() - HOUR).toISOString() },
     { messageId: "d1", threadId: "a", sender: "kay@work.example", labelIds: ["DRAFT"], messageText: "", preview: { body: "" }, payload, messageTimestamp: new Date().toISOString() }] });
-  assert.equal((await it.card(["a1"])).failed[0]?.error, HIS);
-  assert.deepEqual(it.replies(), []);
+  const answer = await it.card(["a1"]);
+  assert.deepEqual([it.replies(), answer.failed?.[0]?.error], [[], HIS]);
 });
 
 test("Home does not confirm opposite words when the reply got no answer", async (t) => {
@@ -448,8 +448,8 @@ test("Home does not confirm opposite words when the reply got no answer", async 
     it.mine.add({ thread: "a", from: it.mine.address, to: "dana@acme.example", labels: ["SENT"], text: "Do not approve", at: Date.now() });
     return { status: 503 };
   };
-  assert.equal((await it.card(["a1"], it.item, "Approve")).failed[0]?.maybe_sent, true);
-  assert.equal(it.replies().length, 1);
+  const answer = await it.card(["a1"], it.item, "Approve");
+  assert.deepEqual([answer.sent ?? [], answer.failed?.[0]?.maybe_sent, it.replies().length], [[], true, 1]);
 });
 
 test("Home: a draft whose words Gmail gives only among its parts holds his reply", async (t) => {

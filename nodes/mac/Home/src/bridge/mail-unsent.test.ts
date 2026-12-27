@@ -343,7 +343,7 @@ for (const reply of [false, true]) for (const keep of [true, false]) it(`waits f
   next.desk.writing.settle("k1", keep)
   await vi.advanceTimersByTimeAsync(2_000)
   expect(next.composers().k1).toMatchObject({ text: keep ? "Pending" : "In Gmail", opened: "m2" })
-  expect(next.of("mail.draft.save").map((one) => [one.compose.text, one.opened])).toEqual(keep ? [["Pending", "m2"]] : [])
+  expect(next.of("mail.draft.save").map((one) => [one.compose.text, one.compose.opened])).toEqual(keep ? [["Pending", "m2"]] : [])
   expect(next.of("mail.draft.discard")).toEqual([])
 })
 

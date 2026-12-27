@@ -246,19 +246,20 @@ for (const kind of ["plain", "reply", "long", "chat", "quoted"]) test(`recovery 
   if (saved && kind !== "quoted") assert.equal(mine.drafts.get(saved.draft), saved.revision);
 });
 
-test("a different reply cannot settle an earlier dispatch on Send Again", async () => {
+for (const second of ["Do not approve", "Approve"]) test(`a different reply cannot settle an earlier dispatch on Send Again: ${second}`, async () => {
   const { composio, mine, send, ask, rest, restart } = setup();
   mine.add({ from: "priya@acme.example", thread: "a" });
   composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
   await send({ thread: "a", text: "Approve" });
   assert.equal((await rest())[0].state, "unsure");
   composio.fault = undefined;
-  await send({ key: "compose-2", thread: "a", text: "Do not approve" });
+  await send({ key: "compose-2", thread: "a", text: second });
   assert.equal((await rest()).find((one) => one.key === "compose-2")?.state, "sent");
   await ask({ type: "mail.outbox.clear", key: "compose-2" });
   restart();
   await send({ thread: "a", text: "Approve" });
   assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_REPLY_TO_THREAD").length], ["unsure", 2]);
+  assert.equal("disputed" in (await rest())[0].compose!, false);
 });
 
 for (const timing of ["before", "during"]) test(`a plain draft changed ${timing} dispatch`, async (t) => {

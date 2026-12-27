@@ -859,8 +859,11 @@ describe("writing", () => {
   it("checks a temporary stop again when the armed autosave fires", async () => {
     const t = setup()
     await vi.advanceTimersByTimeAsync(5_000)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: ["work", "home"].map((key) => ({ key, address: key + "@example.com", labels: [] })) })
+    await flush()
     const key = t.desk.write({ to: "ana@example.com", account: "work", text: "First" })!
     t.desk.composer(key, { text: "Pending edit", touched: true })
+    expect(t.desk.snapshot().composers[key]).toMatchObject({ account: "work", touched: true })
     const stopped = gmail("work", "home")
     stopped.accounts![0].status = "needs_auth"
     stopped.accounts![0].stopped_at = NOW
@@ -1095,7 +1098,7 @@ describe("files", () => {
     await vi.advanceTimersByTimeAsync(8_000)
     expect(t.count("mail.draft.discard")).toBe(0)
     expect(Object.values(t.desk.snapshot().composers)[0]).toMatchObject({ draft: "d1", opened: "v2", kept, text: "Attached" })
-    expect(t.sent.filter((one) => one.type === "mail.draft.save" && one.id !== first.id).every((one) => one.opened === "v2")).toBe(true)
+    expect(t.sent.filter((one) => one.type === "mail.draft.save" && one.id !== first.id).every((one) => one.compose.opened === "v2")).toBe(true)
   })
 
   for (const undo of [true, false]) it(`waits to discard the revision still saving, undo: ${undo}`, async () => {

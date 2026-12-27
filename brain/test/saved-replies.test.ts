@@ -1582,6 +1582,24 @@ for (const prune of [true, false]) test(`Home's reply cannot settle an independe
   assert.deepEqual([(await say({ type: "mail.outbox" })).items[0].state, composio.of("GMAIL_SEND_EMAIL").length, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["unsure", 1, revision, 0]);
 });
 
+for (const source of ["other words", "other subject", "refused"]) test(`an unrelated Home reply does not contest a real delivery: ${source}`, async (t) => {
+  const { say, compose, mine, composio, sent, reply, restart, mailed } = await both(t);
+  const mail = compose(OLD, { thread: undefined, ...(source === "other subject" && { subject: "Dinner" }) });
+  const { draft, revision } = await say({ type: "mail.draft.save", compose: mail });
+  const press = () => say({ type: "mail.send", compose: { ...mail, draft, opened: revision }, hold: 0 });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : tool === "GMAIL_FETCH_EMAILS" ? { status: 503 } : undefined;
+  await press();
+  await until(() => sent.some((one) => one.items?.some((item: any) => item.state === "unsure")));
+  composio.fault = (tool) => source === "refused" && tool === "GMAIL_REPLY_TO_THREAD" ? { status: 400 } : undefined;
+  await reply(source === "other words" ? NEW : OLD);
+  assert.equal(composio.of("GMAIL_REPLY_TO_THREAD").length, 1);
+  composio.fault = undefined;
+  restart();
+  await press();
+  await mailed();
+  assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, mine.drafts.size], [1, 0]);
+});
+
 for (const pinned of [true, false]) test(`saving another reply needs the version he read: ${pinned}`, async (t) => {
   const { say, compose, mine, row } = await both(t);
   const args = { thread_id: "a", recipient_email: "lawyer@law.example", body: "First" };
