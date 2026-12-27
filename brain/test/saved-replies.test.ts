@@ -2273,6 +2273,55 @@ test("Mail answers a new question even when Home sent the same words on the prev
 });
 
 
+for (const cold of [false, true]) test(`an earlier Home send without a saved version leaves a later newline draft alone, restart ${cold}`, async (t) => {
+  const { inside, item, say, compose, composio, restart, replies, out, mine, said, open } = await both(t);
+  assert.equal((await open()).id, item);
+  assert.equal(inside.feed.savedFor(inside.answerable(item)), undefined);
+  const press = () => say(fromHome(item, NEW, { seen: ["a1"] }));
+  composio.fault = unclear("lost");
+  assert.equal((await press()).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  const key = "compose-next", text = NEW + "\n";
+  const { draft, revision, version } = await say({ type: "mail.draft.save", compose: compose(text, { key }), base: 0 });
+  assert.ok(draft && revision && version);
+  const check = () => {
+    assert.deepEqual(inside.feed.sql.exec("SELECT draft, version, composer FROM feed_saved").toArray().map((one: any) => [one.draft, one.version, one.composer]), [[draft, version, key]]);
+    assert.deepEqual([replies(), out(), [...mine.drafts], composio.of("GMAIL_DELETE_DRAFT"), said("mail.replied")], [[NEW], [NEW], [[draft, revision]], [], []]);
+  };
+  if (cold) restart();
+  assert.deepEqual((await press()).sent, [item]);
+  check();
+  restart();
+  await say({ type: "mail.thread", account: work, thread: "a" });
+  await say({ type: "feed.get", mail: true });
+  check();
+});
+
+for (const enabled of [true, false]) for (const when of ["before Send", "after delivery", "after delivery and restart"]) test(`only a fresh Home send answers the expanded review: ${when}, Mail ${enabled}`, async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000 + 5;
+  t.mock.method(Date, "now", () => now);
+  const { inside, item, open, row, say, asksAgain, composio, restart, replies, out } = await both(t, enabled);
+  assert.equal((await open()).id, item);
+  const fresh = when === "before Send";
+  if (!fresh) {
+    composio.fault = unclear("lost");
+    assert.equal((await say(fromHome(item, NEW, { seen: ["a1"] }))).failed[0].maybe_sent, true);
+    composio.fault = undefined;
+  }
+  now += 5_000;
+  const next = await asksAgain(now);
+  assert.ok(next.id.endsWith(":a2"));
+  const q2 = inside.answerable(next.id);
+  inside.feed.keepDraft(q2, OLD);
+  assert.deepEqual([(await row()).id, (await row()).draft], [next.id, OLD]);
+  const current = when.endsWith("restart") ? restart() : inside;
+  assert.ok(current.answerable(item));
+  const result = await say(fromHome(item, NEW, { seen: ["a1", "a2"] }));
+  assert.deepEqual([result.sent, replies(), out(), composio.of("GMAIL_DELETE_DRAFT")], [[item], [NEW], [NEW], []]);
+  assert.deepEqual([current.feed.hidden(item), current.feed.hidden(next.id), current.feed.draft(q2)], [true, fresh, fresh ? undefined : OLD]);
+  if (!fresh) assert.deepEqual([(await row()).id, (await row()).draft], [next.id, OLD]);
+});
+
 test("Proof for a previous email does not retire a later reply with identical words", async (t) => {
   const { save, say, composio, asksAgain, replies, item, mine, said, row } = await both(t);
   composio.fault = unclear("lost");

@@ -223,10 +223,11 @@ export class MailOutbox {
     const due = now + Math.min(SEND_HOLD_MAX_MS, Math.max(0, typeof hold === "number" && Number.isFinite(hold) ? hold : SEND_HOLD_MS));
     if (before?.state === "unsure") {
       if (!before.mail) throw new Refusal(NO_ANSWER);
-      const { approved: original, repeat: _, disputed: __, seen, shown, ...sent } = before.mail;
-      const { seen: ___, shown: ____, ...retry } = mail;
-      if (JSON.stringify(sent) !== JSON.stringify(retry)) throw new Refusal(NO_ANSWER);
-      mail = { ...mail, seen, shown };
+      const { approved: original, repeat: _, disputed: __, ...attempt } = before.mail;
+      const envelope = ({ seen: _seen, shown: _shown, draft, opened, ...body }: MailCompose) =>
+        JSON.stringify(attempt.thread || attempt.draft ? { ...body, draft, opened } : body);
+      if (envelope(attempt) !== envelope(mail)) throw new Refusal(NO_ANSWER);
+      mail = { ...mail, seen: attempt.seen, shown: attempt.shown };
       if (!original || original.draft !== approved?.draft || original.revision !== approved.revision || original.version !== approved.version) approved = undefined;
     }
     const pending: Pending = { ...mail, ...(before?.state === "unsure" && before.mail?.disputed && { disputed: true }), ...(approved && { approved }), ...(repeat && { repeat }) };
