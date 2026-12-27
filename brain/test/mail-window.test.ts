@@ -196,9 +196,13 @@ test("Home gets somewhere to put a file through the brain's socket", async (t) =
 
 test("disconnecting the mailbox deletes the words waiting in its outbox and sends nothing", async (t) => {
   const { composio, say, inside, sql, settle } = brain(t);
-  await say({ type: "mail.send", id: "1", compose: letter, hold: 20 });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 21) });
+  const [held] = (await say({ type: "mail.send", id: "1", compose: letter, hold: 20 })).filter((answer) => answer.id === "1");
+  assert.equal(held.items[0].state, "held");
+  const run = t.mock.method(inside().mailDeskFor("owner").outbox, "run");
   await inside().connectionRemoved("gmail", "ca_work");
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  t.mock.timers.tick(60);
+  for (const call of run.mock.calls) await call.result;
   await settle();
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
   assert.doesNotMatch(JSON.stringify(sql.exec("SELECT * FROM mail_outbox").toArray()), /Noon|priya|Lunch/);
