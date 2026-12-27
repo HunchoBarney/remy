@@ -5638,21 +5638,25 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const approval = mailbox ? await sha256(JSON.stringify([item.id, reply.key ? "composer" : "press", reply.key ?? message.id])) : undefined;
             const approvals = competing ? unsent?.approvals : undefined;
             const mailRival = (text: string) => !!(mailbox && thread && desk?.outbox.rivals({ account: mailbox, thread, to: [item.from?.handle ?? ""], text, subject: item.title }).length);
-            const earlier = unsent ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
+            const legacy = !!mailbox && !reply.key;
+            const prior = legacy && this.record.priorReply(message.id, item.id, reply.text);
+            const earlier = unsent ?? (prior || this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
-              const hiddenPress = !!mailbox && !reply.key && this.feed.hidden(item.id);
-              if (hiddenPress && !unsent) receipt.replay = true;
+              const recheck = prior || (legacy && this.feed.hidden(item.id, Number.MAX_SAFE_INTEGER));
+              if (legacy && !unsent) receipt.replay = true;
               const found = await checkSentReply(source.sent!(run, item, earlier.text, earlier.at, receipt));
-              const replay = hiddenPress || (competing && (!approvals || approvals.length >= 8 || !approval || approvals.includes(approval)));
+              const replay = recheck || (competing && (!approvals || approvals.length >= 8 || !approval || approvals.includes(approval)));
               const pending = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text) : undefined;
               const disputed = found?.conflict || unsent?.disputed || this.feed.unsent(item.id)?.disputed || mailRival(earlier.text) || pending?.disputed;
               independent = !!(disputed && !competing && reply.key && approval && unsent?.approvals?.length && !unsent.approvals.includes(approval) && !before?.tried && !this.feed.hidden(item.id));
-              if (!found || (!found.proof && replay) || ((found.proof || found.conflict) && disputed && !independent)) {
+              if (!found || (prior && unsent) || (!found.proof && replay) || (found.proof && receipt.replay && prior !== "same")
+                || ((found.proof || found.conflict) && disputed && !independent)) {
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }
               if (found.proof && !independent) {
-                if (!reply.key && unsent?.approvals?.length === 1 && pending?.at === unsent.at && pending.text === unsent.text) pending.settle(true);
+                if (receipt.replay) { sent.push(item.id); continue; }
+                if (legacy && unsent?.approvals?.length === 1 && pending?.at === unsent.at && pending.text === unsent.text) pending.settle(true);
                 const his = this.feed.savedFor(item);
                 answered(found.proof, earlier.text, this.feed.saved.wasTried(item.id, his) ? his : undefined, !unsent, earlier.text === reply.text);
                 if (earlier.text !== reply.text) {

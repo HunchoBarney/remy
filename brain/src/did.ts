@@ -171,9 +171,11 @@ export const unsubscribed = (id: string, of: number, { done, unsure }: { done: n
 /** An email's subject or a Slack channel's name. A promise's title is made of the message's own words, so it stays out. */
 const subjectOf = (item: Source) => item.kind !== "promised" && ["gmail", "outlook", "slack"].includes(item.app) ? plain(item.title) : undefined;
 
+const replyKey = (item: string, words: string) => keyOf({ type: "reply", item, words });
+
 /** A reply he sent from Home: sent, not sent, or sent without the app ever saying so. */
 export const replied = (id: string, item: Source, words: string, state: DidState, url?: string): Row => ({
-  id, app: item.app, state, key: keyOf({ type: "reply", item: item.id, words }), from: fromIn(item.id),
+  id, app: item.app, state, key: replyKey(item.id, words), from: fromIn(item.id),
   text: told(`Sent your reply to ${plain(item.from?.name, 60) ?? "them"}`, state), bare: told("Sent a reply", state),
   about: subjectOf(item), item: { kind: item.app === "slack" ? "message" : "mail", id: item.id, title: subjectOf(item), url: url ?? item.url },
   why: state === "done" ? "You pressed Send." : state === "failed" ? `You pressed Send, but ${appName(item.app)} didn't take it.` : `You pressed Send, but ${appName(item.app)} didn't say whether it went out.`,
@@ -569,6 +571,12 @@ export class DidLog {
   private claimed(id: string): Partial<Entry> | undefined {
     const [row] = this.sql.exec("SELECT by FROM did_by WHERE id = ?", id).toArray();
     return row && JSON.parse(String(row.by));
+  }
+
+  priorReply(id: string, item: string, words: string): "same" | "other" | undefined {
+    const key = hashed(replyKey(item, words));
+    const rows = this.sql.exec("SELECT key FROM did WHERE (id = ? OR key = ?) AND json_extract(data, '$.state') = 'done'", `${id}:${item}`, key).toArray();
+    return rows.some((row) => row.key === key) ? "same" : rows.length ? "other" : undefined;
   }
 
   /** An account that came or went. Hearing the same again updates its row, and one that changed back gets a new row. */

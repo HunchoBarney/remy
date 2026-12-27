@@ -3624,10 +3624,12 @@ for (const owner of [false, true]) {
     assert.equal((await say(first)).failed?.[0]?.maybe_sent, true);
     composio.fault = undefined;
     now += 1000;
-    const changed = await say(edit(2));
+    const second = edit(2);
+    const changed = await say(second);
     assert.deepEqual([changed.sent, replies(), out()], [[], [NEW], [NEW]]);
     assert.match(changed.failed[0].error, /before this one did go/);
     reopen();
+    assert.deepEqual((await say(second)).sent, []);
     await say(first);
     assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
     now += 63 * 60_000;

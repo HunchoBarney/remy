@@ -1194,8 +1194,8 @@ export class Feed {
   }
 
   /** Whether he marked `id` done or snoozed it. */
-  hidden(id: string): boolean {
-    return this.sql.exec("SELECT 1 FROM feed_hidden WHERE id = ? AND until > ?", id, this.now()).toArray().length > 0;
+  hidden(id: string, from = this.now() + 1): boolean {
+    return this.sql.exec("SELECT 1 FROM feed_hidden WHERE id = ? AND until >= ?", id, from).toArray().length > 0;
   }
 
   /** Brings `id` back, and says until when it was hidden. */
