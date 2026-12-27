@@ -430,6 +430,56 @@ for (const action of ["unchanged", "add", "swap", "remove"]) for (const source o
   }
 })
 
+for (const mode of ["ack", "refusal", "dismiss", "stale"]) for (const kind of ["all", "reply"] as const) it(`reopens a closing PDF with ${kind}: ${mode}`, async () => {
+  const { desk, of, say, composers } = open("home-a", ["work"], false, true)
+  const file = { id: "a", key: "A", name: "A.pdf", mime: "application/pdf", size: 5 }
+  const cc = ["group@example.com"]
+  const read = async (seen: string[]) => {
+    const { thread } = inGmail({ text: "Friday", files: [file] })
+    const group = { ...thread, seen, saved_draft: "d1", saved: 1,
+      messages: [{ ...thread.messages[0], cc: [{ email: cc[0] }] }, thread.messages[1]] } as MailThread
+    await say("mail.thread", { type: "mail.thread", thread: group })
+    return group
+  }
+  desk.composer("k1", { ...saved, opened: "m2", files: [file], base: 1 })
+  desk.go({ account: "work", id: "t1" })
+  await read(["m1"])
+  desk.composer("k1", { text: "Saturday", touched: true })
+  desk.close("k1")
+  const saves = () => of("mail.draft.save")
+  expect(saves()).toMatchObject([{ compose: { shown: ["m1"] } }])
+  const held = mode === "refusal" || mode === "dismiss"
+  if (held) {
+    await say("mail.draft.save", { type: "error", error: CHECK_REPLY })
+    if (mode === "dismiss") desk.composer("k1", { trouble: undefined })
+    desk.close("k1")
+    expect(saves()).toHaveLength(1)
+  } else void desk.thread("work", "t1", true)
+  const current = await read(["m1", "m3"])
+  expect(desk.answer(current, kind)).toBe("k1")
+  expect(composers().k1.cc).toEqual(kind === "all" ? cc : [])
+  if (!held) await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m4", version: 2 })
+  if (mode === "stale") {
+    void desk.thread("work", "t1", true)
+    await read(["m1", "m3", "m5"])
+  }
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(saves()).toHaveLength(kind === "all" ? 2 : 1)
+  if (kind === "all") {
+    expect(saves()[1].compose).toMatchObject({ cc, draft: "d1", opened: held ? "m2" : "m4", shown: ["m1", "m3"], files: [{ key: "A" }] })
+    if (mode === "stale") {
+      await say("mail.draft.save", { type: "error", error: CHECK_REPLY })
+      await read(["m1", "m3", "m5"])
+      expect(composers().k1.trouble).toBe(CHECK_REPLY)
+    } else {
+      await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m6", version: 3 })
+      expect(composers().k1).toMatchObject({ opened: "m6", saved: "saved", cc })
+    }
+  }
+  expect(of("mail.send")).toEqual([])
+  expect(of("mail.draft.discard")).toEqual([])
+})
+
 for (const mode of ["add", "last", "delayed", "retry", "close", "failed", "cancel", "newer", "queued", "refused", "during"]) it(`reviews the file edit, not its upload or the preceding save: ${mode}`, async () => {
   const { desk, say, of, composers } = open("home-a", ["work"], false, true)
   const file = { id: "a", key: "A", name: "A.pdf", mime: "application/pdf", size: 5 }

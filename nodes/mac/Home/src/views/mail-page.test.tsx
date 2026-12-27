@@ -261,7 +261,7 @@ async function opened(messages = 1, change?: (message: Inbound) => Inbound) {
   return { desk, row, of, changes: () => of("mail.change").flatMap(({ threads, change }) => threads.map((id: string) => [id, change])) }
 }
 
-for (const action of ["blur", "duplicate", "same paste", "changed paste", "backspace", "reopen", "cancel", "erase"]) test(`reviewing a held PDF after a reread: ${action}`, async () => {
+for (const action of ["blur", "duplicate", "same paste", "changed paste", "backspace", "reopen", "cancel", "erase", "cross paste", "dismiss"]) test(`reviewing a held PDF after a reread: ${action}`, async () => {
   let newer = false
   let release: (() => void) | undefined
   const { client, of } = await open((message) => {
@@ -288,7 +288,7 @@ for (const action of ["blur", "duplicate", "same paste", "changed paste", "backs
   await see(() => expect(named("Cc Bcc")).toBeTruthy())
   act(() => named("Cc Bcc")!.click())
   const cancelled = action === "cancel" || action === "erase"
-  const held = action === "backspace" || action === "reopen" || cancelled
+  const held = action === "backspace" || action === "reopen" || cancelled || action === "cross paste" || action === "dismiss"
   const fields = page.querySelectorAll<HTMLInputElement>("[data-mail-writer] input[role=combobox]")
   const field = fields[held ? 2 : 1]
   const type = (text: string, field = fields[held ? 2 : 1]) => act(async () => {
@@ -303,7 +303,21 @@ for (const action of ["blur", "duplicate", "same paste", "changed paste", "backs
   act(() => release!())
   await see(() => expect(desk.threadOf(row).thread?.seen).toEqual(["m1", "m2"]))
   if (held) {
-    if (cancelled) {
+    if (action === "cross paste") {
+      const address = desk.snapshot().composers[reply].to[0]
+      act(() => {
+        fields[1].focus()
+        const event = new Event("paste", { bubbles: true, cancelable: true })
+        Object.defineProperty(event, "clipboardData", { value: { getData: () => address } })
+        fields[1].dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(true)
+      })
+      expect(desk.snapshot().composers[reply].cc).toEqual([address])
+    } else if (action === "dismiss") {
+      const dismiss = page.querySelector<HTMLButtonElement>("[data-mail-writer] button[aria-label=Dismiss]")!
+      act(() => dismiss.click())
+      expect(desk.snapshot().composers[reply].trouble).toBeUndefined()
+    } else if (cancelled) {
       await type(action === "erase" ? "uncommitted@example.com" : "x", fields[1])
       await type("", fields[1])
       expect(desk.snapshot().composers[reply].cc).toEqual([])
@@ -332,8 +346,11 @@ for (const action of ["blur", "duplicate", "same paste", "changed paste", "backs
   if (action !== "changed paste") {
     await pass(1_700)
     expect(of("mail.draft.save")).toHaveLength(1)
-    expect(desk.snapshot().composers[reply].trouble).toBe(CHECK_REPLY)
-    if (held) act(() => desk.composer(reply, { text: "Saturday", touched: true }))
+    expect(desk.snapshot().composers[reply].trouble).toBe(action === "dismiss" ? undefined : CHECK_REPLY)
+    if (action === "dismiss") {
+      await type("reviewed@example.com", fields[1])
+      act(() => fields[1].blur())
+    } else if (held) act(() => desk.composer(reply, { text: "Saturday", touched: true }))
     else {
       await type("third@example.com")
       act(() => field.blur())
