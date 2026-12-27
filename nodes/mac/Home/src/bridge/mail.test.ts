@@ -558,7 +558,18 @@ for (const alone of [true, false]) for (const field of ["cc", "bcc", "empty"]) i
   expect(t.count("mail.draft.discard")).toBe(0)
 })
 
-for (const missing of [{ text: undefined }, { more: true as const }, { clipped: true as const }, { hidden: true as const }]) it(`doesn't open an incomplete draft: ${Object.keys(missing)}`, () => {
+for (const clear of [true, false]) it(`only deletes a reply on close when he clears its words: ${clear}`, () => {
+  const t = setup(), original = thread("a")
+  const draft = { ...original.messages[0], id: "v1", draft: "d1", labels: ["DRAFT"], text: clear ? "First" : "" }
+  t.desk.resume({ ...original, messages: [...original.messages, draft] }, draft)
+  const [writer] = Object.values(t.desk.snapshot().composers)
+  t.desk.composer(writer.key, clear ? { touched: true, text: "" } : { touched: true, to: ["other@example.com"] })
+  t.desk.close(writer.key)
+  expect(t.count("mail.draft.discard")).toBe(Number(clear))
+  if (clear) expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: "d1", opened: "v1" })
+})
+
+for (const missing of [{ text: undefined }, { more: true as const }, { clipped: true as const }, { hidden: 1 }]) it(`doesn't open an incomplete draft: ${Object.keys(missing)}`, () => {
   const t = setup()
   const draft = { ...thread("a").messages[0], id: "v1", draft: "d1", labels: ["DRAFT"], ...missing }
   t.desk.resume({ ...thread("a"), messages: [draft] }, draft)

@@ -556,7 +556,7 @@ for (const source of ["missing", "failed", "preview"]) test(`needs the whole dra
   assert.deepEqual([read.thread?.messages[0].more, discard.type, composio.of("GMAIL_DELETE_DRAFT").length, mine.drafts.get("r-1")], [true, "error", 0, id]);
 });
 
-for (const thread of ["a", undefined]) for (const copy of ["none", "different", "same name", "incomplete", "exact"]) test(`checks the file dispatch itself in Sent: ${thread}, ${copy}`, async () => {
+for (const thread of ["a", undefined]) for (const copy of ["none", "different", "same name", "incomplete", "replaced", "exact"]) test(`checks the file dispatch itself in Sent: ${thread}, ${copy}`, async () => {
   const { mine, composio, send, rest } = setup();
   const file = { id: "A", name: "lease.pdf", mime: "application/pdf", size: 5 };
   const draft = "r-1", message = { from: mine.address, to: "priya@acme.example", subject: "Lunch", text: "Noon?", ...(thread && { thread }) };
@@ -564,8 +564,9 @@ for (const thread of ["a", undefined]) for (const copy of ["none", "different", 
   mine.drafts.set(draft, opened);
   composio.fault = (tool) => {
     if (tool !== "GMAIL_SEND_DRAFT") return;
-    if (copy === "exact" || copy === "incomplete") {
+    if (copy === "exact" || copy === "incomplete" || copy === "replaced") {
       if (copy === "incomplete") mine.get(mine.drafts.get(draft)!)!.files = [];
+      if (copy === "replaced") mine.get(mine.drafts.get(draft)!)!.files = [{ ...file, id: "B" }];
       return "lost";
     }
     mine.add({ ...message, labels: ["SENT"], at: Date.now(), files: copy === "none" ? [] : [{ ...file, id: "B", name: copy === "different" ? "other.pdf" : file.name }] });
