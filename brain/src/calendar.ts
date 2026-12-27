@@ -1,6 +1,6 @@
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { type Check, readPage } from "./calendar-behind.ts";
+import { cachedCopies, type Check, inviteCheck, readPage } from "./calendar-behind.ts";
 import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
 import { endOfDay, type Execute, FEED_CACHE_MS, type Kept, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
@@ -386,7 +386,6 @@ export class PlanCache {
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
 type CalendarRead = { checked_at?: number; oldest_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
-type CachedPage<T> = CalendarPage<T> & { outdated?: true; carried_at?: number[] } | T[];
 
 function calendarPage(data: any, items: unknown, limit: number, incomplete?: () => void) {
   const rows = list(items);
@@ -886,53 +885,11 @@ export class Calendar {
   }
 
   cached(id: string, google?: GoogleCalendarRoute): boolean {
-    return !!this.cachedCopies(id, eventKey(id.split(":")[0], google)).current;
+    return !!cachedCopies(this.cache, this.now, id, eventKey(id.split(":")[0], google)).current;
   }
 
-  inviteCheck(id: string, shown?: Kept, timeZone = "UTC"): (() => boolean) | undefined {
-    const [app, account] = id.split(":");
-    const prefix = app === "googlecalendar" ? `cal:googlecalendar:${account}:events:` : eventKey(app);
-    const { current } = this.cachedCopies(id, prefix);
-    if (!current) return;
-    if (shown) {
-      const event = current.cached;
-      const at = (ms: number) => shown.all_day ? startOfDay(new Date(ms).toISOString().slice(0, 10), timeZone) : ms;
-      if (event.answer?.status !== "pending" || event.answer.series !== shown.series || event.title.replace(/\s+/g, " ").trim() !== shown.title
-        || !!event.all_day !== !!shown.all_day || shown.due_at === undefined || event.start !== at(shown.due_at)
-        || (shown.end_at !== undefined && event.end !== at(shown.end_at))) return;
-    }
-    return current.check;
-  }
-
-  private cachedCopies(id: string, prefix: string, calendar?: string) {
-    const now = this.now();
-    const copies: CalEvent[] = [];
-    let best: { cached: CalEvent; calendar: string; until: number } | undefined;
-    let conflict = false;
-    for (const [key, page] of this.cache.entries<CachedPage<CalEvent>>(prefix)) {
-      const source = key.slice(prefix.length).split(":").slice(0, -2).join(":");
-      if (calendar !== undefined && source !== calendar) continue;
-      const rows = Array.isArray(page) ? page : page.rows;
-      for (const [index, cached] of rows.entries()) {
-        if (cached.id !== id) continue;
-        copies.push(cached);
-        if (Array.isArray(page) || page.outdated || page.checked_at === undefined || page.checked_at > now) continue;
-        const direct = page.carried_at && index < rows.length - page.carried_at.length;
-        const at = direct ? page.checked_at : Math.min(page.checked_at, page.oldest_at ?? Infinity, page.rows_at ?? Infinity);
-        const until = at + this.cache.keeps;
-        if (!(until > now)) continue;
-        if (best && (source !== best.calendar || JSON.stringify(cached) !== JSON.stringify(best.cached))) conflict = true;
-        if (!best || best.until < until) best = { cached, calendar: source, until };
-      }
-    }
-    if (!best || conflict) return { copies, current: undefined };
-    const { until, calendar: source, cached } = best;
-    const snapshot = JSON.stringify(cached);
-    const check = (): boolean => {
-      const next = this.cachedCopies(id, prefix, calendar).current;
-      return this.now() < until && next?.calendar === source && JSON.stringify(next.cached) === snapshot;
-    };
-    return { copies, current: { ...best, check } };
+  inviteCheck(id: string, shown?: Kept, timeZone = "UTC") {
+    return inviteCheck(this.cache, this.now, id, shown, (ms) => shown?.all_day ? startOfDay(new Date(ms).toISOString().slice(0, 10), timeZone) : ms);
   }
 
   /**
@@ -950,7 +907,7 @@ export class Calendar {
     const scope = app === "googlecalendar" && google ? googleScope(google) : undefined;
     if (scope && (!google!.writable || !event.startsWith(scope))) throw new Refusal("Refresh the calendar first.");
     const prefix = eventKey(app, google);
-    const { current: found } = this.cachedCopies(event, prefix);
+    const { current: found } = cachedCopies(this.cache, this.now, event, prefix);
     if (!found) throw new Refusal("Refresh the calendar first.");
     if (found.cached.attendees?.some((attendee) => attendee.you && attendee.organizer)) throw new Refusal("That's your own event.");
     if (!found.cached.attendees?.some((attendee) => attendee.you || attendee.organizer)) throw new Refusal("That event isn't an invite.");
@@ -1109,7 +1066,7 @@ export class Calendar {
       console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "update" }));
       return activity({ app: REMY, text: said(Number(before.start_at)), undoable: false, verified: true });
     }
-    const initial = this.cachedCopies(changed.id, eventKey(changed.calendar.split(":")[0], google));
+    const initial = cachedCopies(this.cache, this.now, changed.id, eventKey(changed.calendar.split(":")[0], google));
     const target = await this.writable(changed.calendar, apps, run, google);
     const app = target.source;
     const route = app === "googlecalendar" ? google : undefined;
@@ -1117,7 +1074,7 @@ export class Calendar {
     const calendar = changed.calendar.slice(scope.length);
     const eventScope = route ? googleEventId(scope, "", target.default ? undefined : calendar) : scope;
     if (!changed.id.startsWith(eventScope)) throw new Refusal("That event isn't on that calendar.");
-    const { current, copies } = this.cachedCopies(changed.id, eventKey(app, route), calendar);
+    const { current, copies } = cachedCopies(this.cache, this.now, changed.id, eventKey(app, route), calendar);
     const before = current?.cached;
     if (app === "outlook" && copies.some(({ guests }) => guests)) throw new Refusal("That event has guests, and Outlook would email them about any change, so change it in Outlook.");
     const cold = route && !initial.copies.length && !copies.length;
@@ -1150,7 +1107,7 @@ export class Calendar {
       throw new Refusal("That event isn't on that calendar.");
     }
     const calendar = gone.calendar.slice(scope.length);
-    const { current, copies } = this.cachedCopies(gone.id, eventKey(app, route), calendar);
+    const { current, copies } = cachedCopies(this.cache, this.now, gone.id, eventKey(app, route), calendar);
     if ((route || copies.length) && !current) throw new Refusal("Refresh the calendar first.");
     const before = current?.cached;
     if (before && (before.title !== gone.title || before.start !== gone.start || before.end !== gone.end || !!before.all_day !== !!gone.all_day)) throw new Refusal("Refresh the calendar first.");

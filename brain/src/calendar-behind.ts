@@ -1,4 +1,5 @@
-import type { PlanCache } from "./calendar.ts";
+import type { CalEvent, PlanCache } from "./calendar.ts";
+import type { Kept as Invite } from "./feed.ts";
 
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
@@ -7,6 +8,51 @@ type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_a
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
+
+export function inviteCheck(cache: PlanCache, now: () => number, id: string, shown: Invite | undefined, at: (ms: number) => number) {
+  const [app, account] = id.split(":");
+  const prefix = app === "googlecalendar" ? `cal:googlecalendar:${account}:events:` : `cal:${app}:events:`;
+  const { current } = cachedCopies(cache, now, id, prefix);
+  if (!current) return;
+  if (shown) {
+    const event = current.cached;
+    if (event.answer?.status !== "pending" || event.answer.series !== shown.series || event.title.replace(/\s+/g, " ").trim() !== shown.title
+      || !!event.all_day !== !!shown.all_day || shown.due_at === undefined || event.start !== at(shown.due_at)
+      || (shown.end_at !== undefined && event.end !== at(shown.end_at))) return;
+  }
+  return current.check;
+}
+
+export function cachedCopies(cache: PlanCache, now: () => number, id: string, prefix: string, calendar?: string) {
+  const atRead = now();
+  const copies: CalEvent[] = [];
+  let best: { cached: CalEvent; calendar: string; until: number } | undefined;
+  let conflict = false;
+  for (const [key, page] of cache.entries<Kept<CalEvent>>(prefix)) {
+    const source = key.slice(prefix.length).split(":").slice(0, -2).join(":");
+    if (calendar !== undefined && source !== calendar) continue;
+    const rows = Array.isArray(page) ? page : page.rows;
+    for (const [index, cached] of rows.entries()) {
+      if (cached.id !== id) continue;
+      copies.push(cached);
+      if (Array.isArray(page) || page.outdated || page.checked_at === undefined || page.checked_at > atRead) continue;
+      const direct = page.carried_at && index < rows.length - page.carried_at.length;
+      const at = direct ? page.checked_at : Math.min(page.checked_at, page.oldest_at ?? Infinity, page.rows_at ?? Infinity);
+      const until = at + cache.keeps;
+      if (!(until > atRead)) continue;
+      if (best && (source !== best.calendar || JSON.stringify(cached) !== JSON.stringify(best.cached))) conflict = true;
+      if (!best || best.until < until) best = { cached, calendar: source, until };
+    }
+  }
+  if (!best || conflict) return { copies, current: undefined };
+  const { until, calendar: source, cached } = best;
+  const snapshot = JSON.stringify(cached);
+  const check = (): boolean => {
+    const next = cachedCopies(cache, now, id, prefix, calendar).current;
+    return now() < until && next?.calendar === source && JSON.stringify(next.cached) === snapshot;
+  };
+  return { copies, current: { ...best, check } };
+}
 
 /** Where a check of a range or of the list is kept, next to what the window was shown, which later saves are compared with. */
 const checkOf = (key: string) => key.endsWith(":calendars") ? `${key}:today` : key.replace(/(\d+):(\d+)$/, "today:$1-$2");
