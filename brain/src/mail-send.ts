@@ -8,7 +8,7 @@ import { unchanged } from "./saved-replies.ts";
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
 const TEXT_BYTES = 500_000;
-const FILES_MAX = 100;
+export const FILES_MAX = 100;
 export const FILES_MAX_BYTES = 20 * 1024 * 1024;
 const TOO_BIG = "Gmail takes up to 20 MB of files";
 const MIME = /^[\w.+-]+\/[\w.+-]+$/;
@@ -87,7 +87,7 @@ export async function checkDraft(run: MailRun, draft: string, opened?: string, a
 
 export interface WrittenDraft { revision: string; files?: MailFile[] }
 
-function fileEvidence(body: MailMessage, label: "DRAFT" | "SENT"): MailFile[] | undefined {
+export function fileEvidence(body: MailMessage, label: "DRAFT" | "SENT"): MailFile[] | undefined {
   if (!body.labels.includes(label) || body.labels.includes("TRASH") || body.more || body.hidden || body.clipped || body.inline) return;
   const files = body.files;
   if (files.length && new Set(files.map((file) => file.id)).size === files.length &&

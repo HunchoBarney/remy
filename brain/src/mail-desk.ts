@@ -3,12 +3,12 @@ import { type AccountRoute, ComposioError, connectionKey, unknownOutcome } from 
 import { Refusal } from "./calendar.ts";
 import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
-import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, OVER_ERROR } from "./mail-contract.ts";
+import { type MailAnswer, type MailCompose, type MailFile, type MailMessage, type MailOut, type MailRequest, type MailView, OVER_ERROR } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { type ApprovedDraft, MailOutbox, topic } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, plainDraft, readableDraft, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
-import { changeOf, changeThread, checkDraft, composeOf, deliver, fileOf, saveDraft, saveDraftCopy, sentCopy, type WrittenDraft } from "./mail-send.ts";
+import { carries, draftBody, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, plainDraft, readableDraft, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
+import { changeOf, changeThread, checkDraft, composeOf, deliver, fileEvidence, fileOf, FILES_MAX, saveDraft, saveDraftCopy, sentCopy, type WrittenDraft } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
@@ -114,7 +114,7 @@ export class MailDesk {
   private routes?: Promise<Route[]>;
   private revision = 0;
   /** The Gmail draft each message he's writing was last saved as, and whether with files, so saves of one message follow each other. */
-  private readonly drafts = new Map<string, { account: string; thread?: string; saving: ReturnType<typeof saveDraftCopy>; files: boolean | Promise<string[]>; saved?: ApprovedDraft }>();
+  private readonly drafts = new Map<string, { account: string; thread?: string; saving: ReturnType<typeof saveDraftCopy>; files: boolean | Promise<string[]>; saved?: ApprovedDraft; issued?: string[] }>();
   private readonly creating = new Map<string, { saving: ReturnType<typeof saveDraftCopy>; files: boolean }>();
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */
   private readonly retired = new Set<string>();
@@ -160,6 +160,7 @@ export class MailDesk {
   /** Gmail was disconnected, or one mailbox of it was: forget which there are, and send nothing more from it. */
   async removed(key?: string): Promise<void> {
     const kept = await this.host.storage.get<{ routes: Route[] }>(MAIL_ROUTES);
+    for (const [id, entry] of this.drafts) if (!key || key === entry.account) this.drafts.delete(id);
     for (const [gone, account] of this.helping) if (!key || key === account) gone.abort(new Refusal("That mailbox isn't connected"));
     const accounts = key ? [key] : new Set([...(kept?.routes ?? []), ...this.outbox.items().map((item) => ({ key: item.account }))].map((one) => one.key));
     await this.forget();
@@ -295,8 +296,7 @@ export class MailDesk {
     if (draft && !mail.draft_files && (mail.opened || mail.base !== undefined || !this.replies.ended(draft))) {
       const body = await checkDraft(this.reader(route), draft, mail.opened ?? approved?.revision);
       if (thread && body) {
-        if (body.inline) throw new Refusal("Open this draft again to check its files");
-        await this.checkUploads(mail, draft, body.id, !!body.files.length, body.files.length);
+        await this.checkUploads(mail, draft, body);
       }
     }
     const revision = mail.opened ?? approved?.revision;
@@ -374,16 +374,20 @@ export class MailDesk {
     return Promise.all((mail.files ?? []).map((file) => sha256(JSON.stringify(file))));
   }
 
-  private async checkUploads(mail: MailCompose, draft: string, revision: string, carriesFiles: boolean, count?: number) {
+  private uploadSource(account: string, thread: string | undefined, draft: string, opened: string) {
+    return [...this.drafts.values()].find((entry) => entry.account === account && entry.thread === thread &&
+      entry.saved && entry.saved.draft === draft && entry.saved.revision === opened);
+  }
+
+  private async checkUploads(mail: MailCompose, draft: string, body: MailMessage, carriesFiles = !!body.files.length) {
     if (mail.draft_files) return;
-    const original = [...this.drafts.values()].find((entry) => entry.account === mail.account && entry.thread === mail.thread &&
-      entry.saved?.draft === draft && entry.saved.revision === revision)?.files;
+    if (body.inline) throw new Refusal("Open this draft again to check its files");
+    const entry = this.uploadSource(mail.account, mail.thread, draft, body.id), original = entry?.files;
     if (!original && !carriesFiles) return;
     if (carriesFiles && original && typeof original !== "boolean" && mail.files) {
       const before = await original, now = await this.uploads(mail);
-      if (count !== undefined && count !== before.length) throw new Refusal("Open this draft again to check its files");
-      const [fewer, more] = before.length <= now.length ? [before, now] : [now, before];
-      if (new Set(more).size === more.length && new Set(fewer).size === fewer.length && fewer.every((one) => more.includes(one))) return;
+      if (body.files.length === before.length && new Set(before).size === before.length && new Set(now).size === now.length &&
+          (before.every((one) => now.includes(one)) || now.every((one) => before.includes(one) || entry?.issued?.includes(one)))) return;
     }
     throw new Refusal("Open this draft again to check its files");
   }
@@ -501,14 +505,19 @@ export class MailDesk {
     }
   }
 
-  private async nativeDraft(route: Route, thread: string, saved: SavedReply, replacement?: string, opened?: string) {
+  private async nativeDraft(route: Route, thread: string, saved: SavedReply, replacement?: string, opened?: string, kept?: MailMessage) {
     if (!saved.revision || saved.copies[0].length > TEXT_MAX || (unchanged(saved.copies[0], "") && (saved.copies[0] !== "" || opened !== saved.revision))) return;
     const run = this.reader(route);
-    const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]);
+    const ids = await draftIds(run), messages = await threadMessages(run, thread, undefined, true);
     const drafts = messages.filter((one) => gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH") && !(replacement && ids.get(messageId(one)!) === replacement));
     const raw = drafts.length === 1 && drafts[0];
     const draft = ids.get(saved.revision);
-    if (raw && draft && messageId(raw) === saved.revision && plainDraft(raw, saved.copies[0])) return { raw, draft };
+    if (!raw || !draft || messageId(raw) !== saved.revision) return;
+    const words = saved.copies[0];
+    if (!kept) return plainDraft(raw, words) ? { raw, draft } : undefined;
+    const current = draftBody(raw), files = fileEvidence(kept, "DRAFT");
+    if (files && kept.id === saved.revision && kept.text === words && !kept.html && raw.messageText === words &&
+        current && current.text === words && !current.html && JSON.stringify(fileEvidence(current, "DRAFT")) === JSON.stringify(files)) return { raw, draft };
   }
 
   private async retireNative(account: string, thread: string, saved: SavedReply, to: string, draft?: string, replacement?: string): Promise<void> {
@@ -525,7 +534,7 @@ export class MailDesk {
    * Saves a reply where Home finds it too, from before Gmail is asked: what he wrote before it is old from then on. There
    * is one for a conversation, so with `base` it takes the place of that version, and of no other.
    */
-  private async saveReply(route: Route, thread: string, given: MailCompose, base?: number, opened?: string): Promise<Omit<Extract<MailAnswer, { type: "mail.draft" }>, "type" | "id">> {
+  private async saveReply(route: Route, thread: string, given: MailCompose, base?: number, opened?: string, kept?: MailMessage): Promise<Omit<Extract<MailAnswer, { type: "mail.draft" }>, "type" | "id">> {
     const mailbox = await sha256(route.id);
     const over = this.replies.overAs(mailbox, given);
     if (over) throw new Refusal(OVER_ERROR[over]);
@@ -540,7 +549,7 @@ export class MailDesk {
       if (!body || body.inline || !body.files.length) {
         throw new Refusal("Open this draft again to check its files");
       }
-      await this.checkUploads({ ...given, files: [] }, source.draft, opened, true, body.files.length);
+      await this.checkUploads({ ...given, files: [] }, source.draft, body);
       if (this.replies.find(mailbox, thread)?.version !== his?.version) throw new Refusal("Open this draft again before changing it");
       replace = async () => {
         if (this.drafts.get(key) !== entry) throw new Refusal("Open this draft again before changing it");
@@ -569,8 +578,8 @@ export class MailDesk {
     if (base === undefined && given.draft && (multiple || (his?.draft && his.draft !== given.draft && his.composer !== given.key)) && !this.replies.ended(given.draft)) {
       const run = this.reader(route);
       const body = await checkDraft(run, given.draft, opened);
-      if (body) await this.checkUploads(given, given.draft, body.id, !!(body.inline || body.files.length));
-      if (multiple) {
+      if (body) await this.checkUploads(given, given.draft, body);
+      if (multiple || (body?.files.length && given.files?.length)) {
         const messages = await threadMessages(run, thread, undefined, true);
         if (!messages.some((one) => messageId(one) === opened && readableDraft(one)) || this.replies.find(mailbox, thread)?.version !== his.version) {
           throw new Refusal("Open this draft again before changing it");
@@ -595,7 +604,7 @@ export class MailDesk {
     const mail = reuse ? { ...given, draft: target.draft } : given;
     let native: string | undefined;
     if (his?.state === "native" && (given.draft || (other && his.copies.length === 1))) {
-      const current = await this.nativeDraft(route, thread, his, undefined, given.draft ? opened : undefined).catch(() => undefined);
+      const current = await this.nativeDraft(route, thread, his, undefined, given.draft ? opened : undefined, kept).catch(() => undefined);
       if (!current || this.replies.find(mailbox, thread)?.version !== his.version ||
           (given.draft && (given.draft !== current.draft || base !== his.version || opened !== his.revision))) throw new Refusal(unverified);
       if (!given.draft && !onlyTo(current.raw, null)) {
@@ -604,16 +613,17 @@ export class MailDesk {
       native = current.draft;
     } else if (mail.draft && this.free(mail) && his?.draft !== mail.draft && base === undefined) {
       const body = await checkDraft(this.reader(route), mail.draft, opened);
-      if (body) await this.checkUploads(mail, mail.draft, body.id, !!(body.inline || body.files.length));
+      if (body) await this.checkUploads(mail, mail.draft, body);
     } else if (mail.draft && this.free(mail) && (base !== undefined || his?.draft === mail.draft)) {
       const revision = this.replies.messageIn(mail.draft);
       if (!revision || his?.draft !== mail.draft || (base !== undefined && his.version !== base) ||
           (opened !== undefined ? opened !== revision : base === undefined && his.composer !== mail.key)) throw new Refusal(unverified);
       const run = this.reader(route);
-      const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw new Refusal(unverified); });
-      const current = messages.find((one) => messageId(one) === revision);
-      if (current) await this.checkUploads(mail, mail.draft, revision, carries(current));
-      if (!current || !readableDraft(current) || ids.get(revision) !== mail.draft ||
+      const refuse = () => { throw new Refusal(unverified); };
+      const ids = await draftIds(run).catch(refuse), messages = await threadMessages(run, thread, undefined, true).catch(refuse);
+      const current = messages.find((one) => messageId(one) === revision), body = current && draftBody(current);
+      if (current && body) await this.checkUploads(mail, mail.draft, body, carries(current));
+      if (!body || ids.get(revision) !== mail.draft ||
           this.replies.find(mailbox, thread)?.version !== his.version || this.replies.messageIn(mail.draft) !== revision) throw new Refusal(unverified);
     }
     const previousRow = mail.draft && his?.draft === mail.draft && his.state === "saved" && this.replies.row(mailbox, thread);
@@ -835,8 +845,9 @@ export class MailDesk {
           const route = await this.route(mail.account);
           if (this.outbox.items().some((item) => item.key === mail.key && item.state !== "failed" && item.state !== "unsure")) throw new Refusal("It's already on its way");
           if (mail.thread) {
-            if (mail.draft_files && mail.draft) await checkDraft(this.reader(route), mail.draft, message.opened ?? mail.opened);
-            return this.saveReply(route, mail.thread, mail, typeof message.base === "number" ? message.base : undefined, message.opened ?? mail.opened);
+            const opened = message.opened ?? mail.opened;
+            const kept = mail.draft_files && mail.draft ? await checkDraft(this.reader(route), mail.draft, opened) : undefined;
+            return this.saveReply(route, mail.thread, mail, typeof message.base === "number" ? message.base : undefined, opened, kept);
           }
           const target = previous ? { ...mail, draft: previous.draft, opened: previous.revision } : { ...mail, opened: mail.opened ?? (gmailId(message.opened) ? message.opened : undefined) };
           const over = this.replies.overAs(await sha256(route.id), target);
@@ -876,7 +887,14 @@ export class MailDesk {
         const { app } = await this.route(message.account);
         const apps = await this.host.apps();
         if (!apps) throw new Refusal("Cloud apps aren't available");
-        return send({ type: "mail.upload", id, ...await apps.upload("GMAIL_SEND_EMAIL", { app, ...file }) });
+        const { account, source } = message;
+        const entry = source && this.uploadSource(account, source.thread, source.draft, source.opened);
+        const issued = await apps.upload("GMAIL_SEND_EMAIL", { app, ...file });
+        if (entry?.files && typeof entry.files !== "boolean") {
+          const digest = await sha256(JSON.stringify({ key: issued.key, name: message.name.slice(0, 255), mime: file.mime, size: message.size }));
+          entry.issued = [...(entry.issued ?? []), digest].slice(-FILES_MAX);
+        }
+        return send({ type: "mail.upload", id, ...issued });
       }
       default:
         throw new Refusal("Mail can't do that yet");

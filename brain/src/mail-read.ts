@@ -355,9 +355,13 @@ export function carries(raw: Raw): boolean {
   return files.length > 0 || Boolean(inline) || attached(raw).length > 0;
 }
 
-export function readableDraft(raw: Raw) {
+export function draftBody(raw: Raw) {
   const body = message(raw, false);
-  return body?.labels.includes("DRAFT") && !body.labels.includes("TRASH") && !body.hidden && !body.more && !body.clipped;
+  if (body?.labels.includes("DRAFT") && !body.labels.includes("TRASH") && !body.hidden && !body.more && !body.clipped) return body;
+}
+
+export function readableDraft(raw: Raw) {
+  return !!draftBody(raw);
 }
 
 export function plainDraft(raw: Raw, words: string): boolean {
@@ -611,6 +615,7 @@ const held = (why: string, seen: string[] = [], newer: Raw[] = []): Held => ({ w
  */
 export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply, written?: HisDrafts, revision?: string): Promise<Held | undefined> {
   const limit = AbortSignal.timeout(UNSEEN_MS);
+  const ids = written && his?.nativeTo !== undefined ? await draftIds(run, limit).catch(() => undefined) : undefined;
   const all = (his || seen.length) && await threadMessages(run, thread, signal ? AbortSignal.any([signal, limit]) : limit, true).catch((error) => {
     if (!his || his.replacing || !(error instanceof Unproven) || (written && !error.found.length)) return undefined;
     console.warn(JSON.stringify({ event: "gmail_thread_unproven", stage: "reply", messages: error.found.length }));
@@ -627,13 +632,10 @@ export async function unseen(run: MailRun, thread: string, seen: string[] = [], 
   if (!last) {
     const unsent = written ? all.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH") && (his?.replacing || !emptied(raw))) : [];
     const drafts = unsent.map((raw) => ({ id: messageId(raw)!, text: text(raw.messageText ?? raw.preview?.body) }));
-    if (!drafts.length) return undefined;
+    if (!drafts.length) return his?.nativeTo === undefined ? undefined : held("You changed this draft somewhere else");
     if (!(await written!(drafts)).length) {
       if (his?.nativeTo === undefined) return undefined;
-      if (unsent.length === 1 && plainDraft(unsent[0], drafts[0].text) && onlyTo(unsent[0], his.nativeTo)) {
-        const ids = await draftIds(run, limit).catch(() => undefined);
-        if (ids?.get(drafts[0].id)) return undefined;
-      }
+      if (unsent.length === 1 && ids?.get(drafts[0].id) && plainDraft(unsent[0], drafts[0].text) && onlyTo(unsent[0], his.nativeTo)) return undefined;
     }
     const why = "You have an unsent draft in that conversation";
     return { ...held(why, there.map((raw) => messageId(raw)!)), text: `${why}, so nothing was sent. Finish or delete it in Gmail first`, drafts };

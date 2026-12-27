@@ -8,7 +8,7 @@ export type {
 
 /** Files between Mail and the Mac, which takes one's bytes to where the brain says. The page is never told the address. */
 export type MailFileOut =
-  | { type: "mail.attach"; id: string; account: string; name: string; mime: string; /** The bytes in base64. */ data: string }
+  | { type: "mail.attach"; id: string; account: string; name: string; mime: string; /** The bytes in base64. */ data: string; source?: { thread: string; draft: string; opened: string } }
   | { type: "mail.attach.stop"; id: string }
   | { type: "mail.save"; id: string; name: string; data: string }
 export type MailFileIn =

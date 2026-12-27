@@ -489,15 +489,33 @@ async function uploadedReply(t: TestContext, primary: boolean) {
   return { mine, compose, say, composio, inside, out, restart, tracked, draft, a, key, saved };
 }
 
-for (const primary of [true, false]) for (const save of [true, false]) for (const change of ["none", "metadata", "wrong draft", "wrong revision", "external", "cold", "unscoped"]) test(`swap uploaded A for B: ${change}, save ${save}, primary ${primary}`, async (t) => {
+for (const primary of [true, false]) for (const save of [true, false]) for (const change of ["none", "metadata", "wrong draft", "wrong revision", "external", "cold", "unscoped", "wrong thread", "wrong account", "during lookup", "extra file"]) test(`swap uploaded A for B: ${change}, save ${save}, primary ${primary}`, async (t) => {
   const { mine, compose, say, composio, inside, out, restart, tracked, draft, key, saved } = await uploadedReply(t, primary);
-  const source = { thread: "a", draft: change === "wrong draft" ? "another" : draft, opened: change === "wrong revision" ? "older" : saved.revision };
+  const source = { thread: change === "wrong thread" ? "other" : "a", draft: change === "wrong draft" ? "another" : draft, opened: change === "wrong revision" ? "older" : saved.revision };
   const file = { name: "replacement.pdf", mime: "application/pdf", size: 10 };
-  const issued = await say({ type: "mail.upload", account: work, ...file, md5: "0".repeat(32), source: change === "unscoped" ? undefined : source });
+  if (change === "wrong account") {
+    composio.connect("ca_other", new FakeMailbox("alex@other.example"));
+    await inside.mailDesk.desk.forget();
+  }
+  const account = change === "wrong account" ? await connectionKey("gmail", "ca_other") : work;
+  const issued = await say({ type: "mail.upload", account, ...file, md5: "0".repeat(32), source: change === "unscoped" ? undefined : source });
   assert.equal(issued.type, "mail.upload");
   const files = [{ key: issued.key, ...file, size: change === "metadata" ? 11 : 10 }];
   if (change === "external") mine.run("GMAIL_UPDATE_DRAFT", { thread_id: "a", draft_id: draft, body: "From another window" });
-  const before = mine.drafts.get(draft), start = composio.of("GMAIL_UPDATE_DRAFT").length;
+  if (change === "extra file") mine.get(saved.revision)!.files!.push({ id: "other", ...file });
+  let before = mine.drafts.get(draft);
+  const start = composio.of("GMAIL_UPDATE_DRAFT").length, creates = composio.of("GMAIL_CREATE_EMAIL_DRAFT").length;
+  if (change === "during lookup") {
+    const run = mine.run.bind(mine);
+    mine.run = (tool, args) => {
+      const result = run(tool, args);
+      if (tool === "GMAIL_LIST_DRAFTS" && before === saved.revision) {
+        run("GMAIL_UPDATE_DRAFT", { thread_id: "a", draft_id: draft, body: "Another window" });
+        before = mine.drafts.get(draft);
+      }
+      return result;
+    };
+  }
   const current = change === "cold" ? restart() : inside;
   let edit = compose(NEW, { key, draft, files, opened: saved.revision, base: saved.version, shown: ["a1"] });
   if (save) {
@@ -512,7 +530,26 @@ for (const primary of [true, false]) for (const save of [true, false]) for (cons
   await current.mailDesk.desk.outbox.run();
   const sent = mine.messages.filter((one) => one.labels.includes("SENT"));
   assert.deepEqual([out(), sent.map((one) => one.files?.map((f) => f.id)), composio.of("GMAIL_UPDATE_DRAFT").length - start], change === "none" ? [[NEW], [[issued.key]], Number(save)] : [[], [], 0]);
+  assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, creates);
+  if (change === "during lookup") assert.notEqual(before, saved.revision);
   if (change !== "none") assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT")], [before, []]);
+  if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
+});
+
+for (const primary of [true, false]) for (const lost of [true, false]) test(`swap after a failed update: primary ${primary}, lost ${lost}`, async (t) => {
+  const { mine, compose, say, composio, out, tracked, draft, key, saved } = await uploadedReply(t, primary);
+  const source = { thread: "a", draft, opened: saved.revision };
+  const file = { name: "replacement.pdf", mime: "application/pdf", size: 10 };
+  const issued = await say({ type: "mail.upload", account: work, ...file, md5: "0".repeat(32), source });
+  const edit = compose(NEW, { key, draft, files: [{ key: issued.key, ...file }], opened: saved.revision });
+  const save = () => say({ type: "mail.draft.save", compose: edit, opened: saved.revision, base: saved.version });
+  const updates = () => composio.of("GMAIL_UPDATE_DRAFT").length, start = updates();
+  composio.fault = (tool) => tool === "GMAIL_UPDATE_DRAFT" ? (lost ? "lost" : { status: 429 }) : undefined;
+  assert.equal((await save()).type, "error");
+  composio.fault = undefined;
+  assert.equal(updates(), start + 1);
+  assert.deepEqual([(await save()).type, updates()], lost ? ["error", start + 1] : ["mail.draft", start + 2]);
+  assert.deepEqual([mine.get(mine.drafts.get(draft)!)?.files?.map((one) => one.id), composio.of("GMAIL_DELETE_DRAFT"), out()], [[issued.key], [], []]);
   if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
 });
 
@@ -814,7 +851,7 @@ for (const add of [true, false]) for (const autosave of [false, true]) test(`a v
   assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, mine.messages.filter((one) => one.labels.includes("SENT")).map(({ to, cc, bcc }) => [to, cc, bcc])], [Number(autosave), [["dana@acme.example", cc[0], undefined]]]);
 });
 
-for (const change of ["none", "revision", "during lookup", "hidden", "missing file", "without kept", "wrong base"]) test(`save a reviewed native PDF reply before Send: ${change}`, async (t) => {
+for (const change of ["none", "revision", "during lookup", "hidden", "missing file", "without kept", "wrong base", "different file", "MIME", "HTML", "missing data"]) test(`save a reviewed native PDF reply before Send: ${change}`, async (t) => {
   const { say, mine, compose, composio, inside, out } = await both(t);
   const original = { thread_id: "a", recipient_email: "dana@acme.example", body: OLD, attachment: { s3key: "one", name: "terms.pdf", mimetype: "application/pdf" } };
   const { id: draft } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", original) as { id: string };
@@ -824,11 +861,15 @@ for (const change of ["none", "revision", "during lookup", "hidden", "missing fi
   if (change === "revision") revise();
   if (change === "hidden") mine.get(opened)!.bcc = "lee@acme.example (Legal)";
   if (change === "missing file") mine.get(opened)!.files = [];
+  if (change === "MIME") mine.get(opened)!.bytes = new TextEncoder().encode("Unshown");
+  if (change === "HTML") mine.get(opened)!.html = "<p>Unshown</p>";
+  if (change === "missing data") mine.get(opened)!.files![0].size = 0;
   const run = mine.run.bind(mine);
   let mappings = 0;
   mine.run = (tool, args) => {
     const data = run(tool, args);
     if (tool === "GMAIL_LIST_DRAFTS" && ++mappings === 2 && change === "during lookup") revise();
+    if (tool === "GMAIL_LIST_DRAFTS" && change === "different file") mine.get(opened)!.files![0].id = "other";
     return data;
   };
   const edited = compose(NEW, { draft, opened, draft_files: change !== "without kept" || undefined });

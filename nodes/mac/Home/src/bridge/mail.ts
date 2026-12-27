@@ -1543,7 +1543,9 @@ export class MailDesk {
     try {
       const data = await base64(file.file)
       if (!Object.values(this.state.composers).some((one) => one.files?.some(mine))) return
-      const { key } = await this.ask({ type: "mail.attach", account: composer.account, name: file.name, mime: file.mime, data }, "mail.attached", undefined, request)
+      const { account, thread, draft, opened } = composer
+      const source = thread && draft && opened ? { thread, draft, opened } : undefined
+      const { key } = await this.ask({ type: "mail.attach", account, source, name: file.name, mime: file.mime, data }, "mail.attached", undefined, request)
       this.finish(this.mark(mine, { key, request: undefined, file: undefined }))
     } catch (error) {
       if (error instanceof MailError && error.kind !== "answer") this.send({ type: "mail.attach.stop", id: request })

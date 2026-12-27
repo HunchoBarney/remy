@@ -176,7 +176,7 @@ export type MailRequest =
   /** `base`: the version of the conversation's reply these words build on, 0 when there was none. With another there by now, nothing is saved. */
   | { type: "mail.draft.save"; id: string; compose: MailCompose; base?: number; opened?: string }
   | { type: "mail.draft.discard"; id: string; account: string; draft: string; opened?: string }
-  | { type: "mail.upload"; id: string; account: string; name: string; mime: string; md5: string; size: number }
+  | { type: "mail.upload"; id: string; account: string; name: string; mime: string; md5: string; size: number; source?: { thread: string; draft: string; opened: string } }
   | { type: "mail.help"; id: string; account: string; thread: string; kind: MailHelp["kind"]; /** What he wants the reply to say, in his words. */ note?: string };
 
 /** What the brain answers. A request that failed gets `{ type: "error", id, error }` like every other one. */
