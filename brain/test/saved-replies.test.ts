@@ -2144,6 +2144,48 @@ for (const enabled of [false, true]) for (const view of ["hidden", "visible", "d
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, out(), replies().length], [[item], undefined, [NEW], 1]);
 });
 
+for (const enabled of [false, true]) for (const lookup of ["visible", "restart", "two"]) test(`same answer to a later question after a Mail-only check of Home: Mail ${enabled}, ${lookup}`, async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000;
+  t.mock.method(Date, "now", () => now);
+  const { mine, inside, item, say, compose, composio, restart, replies } = await both(t, enabled);
+  let hidden = true;
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const data = run(tool, args) as { id: string; messages?: { labelIds: string[] }[] };
+    if (tool === "GMAIL_REPLY_TO_THREAD" && replies().length === 2) {
+      now += 1000;
+      const second = mine.get(data.id)!;
+      second.at = now;
+      hidden = lookup === "restart";
+      if (lookup === "two") mine.add({ ...second, id: "another" });
+    }
+    if (hidden && data.messages) data.messages = data.messages.filter((one) => !one.labelIds.includes("SENT"));
+    return data;
+  };
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+  assert.equal((await say(fromHome(item, "Yes", { key: "compose-home" }))).failed[0].maybe_sent, true);
+  let current = enabled ? inside : restart(true);
+  const send = async (key: string, shown: string[]) => {
+    await say({ type: "mail.send", compose: compose("Yes", { key, shown }), hold: 10_000 });
+    const box = current.mailDesk.desk.outbox;
+    box.recheckMs = 1;
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", now);
+    await box.run();
+    return box.item(key).state;
+  };
+  assert.deepEqual([await send("compose-check", ["a1"]), replies()], ["unsure", ["Yes"]]);
+  hidden = false;
+  assert.deepEqual([await send("compose-check", ["a1"]), replies()], ["sent", ["Yes"]]);
+  now += 5 * 60_000;
+  mine.add({ id: "a2", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "And the kitchen?", at: now });
+  now += 1000;
+  const answer = () => send("compose-later", ["a1", "a2"]);
+  assert.deepEqual([await answer(), replies()], [lookup === "visible" ? "sent" : "unsure", ["Yes", "Yes"]]);
+  hidden = false;
+  current = restart(true);
+  assert.deepEqual([await answer(), replies(), composio.of("GMAIL_DELETE_DRAFT")], [lookup === "two" ? "unsure" : "sent", ["Yes", "Yes"], []]);
+});
+
 test("HTML alone cannot settle a lost Home reply", async (t) => {
   const { mine, item, say, composio, restart, replies } = await both(t);
   const press = () => say(fromHome(item, NEW, { key: "compose-home" }));
