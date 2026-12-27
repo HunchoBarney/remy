@@ -144,6 +144,7 @@ function IssueComment({ issue, row, comment, loading, now, blockStart, onRemoved
 }) {
   const work = useWork()
   const run = useRun()
+  const { source } = useStore()
   const [draft, setDraft] = useState<{ was: string; text: string | null }>()
   const [saving, setSaving] = useState(false)
   const action = useRef<HTMLButtonElement>(null)
@@ -154,10 +155,12 @@ function IssueComment({ issue, row, comment, loading, now, blockStart, onRemoved
     setDraft(undefined)
     requestAnimationFrame(() => action.current?.focus())
   }
-  if (!comment) return loading || !dirty ? null : (
+  if (!comment) return !dirty ? null : (
     <div className="mb-3 flex flex-wrap items-center gap-2 text-small">
-      <p role="status">The comment you edited is no longer here. Your changes weren’t saved.</p>
-      <Button size="xs" variant="ghost" disabled={saving} onClick={cancel}>Discard changes</Button>
+      <p role="status">{loading ? "Waiting for comments. Your changes aren’t saved yet." : "The comment you edited is no longer here. Your changes weren’t saved."}</p>
+      <textarea aria-label="Unsaved changes" readOnly rows={3} value={draft.text ?? ""} className="w-full rounded-md border bg-card px-2 py-1 text-body" />
+      {loading && source.reload && <Button size="xs" variant="outline" onClick={source.reload}>Refresh comments</Button>}
+      <Button size="xs" variant="ghost" disabled={saving} onClick={cancel}>{loading ? "Cancel" : "Discard changes"}</Button>
     </div>
   )
   const { by, name, at, text, seq } = comment

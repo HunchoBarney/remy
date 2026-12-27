@@ -68,6 +68,39 @@ it("keeps Start off while a correction is dirty, including after a failed save, 
   expect(saved("i218").comments![0].text).toBe("Do not deploy.")
 })
 
+it("shows both posts before either is acknowledged", async () => {
+  await open("i218")
+  const run = source.run
+  let release!: () => void
+  const held = new Promise<void>(done => { release = done })
+  source.run = async command => { await held; return run(command) }
+  for (const text of ["First note", "Second note"]) {
+    await type("Comment", text)
+    await act(async () => { field("Comment")!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+  }
+  expect(saved("i218").comments ?? []).toHaveLength(0)
+  expect(card().textContent).toContain("First note")
+  expect(card().textContent).toContain("Second note")
+  release()
+  await answered()
+  expect(saved("i218").comments?.map(c => c.text)).toEqual(["First note", "Second note"])
+})
+
+it("lets a correction be copied or canceled while comments are unavailable", async () => {
+  await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Deploy now." }) })
+  await open("i218")
+  await press("Edit comment")
+  await type("Edit comment", "Check the release first.")
+  saved("i218").comments = undefined
+  await act(async () => { await source.run({ type: "issue.update", issue: "i218", patch: { priority: 2 } }) })
+  expect(field("Unsaved changes")?.value).toBe("Check the release first.")
+  expect(button("Save")).toBeUndefined()
+  expect(button("Start with Patch")!.disabled).toBe(true)
+  await press("Cancel")
+  expect(field("Unsaved changes")).toBeNull()
+  expect(button("Start with Patch")!.disabled).toBe(false)
+})
+
 it("keeps the editor and Start guard through a refresh, but never gives a replacement the draft", async () => {
   await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Deploy now." }) })
   await open("i218")

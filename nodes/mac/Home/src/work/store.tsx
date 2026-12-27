@@ -96,7 +96,7 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
     case "issue.comment": return patchIssue(command.issue, (i) => {
       const comments = i.comments ?? []
       const here = comments.slice(comments.findIndex((c) => c.id === last) + 1).some((c) => c.by === "me" && c.text === command.text)
-      return here ? i : { ...i, comments: [...comments, { id: "sending", by: "me", at: now, text: command.text }] }
+      return here ? i : { ...i, comments: [...comments, { id: "sending:" + (command.key ?? now), by: "me", at: now, text: command.text }] }
     })
     case "pull.merge": return { ...work, threads: work.threads.map((t) => (t.id === command.thread ? { ...t, merge: { state: "asking" as const } } : t)) }
     case "thread.set": return { ...work, threads: work.threads.map((t) => (t.id !== command.thread ? t : { ...t, ...chosenFor(command) })) }

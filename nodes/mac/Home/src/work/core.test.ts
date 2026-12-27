@@ -1760,6 +1760,35 @@ it("replaces an open issue's history before showing an import under the same key
   expect(new Set(displayed)).toEqual(new Set(["New"]))
 })
 
+it("retries a missing discussion once, then restores the loaded pages on the next online change", async () => {
+  const h = await open()
+  await h.connect()
+  const comments = Array.from({ length: 70 }, (_, i) => ({ from: "me", text: "Note " + i, at: i }))
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ title: "Review", source: { app: "tracker", id: "12" }, comments }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  await h.source.earlier(issue)!()
+  const shown = () => h.read().issues.find(i => i.id === issue)!.comments
+  expect(shown()).toHaveLength(70)
+  let reads = 0
+  h.before(message => {
+    if (message.type === "core.get" && message.query.op === "read" && message.query.id === issue) reads++
+  })
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  h.mac.deaf = true
+  h.elsewhere({ op: "issue.create", issue: { title: "Unrelated" } })
+  h.elsewhere({ op: "issue.comment", issue, text: "First" })
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(reads).toBe(2)
+  expect(shown()).toBeUndefined()
+  vi.useRealTimers()
+  h.mac.deaf = false
+  h.elsewhere({ op: "issue.comment", issue, text: "Second" })
+  await settle()
+  expect(shown()?.map(c => c.text)).toEqual([...comments.map(c => c.text), "First", "Second"])
+  expect(h.source.earlier(issue)).toBeUndefined()
+})
+
 it("restores the loaded pages of an imported issue when more comments arrive offline", async () => {
   const h = await open()
   await h.connect()

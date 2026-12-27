@@ -660,7 +660,7 @@ export class CoreSource implements WorkSource {
     for (const [log, issue] of previous) {
       const next = this.copy.get("issue", log)
       if (next?.revision === issue?.revision) continue
-      if (next && (!next.source || (this.synced && issue?.source && next.revision === issue.revision + 1))) continue
+      if (next && (!next.source || (this.synced && issue?.source && next.revision === issue.revision + 1 && this.copy.logs.has(log)))) continue
       const first = this.copy.logs.get(log)?.events[0]?.seq
       if (first) this.issueStarts.set(log, first)
       this.forget(log)
@@ -713,12 +713,14 @@ export class CoreSource implements WorkSource {
   }
 
   /** Shows one log: watched first, so nothing falls between the read and the next event. */
-  private async load(log: string) {
-    const { copy } = this
-    if (log.startsWith("thr_")) copy.expect(log)
+  private async load(log: string, retry = true) {
+    const { copy, starting } = this
+    const thread = log.startsWith("thr_")
+    const issue = thread ? undefined : copy.get("issue", log)
+    if (thread) copy.expect(log)
     void this.watch()
     try {
-      if (!log.startsWith("thr_")) return await this.loadIssue(log)
+      if (!thread) return await this.loadIssue(log)
       if (this.copy.logs.has(log)) {
         this.keep(log)
         await this.catchUp(log)
@@ -738,7 +740,10 @@ export class CoreSource implements WorkSource {
       this.changed()
       this.persist(reply.changes)
       void this.count()
-    } catch { /* The next connection loads what is on screen again. */ }
+    } catch {
+      if (!retry || !issue || starting !== this.starting || !this.synced || !this.shown.has(log)) return
+      if (!copy.logs.has(log) && copy.get("issue", log) === issue) void this.load(log, false)
+    }
   }
 
   private async catchUp(log: string) {
