@@ -313,6 +313,84 @@ describe("words that a closed run left", () => {
       assert.equal(await reopened.waits(), undefined);
     }));
 
+  for (const retry of [false, true]) for (const moved of [true, false]) test(`the pin is checked after project setup on ${retry ? "fresh retry" : "resume"} (moved: ${moved})`, () =>
+    trial({}, async (mac) => {
+      const { h, plan, folder, base, offered, projectId } = await makePinned(mac);
+      delete h.folder;
+      delete mac.adapter.checkFolder;
+      h.sending("task", word("Words.", "swift-1", "remy-one"), true);
+      mac.ready();
+      await until(() => mac.saved().state === "stopped");
+      if (retry) {
+        git(plan.path, "commit", "-qm", "Changed", "--allow-empty");
+        await mac.say("Go on.", "swift-2");
+        await mac.rests();
+        assert.deepEqual(await mac.waits(), ["Words.", "Go on."]);
+        assert.deepEqual(mac.sent, []);
+        await h.handle("project.open", { path: folder });
+        mac.adapter.offered.add(projectId);
+      }
+      let release, path;
+      mac.adapter.ensureProject = (_, cwd) => new Promise((resolve) => {
+        path = cwd;
+        release = () => resolve("p");
+      });
+      if (retry) {
+        const params = { ...SPEC, runId: "run_retry", thread: "fresh", prompt: "Words.", folder: offered.folder, repo: offered.repo, pinned: true, base };
+        mac.core.perform({ method: "run.start", key: "retry", params });
+        mac.core.kickAll();
+      } else await mac.say("Go on.", "swift-2");
+      await until(() => release);
+      assert.equal(git(path, "rev-parse", "HEAD"), base);
+      assert.equal(path !== plan.path, retry);
+      if (moved) git(path, "commit", "-qm", "During setup", "--allow-empty");
+      assert.equal(git(path, "rev-parse", "HEAD") !== base, moved);
+      release();
+      if (retry) {
+        await until(() => mac.saved("run_retry").state === (moved ? "failed" : "done"));
+        assert.equal(mac.saved("run_retry").pinRefused, moved ? true : undefined);
+        assert.deepEqual(mac.state.task("task").refused.map((one) => one.text), ["Words.", "Go on."]);
+      } else {
+        await mac.rests();
+        assert.equal(mac.state.task("task").outcome, moved ? "failed" : "completed");
+        assert.deepEqual(await mac.waits(), moved ? ["Words.", "Go on."] : undefined);
+      }
+      assert.deepEqual(mac.sent, moved ? [] : [retry ? "Words." : "Words.\n\nGo on."]);
+    }));
+
+  for (const known of [true, false]) test(`a check after T3 setup protects the final ${known ? "message dispatch" : "thread launch"}`, () =>
+    trial({}, async (mac) => {
+      const { h, plan, base } = await makePinned(mac);
+      delete h.folder;
+      delete mac.adapter.checkFolder;
+      h.sending("task", word("Words.", "swift-1", "remy-one"), true);
+      mac.ready();
+      await until(() => mac.saved().state === "stopped");
+      delete mac.adapter.continueThread;
+      const rpc = {
+        "orchestration.getThreadProjection": () => ({ type: "read" }),
+        "orchestration.dispatchCommand": (command) => command,
+        "orchestration.launchThread": (command) => command,
+      };
+      const client = { rpc, call: async ({ type, initialMessage, text }) => {
+        if (type === "read" && known) return { thread: { projectId: "p" }, runs: [] };
+        if (type === "read" || type === "thread.runtime-mode.set") {
+          git(plan.path, "commit", "-qm", "During T3 setup", "--allow-empty");
+          if (!known) throw new Error("No orchestration projection exists for thread task.");
+          return;
+        }
+        mac.sent.push(initialMessage?.text ?? text);
+      } };
+      mac.adapter.call = (go) => go(client);
+      mac.adapter.connection = { client };
+      await mac.say("Go on.", "swift-2");
+      await mac.rests();
+      assert.notEqual(git(plan.path, "rev-parse", "HEAD"), base);
+      assert.deepEqual(mac.sent, []);
+      assert.equal(mac.state.task("task").outcome, "failed");
+      assert.deepEqual(await mac.waits(), ["Words.", "Go on."]);
+    }));
+
   for (const rejects of [true, false]) test(`Stop during pin verification cancels the whole Code resume (late rejection: ${rejects})`, () =>
     left(pinnedUnread, async (mac, again) => {
       let release;
