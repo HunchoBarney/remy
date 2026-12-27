@@ -3,7 +3,7 @@ import { Refusal } from "./calendar-store.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT } from "./saved-replies.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, gmailId, jsonBytes, mailBody, mailSubject, type MailRun, messageAt, messageId, onlyEarlierSent, type Raw, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
+import { addresses, gmailId, jsonBytes, mailBody, mailSubject, type MailRun, messageAt, messageId, messageThrough, onlyEarlierSent, type Raw, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -95,12 +95,6 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
   return receipt(sent, mail);
 }
 
-function through(raw: Raw) {
-  const stamp = raw.messageTimestamp ?? raw.internalDate;
-  const at = messageAt(raw);
-  return at && /^\d{10}$/.test(String(stamp)) ? at + 999 : at;
-}
-
 /** Whether Gmail's Sent mail already holds it, and in which conversation: the answer to a send nobody confirmed. Only mail that is surely this one counts; throws when some may be. With `pressed`, a reply from before the last email he had by then answered something else. */
 export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, homeQuestion?: () => Promise<string | undefined>): Promise<{ thread?: string; id?: string; at: number } | "earlier" | undefined> {
   if (mail.thread && !mail.forward) {
@@ -120,7 +114,7 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
           if (scope && !reviewed.has(id)) unseen = Math.min(unseen, at);
           if (pressed !== undefined) {
             if (at > pressed) continue;
-            questions.push({ id, at, through: through(raw) });
+            questions.push({ id, at, through: messageThrough(raw) });
           }
         }
         if (id) present.add(id);
@@ -128,12 +122,12 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
       for (const id of reviewed) if (!present.has(id)) return;
     }
     const asked = Math.max(0, ...questions.map((one) => one.at));
-    const mayAnswer = (raw: Raw) => !messageAt(raw) || through(raw) >= asked;
+    const mayAnswer = (raw: Raw) => !messageAt(raw) || messageThrough(raw) >= asked;
     const copies = all.filter((raw) => gmailLabels(raw).has("SENT"));
     const found = await uniqueSent(copies.filter(mayAnswer), mail, since, run, 0, messageAt, eligible);
     if (found) {
       const at = messageAt(found);
-      if (unseen !== Infinity && (through(found) >= unseen || copies.some((raw) => messageId(raw) === messageId(found) && through(raw) >= unseen))) return;
+      if (unseen !== Infinity && (messageThrough(found) >= unseen || copies.some((raw) => messageId(raw) === messageId(found) && messageThrough(raw) >= unseen))) return;
       const uncertain = questions.filter((one) => one.through >= since && (one.through >= at || reviewed.has(one.id)));
       if (uncertain.length) {
         const original = await homeQuestion?.();

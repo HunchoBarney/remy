@@ -199,16 +199,14 @@ export class SavedReplies {
   /** A reply went from Mail, Chat or an agent, so what it was saved as is over, and so is an agent's own draft. One he began beside it stays. Answers with the one that's over. */
   sent(mailbox: string, thread: string, mail: Pick<MailCompose, "text"> & Partial<Pick<MailCompose, "key" | "draft" | "to" | "base">>): SavedReply | undefined {
     const row = this.find(mailbox, thread);
-    if (!row) return undefined;
+    if (!row || (mail.base !== undefined && mail.base !== row.version)) return undefined;
     // Another window may have saved newer words in the same draft than the ones that went.
-    const its = Boolean((mail.key && row.composer === mail.key) || (mail.draft && row.draft === mail.draft && (mail.base === undefined || mail.base === row.version || unchanged(row.copies[0], mail.text))));
+    const its = Boolean((mail.key && row.composer === mail.key) || (mail.draft && row.draft === mail.draft));
     if ((its && row.state !== "native") || row.composer?.startsWith(AGENT_DRAFT) || (row.text && unchanged(row.text, mail.text) && (!mail.to || mail.to.some((one) => one.toLowerCase() === row.to)))) {
       this.end(mailbox, thread, row, mail);
       return row;
     }
-    // Words he has put in that draft in Gmail since stay his, whatever went of it from here.
-    const newer = mail.draft && mail.base !== undefined && mail.base !== row.version && !row.copies.some((text) => unchanged(text, mail.text));
-    if (row.state === "native" && mail.key && !newer) this.gone(mailbox, thread);
+    if (row.state === "native" && mail.key) this.gone(mailbox, thread);
     return undefined;
   }
 

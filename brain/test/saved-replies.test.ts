@@ -1861,7 +1861,7 @@ for (const mode of ["preview", "short", "absent", "unreadable", "missing ID", "p
 }
 
 for (const enabled of [false, true]) for (const delayed of [false, true]) {
-  for (const mode of ["later", "no summary", "tie", "rounded", "earlier", "same"]) {
+  for (const mode of ["later", "no summary", "tie", "rounded", "full seconds", "late sync", "earlier", "same"]) {
     test("Home recovers only its own reply: " + JSON.stringify({ enabled, delayed, mode }), async (t) => {
       let now = Math.floor(Date.now() / 1000) * 1000;
       t.mock.method(Date, "now", () => now);
@@ -1877,15 +1877,15 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
       const run = mine.run.bind(mine);
       t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
         if (!hide && tried && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && !mine.get("a2") && mode !== "same") {
-          mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Now?", at: now + 19 });
-          if (!sent) mine.add({ id: "other", thread: "a", from: mine.address, to: "dana@acme.example", labels: ["SENT"], text: NEW, at: now + (mode === "tie" ? 19 : 30) });
+          mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Now?", at: now + (mode === "late sync" ? -1 : 19) });
+          if (!sent) mine.add({ id: "other", thread: "a", from: mine.address, to: "dana@acme.example", labels: ["SENT"], text: NEW, at: now + (mode === "tie" ? 19 : mode === "full seconds" ? 0 : 30) });
           now += 1000;
         }
         const data = run(tool, args) as any;
         if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && hide) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
         for (const one of data?.messages ?? [data]) {
           if (!one?.messageTimestamp) continue;
-          if (mode === "rounded") one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+          if (mode === "rounded" || (mode === "full seconds" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID")) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
           if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && mode !== "later" && one.labelIds.includes("SENT")) {
             delete one.preview.body;
             delete one.messageText;
@@ -1904,9 +1904,9 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
   }
 }
 
-for (const mode of ["file", "recipient", "identical", "same ID", "no full", "unchanged"]) {
+for (const mode of ["file", "recipient", "identical", "same ID", "no full", "missing revision", "newer save", "unchanged"]) {
   test("Check Sent verifies the saved reply separately: " + mode, async (t) => {
-    const { say, mine, composio, restart, replies, out, compose, desk } = await both(t);
+    const { say, mine, composio, restart, replies, out, compose, desk, inside } = await both(t);
     const next = compose(NEW, { shown: ["a1"] });
     const { draft, version } = await say({ type: "mail.draft.save", compose: next });
     composio.fault = unclear("lost");
@@ -1922,6 +1922,8 @@ for (const mode of ["file", "recipient", "identical", "same ID", "no full", "unc
     const current = mine.drafts.get(draft);
     assert.ok(current);
     if (mode === "same ID") mine.get(current)!.to = "sam@acme.example";
+    if (mode === "missing revision") inside.feed.sql.exec("DELETE FROM feed_made WHERE draft = ?", draft);
+    if (mode === "newer save") inside.feed.sql.exec("UPDATE feed_saved SET version = version + 1 WHERE draft = ?", draft);
     restart();
     composio.fault = (tool, _, args) => mode === "no full" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === current ? { status: 503 } : undefined;
     const check = () => say({ type: "mail.outbox", check: next.key });

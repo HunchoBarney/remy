@@ -7,7 +7,7 @@ import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type Ma
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sameDraft, sentEvidence, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
+import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sameDraft, sameReplyDraft, sentEvidence, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -143,7 +143,7 @@ export class MailDesk {
         if (reply) this.host.replied?.();
         const draft = this.draftOf(mail);
         if (over) return this.later(draft.then(async (id) => {
-          if (await this.dropDraft(mail, id, undefined, over)) this.replies.deleted(id!);
+          if (id && mail.draft_files) this.replies.deleted(id);
           await this.end(account, thread, over);
         }));
         const id = await draft;
@@ -308,8 +308,7 @@ export class MailDesk {
     return saved?.account === mail.account ? await saved.saved.then((one) => one.draft, () => mail.draft) : mail.draft;
   }
 
-  /** Deletes a message's draft once the message itself is in Sent, but not the one that has `his` newer words, or others in Gmail than were saved in `over`. Answers with whether Gmail has it no more. */
-  private async dropDraft(mail: MailCompose, draft: string | undefined, his?: SavedReply, over?: SavedReply): Promise<boolean> {
+  private async dropDraft(mail: MailCompose, draft: string | undefined, his?: SavedReply): Promise<boolean> {
     if (!draft || mail.draft_files) return Boolean(draft);
     if (his && (his.state === "native" || his.draft === draft)) return false;
     try {
@@ -318,17 +317,22 @@ export class MailDesk {
         const proof = this.replies.messageIn(draft);
         if (!mail.opened || proof !== await draftProof(mail, draft, mail.opened) || !await sameDraft(this.reader(route), draft, mail)) return false;
         if (this.replies.messageIn(draft) !== proof) return false;
-      }
-      if (over) {
-        const now = await this.says(route, mail.thread!, draft);
-        if (now !== undefined && ![mail.text, ...over.copies].some((text) => unchanged(now, text))) return false;
-      }
+      } else if (mail.draft !== draft || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length
+        || !await this.unchangedReply(route, mail.thread, draft, mail.to[0], mail.text)) return false;
       await this.deleteDraft(route, draft);
       return true;
     } catch (error) {
       await this.failed("mail.draft.discard", error);
       return false;
     }
+  }
+
+  private async unchangedReply(route: Route, thread: string, draft: string, to: string, text: string) {
+    const id = this.replies.messageIn(draft);
+    if (!gmailId(id)) return false;
+    const mailbox = await sha256(route.id);
+    return await sameReplyDraft(this.reader(route), thread, draft, id, to, text)
+      && this.replies.messageIn(draft) === id && !this.replies.threadOf(mailbox, draft);
   }
 
   /** What a draft in a conversation says in Gmail now, when Gmail lists it. */
@@ -411,7 +415,7 @@ export class MailDesk {
   }
 
   /** Deletes the Gmail drafts of the replies here that are over, but none he has changed or put files in since: answers which those are. */
-  private async bury(account: string, thread: string): Promise<Map<string, "changed" | "filed">> {
+  private async bury(account: string, thread: string, replaced?: SavedReply): Promise<Map<string, "changed" | "filed">> {
     const kept = new Map<string, "changed" | "filed">();
     const retired: string[] = [];
     try {
@@ -432,7 +436,10 @@ export class MailDesk {
           let how: "gone" | "changed" | "filed" = "gone";
           for (const { id, raw, text } of its) {
             const same = one.copies.some((copy) => unchanged(text, copy)) && (!one.to || onlyTo(raw, one.to));
-            if (same && !carries(raw)) await this.deleteDraft(route, id);
+            const unchangedDraft = same && !carries(raw) && (one.draft
+              ? one.to && messageId(raw) === this.replies.messageIn(id) && await this.unchangedReply(route, thread, id, one.to, one.copies[0]).catch(() => false)
+              : one.refused && replaced?.state === "native" && replaced.copies[0] === one.copies[0]);
+            if (unchangedDraft) await this.deleteDraft(route, id);
             else kept.set(id, how = same ? "filed" : "changed");
           }
           if (its.length || one.at < Date.now() - LISTED_MS) this.replies.settled(one.id, how);
@@ -505,7 +512,7 @@ export class MailDesk {
     }
     if (other && other.draft !== draft && !(other.state === "native" && given.draft) && !other.copies.some((copy) => unchanged(copy, mail.text))) {
       this.replies.end(mailbox, thread, other, mail);
-      this.later(this.bury(route.key, thread));
+      this.later(this.bury(route.key, thread, other));
     }
     return { draft, version };
   }

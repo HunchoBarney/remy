@@ -108,6 +108,12 @@ function header(raw: Raw, name: string): unknown {
 }
 
 export const messageAt = (raw: Raw) => when(raw.messageTimestamp ?? raw.internalDate) || when(header(raw, "date"));
+export function messageThrough(raw: Raw) {
+  const stamp = raw.messageTimestamp ?? raw.internalDate;
+  const at = messageAt(raw);
+  return at && /^\d{10}$/.test(String(stamp)) ? at + 999 : at;
+}
+
 const subject = (raw: Raw) => headerText(raw.subject ?? raw.preview?.subject ?? header(raw, "subject")).slice(0, 500);
 export const sender = (raw: Raw): MailAddress => addresses(raw.sender ?? raw.from ?? header(raw, "from"))[0]
   ?? { name: headerText(raw.sender ?? raw.from ?? header(raw, "from")).slice(0, 200) || "Unknown", email: "" };
@@ -626,7 +632,7 @@ export async function sentEvidence(run: MailRun, id: string) {
   return { thread: threadId(raw), matches };
 }
 
-function matchingRecipients(raw: Raw, mail: MailCompose): boolean | undefined {
+function matchingRecipients(raw: Raw, mail: Pick<MailCompose, "to" | "cc" | "bcc">): boolean | undefined {
   for (const field of ["to", "cc", "bcc"] as const) {
     const expected = (mail[field] ?? []).map((email) => email.toLowerCase());
     const actual = shown(raw, field).map((email) => email.toLowerCase());
@@ -751,7 +757,7 @@ async function verifiedSent(copies: Raw[], mail: MailCompose, since: number, run
       if (!thread || (threadId(copy) && threadId(copy) !== thread)) throw new Error("Gmail didn't identify the conversation");
       if (!await eligible(thread, at)) continue;
     }
-    verified.set(id, { copy: eligible ? raw! : copy, exact: true });
+    verified.set(id, { copy: eligible || messageThrough(raw!) > messageThrough(copy) ? raw! : copy, exact: true });
   }
   if (!verified.size && mail.thread && otherRecipients) throw new DisputedCopy("The same reply went to someone else");
   if (!verified.size && earlier) throw new DisputedCopy("That copy could belong to an earlier send");
@@ -768,6 +774,16 @@ export async function uniqueSent(...args: Parameters<typeof verifiedSent>) {
 export async function onlyEarlierSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, later: (raw: Raw) => boolean) {
   const found = await verifiedSent(copies, mail, since, run);
   return found.some(({ exact }) => exact) && found.every(({ copy }) => !later(copy));
+}
+
+export async function sameReplyDraft(run: MailRun, thread: string, draft: string, id: string, to: string, text: string): Promise<boolean> {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+  const current = raw && message(raw, false);
+  if (!raw || !current || current.id !== id || threadId(raw) !== thread || !current.labels.includes("DRAFT") || current.labels.includes("TRASH")
+    || !hasParts(raw) || current.more || current.clipped || current.inline || current.html !== undefined || current.files.length || !agrees(raw, current.files)
+    || current.text === undefined || deliveryText(current.text) !== deliveryText(text) || !matchingRecipients(raw, { to: [to] })) return false;
+  const ids = [...await draftIds(run)].filter(([, value]) => value === draft);
+  return ids.length === 1 && ids[0][0] === id;
 }
 
 export async function sameDraft(run: MailRun, draft: string, mail: MailCompose): Promise<boolean> {
