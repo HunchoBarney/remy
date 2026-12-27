@@ -296,9 +296,9 @@ export class MailDesk {
     return deliver(this.writer(route, false, !mail.thread ? mail : undefined), mail, timeZone).finally(() => this.sent.delete(mail.account));
   }
 
-  private later(work: Promise<unknown>): void {
+  private later(work: Promise<unknown>): void | Promise<void> {
     if (this.host.later) this.host.later(work);
-    else void work.catch(() => {});
+    else return work.then(() => {}, () => {});
   }
 
   /** The Gmail draft a message was saved as, also by a save still under way. */
@@ -327,12 +327,13 @@ export class MailDesk {
     }
   }
 
-  private async unchangedReply(route: Route, thread: string, draft: string, to: string, text: string) {
-    const id = this.replies.messageIn(draft);
+  private async unchangedReply(route: Route, thread: string, draft: string, to: string, text: string, reviewed?: SavedReply["reviewed"]) {
+    const saved = this.replies.messageIn(draft);
+    const id = saved ?? reviewed?.id;
     if (!gmailId(id)) return false;
     const mailbox = await sha256(route.id);
-    return await sameReplyDraft(this.reader(route), thread, draft, id, to, text)
-      && this.replies.messageIn(draft) === id && !this.replies.threadOf(mailbox, draft);
+    return await sameReplyDraft(this.reader(route), thread, draft, id, to, reviewed?.text ?? text)
+      && this.replies.messageIn(draft) === saved && !this.replies.threadOf(mailbox, draft);
   }
 
   /** What a draft in a conversation says in Gmail now, when Gmail lists it. */
@@ -398,7 +399,7 @@ export class MailDesk {
 
   /** Deletes the Gmail draft of a reply that is over. Answers with what Mail has to let go of. */
   async over(account: string, thread: string, over: SavedReply): Promise<Over> {
-    const kept = await this.bury(account, thread);
+    const kept = await this.bury(account, thread, undefined, over);
     const why = over.draft && kept.get(over.draft);
     return { ...(over.draft && !why ? { draft: over.draft } : {}), ...(over.composer && !over.composer.startsWith(AGENT_DRAFT) && why !== "filed" ? { key: over.composer } : {}) };
   }
@@ -415,7 +416,7 @@ export class MailDesk {
   }
 
   /** Deletes the Gmail drafts of the replies here that are over, but none he has changed or put files in since: answers which those are. */
-  private async bury(account: string, thread: string, replaced?: SavedReply): Promise<Map<string, "changed" | "filed">> {
+  private async bury(account: string, thread: string, replaced?: SavedReply, over?: SavedReply): Promise<Map<string, "changed" | "filed">> {
     const kept = new Map<string, "changed" | "filed">();
     const retired: string[] = [];
     try {
@@ -436,8 +437,9 @@ export class MailDesk {
           let how: "gone" | "changed" | "filed" = "gone";
           for (const { id, raw, text } of its) {
             const same = one.copies.some((copy) => unchanged(text, copy)) && (!one.to || onlyTo(raw, one.to));
+            const reviewed = over?.draft === id && over.copies[0] === one.copies[0] && !this.replies.messageIn(id) ? over.reviewed : undefined;
             const unchangedDraft = same && !carries(raw) && (one.draft
-              ? one.to && messageId(raw) === this.replies.messageIn(id) && await this.unchangedReply(route, thread, id, one.to, one.copies[0]).catch(() => false)
+              ? one.to && messageId(raw) === (this.replies.messageIn(id) ?? reviewed?.id) && await this.unchangedReply(route, thread, id, one.to, one.copies[0], reviewed).catch(() => false)
               : one.refused && replaced?.state === "native" && replaced.copies[0] === one.copies[0]);
             if (unchangedDraft) await this.deleteDraft(route, id);
             else kept.set(id, how = same ? "filed" : "changed");

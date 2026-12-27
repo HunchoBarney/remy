@@ -15,7 +15,7 @@ import { DisputedCopy, gmailId, messageAt, deliveryText, unseen } from "../mail-
 import type { MailSource } from "../mail-source.ts";
 import type { MailTaught } from "../mail-taught.ts";
 import type { OpenMail, RecentMails } from "../recent-mail.ts";
-import { type SavedReply, staleReply, unchanged } from "../saved-replies.ts";
+import { type SavedReply, quotedDraft, staleReply, unchanged } from "../saved-replies.ts";
 import { APP_NAMES, DRAFTS_AT_ONCE, GMAIL_GONE, REPLY_AGAIN_MS, SEND_TIMEOUT_MS, UNCONFIRMED_HIDE_MS } from "./constants.ts";
 import { attached, within } from "./helpers.ts";
 import type { InviteShown, PendingConfirm, SavedCleanup, SendApproval } from "./types.ts";
@@ -306,9 +306,14 @@ async function precheckFeedReply(
     if (!approval) host.feed.sure(item.id);
   }
   const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
+  let reviewed: SavedReply["reviewed"];
   const review = async (): Promise<{ stop: true; refused: boolean } | undefined> => {
+    reviewed = undefined;
     const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
-      { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }, (drafts) => host.feed.hisDrafts(item, reply, drafts)) : undefined;
+      { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }, (drafts) => {
+        if (drafts.length === 1) reviewed = drafts[0];
+        return host.feed.hisDrafts(item, reply, drafts);
+      }) : undefined;
     const over = mine && host.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), saved = host.feed.savedFor(item);
     const stale = over ? OVER_ERROR[over] : mailbox && staleReply(reply, saved, saved && host.feed.reply(item).draft, host.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined);
     if (stale) {
@@ -352,6 +357,8 @@ async function precheckFeedReply(
     const changed = await review();
     if (changed) return changed;
   }
+  if (used?.draft && used.version === reply.saved && used.text === reply.text && reviewed && quotedDraft(reviewed.text, used.text)
+    && !host.feed.saved.messageIn(used.draft)) used.reviewed = reviewed;
   return { stop: false, mailbox, thread, used, approvals };
 }
 

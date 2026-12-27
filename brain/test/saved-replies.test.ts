@@ -1904,6 +1904,20 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
   }
 }
 
+test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {
+  const { say, mine, composio, replies, out, compose, item, inside } = await both(t);
+  const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW) });
+  const text = NEW + "\n\nOn Fri, Dec 25, 2026 Dana wrote:\n> Can you confirm?";
+  mine.get(mine.drafts.get(draft)!)!.text = text;
+  inside.feed.sql.exec("DELETE FROM feed_made");
+  composio.fault = (tool) => {
+    if (tool === "GMAIL_REPLY_TO_THREAD") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: text, thread_id: "a", recipient_email: "dana@acme.example" });
+    return undefined;
+  };
+  await say(fromHome(item, NEW, { key: "compose-1", saved: version }));
+  assert.deepEqual([replies(), out(), mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], [NEW], true, 0]);
+});
+
 for (const mode of ["file", "recipient", "identical", "same ID", "no full", "missing revision", "newer save", "unchanged"]) {
   test("Check Sent verifies the saved reply separately: " + mode, async (t) => {
     const { say, mine, composio, restart, replies, out, compose, desk, inside } = await both(t);
