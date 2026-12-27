@@ -17,12 +17,13 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
   const devicesRig = await startRig({ core: true, brainVars: { RUNNERS: "on" } })
   let pc, who
   try {
-    pc = await addPc(devicesRig, name)
-    pc.folders = [{ folder: "layout-fixture", name: folder }]
-    pc.hello()
     who = await person(devicesRig, { width: 1263, height: 686, dark: true })
     const page = who.page
     await who.go("Devices")
+    await page.getByRole("button", { name: "Add a device", exact: true }).and(page.locator(":enabled")).waitFor()
+    pc = await addPc(devicesRig, name)
+    pc.folders = [{ folder: "layout-fixture", name: folder }]
+    pc.hello()
     const device = page.getByRole("navigation", { name: "Your devices" }).getByRole("button").filter({ hasText: name })
     await device.click()
     const group = (label) => page.getByRole("region", { name: label, exact: true })
