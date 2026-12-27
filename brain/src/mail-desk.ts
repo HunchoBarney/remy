@@ -857,6 +857,8 @@ export class MailDesk {
             mail.opened = revision;
           }
         }
+        if (mail.thread && !mail.forward && mail.draft && mail.opened && mail.files?.length && mail.opened_files === undefined
+          && await this.uploaded(mail, mail.opened)) mail.opened_files = mail.files.length;
         if (Array.isArray(mail.opened_cc)) mail.opened_cc = await ccProof(mail, mail.opened_cc);
         if (connected !== this.revision) throw new Refusal("Check your mailbox before sending");
         this.outbox.hold(mail, message.hold);

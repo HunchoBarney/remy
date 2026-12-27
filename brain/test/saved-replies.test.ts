@@ -1695,6 +1695,64 @@ for (const later of ["unchanged", "same words", "evicted", "unknown", "different
   });
 }
 
+for (const secondary of [false, true]) for (const action of ["open", "undo", "restart open", "restart undo", "append", "subset", "swap", "metadata"]) {
+  test(`restore an expired reply with uploads in another window: ${action} (secondary: ${secondary})`, async (t) => {
+    const { say, compose, mine, inside, composio, settle, mailed, out, restart, sent } = await both(t);
+    const primary = secondary && await say({ type: "mail.draft.save", compose: compose("Primary", { key: "compose-2" }), base: 0 });
+    const { id: draft, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    const a = { key: "a", name: "a.pdf", mime: "application/pdf", size: 10 }, b = { ...a, key: "b", name: "b.pdf" };
+    const saved = action === "subset" ? [a, b] : [a];
+    const receipt = await say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened: message.id, files: saved }), base: secondary ? undefined : thread.saved });
+    assert.ok(receipt.opened && receipt.opened !== message.id && receipt.draft === draft);
+    const files = action === "append" ? [a, b] : action === "subset" ? [b] : action === "swap" ? [{ ...a, key: "b" }] : action === "metadata" ? [{ ...a, size: 11 }] : saved;
+    const edited = files.length !== saved.length;
+    const mail = compose(NEW, { draft, base: receipt.version, shown: ["a1"], files,
+      opened: secondary || edited ? receipt.opened : undefined, opened_files: edited ? saved.length : undefined });
+    const before = mutations(composio);
+    const send = (compose: unknown, hold = 30_000) => say({ type: "mail.send", compose, hold });
+    await send(mail);
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = 1 WHERE key = ?", mail.key);
+    await inside.mailDesk.desk.outbox.run();
+    await settle();
+    const lost = action.startsWith("restart");
+    if (lost) restart();
+    const failed = (await say({ type: "mail.outbox" })).items.find((one: any) => one.key === mail.key);
+    assert.equal(failed.error, "It wasn't sent in time");
+    const { item } = await say({ type: "mail.outbox.item", key: mail.key });
+    assert.deepEqual(item.compose, failed.compose);
+    let restored = item.compose;
+    const unmatched = action === "swap" || action === "metadata";
+    assert.deepEqual([restored.opened, restored.base, restored.files, restored.opened_files], [receipt.opened, receipt.version, files, unmatched ? undefined : saved.length]);
+    if (action.endsWith("undo")) {
+      await send(restored);
+      const held = (await say({ type: "mail.outbox.item", key: mail.key })).item;
+      assert.equal(held.state, "held");
+      assert.deepEqual(held.compose, restored);
+      await say({ type: "mail.unsend", key: mail.key });
+      restored = held.compose;
+    } else await say({ type: "mail.outbox.clear", key: mail.key });
+    assert.deepEqual([out(), mine.drafts.get(draft), mutations(composio)], [[], receipt.opened, before]);
+    const key = "compose-3";
+    await send({ ...restored, key, files: restored.opened_files ? [] : undefined }, 0);
+    if (lost || unmatched) {
+      await until(() => sent.some((one) => one.type === "mail.outbox" && one.items?.some((row: any) => row.key === key && row.state === "failed")));
+      const { item } = await say({ type: "mail.outbox.item", key });
+      assert.match(item.error, /changed this draft somewhere else/);
+      assert.deepEqual([item.compose.text, out(), mine.drafts.get(draft), mutations(composio)], [NEW, [], receipt.opened, before]);
+    } else {
+      await mailed(key);
+      await settle();
+      assert.deepEqual(out(), [NEW]);
+      assert.equal(composio.of("GMAIL_REPLY_TO_THREAD")[0].args.attachment, undefined);
+      assert.deepEqual(mine.messages.find((one) => one.labels.includes("SENT"))?.files ?? [], []);
+      assert.deepEqual(composio.of("GMAIL_DELETE_DRAFT").map(({ args }) => args.draft_id), [draft]);
+      assert.equal(mine.drafts.has(draft), false);
+    }
+    if (primary) assert.equal(mine.drafts.get(primary.draft), primary.opened);
+  });
+}
+
 for (const secondary of [false, true]) for (const action of ["send", "undo", "omitted", "unproved", "wrong count", "evicted", "changed", "wrong scope"]) {
   test(`remove the last acknowledged upload: ${action} (secondary: ${secondary})`, async (t) => {
     const { say, compose, mine, inside, composio, settle, mailed, out } = await both(t);
