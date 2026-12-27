@@ -259,7 +259,7 @@ export class WorkStore {
         body = c.patch.body ?? body
       }
     }
-    const edit = (field: string) => drafts.find((at) => at.field === field && (at.draft.sending || unsaved.includes(at)))?.text
+    const edit = (field: string) => drafts.find((at) => at.field === field && (at.draft.sending !== undefined || unsaved.includes(at)))?.text
     const stop = (why = "") => { throw new Refused(("Nothing started, because what you wrote isn’t saved yet. " + why).trim(), "unsent") }
     const saving = (async () => {
       const torn = unsaved.find((at) => at.value !== at.draft.was && !at.partial)
