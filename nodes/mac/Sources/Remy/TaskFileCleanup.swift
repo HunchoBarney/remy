@@ -39,7 +39,7 @@ extension TaskFileCopies {
             var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
             guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), info.st_nlink == 1, info.st_size == 0,
                   fcntl(harness.fd, F_GETPATH, &path) == 0,
-                  let folder = path.withUnsafeBufferPointer({ String(validatingCString: $0.baseAddress!) }),
+                  let folder = path.withUnsafeBufferPointer({ $0.baseAddress.flatMap { String(validatingCString: $0) } }),
                   sqlite3_open_v2(folder + "/" + lock, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
                   sqlite3_exec(database, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK else {
                 throw CocoaError(.fileWriteUnknown)
