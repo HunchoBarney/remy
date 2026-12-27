@@ -180,7 +180,7 @@ export const SOURCES: Record<string, {
   /** Sends `text` as the person's reply in the item's own thread, to whoever wrote it, and says whether the app showed it landed. */
   reply?(run: Execute, item: Kept, text: string): Promise<Proof>;
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
-  sent?(run: Execute, item: Kept, text: string, since: number, disputed?: (through: number, at: number) => boolean, reviewed?: string[]): Promise<Proof | undefined>;
+  sent?(run: Execute, item: Kept, text: string, since: number, disputed?: (through: number, at: number, other?: string) => boolean, reviewed?: string[]): Promise<Proof | undefined>;
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
   detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** The unsent drafts in the conversation. */ drafts?: UnsentDraft[] }>;
 }> = {
@@ -227,7 +227,8 @@ export const SOURCES: Record<string, {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
       const rows = await sentRows(run, { thread: item.ref.thread });
       const copies = rows.filter((message) => labelled(message, "SENT"));
-      const found = await uniqueSent(copies, { key: item.id, account: item.gmailAccount ?? "", thread: item.ref.thread, subject: "", text, to: [item.from.handle] }, since, run, item.at, (message) => time(message.messageTimestamp, 0));
+      let other: string | null | undefined;
+      const found = await uniqueSent(copies, { key: item.id, account: item.gmailAccount ?? "", thread: item.ref.thread, subject: "", text, to: [item.from.handle] }, since, run, item.at, (message) => time(message.messageTimestamp, 0), undefined, undefined, (text) => { other = other === undefined ? text : null; });
       if (!found) return;
       const through = messageThrough(found);
       const seen = new Set(reviewed ?? [item.ref.message]);
@@ -236,7 +237,7 @@ export const SOURCES: Record<string, {
         const id = messageId(row), at = messageAt(row);
         if (!id || !at || (!seen.has(id) && messageThrough(row) >= (seen.size ? Math.min(item.at, since) : since) && at <= through)) throw new DisputedCopy("Another message could have been answered");
       }
-      if (disputed?.(through, messageAt(found))) throw new DisputedCopy("Another send could match this copy");
+      if (disputed?.(through, messageAt(found), other ?? undefined)) throw new DisputedCopy("Another send could match this copy");
       return { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) };
     },
     async detail(run, item) {

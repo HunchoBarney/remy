@@ -723,7 +723,7 @@ export async function sentRows(run: MailRun, scope: { thread: string } | { to: s
   throw new Error("Gmail didn't list all matching messages");
 }
 
-async function verifiedSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, forwarded?: string) {
+async function verifiedSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, forwarded?: string, other?: (text: string) => void) {
   const earliest = Math.max(0, since - SLACK_MS);
   const near = copies.filter((copy) => {
     const stamped = stamp(copy);
@@ -749,7 +749,13 @@ async function verifiedSent(copies: Raw[], mail: MailCompose, since: number, run
       otherRecipients = true;
       continue;
     }
-    if (match === false) continue;
+    if (match === false) {
+      if (other && raw && at <= since && at >= after && threadId(raw) === mail.thread) {
+        const text = message(raw, true)?.text;
+        if (text && matchesMessage(raw, id, { ...mail, text }, copy) === true) other(deliveryText(text));
+      }
+      continue;
+    }
     if (!match || verified.has(id)) throw new Error("Gmail did not identify a single matching copy");
     sentProof([copy], mail, earliest, 0, stamp);
     if (match === "possible") {

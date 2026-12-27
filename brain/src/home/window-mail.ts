@@ -256,6 +256,10 @@ function sinceApproval(item: Kept, attempt?: { after: number }) {
   return attempt?.after ? { ...item, at: Math.max(item.at, attempt.after) } : item;
 }
 
+function hiddenOverlap(host: WindowMailHost, item: Kept, since: number, at: number, other?: string) {
+  return at <= since && host.feed.hidden(item.id) && !(other && rows.recordedReplies(host.homeCtx.storage.sql, new Set([item.id]), other).some((row) => row.at <= since));
+}
+
 async function precheckFeedReply(
   host: WindowMailHost,
   apps: ComposioApps,
@@ -294,11 +298,11 @@ async function precheckFeedReply(
     }
     const scope = overlap ? { after: earlier.at + 1 } : attempt;
     const read = await within(source.sent!(run, sinceApproval(item, scope), earlier.text, earlier.at,
-      (through, at) => (hidden && at <= earlier.at) || !!attempt?.disputed(through)), SEND_TIMEOUT_MS)
+      (through, at, other) => (hidden && hiddenOverlap(host, item, earlier.at, at, other)) || !!attempt?.disputed(through)), SEND_TIMEOUT_MS)
       .then((proof) => ({ proof }), (error) => distinct && error instanceof DisputedCopy ? { proof: undefined } : undefined);
     const found = unsent?.confirmed && unsent.at === earlier.at && unsent.text === earlier.text ? { proof: { verified: true } } : read;
     const conflict = replay && !replay.confirmed && unsent && deliveryText(unsent.text) !== deliveryText(replay.text);
-    if (!found || (replay && !found.proof) || conflict || (found.proof && attempt?.disputed())) {
+    if (!found || ((replay || (distinct && hidden)) && !found.proof) || conflict || (found.proof && attempt?.disputed())) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
     }
@@ -461,7 +465,7 @@ async function sendSingleFeedReply(
       const attempt = approvals?.find(approval);
       const prior = approval && rows.recordedReplies(host.homeCtx.storage.sql, new Set([item.id]), reply.text);
       const scope = prior && prior.some((row) => row.at <= started) ? { after: started + 1 } : attempt;
-      const disputed = (through: number, at: number) => (!!approval && host.feed.hidden(item.id) && at <= started) || !!attempt?.disputed(through);
+      const disputed = (through: number, at: number, other?: string) => (!!approval && hiddenOverlap(host, item, started, at, other)) || !!attempt?.disputed(through);
       proof = await within(source.sent(run, sinceApproval(item, scope), reply.text, started, disputed, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])]), SEND_TIMEOUT_MS).catch(() => undefined);
       if (!proof || attempt?.disputed()) {
         console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
