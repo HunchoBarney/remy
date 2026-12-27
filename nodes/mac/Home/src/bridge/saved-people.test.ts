@@ -297,13 +297,16 @@ function connectedPeople() {
   home.push({ type: "features", types: [MAIL_CAPABILITY] })
   const { contacts } = home.client
   const sources = sourcesOf(contacts)
-  const meetings = (guests?: string[], failSecond = false) => {
+  const meetings = (guests?: string[], { failSecond = false, age = 0, mixed = false } = {}) => {
     sources.loadMeetings()
     const [past, future] = home.sent.filter(m => m.type === "calendar.get").filter(m => m.id.startsWith("contacts-meetings-")).slice(-2)
     const calendars = [{ id: "c", name: "c", source: "googlecalendar", color: "", writable: true, shown: true }]
+    if (mixed) calendars.push({ ...calendars[0], id: "other" })
+    const checks = [{ slug: "googlecalendar", status: "ok" as const, checked_at: Date.now() - (mixed ? 0 : age) }]
+    if (age) vi.advanceTimersByTime(1000)
     const attendees = guests?.map(name => ({ name, email: name + "@example.com" }))
     const event = { id: "m", calendar: "c", title: "Lunch", start: START - DAY, end: START, attendees }
-    if (guests) contacts.answer({ type: "calendar", id: past.id, from: 0, to: 0, calendars, events: [event] })
+    if (guests) contacts.answer({ type: "calendar", id: past.id, from: 0, to: 0, calendars, events: [event], checks, age })
     else contacts.answer({ type: "error", id: past.id, error: "offline" })
     if (failSecond) contacts.answer({ type: "error", id: future.id, error: "offline" })
     else contacts.answer({ type: "calendar", id: future.id, from: 0, to: 0, calendars, events: [] })
@@ -320,12 +323,12 @@ function connectedPeople() {
 
 it("does not renew a retained attendee when both meeting requests fail and Sent succeeds empty", async () => {
   const home = connectedPeople()
-  home.meetings(["Guest"], true)
+  home.meetings(["Guest"], { failSecond: true })
   await home.sent()
   vi.advanceTimersByTime(1000)
   expect(JSON.parse(disk()!).people).toMatchObject([{ name: "Guest", at: START }])
   vi.setSystemTime(START + 2 * DAY)
-  home.meetings(undefined, true)
+  home.meetings(undefined, { failSecond: true })
   await home.sent()
   expect(home.client.contacts.snapshot().meetings?.state).toBe("failed")
   expect(home.names()).toEqual(["Guest"])
@@ -333,6 +336,23 @@ it("does not renew a retained attendee when both meeting requests fail and Sent 
   expect(JSON.parse(disk()!).people).toMatchObject([{ name: "Guest", at: START }])
   vi.setSystemTime(START + 4 * DAY)
   expect(open().names()).toEqual([])
+  expect(disk()).toBeNull()
+})
+
+it.each([false, true])("counts page age once and keeps the read through a local edit and a new card (mixed pages: %s)", mixed => {
+  const home = connectedPeople()
+  const age = 45 * 60_000
+  home.meetings(["Guest"], { age, mixed })
+  vi.setSystemTime(START + DAY)
+  home.client.contacts.answered(events => events.map(event => ({ ...event, title: "Later" })), false)
+  home.client.contacts.keep([saved("guest", "Guest", "Guest@example.com")])
+  close()
+  expect(JSON.parse(disk()!).people).toMatchObject([{ id: "saved:guest", name: "Guest", at: START - age }])
+  vi.setSystemTime(START - age + 3 * DAY - 1)
+  const offline = open()
+  expect(offline.pending()).toEqual(["Guest"])
+  vi.advanceTimersByTime(1)
+  expect(offline.names()).toEqual([])
   expect(disk()).toBeNull()
 })
 

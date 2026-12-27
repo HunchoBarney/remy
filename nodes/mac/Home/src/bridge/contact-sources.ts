@@ -4,7 +4,7 @@ import { FRESH_MS, type ContactDirectory, type Read } from "./contacts"
 import type { CalEvent, Inbound } from "./types"
 
 export type FindMail = (query: string, limit?: number) => Promise<{ rows: MailRow[]; errors: string[] }>
-type Ask = { kind: "photo" | "chat"; key: string } | { kind: "meetings"; from: number; to: number; timer: ReturnType<typeof setTimeout> }
+type Ask = { kind: "photo" | "chat"; key: string } | { kind: "meetings"; from: number; to: number; at: number; timer: ReturnType<typeof setTimeout> }
 
 const DAY = 86_400_000
 const MEETING_DAYS = 45
@@ -54,7 +54,7 @@ export class ContactSources {
   private askMeetings(from: number, to: number) {
     const id = `contacts-meetings-${++this.sequence}`
     const timer = setTimeout(() => this.answer({ type: "error", id, error: "" }), ANSWER_MS)
-    this.asks.set(id, { kind: "meetings", from, to, timer })
+    this.asks.set(id, { kind: "meetings", from, to, at: Date.now(), timer })
     this.directory.send({ type: "calendar.get", id, from, to, prep: "later" })
   }
 
@@ -121,7 +121,8 @@ export class ContactSources {
     if (rest !== undefined && rest > ask.from) this.askMeetings(rest, ask.to)
     const fresh = new Map(message.events.filter(event => event.attendees?.length).map(event => [event.id, event]))
     const at = Date.now()
-    for (const event of fresh.values()) this.readAt.set(event, at - Math.max(0, message.age ?? 0))
+    const readAt = ask.at - Math.max(0, message.age ?? 0)
+    for (const event of fresh.values()) this.readAt.set(event, readAt)
     const waiting = [...this.asks.values()].some(other => other.kind === "meetings")
     this.directory.set({
       calendars: message.calendars,
@@ -130,6 +131,14 @@ export class ContactSources {
         state: meetings.state === "failed" ? "failed" : waiting ? "loading" : "ready", at,
       },
     })
+  }
+
+  keepMeetingTimes(before: CalEvent[], after: CalEvent[]) {
+    const times = new Map(before.map(event => [event.id, this.readAt.get(event)]))
+    for (const event of after) {
+      const at = times.get(event.id)
+      if (at !== undefined) this.readAt.set(event, at)
+    }
   }
 
   drop(...kinds: Ask["kind"][]) {
