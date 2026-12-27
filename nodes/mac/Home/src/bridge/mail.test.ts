@@ -1306,7 +1306,8 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
     const from = homeLink.indexOf(name + ": Set<String> = [")
     return new Set([...homeLink.slice(from, homeLink.indexOf("]", from)).matchAll(/"([a-z.]+)"/g)].map((match) => match[1]))
   }
-  expect(sent).toHaveLength(15)
+  expect(sent).toHaveLength(16)
+  expect(sent).toContain("mail.label")
   expect(sent.filter((type) => !set("toBrain").has(type))).toEqual([])
   expect([...set("loads")].filter((type) => type.startsWith("mail.")).sort()).toEqual(["mail.accounts", "mail.body", "mail.file", "mail.list", "mail.outbox", "mail.thread"])
 })

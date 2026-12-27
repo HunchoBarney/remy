@@ -623,7 +623,7 @@ const longLabel = "Finance/International renewals/契約 📎/Northwind-Industri
 const labelFixture = (message: Inbound): Inbound => message.type !== "mail.accounts" ? message : {
   ...message, accounts: message.accounts.map((box, i) => ({
     ...box, labelsFor: i ? "jo@example.org" : "bartholomew.fitzgerald@northwind-industries-holdings.example.com",
-    labels: [...box.labels, { id: "Label_shared", kind: "user", name: longLabel }],
+    labels: [...box.labels, { id: "Label_shared", kind: "user" as const, name: longLabel }],
   })),
 }
 const pressLabel = async (name: string) => {
@@ -678,4 +678,26 @@ test("deleting a label names the entire mailbox, cancel is harmless and a remove
   act(() => desk.removed("gmail", row.account))
   expect(named("Delete label")).toBeUndefined()
   expect(of("mail.label")).toHaveLength(0)
+})
+
+test("a partial removal stays visible as confirmed rows leave the label folder", async () => {
+  const { client, of } = await open((message) => message.type === "mail.page" && message.page ? {
+    ...message, page: { ...message.page, rows: message.page.rows.map((row) => ({ ...row, labels: [...row.labels, "Label_shared"] })) },
+  } : labelFixture(message))
+  await see(() => expect(client.mail.desk?.snapshot().accounts?.length).toBe(2))
+  const desk = client.mail.desk!
+  const box = desk.snapshot().accounts![0]
+  await see(() => expect(desk.snapshot().list.rows.filter((row) => row.account === box.key).length).toBeGreaterThan(1))
+  const rows = desk.snapshot().list.rows.filter((row) => row.account === box.key).slice(0, 2)
+  act(() => {
+    desk.open({ label: "Label_shared" }, box.key)
+    desk.select(rows.map((row) => box.key + ":" + row.id))
+  })
+  await key("l")
+  await pressLabel(longLabel)
+  await pressLabel("Remove from selection")
+  expect(of("mail.label")).toMatchObject([{ edit: { kind: "remove", label: "Label_shared" } }])
+  await act(async () => { desk.receive({ type: "mail.labelled", id: of("mail.label")[0].id, label: "Label_shared", done: [rows[0].id] }) })
+  expect(desk.snapshot().selected.size).toBe(1)
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("Gmail confirmed 1 of 2 conversations")
 })

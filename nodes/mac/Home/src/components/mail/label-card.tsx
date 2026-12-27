@@ -27,6 +27,7 @@ export function LabelCard({ rows, onClose }: { rows: MailRow[]; onClose: () => v
   const error = box?.labelsFor === null ? "Gmail couldn’t verify this mailbox. Refresh Mail and try again." : offline ? "Connection interrupted. Reopen Labels when you’re connected." : !boxes.length || changed || (chosen && (!box || box.error || box.labelsFor !== chosen.labelsFor || box.address !== chosen.address))
     ? "The mailbox or selection changed. Reopen Labels." : undefined
   const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState("")
   return (
     <Dialog open onOpenChange={(open) => { if (!open && (!busy || error)) onClose() }}>
       <DialogContent showCloseButton={false} aria-describedby={undefined} className="max-h-[85dvh] min-w-0 grid-cols-1 gap-2 overflow-y-auto p-3 sm:max-w-sm">
@@ -34,8 +35,8 @@ export function LabelCard({ rows, onClose }: { rows: MailRow[]; onClose: () => v
           <DialogTitle className="text-body">Labels</DialogTitle>
           <Button size="sm" variant="ghost" disabled={busy && !error} onClick={onClose}>Close</Button>
         </div>
-        {error ? <p role="alert" className="text-body">{error}</p> : box ? (
-          <MailboxLabels box={box} rows={current.filter((row) => row.account === box.key)} busy={busy} setBusy={setBusy} onClose={onClose} />
+        {result || error ? <p role="alert" className="text-body">{result || error}</p> : box ? (
+          <MailboxLabels box={box} rows={current.filter((row) => row.account === box.key)} busy={busy} setBusy={setBusy} setResult={setResult} onClose={onClose} />
         ) : (
           <>
             <p className="text-small text-muted-foreground">Choose one mailbox</p>
@@ -51,14 +52,13 @@ export function LabelCard({ rows, onClose }: { rows: MailRow[]; onClose: () => v
   )
 }
 
-function MailboxLabels({ box, rows, busy, setBusy, onClose }: {
-  box: MailAccount; rows: MailRow[]; busy: boolean; setBusy: (busy: boolean) => void; onClose: () => void
+function MailboxLabels({ box, rows, busy, setBusy, setResult, onClose }: {
+  box: MailAccount; rows: MailRow[]; busy: boolean; setBusy: (busy: boolean) => void; setResult: (text: string) => void; onClose: () => void
 }) {
   const desk = useDesk()
   const [text, setText] = useState("")
   const [at, setAt] = useState(0)
   const [edit, setEdit] = useState<LabelEdit>()
-  const [result, setResult] = useState("")
   const pending = useRef(false)
   const query = match(text)
   const found = box.labels.filter((item) => item.kind === "user" && match(item.name).includes(query)).sort((a, b) => a.name.localeCompare(b.name))
@@ -98,7 +98,7 @@ function MailboxLabels({ box, rows, busy, setBusy, onClose }: {
   return (
     <>
       <p className="text-small text-muted-foreground [overflow-wrap:anywhere]"><bdi>{box.labelsFor ?? box.address ?? box.name}</bdi></p>
-      {result ? <p role="alert" className="text-body">{result}</p> : edit ? (
+      {edit ? (
         <>
           <p className="text-body [overflow-wrap:anywhere]">
             {edit.kind === "delete" ? <>Delete <bdi>“{edit.before}”</bdi> from every message in this mailbox? All messages will stay.</>
