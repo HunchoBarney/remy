@@ -249,6 +249,7 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
     assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
     await me.page.keyboard.press("Escape")
     await panel.waitFor({ state: "hidden" })
+    await history.and(me.page.locator(":focus")).waitFor({ state: "visible" })
   }
   assert.deepEqual(heard("Call it Northstar everywhere"), [guide.run])
   assert.ok((await thread(guide.thread)).said.includes("me: Call it Northstar everywhere"))

@@ -118,6 +118,29 @@ it("shows who has it, who is still to get it and who missed it and why", async (
   expect(rows("Who got it")).toEqual(["Task aGot it", "Task bGoes when Studio PC is back online", "Task cDidn’t get it. It had already finished.", "Task dNot confirmed yet", "Task eCan’t tell if it got this. Studio PC was removed."])
 })
 
+it("identifies workers on identically named tasks only while their original runs match", async () => {
+  const [patch, scout] = team().map((t) => ({ ...t, title: "Review" }))
+  const one: Told = { id: "first", project: "remy", at: 1, text: "Check the headings", targets: [
+    { thread: patch.id, run: patch.run!, title: "Review", state: "taken" },
+    { thread: scout.id, run: scout.run!, title: "Review", state: "waiting" },
+  ] }
+  const projects = [{ id: "remy", name: "Northstar", key: "NS", repos: [], branch: "main" }]
+  const { now, press, sent } = await open([patch, scout], { projects, told: [one] }, undefined, true)
+  await press("Group messages")
+  const details = document.querySelector<HTMLDetailsElement>('[role="dialog"][aria-label="Group messages"] details')!
+  details.open = true
+  const rows = () => [...details.querySelectorAll("li")].map((row) => [...row.children].slice(1).map((part) => part.textContent))
+  const taken = ["Patch · Review", "Got it"], waiting = ["Scout · Review", "On its way"]
+  expect(rows()).toEqual([taken, waiting])
+  await now({ threads: [scout, patch], told: [{ ...one, targets: [...one.targets].reverse() }] })
+  expect(rows()).toEqual([waiting, taken])
+  await now({ threads: [scout, { ...patch, run: "next", agent: "juno" }] })
+  expect(rows()).toEqual([waiting, ["Review", "Got it"]])
+  await now({ threads: [{ ...scout, project: "elsewhere" }] })
+  expect(rows()).toEqual([["Review", "Not confirmed yet"], ["Review", "Got it"]])
+  expect(sent()).toEqual([])
+})
+
 it("keeps the project’s receipts by message and run, even while a new press waits", async () => {
   const [a, b, c] = team()
   const title = "Review https://example.com/workspaces/northstar/projects/quarterly-launch/docs/translated-headings"

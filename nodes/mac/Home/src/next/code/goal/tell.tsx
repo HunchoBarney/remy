@@ -134,7 +134,7 @@ export function GroupMessages({ project }: { project: Project }) {
               <span className="mt-0.5 block">{one.text}</span>
               <span className="text-muted-foreground">{receipt(one)}</span>
             </summary>
-            <ul aria-label="Who got it" className="mt-2 space-y-2 text-muted-foreground">{one.targets.map((target) => <Target key={target.run} target={target} project={project.id} work={work} />)}</ul>
+            <ul aria-label="Who got it" className="mt-2 space-y-2 text-muted-foreground">{one.targets.map((target) => <Target key={target.run} target={target} told={one} work={work} />)}</ul>
           </details>
         ))}
       </PopoverContent>
@@ -152,13 +152,17 @@ export function ToldLine({ told, route }: { told: Told; route: Route }) {
       <details className="mt-1 text-small text-muted-foreground" open={missed}>
         <summary className="ml-auto w-fit cursor-default list-none rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{receipt(told)}</summary>
         <p className="my-1 text-right">{meaning}</p>
-        <ul aria-label="Who got it" tabIndex={0} className="max-h-52 space-y-1 overflow-y-auto">{told.targets.map((target) => <Target key={target.run} project={told.project} {...{ target, route, work }} />)}</ul>
+        <ul aria-label="Who got it" tabIndex={0} className="max-h-52 space-y-1 overflow-y-auto">{told.targets.map((target) => <Target key={target.run} {...{ target, told, route, work }} />)}</ul>
       </details>
     </div>
   )
 }
-function Target({ target, project, route, work }: { target: Told["targets"][number]; project: string; route?: Route; work: Work }): ReactNode {
-  const t = work.threads.find((one) => one.id === target.thread && one.project === project && one.run === target.run)
+function Target({ target, told, route, work }: { target: Told["targets"][number]; told: Told; route?: Route; work: Work }): ReactNode {
+  const t = work.threads.find((one) => one.id === target.thread && one.project === told.project && one.run === target.run)
+  const shared = told.targets.some((one) => one.run !== target.run && one.title === target.title)
+  const worker = t && shared ? agentOf(work, t.agent)?.name : undefined
+  const title = target.title || t?.title || "A deleted task"
+  const label = worker ? `${worker} · ${title}` : title
   const away = t && work.coders.find((c) => c.id === t.runner_id && !c.online)
   const bad = target.state === "missed" || target.state === "unconfirmed"
   const says = target.state === "taken" ? "Got it" : target.state === "waiting" ? (!t || t.stopping || !live(t.state) || work.offline ? "Not confirmed yet" : away ? `Goes when ${away.name} is back online` : "On its way")
@@ -166,7 +170,7 @@ function Target({ target, project, route, work }: { target: Told["targets"][numb
   return (
     <li className="flex items-baseline gap-2 wrap-anywhere">
       {bad ? <span className="shrink-0"><Mark state="failed" /></span> : <span className="w-3 shrink-0" />}
-      {route && t ? <button type="button" onClick={() => route.open(t)} className="max-w-[55%] shrink-0 rounded text-left text-foreground/85 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">{target.title || t.title}</button> : <span className="max-w-[55%] shrink-0 text-foreground/85">{target.title || "A deleted task"}</span>}
+      {route && t ? <button type="button" onClick={() => route.open(t)} className="max-w-[55%] shrink-0 rounded text-left text-foreground/85 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">{label}</button> : <span className="max-w-[55%] shrink-0 text-foreground/85">{label}</span>}
       <span className="min-w-0 text-pretty">{says}</span>
     </li>
   )
