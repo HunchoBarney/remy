@@ -10,6 +10,7 @@ const until = async (what, look) => { for (let tries = 0; tries < 200; tries++) 
 /** The Mac reconnects as one that also takes coding runs. */
 const codes = async () => {
   runner ??= new Runner(rig.mac)
+  runner.pins = true
   rig.mac.runner = runner
   runner.write = (message) => rig.mac.write(message)
   rig.mac.setOnline(false)
@@ -29,12 +30,16 @@ const row = (who, title) => main(who).getByRole("listitem").filter({ hasText: ti
 const group = (who, name, count) => main(who).getByRole("heading", { name: name + count, exact: true }).or(main(who).getByRole("heading", { name: name + " " + count, exact: true })).waitFor()
 const opens = (who) => who.page.getByRole("button", { name: /Launch the new page/ }).first().click()
 const tasks = (who) => main(who).getByRole("tab", { name: /^Tasks/ }).click()
-const ends = (title, state) => runner.report(runner.started.find((one) => one.title === title).run, { type: "state", state })
+const ends = (title, state) => {
+  const { run, repo, folder } = runner.started.find((one) => one.title === title)
+  runner.report(run, { type: "workspace", id: run, repo }, { type: "state", state, ...(state === "done" && { checkout: { workspace: run, folder, head: "a".repeat(40) } }) })
+}
 
 before(async () => {
   rig = await startRig({ core: true })
   await codes()
-  project = (await change({ op: "project.create", project: { name: "Northstar", repos: [{ repo: "acme/northstar" }] } })).made
+  const mac = (await rig.mac.ask({ type: "core.get", query: { op: "open" } })).changes.find((one) => one.kind === "runner" && one.object.kind === "mac").object
+  project = (await change({ op: "project.create", project: { name: "Northstar", repos: [{ repo: "acme/northstar" }], folders: [{ runner: mac.id, folder: "f1", name: "Northstar" }] } })).made
   me = await person(rig)
   other = await person(rig)
   for (const who of [me, other]) await who.go("Create")
@@ -84,5 +89,6 @@ test("what waits for failed work says so, and starts only on his press", async (
   await row(me, "Publish the page").getByRole("button", { name: "Start anyway" }).click()
   await group(other, "In progress", 2)
   assert.deepEqual(runner.started.map((one) => one.title), ["Write the page", "Check the links", "Draw two icons", "Publish the page"])
+  assert.equal(runner.started[3].base, "a".repeat(40))
   assert.deepEqual([...me.errors, ...other.errors].filter((error) => !/WebSocket|ERR_/.test(error)), [])
 })

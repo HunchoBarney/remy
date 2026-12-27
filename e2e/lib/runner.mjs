@@ -18,6 +18,7 @@ export class Runner {
 
   hello() {
     this.write({ type: "runner.hello", name: this.name, engines: ["codex"], parallel: 2, folders: this.folders,
+      ...(this.pins && { pins: true }),
       runs: [...this.runs].map(([run, { active, begun }]) => ({ run, active, ...(begun ? { begun: begun.thread } : {}) })) })
   }
 

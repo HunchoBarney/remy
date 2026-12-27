@@ -1,5 +1,5 @@
 import type { CoreInbound } from "../../../../../brain/src/core-contract"
-import type { Command, Work } from "./model"
+import type { Command, IssuePatch, Work } from "./model"
 import { OFFLINE, Refused, UNSURE } from "./refused"
 import { ahead } from "./store"
 
@@ -94,6 +94,25 @@ export class Outbox {
   get count() { return this.active ? this.entries.length : 0 }
   get canSendDirectly() { return this.state !== "unread" && !this.appending && !this.count }
 
+  private checks = new Set<{ include(entry: OutboxEntry): void; pending: Set<string> }>()
+
+  watchEdits(issue: string, agent: string) {
+    const pending = new Set<string>()
+    const include = ({ intent, id }: OutboxEntry) => {
+      if (intent.type === "issue.update" && intent.issue === issue && ("title" in intent.patch || "body" in intent.patch)) pending.add(id)
+      if (intent.type === "agent.update" && intent.agent === agent && "instructions" in intent.patch) pending.add(id)
+    }
+    let body: string | undefined
+    for (const entry of this.entries) {
+      include(entry)
+      const { intent } = entry
+      if (intent.type === "issue.update" && intent.issue === issue) body = intent.patch.body ?? body
+    }
+    const check = { include, pending }
+    this.checks.add(check)
+    return { body, saved: () => this.active && !pending.size, close: () => { this.checks.delete(check) } }
+  }
+
   saving(id: string) {
     return this.active && (this.state === "unread" || this.appending > 0 || this.entries.some(({ intent }) => {
       switch (intent.type) {
@@ -107,9 +126,21 @@ export class Outbox {
 
   project(base: Work): Work {
     if (!this.count) return { ...base, pendingCount: 0 }
-    const projected = this.entries.reduce((work, entry) =>
-      ahead(work, { command: entry.intent, at: entry.createdAt }), base)
-    return { ...projected, pendingCount: this.count }
+    const patches = new Map<string, IssuePatch & { remind_at?: number }>()
+    let work = base
+    for (const { intent, createdAt } of this.entries) {
+      if (intent.type === "issue.update" || intent.type === "issue.remind") {
+        const patch = intent.type === "issue.update" ? intent.patch : { remind_at: intent.at }
+        patches.set(intent.issue, { ...patches.get(intent.issue), ...patch })
+      } else {
+        work = ahead(work, { command: intent, at: createdAt })
+      }
+    }
+    const issues = patches.size ? work.issues.map(issue => {
+      const patch = patches.get(issue.id)
+      return patch ? { ...issue, ...patch } : issue
+    }) : work.issues
+    return { ...work, issues, pendingCount: this.count }
   }
 
   close(wipe = false) {
@@ -124,6 +155,7 @@ export class Outbox {
     const entries = await this.storage.update(this.key, edit)
     if (!this.active || (initial && this.state === "loaded")) return
     this.entries = entries
+    for (const check of this.checks) entries.forEach(check.include)
     this.state = "loaded"
     this.changed()
   }
@@ -177,6 +209,7 @@ export class Outbox {
         }
         await this.update(entries => entries.filter(entry => entry.id !== id))
         if (rejected) return
+        for (const check of this.checks) check.pending.delete(id)
       }
     }
     const locks = globalThis.navigator?.locks

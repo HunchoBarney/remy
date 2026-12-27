@@ -5,7 +5,7 @@ export interface Known { name: string; email: string; count: number }
 const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
 
 /** Everyone he could write to: who's in his contacts and who's in the mail Home has read, never himself. */
-export function mailPeople(contacts: Contact[], rows: MailRow[], mine: string[]): Map<string, Known> {
+export function mailPeople(contacts: Contact[], rows: readonly MailRow[], mine: string[]): Map<string, Known> {
   const people = new Map<string, Known>()
   const own = new Set(mine.map((one) => one.toLowerCase()))
   for (const contact of contacts) for (const email of contact.emails) if (!own.has(email.toLowerCase())) people.set(email.toLowerCase(), { name: contact.name === email ? "" : contact.name, email, count: 2 })

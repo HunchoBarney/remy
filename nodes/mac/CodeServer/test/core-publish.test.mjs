@@ -75,6 +75,23 @@ const asking = (root = folder()) => {
   return run;
 };
 
+test("a plan's completion journals the final checkout even without a diff or publishing", async () => {
+  const root = folder();
+  const journal = Journal.create(root, RUN, { runId: RUN, engine: "codex", title: "A", prompt: "A", access: "read", reportCheckout: true });
+  journal.add("state", { state: "running" });
+  journal.save({ started: true });
+  const run = asking(root);
+  run.changes = undefined;
+  const checkout = { folder: "f1", head: "a".repeat(40) };
+  run.host.checkout = async (thread) => thread === "task" ? checkout : undefined;
+  run.core.receive(JSON.stringify({ type: "runner.ready", runner: "m", acked: {}, commands: [] }), false);
+  await until(() => run.saved().state === "done");
+  const done = { state: "done", checkout: { ...checkout, workspace: RUN } };
+  assert.deepEqual(run.told("state").at(-1), done);
+  assert.deepEqual(run.sent.flatMap((frame) => frame.reports ?? []).at(-1), { type: "state", ...done });
+  assert.deepEqual(run.calls, []);
+});
+
 test("a run that hasn't begun tells why it waits and its place in line, and one that works doesn't", async () => {
   const root = folder();
   const journal = Journal.create(root, RUN, { runId: RUN, engine: "codex", title: "A", prompt: "A", access: "write", repo: "a/b" });

@@ -7,7 +7,7 @@ import { RemyClient } from "@/bridge/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { Refused } from "@/work/core"
-import { NO_CODER } from "@/work/from-core"
+import { coders, NO_CODER } from "@/work/from-core"
 import { MockWork } from "@/work/mock"
 import type { Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
@@ -98,6 +98,25 @@ it("shows the computer a coding task will run on, and runs it on the one he pick
   await type("Fix the footer")
   await press("Send")
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: "thread.start", project: "site", runner: "dev_pc" }))
+})
+
+it("keeps the selected computer through a reconnect, even with duplicate nicknames and identical reported names", async () => {
+  const targets = (online: boolean, nickname: string) => {
+    const common = { kind: "mac" as const, name: "MacBook Pro", engines: ["codex"], parallel: 1, revision: 1, created_at: 1, updated_at: 1 }
+    const devices = [{ id: "work-install-002-a", name: common.name, nickname: "Work" }, { id: "home-install-001-b", name: common.name, nickname }]
+    const rows = devices.map(({ id }, i) => ({ ...common, id: "dev_" + id.slice(0, 16), online: !i || online }))
+    return coders(online ? rows : rows.reverse(), devices)
+  }
+  const { run, now, button, press, choose, type } = await open({ project: "site" }, { coders: targets(true, "Home") })
+  await press("Runs on")
+  await choose("Home")
+  await now({ coders: targets(false, "Home") })
+  expect(button("Runs on")!.getAttribute("aria-label")).toBe("Runs on Home, offline")
+  await now({ coders: targets(true, "Work") })
+  expect(button("Runs on")!.getAttribute("aria-label")).toBe("Runs on 1 · Work")
+  await type("Fix the footer")
+  await press("Send")
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: "thread.start", runner: "dev_home-install-001" }))
 })
 
 it("names no computer for a message that isn't coding work", async () => {

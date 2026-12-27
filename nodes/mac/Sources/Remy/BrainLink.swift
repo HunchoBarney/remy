@@ -10,8 +10,8 @@ final class BrainLink {
     static let log = Logger(subsystem: "com.karanvirkang.remy", category: "brain")
     static let disconnectedMessage = "Remy lost its connection before it could confirm the result. Check what happened before trying again."
     private static let notSentMessage = "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."
-    private static let stoppedMessage = "Remy stopped anything more from happening, but a step may already have gone out. Check what happened."
-    private static let stopOwedMessage = "Remy is offline, so it hasn’t stopped this yet. It will as soon as it reconnects. Check what happened then."
+    private static let stopUnconfirmedMessage = "Remy couldn’t confirm whether this stopped. Check what happened before trying again."
+    private static let stopOwedMessage = "Stop is pending. Remy may still be working on this. Check what happened before trying again."
     static let receiptsCapability = "request.receipts.v1"
     /// Offered only by a link whose profile requires receipts; without its echo that link sends no request at all.
     static let requiredReceiptsCapability = "request.receipts.required.v1"
@@ -530,11 +530,17 @@ final class BrainLink {
             receipt.frame = nil
         }
         receiptOf[id] = receipt
-        let startedAt = sentAt[id]
+        waitForOutcome(id, receipt)
+    }
+
+    private func waitForOutcome(_ id: String, _ receipt: Receipt) {
+        let startedAt = sentAt[id], request = receipt.request, lost = receipt.lost
         scheduleReceiptTimer(reconcileFor) { [weak self] in
-            guard let self, sentAt[id] == startedAt, let receipt = receiptOf[id], receipt.lost else { return }
+            guard let self, sentAt[id] == startedAt, let receipt = receiptOf[id],
+                  receipt.request == request, receipt.lost == lost else { return }
+            guard receipt.stopping else { return close(id, uncertain(receipt)) }
             let stop = OwedStop.receipt(receipt.request)
-            guard receipt.stopping, !(connected && receipts) || owed[stop] != nil else { return close(id, uncertain(receipt)) }
+            if connected, receipts, owed[stop] == nil { return close(id, Self.stopUnconfirmedMessage) }
             if owed[stop] == nil { owe(stop) }
             close(id, Self.stopOwedMessage)
         }
@@ -550,14 +556,14 @@ final class BrainLink {
         missing[id] = Missing(since: since)
         scheduleReceiptTimer(reconcileFor) { [weak self] in
             guard let self, let missed = missing[id], missed.since == since else { return }
-            giveUp(id, missed)
+            giveUp(id, missed, timedOut: true)
         }
     }
 
-    private func giveUp(_ id: String, _ missed: Missing) {
+    private func giveUp(_ id: String, _ missed: Missing, timedOut: Bool = false) {
         guard missed.stopping else { return settle(id, Self.disconnectedMessage) }
-        guard owed[.everything] != nil || owed[.run(id)] != nil else { return settle(id, Self.stoppedMessage) }
-        if connected { missing[id]?.ending = true } else { settle(id, Self.stopOwedMessage) }
+        guard owed[.everything] != nil || owed[.run(id)] != nil else { return settle(id, Self.stopUnconfirmedMessage) }
+        if connected, !timedOut { missing[id]?.ending = true } else { settle(id, Self.stopOwedMessage) }
     }
 
     /// Settles a receipt's request, or, when its reply already came (a held approval), only forgets the receipt.
@@ -586,7 +592,7 @@ final class BrainLink {
         for (id, var receipt) in receiptOf.sorted(by: { order($0.key, $0.value.stopping) < order($1.key, $1.value.stopping) }) where receipt.lost {
             guard receipts else {
                 if receipt.stopping { owe(.receipt(receipt.request)) }
-                close(id, Self.disconnectedMessage)
+                close(id, receipt.stopping ? Self.stopOwedMessage : Self.disconnectedMessage)
                 continue
             }
             if receipt.stopping {
@@ -616,8 +622,8 @@ final class BrainLink {
 
     /// The brain's receipt for a request. Only `unsent` sends it again. Any other outcome is reported as it is, and
     /// `unknown` after its text went out keeps the check-first warning, since a step may already have gone out.
-    /// A Stop is answered by its receipt too: `completed` stopped means nothing was dispatched; `unknown` means
-    /// later steps are fenced off but one already sent may have happened. A first pipelined send the brain answers
+    /// A Stop is answered by its receipt too: `completed` stopped means nothing was dispatched; `stop_requested`
+    /// alone says nothing about a step already sent. A first pipelined send the brain answers
     /// `unknown` without a run was never started, since the brain reserves and starts it in one step.
     private func received(_ message: JSONValue) {
         guard let request = message["request"]?.string, let entry = receiptOf.first(where: { $0.value.request == request }) else { return }
@@ -678,7 +684,9 @@ final class BrainLink {
             if receipt.pipelined, receipt.pending, receipt.run == nil, message["run"] == nil {
                 close(id, receipt.stopping ? "Okay, I stopped." : Self.untakenMessage, state: receipt.stopping ? "done" : "error")
             } else if receipt.stopping, receipt.sent {
-                close(id, Self.stoppedMessage)
+                close(id, message["stop_requested"]?.bool == true
+                    ? "Remy received your stop request, but a step may already have gone out. Check what happened before trying again."
+                    : Self.stopUnconfirmedMessage)
             } else if receipt.stopping {
                 close(id, "Okay, I stopped.", state: "done")
             } else {
@@ -725,12 +733,15 @@ final class BrainLink {
                 continue
             }
             guard var receipt = receiptOf[id] else {
+                if appOnly, sentAt[id] != nil, missing[id] == nil { miss(id) }
                 missing[id]?.stopping = true
                 continue
             }
+            let waitForStop = appOnly && connected && receipts && !receipt.lost && !receipt.stopping
             receipt.stopping = true
             receipt.frame = nil
             receiptOf[id] = receipt
+            if waitForStop { waitForOutcome(id, receipt) }
             if connected, receipts { sendStop(.receipt(receipt.request)) } else if !receipt.lost { lose(id) }
         }
         if !local.isEmpty {

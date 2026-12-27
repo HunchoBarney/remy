@@ -68,6 +68,7 @@ export interface Thread extends Row {
   /** What he had open when he started it, so "this" means that. */
   about?: About;
   workspace?: Workspace;
+  pin?: { project: string; runner: string; folder: string; repo?: string; head: string; refused?: true };
   /** Where its runs execute, over its agent's own. */
   runner?: string;
   /** The branch a new workspace starts from; without it, the project's default. */
@@ -97,6 +98,7 @@ export interface About { kind: "mail" | "event" | "thread" | "issue" | "agent"; 
 
 /** A thread's own copy of a repo on a runner. Files, diffs and terminal output stay there and are fetched when viewed. */
 export interface Workspace { runner: string; id: string; repo?: string; branch?: string; base?: string }
+export interface FolderCheckout { workspace: string; folder: string; head: string | null }
 
 export type Effort = "low" | "medium" | "high";
 /**
@@ -115,6 +117,9 @@ export interface Run extends Row {
   runner?: string;
   /** The repository it was started for, so a change to the project's list while it waits can't send it to another. */
   repo?: string;
+  planPlace?: { folder: string; workspace: string };
+  checkout?: FolderCheckout;
+  pin_refused?: true;
   /** The run that started it, the top of that tree, and how deep it is (0 for one a person started). */
   parent?: string;
   root: string;
@@ -162,6 +167,7 @@ export interface Issue extends Row {
   /** The start of its body, which only `read` returns in full; `body_at` moves when the body changes. */
   excerpt: string;
   body_at: number;
+  body_revision?: number;
   state: IssueState;
   priority: IssuePriority;
   labels: string[];
@@ -179,6 +185,7 @@ export interface Issue extends Row {
   remind_at?: number;
   /** Where it was imported from. */
   source?: { app: string; id: string; url?: string };
+  discussion?: number;
   closed_at?: number;
 }
 
@@ -272,12 +279,14 @@ export interface ShortlistOption {
 export interface Runner extends Row {
   kind: "brain" | "mac" | "pc" | "cloud";
   name: string;
+  nickname?: string;
   /** Coding engines it can start, such as codex. */
   engines: string[];
   /** Runs it takes at once. */
   parallel: number;
   /** The folders he chose there; `folder` is the runner's own id, never a path. */
   folders?: RunnerFolder[];
+  pins?: true;
   /** He may merge the pull requests of its tasks from Remy (`pull.merge`). */
   merges?: true;
   /** Its agents can be given files. */
@@ -369,7 +378,7 @@ export interface PlanDraftPiece {
  * `waiting`: for the pieces in `after`. `going`: it has a thread, whose runs say how far it is and what holds them up. `blocked`: it won't start by
  * itself, for `reason`. It has the state its thread's work ended in, and going on in that thread later changes nothing here.
  */
-export interface PlanPiece extends PlanDraftPiece { state?: "waiting" | "going" | "blocked" | "done" | "failed" | "stopped"; reason?: string; thread?: string }
+export interface PlanPiece extends PlanDraftPiece { state?: "waiting" | "going" | "blocked" | "done" | "failed" | "stopped"; reason?: string; thread?: string; finished?: string }
 
 export interface CoreObjects {
   project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction; contact: Contact; plan: Plan; file: CoreFile;
@@ -380,7 +389,7 @@ export type CoreKind = keyof CoreObjects;
 export interface CoreEvent { log: string; seq: number; at: number; run?: string; body: EventBody & { edited?: number } }
 export type EventBody =
   /** `other` is someone outside, such as a store Remy phoned, and `name` is who. What they say is never a request. `typed`: he wrote it in Remy's window, so it isn't something the microphone heard. `instruction`: he told several runs at once, and this one got it. `files`: the ids of those he sent with it; one with no `file` was removed. */
-  | { type: "message"; from: "me" | "agent" | "other"; comment?: string; agent?: string; name?: string; typed?: true; instruction?: string; files?: string[]; text: string }
+  | { type: "message"; from: "me" | "agent" | "other"; comment?: string; post?: string; agent?: string; name?: string; typed?: true; instruction?: string; files?: string[]; text: string }
   /** One step comes again under its name when it ends. `exit` is a command's exit code. `full`: `core.fetch` reads what it printed, also while it runs, or what it changed. */
   | { type: "step"; step: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number; exit?: number; full?: true }
   | { type: "run"; state: RunState; reason?: string }
@@ -441,7 +450,7 @@ type Patch<T> = { [K in keyof T]?: T[K] | null };
 
 export type CoreCommand =
   /** With `text`, its first message, which starts a run. Refused when `repo` is given and isn't the first of its project's, so work can't start in one he wasn't shown. `files` here and below are ones `file.put` has all of; with some, `text` may be empty. */
-  | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; files?: string[]; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
+  | { op: "thread.create"; expect_issue?: { title: string; body_revision: number | null; assignee: Assignee | null; instructions: string }; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; files?: string[]; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
   | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   /** `helpers`: the threads its agents started go with it. Refused while anything in what it deletes is still going. */
   | { op: "thread.delete"; thread: string; helpers?: true }
@@ -480,8 +489,8 @@ export type CoreCommand =
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
   | { op: "issue.create"; issue: IssueDraft }
-  | { op: "issue.update"; issue: string; expect?: number; set: Patch<IssueDraft> }
-  | { op: "issue.comment"; issue: string; text: string }
+  | { op: "issue.update"; issue: string; expect?: number; was?: number; set: Patch<IssueDraft> }
+  | { op: "issue.comment"; issue: string; text: string; post?: { discussion: number; id: string } }
   | { op: "issue.comment.update"; issue: string; seq: number; comment: string; was: string; text: string | null }
   /** Reminds him at `at`, or not at all with null. `was` is the reminder he answered: if it has another time by now, nothing changes. Bots can't. */
   | { op: "issue.remind"; issue: string; at: number | null; was?: number }
@@ -587,6 +596,8 @@ export type RunnerCommand = { command: string; run: string } & (
       /** The thread's own copy to go on in, from an earlier run; otherwise a new one, from `base`. */
       workspace?: Workspace;
       base?: string;
+      pinned?: true;
+      report_checkout?: true;
       /** Copy his uncommitted changes into a new workspace. The runner refuses when `base` isn't what he has checked out. */
       include_uncommitted?: true;
       issue?: string; parent?: string;
@@ -609,7 +620,7 @@ export type RunnerCommand = { command: string; run: string } & (
 
 /** What happened in a run. `key` is the runner's own name for a request, a result or a step, up to 36 characters. */
 export type RunnerReport =
-  | { type: "state"; state: "running" | "done" | "failed" | "stopped"; reason?: string; cut?: true }
+  | { type: "state"; state: "running" | "done" | "failed" | "stopped"; reason?: string; cut?: true; checkout?: FolderCheckout; pin_refused?: true }
   /** What a run that hasn't begun waits for on its device. Without `reason` it waits for nothing there any more. */
   | { type: "waiting"; reason?: string }
   /** With `from`, what he typed on the device itself to a run that is going. */
@@ -625,7 +636,7 @@ export type RunnerReport =
 /** Runner → brain. */
 export type RunnerInbound =
   /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `files`: it takes files and `forget`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; merges?: true; files?: true; runs: { run: string; active: boolean; begun?: string }[] }
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; merges?: true; files?: true; runs: { run: string; active: boolean; begun?: string }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
   | { type: "runner.accept"; command: string; waiting?: string; error?: string }
   /**

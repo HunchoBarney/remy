@@ -203,9 +203,9 @@ export function MailView(props: MailHandOff & { folders?: boolean }) {
     takeMailIntent(intent)
   }, [intent, on, accounts, mail])
   if (!on) return null
-  if (accounts && !accounts.length) return <Connect />
-  if (!accounts && (trouble || !online)) return (
+  if (!accounts?.length && (trouble || !online)) return (
     <div role="status" className="flex h-full flex-col items-center justify-center gap-2 pb-[12vh] text-muted-foreground"><p>{online ? trouble : "Offline"}</p>{online && <Button size="sm" variant="outline" className="rounded-full" onClick={() => { void mail.accounts(true).catch(() => {}); mail.refresh() }}>Retry</Button>}</div>
   )
+  if (accounts && !accounts.length) return <Connect />
   return <Desk {...props} />
 }

@@ -278,6 +278,7 @@ export class RemyClient {
 
   loadDevices() {
     this.cancelReads("load-devices")
+    if (this.state.devices && this.state.stale.devices === undefined) this.set({ stale: { ...this.state.stale, devices: this.session.freshAt.devices ?? Date.now() } })
     this.send({ type: "devices.list", id: "devices-list-" + nextId() }, "load-devices")
   }
 
@@ -491,7 +492,7 @@ export class RemyClient {
     const was = this.state
     this.state = { ...was, ...patch }
     keepReplies(this.words, was, this.state)
-    if (patch.connection || patch.features || patch.apps || patch.settings || patch.feed || patch.mail || patch.foundMail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
+    if (patch.connection || patch.features || patch.apps || was.stale.apps !== this.state.stale.apps || patch.settings || patch.feed || patch.mail || patch.foundMail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
     this.replies.follow()
     this.listeners.forEach((listener) => listener())
     this.session.saveTimer ??= setTimeout(() => { this.session.saveTimer = undefined; this.save() }, SAVE_MS)
@@ -959,6 +960,13 @@ export class RemyClient {
     if (!event.place) return
     const id = this.send({ type: "travel.get", event: event.id, place: event.place, start: event.start })
     this.session.travelAsked.set(id, { place: event.place, start: event.start })
+  }
+
+  hostedAI(paused?: boolean) {
+    const { hosted, connection, features } = this.state
+    if (connection !== "online" || !features.includes("hosted.settings")) return
+    if (paused === undefined) this.once({ type: "hosted.settings" }, "hosted")
+    else if (hosted && paused !== hosted.paused) this.once({ type: "hosted.settings", paused, expect: hosted.revision }, "hosted")
   }
 
   loadUsage() { if (this.state.features.includes("usage.get")) this.send({ type: "usage.get" }) }

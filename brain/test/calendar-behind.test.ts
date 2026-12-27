@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Calendar } from "../src/calendar.ts";
+import { Calendar, Undos } from "../src/calendar.ts";
 import type { Check } from "../src/calendar-behind.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -142,6 +142,104 @@ test("days read again show in every other view of them on its next read, whichev
     for (const days of [looked, other]) assert.deepEqual(await titles(days), ["school closed", "kickoff"]);
     assert.equal(google.reads, before);
   }
+});
+
+test("a cached push keeps the oldest list and event check even after a newer read", async () => {
+  const { at, google, get, week } = open([event("standup", NOW + 2 * HOUR)]);
+  await week();
+  at.now += 45 * 60_000;
+  const cached = await week();
+  assert.equal(cached.age, 45 * 60_000);
+  assert.equal(cached.oldest_at, NOW);
+  assert.equal(cached.checks?.[0].checked_at, NOW);
+  assert.equal(google.reads, 1);
+
+  await get(...MONTH, true);
+  const mixed = await week();
+  assert.equal(mixed.checks?.[0].checked_at, at.now);
+  assert.equal(mixed.oldest_at, NOW);
+});
+
+test("a partial recheck dates only rows it actually kept from the saved week", async () => {
+  for (const before of [[], [event("a", NOW + HOUR)]]) {
+    const { at, google, get, week } = open(before);
+    await week();
+    at.now += 45 * 60_000;
+    google.rows = [event("a", NOW + HOUR, "new")];
+    google.cut = "events";
+    await get(...WEEK, true);
+    const current = await week();
+    assert.deepEqual(current.events.map(e => e.title), ["new"]);
+    assert.equal(current.checks?.[0].status, "partial");
+    assert.equal(current.oldest_at, at.now);
+    assert.equal(google.reads, 2);
+  }
+});
+
+test("a partial recheck does not renew rows borrowed from the earlier page", async () => {
+  const { at, google, get, week } = open([event("a", NOW + HOUR), event("b", NOW + 2 * HOUR)]);
+  await week();
+  at.now += 45 * 60_000;
+  google.rows = google.rows.slice(0, 1);
+  google.cut = "events";
+  await get(...WEEK, true);
+  const mixed = await week();
+  assert.deepEqual(mixed.events.map(e => e.title), ["a", "b"]);
+  assert.equal(mixed.checks?.[0].checked_at, at.now);
+  assert.equal(mixed.oldest_at, NOW);
+});
+
+test("Undo keeps the title already checked when the next check was cut short and another calendar failed", async () => {
+  let now = NOW, reads = 0;
+  const sql = memorySql(), calendar = new Calendar(sql, () => now);
+  let title = "Old", fail = false, cut = false;
+  const run = async (tool: string, { calendarId }: { calendarId: string }) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [
+      { id: "work", summary: "Work", primary: true, accessRole: "owner" },
+      { id: "other", summary: "Other", accessRole: "owner" },
+    ] };
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    reads++;
+    if (calendarId === "other") {
+      if (fail) throw new Error("Unavailable");
+      return { items: [] };
+    }
+    return { items: title ? [event("a", NOW + HOUR, title)] : [], ...(cut && { nextPageToken: "more" }) };
+  };
+  const read = (check: boolean) => calendar.get(["googlecalendar"], run as never, NOW, NOW + 3 * DAY, PACIFIC, check, undefined, undefined, check);
+  const first = await read(false);
+  assert.equal(first.calendars.filter(c => c.shown && c.source === "googlecalendar").length, 2);
+  assert.equal(first.events[0].title, "Old");
+  const added = await calendar.create([], undefined, { calendar: "remy", title: "Undo me", start: NOW + 2 * HOUR, end: NOW + 3 * HOUR }, PACIFIC);
+  now += 45 * 60_000;
+  title = "New";
+  assert.deepEqual((await read(true)).events.map(e => e.title), ["New", "Undo me"]);
+  now += 60_000;
+  title = "";
+  cut = true;
+  fail = true;
+  await assert.rejects(read(true), /Connected app read failed/);
+  now += 60_000;
+  const undo = new Undos(sql, () => now).take(added.id)!;
+  assert.equal(calendar.deleteOwn(String(undo.arguments.id)), true);
+  const push = await read(false);
+  assert.equal(reads, 6);
+  assert.equal(push.checks?.[0].status, "partial");
+  assert.equal(push.checks?.[0].checked_at, NOW + 46 * 60_000);
+  assert.equal(push.age, 2 * 60_000);
+  assert.deepEqual(push.events.map(e => e.title), ["New"]);
+  assert.equal(push.oldest_at, NOW);
+
+  now += 60_000;
+  fail = false;
+  assert.deepEqual((await read(true)).events, []);
+  assert.equal((await read(false)).events[0].title, "New");
+  now += 60_000;
+  title = "Changed";
+  assert.equal((await read(true)).events[0].title, "Changed");
+  const changed = await read(false);
+  assert.equal(changed.events[0].title, "Changed");
+  assert.equal(changed.oldest_at, now);
 });
 
 test("a read says how old its days are, and days read again are new wherever they show next", async () => {

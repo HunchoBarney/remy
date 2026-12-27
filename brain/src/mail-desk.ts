@@ -495,13 +495,14 @@ export class MailDesk {
 
   /** Leaves an agent's reply in his Drafts as the conversation's one draft. One he began himself stays instead. */
   async saveForAgent(account: string, mail: MailCompose, drafts: string[]): Promise<void> {
-    const route = await this.route(account);
+    const route = await this.route(account).catch((error) => { throw new Refusal(mailFailure(error)); });
     if (!mail.thread) return void await saveDraft(this.writer(route), mail);
     const mailbox = await sha256(route.id);
     this.replies.seen(mailbox, mail.thread, drafts, Date.now());
     const his = this.replies.find(mailbox, mail.thread);
     if (his && !his.composer?.startsWith(AGENT_DRAFT)) throw new Refusal("He has already begun his own reply there, and it stays. Give him your words instead.");
-    await this.saveReply(route, mail.thread, { ...mail, key: AGENT_DRAFT + mail.key }, his?.version ?? 0);
+    const { changed } = await this.saveReply(route, mail.thread, { ...mail, key: AGENT_DRAFT + mail.key }, his?.version ?? 0);
+    if (changed) throw new Refusal("Another reply changed that draft. These words weren't saved. Check Drafts before making another change.");
   }
 
   /** Something put together from a mailbox's reads, given up if the mailbox was removed while it was made. */

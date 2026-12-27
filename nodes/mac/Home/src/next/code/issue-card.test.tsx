@@ -42,6 +42,33 @@ const type = (name: string, text: string) => act(async () => {
 const answered = () => act(() => new Promise<void>((done) => setTimeout(done, 60)))
 const saved = (id: string) => source.read().issues.find((i) => i.id === id)!
 
+it("keeps a returned draft readable but out of a replacement's composer actions", async () => {
+  let target = 1
+  Object.assign(source, { commentTarget: () => target })
+  await open("i218")
+  const submit = () => act(async () => { field("Comment")!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+  await type("Comment", "Original only")
+  let refuse!: () => void
+  const run = source.run
+  source.run = () => new Promise((_, reject) => { refuse = () => reject(new Error("No reply")) })
+  await submit()
+  expect(field("Comment")?.value).toBe("")
+  source.run = run
+  target++
+  await act(async () => { await source.run({ type: "issue.update", issue: "i218", patch: { title: "Replacement" } }) })
+  await act(async () => { refuse() })
+  expect(field("Comment")?.value).toBe("Original only")
+  expect(field("Comment")?.readOnly).toBe(true)
+  expect(button("Start with Patch")?.disabled).toBe(true)
+  await submit()
+  await answered()
+  expect(saved("i218").comments ?? []).toEqual([])
+  await press("Clear draft")
+  expect(field("Comment")?.value).toBe("")
+  expect(field("Comment")?.readOnly).toBe(false)
+  expect(button("Start with Patch")?.disabled).toBe(false)
+})
+
 it("keeps Start off while a correction is dirty, including after a failed save, until Save or Cancel", async () => {
   await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Deploy now." }) })
   await open("i218")
@@ -66,6 +93,168 @@ it("keeps Start off while a correction is dirty, including after a failed save, 
   await press("Cancel")
   expect(start().disabled).toBe(false)
   expect(saved("i218").comments![0].text).toBe("Do not deploy.")
+})
+
+it.each([0, 1])("shows both identical posts through the first echo and reply (press %i first)", async first => {
+  await open("i218")
+  const run = source.run
+  const deliver: (() => void)[] = [], answer: (() => void)[] = []
+  source.run = async command => {
+    await new Promise<void>(done => deliver.push(done))
+    const result = await run(command)
+    await new Promise<void>(done => answer.push(done))
+    return result
+  }
+  const both = () => expect(card().textContent?.match(/Thanks/g)).toHaveLength(2)
+  for (let i = 0; i < 2; i++) {
+    await type("Comment", "Thanks")
+    await act(async () => { field("Comment")!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+  }
+  both()
+  for (const i of [first, 1 - first]) {
+    deliver[i]()
+    await answered()
+    both()
+    await act(async () => { answer.shift()!() })
+    both()
+  }
+  expect(saved("i218").comments?.map(c => c.text)).toEqual(["Thanks", "Thanks"])
+})
+
+it("keeps an unsent comment readable and clearable when a reset omits the issue", async () => {
+  Object.assign(source, { commentTarget: () => saved("i218") ? 1 : undefined })
+  await open("i218")
+  await type("Comment", "Check the release first.")
+  const original = saved("i218")
+  const refresh = () => act(async () => { await source.run({ type: "issue.update", issue: "i219", patch: { priority: 2 } }) })
+  source.read().issues = source.read().issues.filter(i => i.id !== original.id)
+  await refresh()
+  expect(field("Unsent comment")?.value).toBe("Check the release first.")
+  expect(field("Unsent comment")?.readOnly).toBe(true)
+  expect(field("Comment")).toBeNull()
+  expect(button("Start with Patch")).toBeUndefined()
+  await press("Clear draft")
+  source.read().issues = [original, ...source.read().issues]
+  await refresh()
+  expect(field("Comment")?.value).toBe("")
+  expect(saved("i218").comments ?? []).toEqual([])
+})
+
+it("shows the returned draft behind whitespace and keeps Start off until it is cleared", async () => {
+  let target = 1
+  Object.assign(source, { commentTarget: () => target })
+  await open("i218")
+  await type("Comment", "Original only")
+  const run = source.run
+  let refuse!: () => void
+  source.run = () => new Promise((_, reject) => { refuse = () => reject(new Error("No reply")) })
+  await act(async () => { field("Comment")!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+  await type("Comment", " ")
+  source.run = run
+  target++
+  await act(async () => { refuse() })
+  expect(field("Unsent comment")?.value).toBe("Original only")
+  expect(button("Start with Patch")?.disabled).toBe(true)
+  await press("Clear draft")
+  expect(field("Unsent comment")).toBeNull()
+  expect(button("Start with Patch")?.disabled).toBe(false)
+})
+
+it.each(["same", "replacement", "profile", "cancel"])("keeps corrections scoped while a reset omits the issue: %s", async outcome => {
+  await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Deploy now." }) })
+  await open("i218")
+  await press("Edit comment")
+  await type("Edit comment", "Check the release first.")
+  const original = saved("i218")
+  const refresh = () => act(async () => { await source.run({ type: "issue.update", issue: "i219", patch: { priority: 2 } }) })
+  source.read().issues = source.read().issues.filter(i => i.id !== original.id)
+  await refresh()
+  expect(field("Unsaved changes")?.value).toBe("Check the release first.")
+  expect(field("Unsaved changes")?.readOnly).toBe(true)
+  expect(field("Comment")).toBeNull()
+  expect(button("Save")).toBeUndefined()
+  if (outcome === "cancel") await press("Cancel")
+  if (outcome === "profile") Object.assign(source, { generation: 1 })
+  const replacement = { ...original, comments: [{ ...original.comments![0], id: "new" }] }
+  source.read().issues = [outcome === "replacement" ? replacement : original, ...source.read().issues]
+  await refresh()
+  const start = () => button("Start with Patch")!.disabled
+  expect(start()).toBe(outcome === "same" || outcome === "replacement")
+  if (outcome === "same") {
+    expect(field("Edit comment")?.value).toBe("Check the release first.")
+    await press("Save")
+    await answered()
+    expect(saved("i218").comments![0].text).toBe("Check the release first.")
+  } else {
+    expect(field("Edit comment")).toBeNull()
+    expect(button("Save")).toBeUndefined()
+    if (outcome === "replacement") {
+      expect(field("Unsaved changes")?.value).toBe("Check the release first.")
+      await press("Discard changes")
+    }
+    expect(field("Unsaved changes")).toBeNull()
+    expect(saved("i218").comments![0].text).toBe("Deploy now.")
+  }
+  expect(start()).toBe(false)
+})
+
+it("shows both posts before either is acknowledged", async () => {
+  await open("i218")
+  const run = source.run
+  let release!: () => void
+  const held = new Promise<void>(done => { release = done })
+  source.run = async command => { await held; return run(command) }
+  for (const text of ["First note", "Second note"]) {
+    await type("Comment", text)
+    await act(async () => { field("Comment")!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+  }
+  expect(saved("i218").comments ?? []).toHaveLength(0)
+  expect(card().textContent).toContain("First note")
+  expect(card().textContent).toContain("Second note")
+  release()
+  await answered()
+  expect(saved("i218").comments?.map(c => c.text)).toEqual(["First note", "Second note"])
+})
+
+it("lets a correction be copied or canceled while comments are unavailable", async () => {
+  await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Deploy now." }) })
+  await open("i218")
+  await press("Edit comment")
+  await type("Edit comment", "Check the release first.")
+  saved("i218").comments = undefined
+  await act(async () => { await source.run({ type: "issue.update", issue: "i218", patch: { priority: 2 } }) })
+  expect(field("Unsaved changes")?.value).toBe("Check the release first.")
+  expect(button("Save")).toBeUndefined()
+  expect(button("Start with Patch")!.disabled).toBe(true)
+  await press("Cancel")
+  expect(field("Unsaved changes")).toBeNull()
+  expect(button("Start with Patch")!.disabled).toBe(false)
+})
+
+it("keeps the editor and Start guard through a refresh, but never gives a replacement the draft", async () => {
+  await act(async () => { await source.run({ type: "issue.comment", issue: "i218", text: "Deploy now." }) })
+  await open("i218")
+  await press("Edit comment")
+  await type("Edit comment", "Check the release first.")
+  const start = () => button("Start with Patch")!
+  const first = saved("i218").comments![0]
+  const refresh = (comments: typeof first[] | undefined) => act(async () => {
+    saved("i218").comments = comments
+    await source.run({ type: "issue.update", issue: "i218", patch: { priority: 2 } })
+  })
+  await refresh(undefined)
+  expect(start().disabled).toBe(true)
+  const another = { ...first, id: "another", seq: 3, text: "New comment" }
+  await refresh([first, another])
+  expect(field("Edit comment")?.value).toBe("Check the release first.")
+  expect(start().disabled).toBe(true)
+  await refresh([{ ...first, id: "replacement" }])
+  expect(field("Edit comment")).toBeNull()
+  expect(card().textContent).toContain("The comment you edited is no longer here")
+  await press("Discard changes")
+  expect(start().disabled).toBe(false)
+  await press("Edit comment")
+  expect(field("Edit comment")?.value).toBe("Deploy now.")
 })
 
 it.each(["Edit comment", "Remove comment"])("explains why %s is unavailable when the server loses support", async (action) => {

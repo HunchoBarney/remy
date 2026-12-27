@@ -58,7 +58,8 @@ function applyConnectionFrame(host: ClientHost, message: Extract<Inbound, { type
     if (target) errors[target] = "Lost the connection to Remy's servers. Try again when it reconnects."
     session.pending.delete(id)
   }
-  host.cancelReads("load-devices", "device-link")
+  host.cancelReads("load-devices", "device-link", "hosted")
+  host.release("hosted")
   client.phone.disconnected()
   client.whoop.disconnected()
   session.billingPending.clear()
@@ -73,7 +74,7 @@ function applyConnectionFrame(host: ClientHost, message: Extract<Inbound, { type
   const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" || failedLate ? "offline" : "connecting"
   const stale = session.freshAt.apps === undefined ? s.stale : { ...s.stale, apps: session.freshAt.apps }
   clearTimeout(session.feedTimer)
-  host.set({ connection, featuresCurrent: false, stale, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+  host.set({ connection, featuresCurrent: false, stale, hosted: null, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
   if (s.connection === "online" && client.state.calendarGrid && !hello) client.browseCalendar(client.state.calendarGrid.from, client.state.calendarGrid.to, true)
   const year = client.state.calendarYear
   if (s.connection === "online" && year && !hello) host.year.open(year.from, year.to, true)
@@ -487,6 +488,8 @@ function applySimpleFrame(host: ClientHost, message: Inbound): boolean {
       host.set({ agenda: list(message.items, s.agenda), loaded: { ...s.loaded, node: true } })
       return true
     case "activity":
+      if (message.home !== undefined && message.home !== client.words.key) return true
+      if (!("item" in message) && s.homeGeneration > 0 && !message.home) return true
       if ("item" in message) { if (message.item) host.set({ activity: [message.item, ...s.activity.filter((a) => a.id !== message.item.id)].sort((a, b) => b.at - a.at), loaded: { ...s.loaded, activity: true } }) }
       else host.set({ activity: list(message.items, s.activity), loaded: { ...s.loaded, activity: s.loaded.activity || Array.isArray(message.items) } })
       return true
@@ -511,7 +514,7 @@ function applySimpleFrame(host: ClientHost, message: Inbound): boolean {
     case "features": {
       const scans = !s.features.includes("scan.connect")
       if (!Array.isArray(message.types)) return true
-      host.set({ features: message.types, featuresCurrent: true })
+      host.set({ features: message.types, featuresCurrent: true, ...(!message.types.includes("hosted.settings") ? { hosted: null } : {}) })
       if (!s.features.includes(PHONE_FEATURE)) host.loadPhone()
       if (!s.features.includes(WHOOP_FEATURE)) host.loadWhoop()
       if (client.state.features.includes("billing.test")) client.loadUsage()
@@ -569,6 +572,19 @@ function applyAuxFrame(host: ClientHost, message: Inbound): boolean {
       if (message.id) session.pending.delete(message.id)
       const { type: _type, id: _id, task, ...found } = message
       host.set({ errands: { ...s.errands, [task]: found } })
+      return true
+    }
+    case "hosted.settings": {
+      const { id, paused, revision, conflict } = message
+      if (id && session.pending.get(id) !== "hosted") return true
+      if (id) session.pending.delete(id)
+      if (s.connection !== "online" || !s.features.includes("hosted.settings")) return true
+      if (typeof paused !== "boolean" || !Number.isSafeInteger(revision) || revision < 0) {
+        host.fail("hosted", "Couldn't check hosted AI.")
+      } else if (!s.hosted || revision >= s.hosted.revision) {
+        host.set({ hosted: { paused, revision } })
+        if (conflict) host.fail("hosted", "Another device changed this setting.")
+      }
       return true
     }
     case "suggestions.settings": {
