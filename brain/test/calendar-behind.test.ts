@@ -30,8 +30,114 @@ function open(rows: Row[], extra: object = {}) {
     const shown = (await get(...WEEK, false)).events.find((e) => e.id === "googlecalendar:" + id)!;
     return async () => { await calendar.update(["googlecalendar"], run as never, { ...shown, start: shown.start + HOUR, end: shown.end + HOUR }, PACIFIC); return patches.at(-1)!; };
   };
-  return { google, at, calendar, sql, move, get, week: () => get(...WEEK, false), month: () => get(...MONTH, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
+  return { google, at, calendar, sql, run, patches, move, get, week: () => get(...WEEK, false), month: () => get(...MONTH, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
 }
+
+function invitation() {
+  const row = { ...event("invite", NOW + 2 * HOUR, "Planning"), attendees: [{ self: true, email: "guest@example.test", responseStatus: "needsAction" }] };
+  const { calendar, at, run, google, patches } = open([row]);
+  const route = { key: "account", account: { app: "googlecalendar", id: "test" }, writable: true, run: run as never };
+  const id = "googlecalendar:account:p:invite", apps = ["googlecalendar"];
+  const read = (days: readonly [number, number], check = false) => calendar.get(apps, route.run, ...days, "UTC", true, route, undefined, check);
+  const ask = () => calendar.rsvp(apps, route.run, id, "yes", "UTC", route, true);
+  const send = () => calendar.rsvp(apps, route.run, id, "maybe", "UTC", route);
+  return { calendar, at, google, patches, route, id, apps, row, read, ask, send };
+}
+
+test("an RSVP needs a current read even when no cleanup ran, and a later read cannot extend a review", async () => {
+  const { calendar, at, patches, route, id, read, ask, send } = invitation();
+  await assert.rejects(ask(), /Refresh/);
+  const [shown] = (await read(WEEK)).events;
+  at.now += HOUR - 1;
+  const review = await ask();
+  const remove = calendar.remove(shown, "UTC", route);
+  assert.ok("action" in remove);
+  assert.match(review.prompt, /Planning/);
+  assert.ok(calendar.reviewed.get(review.action)?.());
+  assert.equal(calendar.cached(id, route), true);
+  for (const age of [HOUR, 71 * 60_000]) {
+    at.now = NOW + age;
+    assert.equal(calendar.cached(id, route), false);
+    assert.equal(calendar.reviewed.get(review.action)?.(), false);
+    assert.equal(calendar.reviewed.get(remove.action)?.(), false);
+    await assert.rejects(ask(), /Refresh/);
+    await assert.rejects(send(), /Refresh/);
+    assert.throws(() => calendar.remove(shown, "UTC", route), /Refresh/);
+  }
+  assert.deepEqual(patches, []);
+  await read(MONTH);
+  assert.equal(calendar.reviewed.get(review.action)?.(), false);
+  await send();
+  assert.deepEqual(patches.map((p) => p.rsvp_response), ["tentative"]);
+});
+
+test("a different or missing invite cannot be answered under the previous review", async () => {
+  const { calendar, at, route, id, row, google, read, ask } = invitation();
+  await read(MONTH);
+  const valid = calendar.reviewed.get((await ask()).action)!;
+  const shown = { id, app: "googlecalendar", kind: "invite", at: NOW, title: row.summary, due_at: NOW + 2 * HOUR } as const;
+  assert.ok(calendar.inviteCheck(id, shown));
+  assert.equal(calendar.inviteCheck(id, { ...shown, title: "Different" }), undefined);
+  at.now += HOUR / 2;
+  google.rows = [{ ...row, summary: "Updated" }];
+  await read(WEEK, true);
+  assert.equal(valid(), false);
+  at.now += HOUR / 2;
+  assert.match((await ask()).prompt, /Updated/);
+  google.rows.push(row);
+  await read(WEEK, true);
+  await assert.rejects(ask(), /Refresh/);
+  google.rows = [row];
+  await read(WEEK, true);
+  const rechecked = calendar.reviewed.get((await ask()).action)!;
+  calendar.forget(route);
+  assert.equal(rechecked(), false);
+});
+
+test("a partial Today check cannot extend a carried invite", async () => {
+  const { at, google, row, read, ask } = invitation();
+  await read(WEEK);
+  at.now += 10 * 60_000;
+  google.rows = [{ ...row, summary: "Updated" }];
+  await read(WEEK, true);
+  at.now += 40 * 60_000;
+  google.rows = [];
+  google.cut = "events";
+  await read(WEEK, true);
+  assert.match((await ask()).prompt, /Updated/);
+  at.now = NOW + HOUR;
+  await assert.rejects(ask(), /Refresh/);
+});
+
+test("a cold Google move checks the original id even when its old and new times do not overlap", async () => {
+  const { calendar, apps, google, patches, route, read, row } = invitation();
+  google.rows = [{ ...row, description: "n".repeat(3000) }];
+  const [shown] = (await read(WEEK)).events;
+  calendar.forget(route);
+  const move = () => calendar.update(apps, route.run, { ...shown, start: shown.start + 2 * HOUR, end: shown.end + 2 * HOUR }, "UTC", route);
+  await move();
+  assert.deepEqual(patches.map((p) => [p.calendar_id, p.event_id, p.description]), [["me@example.com", "invite", undefined]]);
+  google.rows = [];
+  await assert.rejects(move(), /Refresh/);
+  assert.equal(patches.length, 1);
+});
+
+test("a fresh Outlook copy cannot overrule another copy with guests", async () => {
+  let now = NOW;
+  const calendar = new Calendar(memorySql(), () => now);
+  const row = { id: "meeting", subject: "Review", start: { dateTime: "2026-11-25T10:00:00" }, end: { dateTime: "2026-11-25T11:00:00" } };
+  const run = async (tool: string) => {
+    if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "work", name: "Work", canEdit: true }] };
+    if (tool === "OUTLOOK_GET_CALENDAR_VIEW") return { value: [now === NOW ? { ...row, attendees: [{ emailAddress: { address: "guest@example.test" } }] } : row] };
+    assert.fail(tool);
+  };
+  await calendar.get(["outlook"], run, ...MONTH, "UTC");
+  now += HOUR / 2;
+  const [shown] = (await calendar.get(["outlook"], run, ...WEEK, "UTC", true, undefined, undefined, true)).events;
+  assert.ok(calendar.cached(shown.id));
+  await assert.rejects(calendar.update(["outlook"], run, shown, "UTC"), /has guests/);
+  assert.throws(() => calendar.remove(shown, "UTC"), /Refresh/);
+});
 
 test("a meeting the left column finds reaches the week on its next read", async () => {
   const { google, week, check, titles } = open([event("standup", NOW + 2 * HOUR)]);

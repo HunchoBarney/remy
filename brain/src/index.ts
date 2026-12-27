@@ -5529,6 +5529,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (ws.readyState >= 2) return;
           if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+          if (!this.calendar.reviewed.get(ask.action)?.()) throw new Refusal("Refresh the calendar first.");
           this.invites.set(ask.action, item.id);
           this.ask(ws, ask);
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
@@ -5945,8 +5946,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         this.clearConfirm(true);
         if (approved?.asked && node) this.openChats.put({ run: approved.id, node, ...approved.asked, changed: true, state: "working", at: Date.now(), card: message.id });
         const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
-        const canDispatch = cloud || receiptRun
+        const allowed = cloud || receiptRun
           ? () => !stop?.signal.aborted && remoteAllowed() && (!receiptRun || this.receiptDispatch(receiptRun)) : localWrite?.live;
+        const check = this.calendar.reviewed.get(action);
+        const canDispatch = check ? () => check() && allowed?.() !== false : allowed;
         if (cloud && stop) {
           this.remoteWrites.set(cloud, stop);
           this.remoteActivity(cloud.step, cloud.run, "in a connected app", Date.now());
@@ -6123,9 +6126,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           this.undos.claim(key);
         } : undefined;
         if (key && !recheck) this.undos.claim(key);
-        const { apps, run, google } = await this.cloudReads(home);
+        let current: (() => boolean) | undefined;
+        const { apps, run, google } = await this.cloudReads(home, true, () => current?.() ?? true);
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google);
+          ? await this.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google, (check) => { current = check; });
         const action = this.undos.peek(item.id);
         const row = card && action?.tool === REMY_DELETE_EVENT ? this.calendar.ownRow(String(action.arguments.id)) : undefined;
         const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
@@ -6641,12 +6645,15 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }); }
 
   private async inviteRoute(home: string | undefined, id: string, timeZone: string) {
-    const { apps, run, google } = await this.cloudReads(home);
+    let current = this.calendar.inviteCheck(id);
+    const { apps, run, google } = await this.cloudReads(home, true, () => current?.() ?? true);
     const invite = this.feed.item(id, true);
-    if (google && invite?.ref?.calendar === "primary" && invite.due_at !== undefined && !this.calendar.cached(id, google)) {
+    if (!current && google && invite?.ref?.calendar === "primary" && invite.due_at !== undefined) {
       const day = localDay(invite.due_at, timeZone);
       await this.calendar.cachePrimaryInvite(google, id, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
+      current = this.calendar.inviteCheck(id, invite, timeZone);
     }
+    if (!current?.()) throw new Refusal("Refresh the calendar first.");
     return { apps, run, google };
   }
 
@@ -7166,6 +7173,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
     if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
     if (action.tool === REMY_FORGET) return this.forgetApproved(action, context);
+    if (this.calendar.reviewed.get(action)?.() === false) return Promise.resolve({ ok: false, text: "Refresh the calendar and check that event again. Nothing was sent." });
     const invite = this.invites.get(action);
     if (invite) return this.calendar.answerOnce(invite, async () => await (context.apps ?? await this.apps(context.home, true, context.canDispatch, context.approval))?.run(action, context.signal)
       ?? { ok: false, text: "Cloud apps aren't available." });
@@ -9594,6 +9602,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const spent = mailScope?.offer;
     if (spent) turn.onMailWrite = () => this.mail.wrote(spent, mailScope!.kind);
     const canDispatch = (read = false) => {
+      if (asked && this.calendar.reviewed.get(asked)?.() === false) return false;
       const may = !turn.abort.signal.aborted && !turn.uncertain && !run.checks?.size && !run.approval?.withdrawn && !run.approval?.checks.size
         && (!clarification || sameClarificationScope(clarification.scope, this.clarificationScope(requester))) && this.receiptDispatch(id);
       if (may && !read) this.openChats.changing(id);

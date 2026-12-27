@@ -6332,6 +6332,10 @@ test("switching the default Calendar separates overlapping IDs and never reroute
     const done = (data: unknown) => Response.json({ result_type: "completed", data });
     if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "same-calendar", primary: true, accessRole: "owner" }] });
+    if (tool === "GOOGLECALENDAR_EVENTS_GET") {
+      assert.deepEqual([account, args.calendar_id, args.event_id], ["ca-b", "same-calendar", "same-event"]);
+      return done({ id: "same-event", summary: "Account B", start: { dateTime: new Date(now + HOUR).toISOString() }, end: { dateTime: new Date(now + 2 * HOUR).toISOString() } });
+    }
     if (tool === "GOOGLECALENDAR_EVENTS_LIST") return done({ items: [{ id: "same-event", status: "confirmed", summary: account === "ca-cal" ? "Account A" : "Account B",
       created: new Date(now - 1000).toISOString(), start: { dateTime: new Date(now + HOUR).toISOString() },
       end: { dateTime: new Date(now + 2 * HOUR).toISOString() }, organizer: { email: "owner@example.test" },
@@ -6585,6 +6589,27 @@ test("an invite being accepted can't be answered from the calendar in another wi
   await accepting;
   assert.deepEqual(writes.map((args) => args.rsvp_response), ["accepted"]);
   assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
+});
+
+test("an RSVP that expires during account setup never reaches the calendar", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const { say, sent, invite, writes } = await invited(t);
+  await say({ type: "feed.act", id: "review", item: invite.id, action: "rsvp", answer: "no" });
+  const question = sent.findLast((frame) => frame.type === "confirm");
+  assert.ok(question);
+  const provider = globalThis.fetch;
+  let checked = false;
+  globalThis.fetch = (async (input, init) => {
+    const response = await provider(input, init);
+    if (!checked && String(input).includes("/connected_accounts")) {
+      checked = true;
+      t.mock.timers.tick(HOUR);
+    }
+    return response;
+  }) as typeof fetch;
+  await say({ type: "confirm.answer", id: question.id, yes: true, source: "tap" });
+  assert.ok(checked);
+  assert.deepEqual(writes, []);
 });
 
 test("a question about an invite can't answer it while an accept is on its way, and closes once it's answered", async (t) => {
