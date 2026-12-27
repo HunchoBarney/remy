@@ -163,6 +163,63 @@ test("a reply that never went isn't taken for an older one with the same words, 
   }
 });
 
+for (const mail of [false, true]) {
+  for (const order of [["a", "b"], ["b", "a"]]) test(`one hidden receipt cannot settle two Home approvals: Mail ${mail}, replay ${order}`, async (t) => {
+    const box = mailbox(undefined);
+    const { start, composio } = home(t, [box], mail ? { MAIL_VIEW: "on" } : {});
+    const deliveries: FakeMail[] = [];
+    let attempts = 0;
+    t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => {
+      if (!String(init?.body).includes("GMAIL_REPLY_TO_THREAD")) return composio.send(url, init);
+      if (++attempts === 2) deliveries.push({ id: "m9", thread: "t1", from: "me@example.test", subject: "Re: Kitchen quote", text: "Yes", at: Date.now(), labels: ["SENT"] });
+      return Response.json({ error: { message: "unavailable" } }, { status: 503 });
+    }) as typeof fetch);
+    let window = start().open();
+    const press = (name: string) => window.say({ type: "feed.send", id: crypto.randomUUID(), replies: [{ item: ITEM, text: "Yes", key: "compose-" + name }] });
+    await window.say({ type: "feed.get", id: "feed", mail: true });
+    for (const name of ["a", "b"]) assert.equal((await press(name)).failed?.[0].maybe_sent, true);
+    assert.deepEqual([attempts, deliveries.length], [2, 1]);
+    window = start().open();
+    box.mail!.push(...deliveries);
+    const results = [];
+    for (const name of order) {
+      const answer = await press(name);
+      results.push([answer.sent, answer.failed?.[0].maybe_sent]);
+    }
+    assert.deepEqual([results, attempts, window.sent.some((one) => one.type === "activity")], [[[[], true], [[], true]], 2, false]);
+  });
+
+  for (const stamp of ["seconds", "precise", "later"]) test(`a prior Home receipt does not settle a new attempt: Mail ${mail}, ${stamp}`, async (t) => {
+    const first = Math.floor(Date.now() / 1000) * 1000;
+    let now = first;
+    t.mock.method(Date, "now", () => now);
+    const box = mailbox({ id: "m9", threadId: "t1", labelIds: ["SENT"] });
+    const { start, composio } = home(t, [box], mail ? { MAIL_VIEW: "on" } : {});
+    let attempts = 0;
+    t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => {
+      if (String(init?.body).includes("GMAIL_REPLY_TO_THREAD") && ++attempts > 1) return Response.json({ error: { message: "unavailable" } }, { status: 503 });
+      const response = await composio.send(url, init);
+      if (stamp === "precise" || !String(init?.body).includes("GMAIL_FETCH_MESSAGE_BY_")) return response;
+      const body = await response.json() as any;
+      for (const one of body.data.messages ?? [body.data]) if (one.labelIds?.includes("SENT")) one.messageTimestamp = Date.parse(one.messageTimestamp) / 1000;
+      return Response.json(body);
+    }) as typeof fetch);
+    let window = start().open();
+    const press = (name: string) => window.say({ type: "feed.send", id: crypto.randomUUID(), replies: [{ item: ITEM, text: "Yes", key: "compose-" + name }] });
+    await window.say({ type: "feed.get", id: "feed", mail: true });
+    assert.deepEqual((await press("a")).sent, [ITEM]);
+    now += 500;
+    assert.equal((await press("b")).failed?.[0].maybe_sent, true);
+    window = start().open();
+    const earlier = { id: "m9", thread: "t1", from: "me@example.test", subject: "Re: Kitchen quote", text: "Yes", at: first, labels: ["SENT"] };
+    box.mail!.push(earlier);
+    now += 1000;
+    if (stamp === "later") box.mail!.push({ ...earlier, id: "m10", at: first + 1000 });
+    const replay = await press("b");
+    assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, attempts], stamp === "later" ? [[ITEM], undefined, 2] : [[], true, 2]);
+  });
+}
+
 test("a reply Gmail confirms after its account was removed says nothing of whom or what it answered", async (t) => {
   let confirm = () => {};
   const { start, composio } = home(t, [mailbox({ id: "m9", threadId: "t1", labelIds: ["SENT"] })]);
