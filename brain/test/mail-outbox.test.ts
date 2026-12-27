@@ -584,6 +584,24 @@ test("reopening an old failure without a revision cannot autosave over a newer d
   assert.ok(saved.type === "error" || (saved.draft && saved.draft !== draft));
 });
 
+for (const changed of ["before", "after"]) test("moving From preserves an external edit " + changed + " autosave", async () => {
+  const { ask, mine, other, composio } = setup();
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  const external = () => mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: "Elsewhere" });
+  if (changed === "before") external();
+  const result = await ask({ type: "mail.draft.save", compose: { ...compose, draft, opened, text: "One?" } });
+  if (changed === "after") {
+    assert.ok(result.opened && result.opened !== opened && result.draft === draft);
+    external();
+    const discard = await ask({ type: "mail.draft.discard", account: work, draft: { id: draft, opened: result.opened } });
+    assert.equal(discard.type, "error");
+  } else assert.equal(result.type, "error");
+  const moved = await ask({ type: "mail.draft.save", compose: { ...compose, account: home, text: "One?" } });
+  assert.deepEqual([mine.get(mine.drafts.get(draft)!)?.text, other.get(other.drafts.get(moved.draft)!)?.text], ["Elsewhere", "One?"]);
+  assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [changed === "after" ? 1 : 0, 0]);
+});
+
 test("manual discard only removes the revision open in the composer", async () => {
   const { ask, mine, composio, restart } = setup();
   const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };

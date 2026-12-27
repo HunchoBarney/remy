@@ -1313,6 +1313,17 @@ describe("sending again", () => {
     expect(t.count("mail.send")).toBe(1)
   })
 
+  it.each([false, true])("never autosaves an older failed compose over an unknown revision (kept: %s)", async (kept) => {
+    const saved = compose({ draft: "d1", ...(kept && { draft_files: true as const }) })
+    const t = await stuck("failed", { compose: saved })
+    t.desk.reopen("k1")
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(t.count("mail.draft.save")).toBe(kept ? 0 : 1)
+    if (!kept) expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+    expect(t.count("mail.draft.discard")).toBe(0)
+    expect(t.count("mail.send")).toBe(0)
+  })
+
   it.each([false, true])("removes the sole upload before the first autosave after a restart (compact: %s)", async (more) => {
     const saved = compose({ draft: "d1", opened: "a-1", files: [{ key: "uploaded", name: "menu.pdf", mime: "application/pdf", size: 10 }] })
     const t = await stuck("failed", more ? { more, compose: undefined } : { compose: saved })

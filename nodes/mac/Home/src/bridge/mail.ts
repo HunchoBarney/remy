@@ -414,7 +414,7 @@ export class MailDesk extends MailReader {
     this.sentFrom.delete(compose.key)
     const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, opened: compose.opened ?? from.opened, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
     if (composer.thread && !composer.card) for (const other of Object.values(this.state.composers)) if (!other.card && other.thread === composer.thread && other.account === composer.account) this.close(other.key)
-    if (composer.kind === "new" && compose.draft && compose.files?.length && !this.writing.files.get(compose.draft)?.files.length) this.writing.files.set(compose.draft, { files: compose.files })
+    if (composer.kind === "new" && compose.draft && compose.files?.length && !this.writing.files.get(compose.draft)?.files.length) this.writing.files.set(compose.draft, { files: [], hadUploads: true })
     this.composer(key, composer)
     if (composer.thread && !composer.card) openMail({ account: composer.account, thread: composer.thread })
     else showMail()
