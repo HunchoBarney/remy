@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState, type ReactNode } from "react"
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react"
 import { motion } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
 import { ChevronLeft, ChevronRight, Minus, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume1, Volume2, VolumeX } from "lucide-react"
@@ -345,6 +345,24 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   const client = useClient()
   const { settings, deviceStates, features, connection, errors, stale } = useRemyState()
   const [chosen, setChosen] = useState<string | null>(null)
+  const deviceList = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const list = deviceList.current
+    if (!list || typeof ResizeObserver === "undefined") return
+    let height = list.clientHeight
+    const observer = new ResizeObserver(() => {
+      const previous = height
+      height = list.clientHeight
+      if (height >= previous) return
+      const focused = list.querySelector(":scope > button:focus")?.getBoundingClientRect()
+      if (!focused || focused.height > height) return
+      const top = list.getBoundingClientRect().top + list.clientTop
+      if (focused.top < top) list.scrollTop += focused.top - top
+      else if (focused.bottom > top + height) list.scrollTop += focused.bottom - top - height
+    })
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [])
   const own = useState(false)
   const [adding, setAdding] = given ? [given.on, given.set] : own
   const offline = connection === "offline"
@@ -377,7 +395,7 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
       <aside className="grid min-h-0 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] items-center gap-x-2 px-3 pt-1 pb-2 group-data-[room~=580]/view:grid-cols-1 group-data-[room~=580]/view:grid-rows-[auto_auto_minmax(0,1fr)] group-data-[room~=580]/view:pb-4">
         {links && <NewButton label="Add a device" className="mb-2 w-auto group-data-[room~=580]/view:mb-3 group-data-[room~=580]/view:w-full" disabled={adding || connection !== "online"} aria-pressed={adding} onClick={() => setAdding(true)} />}
         <p className={cn("mb-2 h-5 truncate px-2 text-small text-muted-foreground tabular", links && "text-right group-data-[room~=580]/view:text-left")}>{connection !== "online" || !seen || listError || stale.devices !== undefined || (computers && !computers.ready) ? "" : onlineWords(seen, coders)}</p>
-        <nav aria-label="Your devices" className="-m-1 col-span-full row-start-2 min-h-0 self-stretch p-1 space-y-0.5 overflow-y-auto group-data-[room~=580]/view:row-start-3">
+        <nav ref={deviceList} aria-label="Your devices" className="-m-1 col-span-full row-start-2 min-h-0 self-stretch p-1 space-y-0.5 overflow-y-auto group-data-[room~=580]/view:row-start-3">
           {!offline && listError && <div className="mb-2 rounded-lg bg-card wrap-anywhere"><InlineError message={listError} onRetry={() => client.loadDevices()} /></div>}
           {!seen && [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />)}
           {entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => show(e.id)} />)}
