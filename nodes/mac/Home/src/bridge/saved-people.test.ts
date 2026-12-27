@@ -282,7 +282,7 @@ function bothSources() {
   home.online([{ slug: "gmail", name: "Gmail", status: "connected" }, { slug: "googlecalendar", name: "Google Calendar", status: "connected" }])
   home.push({ type: "features", types: [MAIL_CAPABILITY] })
   const sources = sourcesOf(home.client.contacts)
-  const meetings = (past?: typeof cleo[], future?: typeof cleo[], age = 0, failed = false) => {
+  const meetings = (past?: typeof cleo[], future?: typeof cleo[], age = 0, failed = false, checkedAt = Date.now()) => {
     sources.loadMeetings()
     const asks = home.sent.filter(m => m.type === "calendar.get").filter(m => m.id.startsWith("contacts-meetings-")).slice(-2)
     expect(asks).toHaveLength(2)
@@ -292,7 +292,7 @@ function bothSources() {
       const calendars = [{ id: "c", name: "Work", source: "googlecalendar", color: "#888", shown: true, writable: true }]
       const start = from + DAY
       const events = attendees.length ? [{ id, calendar: "c", title: "Lunch", start, end: start + 1000, attendees }] : []
-      const checks = [{ slug: "googlecalendar", status: failed ? "failed" as const : "ok" as const, checked_at: Date.now() }]
+      const checks = [{ slug: "googlecalendar", status: failed ? "failed" as const : "ok" as const, checked_at: checkedAt }]
       home.push({ type: "calendar", id, from, to, calendars, events, age, checks })
     })
   }
@@ -348,6 +348,38 @@ it("distinguishes newly returned Sent rows from another mailbox kept through a p
   close()
   vi.setSystemTime(START + 4 * DAY)
   expect(open().names()).toEqual([dev.name])
+})
+
+it("counts a cached page only once when its provider check is already 45 minutes old", () => {
+  const checked = Date.parse("2026-12-20T10:00:00Z")
+  const age = 45 * 60_000
+  vi.setSystemTime(checked + age)
+  const { meetings } = bothSources()
+  meetings([cleo], [], age, false, checked)
+  close()
+  expect(JSON.parse(disk()!).people).toMatchObject([{ name: cleo.name, at: checked }])
+  vi.setSystemTime(checked + 3 * DAY - 1)
+  expect(open().names()).toEqual([cleo.name])
+  vi.advanceTimersByTime(1)
+  expect(disk()).toBeNull()
+})
+
+it("preserves the meeting check when an edit replaces the event and its guest becomes a saved contact", () => {
+  const { home, meetings } = bothSources()
+  meetings([cleo], [])
+  const { contacts, edits } = home.client
+  const original = contacts.snapshot().meetings!.rows[0]
+  vi.setSystemTime(START + DAY)
+  edits.saved(original, { title: "Brunch" })
+  expect(contacts.meeting(original.id)).toMatchObject({ title: "Brunch" })
+  expect(contacts.meeting(original.id)).not.toBe(original)
+  contacts.keep([saved("1", cleo.name, cleo.email)])
+  close()
+  expect(JSON.parse(disk()!).people).toMatchObject([{ id: "saved:1", name: cleo.name, at: START }])
+  expect(open().names()).toEqual([cleo.name])
+  close()
+  vi.setSystemTime(START + 3 * DAY)
+  expect(open().names()).toEqual([])
 })
 
 it("counts the age of a cached meeting and clears its saved guest at sign-out", () => {
