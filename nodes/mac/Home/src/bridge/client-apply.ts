@@ -74,7 +74,7 @@ function applyConnectionFrame(host: ClientHost, message: Extract<Inbound, { type
   const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" || failedLate ? "offline" : "connecting"
   const stale = session.freshAt.apps === undefined ? s.stale : { ...s.stale, apps: session.freshAt.apps }
   clearTimeout(session.feedTimer)
-  host.set({ connection, featuresCurrent: false, stale, hosted: null, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+  host.set({ connection, featuresCurrent: false, feedCurrent: false, stale, hosted: null, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
   if (s.connection === "online" && client.state.calendarGrid && !hello) client.browseCalendar(client.state.calendarGrid.from, client.state.calendarGrid.to, true)
   const year = client.state.calendarYear
   if (s.connection === "online" && year && !hello) host.year.open(year.from, year.to, true)
@@ -320,6 +320,7 @@ function applyFeedFrame(host: ClientHost, message: Extract<Inbound, { type: "fee
     newerMail,
     partial,
     reading,
+    feedCurrent: s.connection === "online" && (s.feedCurrent || Array.isArray(message.items)),
     loaded: { ...s.loaded, feed: s.loaded.feed || Array.isArray(message.items) },
   })
 }

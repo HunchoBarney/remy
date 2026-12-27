@@ -28,7 +28,7 @@ import { ConfirmCard, Empty, Section, ShowMore } from "./cards"
 import { InlineError } from "./inline-error"
 import { later } from "./later"
 import { emptyReason } from "./connection-notice"
-import { accountRows, issues } from "@/bridge/connections"
+import { accountRows, feedSources, issues } from "@/bridge/connections"
 import { PressRow, RowActions } from "./press-row"
 import { All, Mark, Row, ROW_CARD, RowButton, SlimWords, useNewRows } from "./row"
 import { openDetail } from "@/lib/detail"
@@ -435,7 +435,8 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
   const { apps, confirms, loaded, connection, errors, replyEdits, paused, stale, reading } = state
   const { feed, count: inboxCount, needs, pendingMail } = inboxItems(state, judged)
   const incomplete = issues(state)
-  const checked = apps.length > 0 && accountRows(state).every(row => row.healthy)
+  const accounts = accountRows(state)
+  const checked = apps.length > 0 && accounts.every(row => row.healthy)
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const [tab, setTab] = useState<"you" | "waiting">("you")
   const [more, setMore] = useState(false)
@@ -469,7 +470,14 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
   const bare = stream && empty && (loaded.feed || connection === "offline" || Boolean(errors["load-feed"]))
   if (bare && !decisions && !newRows) return null
   /** In the new app the list is always here, and an empty one says how things stand in a word or two. */
-  const quiet = newRows && bare && clear && !confirms.length ? connection === "offline" ? "Offline" : paused ? "Remy is paused" : incomplete.size || errors["load-feed"] || errors["load-apps"] ? "Not everything could be checked" : "Nothing right now" : undefined
+  const calendarPending = apps.some(app => app.slug === "googlecalendar" && app.status === "connected") && (state.calendar?.checkedAt === undefined || stale.calendar !== undefined)
+  const unavailable = accounts.some(({ app, account }) => feedSources.has(app.slug) && account.status !== "connected")
+  const failed = unavailable || incomplete.size || errors["load-apps"] || state.calendar?.incomplete?.length || state.calendar?.conflicting
+  const checking = checkingApps || !current || !state.feedCurrent || reading.length > 0 || pendingMail || calendarPending
+  const status = newRows && empty && connection !== "offline" && !paused
+    ? failed ? "Not everything could be checked" : loaded.feed && checking ? "Checking…" : undefined
+    : undefined
+  const quiet = newRows && bare && clear ? connection === "offline" ? "Offline" : paused ? "Remy is paused" : status ?? "Nothing right now" : undefined
   return (
     <Section
       title={title}
@@ -507,7 +515,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
         <div className="mb-0 empty:hidden"><Approvals /></div>
         {bare ? quiet && <Empty>{quiet}</Empty> : empty && (connection === "offline" || (paused && !(loaded.feed && loaded.apps))) ? (
           <Empty>{emptyReason({ apps, connection, paused })}</Empty>
-        ) : !loaded.feed || checkingApps || (empty && (pendingMail || reading.length > 0 || (stale.feed !== undefined && !paused && !errors["load-feed"]))) ? (
+        ) : status ? <Empty>{status}</Empty> : !loaded.feed || checkingApps || (empty && (pendingMail || reading.length > 0 || (stale.feed !== undefined && !paused && !errors["load-feed"]))) ? (
           !errors["load-feed"] && !(checkingApps && errors["load-apps"]) && <div className={cn("space-y-1 px-3", newRows && "py-3")}>{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
         ) : empty && (incomplete.size || errors["load-apps"] || errors["load-feed"]) ? newRows && <Empty>Not everything could be checked</Empty> : empty ? (
           tab === "you" && onConnect && apps.length === 0 ? (
