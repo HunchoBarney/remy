@@ -1,6 +1,6 @@
 import type { Tool } from "@openai/agents";
 import { object, jsonTool } from "./shared.ts";
-import { unknownOutcome } from "../apps.ts";
+import { DraftNotStarted, unknownOutcome } from "../apps.ts";
 import { Refusal } from "../calendar.ts";
 import type { RequestMail } from "../core-contract.ts";
 import type { MailCompose, MailMessage } from "../mail-contract.ts";
@@ -68,6 +68,7 @@ async function save(desk: MailDesk, mail: MailCompose, messages: MailMessage[], 
   try {
     await desk.saveForAgent(mail.account, mail, messages.flatMap((message) => message.draft !== undefined ? [message.text ?? htmlText(message.html ?? "")] : []));
   } catch (error) {
+    if (error instanceof DraftNotStarted) return { ok: false, unsure: false, text: error.message };
     if (!(error instanceof MissingDraftReceipt) && !unknownOutcome(error)) throw error;
     return { ok: false, unsure: true, text: "Gmail didn't confirm saving the draft. It may have gone through. Don't repeat it. Check Drafts first." };
   }
@@ -229,7 +230,7 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
     if (its && given.length === 1 && given[0].account === mail.account && given[0].thread === mail.thread &&
         !mail.cc && its.reply?.bound && mail.to.length === 1 && mail.to[0] === its.reply.to) {
       const result = await save(desk, mail, its.messages, drafted);
-      return result.ok ? result.text : "Unconfirmed: " + result.text;
+      return result.ok ? result.text : (result.unsure ? "Unconfirmed: " : "Failed: ") + result.text;
     }
     if (!ask) throw new Refusal("He needs to confirm who the draft is for.");
     return question(ready, true);

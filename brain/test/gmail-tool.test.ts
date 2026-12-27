@@ -138,6 +138,34 @@ test("a nested reply address cannot be ignored in favor of an outer From", async
   }
 });
 
+test("a failed draft session never counts as an unanswered Gmail write", async () => {
+  for (const failure of ["session", "network", "execute", "lost"]) {
+    const { give, ask, asked, desk, composio } = asking();
+    const agent = give([{ app: "gmail", key: work, access: "write" }], undefined, undefined, { ask })!;
+    await agent.use({ action: "draft", to: "alex@example.test", body: "Friday" }).catch(() => {});
+    composio.calls.length = 0;
+    const fetch = composio.fetch;
+    let setups = 0;
+    composio.fetch = async (input, init) => {
+      if (String(input).endsWith("/tool_router/session") && composio.of("GMAIL_GET_PROFILE").length && composio.of("GMAIL_LIST_SEND_AS").length) {
+        setups++;
+        if (failure === "session") return Response.json({}, { status: 500 });
+        if (failure === "network") throw new TypeError("lost session response");
+      }
+      return fetch(input, init);
+    };
+    composio.fault = (tool) => tool !== "GMAIL_CREATE_EMAIL_DRAFT" ? undefined : failure === "lost" ? "lost" : { status: 500 };
+    const result = await saveApprovedDraft(desk, "all", asked[0].action.arguments, new AbortController().signal);
+    const attempted = failure === "execute" || failure === "lost";
+    assert.equal(setups, 1);
+    assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, attempted ? 1 : 0);
+    assert.equal(composio.of("GMAIL_UPDATE_DRAFT").length, 0);
+    assert.equal(result.ok, false);
+    assert.equal("unsure" in result && result.unsure, attempted);
+    assert.match(result.text, attempted ? /may have gone through/ : /draft wasn't saved/);
+  }
+});
+
 test("a read that failed before a draft write is different from a lost write receipt", async () => {
   for (const failed of ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_GET_PROFILE", "GMAIL_LIST_SEND_AS", "GMAIL_CREATE_EMAIL_DRAFT"]) {
     const reading = failed !== "GMAIL_CREATE_EMAIL_DRAFT";
