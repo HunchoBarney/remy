@@ -32,6 +32,7 @@ export interface SavedReply {
   /** The feed item Home sent this reply for without Gmail saying whether it went, whatever he has written since. */
   tried?: string;
   triedHere?: boolean;
+  recovered?: { version: number; at: number; hash: string };
   /** What Gmail's copy may say while it is still this one, his last words first. None for a row from before they were kept. */
   copies: string[];
   /** The message in Mail it was saved from. */
@@ -131,9 +132,13 @@ export class SavedReplies {
     const row = this.sql.exec("SELECT version, text, person, draft, composer, state, since, tried, copies FROM feed_saved WHERE mailbox = ? AND thread = ?", mailbox, thread).toArray()[0];
     if (!row) return undefined;
     const state = row.state === "saving" && this.now() - Number(row.since) >= SAVING_MS ? "failed" : row.state as SavedReply["state"];
+    const tried = row.tried == null ? undefined : String(row.tried);
+    const [version, at, hash] = tried?.startsWith("!") ? tried.slice(1).split(":") : [];
     return { version: Number(row.version), text: state === "failed" ? "" : String(row.text), ...(row.person == null ? {} : { to: String(row.person) }),
       ...(row.draft == null ? {} : { draft: String(row.draft) }), state,
-      ...(state === "native" && row.composer != null ? { replaced: true as const } : {}), ...(row.tried == null ? {} : { tried: String(row.tried).replace(/^=/, ""), triedHere: String(row.tried).startsWith("=") }),
+      ...(state === "native" && row.composer != null ? { replaced: true as const } : {}),
+      ...(version ? Number(version) >= this.now() - KEPT_MS ? { recovered: { version: Number(version), at: Number(at), hash } } : {}
+        : tried ? { tried: tried.replace(/^=/, ""), triedHere: tried.startsWith("=") } : {}),
       ...(row.composer ? { composer: String(row.composer) } : {}), copies: row.copies != null ? JSON.parse(String(row.copies)) as string[] : row.text ? [String(row.text)] : [] };
   }
 
@@ -293,7 +298,8 @@ export class SavedReplies {
   }
 
   /** It's settled whether that one went. */
-  sure(item: string): void {
+  sure(item: string, recovered?: { hash: string; at: number }): void {
+    if (recovered) this.sql.exec("UPDATE feed_saved SET tried = '!' || version || ':' || ? || ':' || ? WHERE tried = ?", recovered.at, recovered.hash, item);
     this.sql.exec("UPDATE feed_saved SET tried = NULL WHERE tried IN (?, ?)", item, "=" + item);
   }
 
@@ -309,8 +315,10 @@ export class SavedReplies {
   private put(mailbox: string, thread: string, reply: { text: string; to?: string; draft?: string; composer?: string; state: SavedReply["state"]; copies: string[] }): number {
     const now = this.now(), before = this.find(mailbox, thread);
     const version = Math.max(now, (before?.version ?? 0) + 1);
+    const prior = before?.recovered;
+    const tried = prior ? "!" + prior.version + ":" + prior.at + ":" + prior.hash : before?.tried;
     this.sql.exec("INSERT OR REPLACE INTO feed_saved (mailbox, thread, version, text, person, draft, composer, state, since, tried, copies) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      mailbox, thread, version, reply.text, reply.to ?? null, reply.draft ?? null, reply.composer ?? null, reply.state, now, before?.tried ?? null, JSON.stringify(reply.copies));
+      mailbox, thread, version, reply.text, reply.to ?? null, reply.draft ?? null, reply.composer ?? null, reply.state, now, tried ?? null, JSON.stringify(reply.copies));
     return version;
   }
 }

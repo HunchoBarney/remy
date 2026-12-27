@@ -22,6 +22,7 @@ const REVIEW = "Open the conversation and check Sent before sending this reply."
 const NO_ANSWER = "Gmail didn't say whether it sent";
 
 type Receipt = { thread?: string; id?: string; at?: number };
+type SavedAttempt = { at: number; same: boolean; recovered?: boolean };
 
 export interface MailCourier {
   /** Sends it, once. */
@@ -31,7 +32,7 @@ export interface MailCourier {
   mailbox?(account: string): Promise<string>;
   firstReply?(mail: MailCompose): Promise<boolean>;
   draftHistory?(mail: MailCompose): Promise<"retired" | "active" | undefined>;
-  held?(mail: MailCompose): Promise<{ at: number; same: boolean } | undefined>;
+  held?(mail: MailCompose, hash?: string): Promise<SavedAttempt | undefined>;
   sent(mail: MailCompose, since: number, asked?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>): Promise<Receipt | "earlier" | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
   gone(mail: MailCompose): Promise<void>;
@@ -319,9 +320,9 @@ export class MailOutbox {
   }
 
   private async markers(mail: MailCompose, thread: string, scoped = false) {
-    if (!this.courier.mailbox || !this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_unsure'").toArray().length) return () => [];
+    if (!this.courier.mailbox || !this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_unsure'").toArray().length) return Object.assign(() => [], { hash: undefined });
     const hashes = await approvalHashes(await this.courier.mailbox(mail.account), thread, mail.to[0], mail.text);
-    return () => approvalMarkers(this.sql, scoped ? [hashes[0]] : hashes);
+    return Object.assign(() => approvalMarkers(this.sql, scoped ? [hashes[0]] : hashes), { hash: hashes[0] });
   }
 
   private couldBeHome(mail: MailCompose) {
@@ -363,7 +364,8 @@ export class MailOutbox {
     const home = row.tried === undefined && this.homeSent(mail, row.at);
     if (home) mail = homeReply(mail);
     const markers = home && thread ? await this.markers(mail, thread) : undefined;
-    const held = home && markers ? await this.courier.held?.(mail) : undefined;
+    const held = home && markers ? await this.courier.held?.(mail, markers.hash) : undefined;
+    if (held?.recovered) return false;
     if (row.tried !== undefined && at && !await this.eligible(mail, row.tried, thread, at)) return false;
     const matches = id && this.pending(mail).length ? (await this.courier.evidence?.(mail.account, id).catch(() => undefined))?.matches : undefined;
     const current = this.row(mail.key);
@@ -476,18 +478,20 @@ export class MailOutbox {
     let markers: (() => HomeApproval[]) | undefined;
     const unreviewed = mail.thread && !mail.shown && !mail.seen && this.couldBeHome(mail);
     let history: "retired" | "active" | undefined;
-    let held: { at: number; same: boolean } | undefined;
+    let held: SavedAttempt | undefined;
     if (mail.thread && this.couldBeHome(mail)) {
       try {
-        markers = await this.markers(homeReply(mail), mail.thread, true);
-        held = await this.courier.held?.(homeReply(mail));
+        const approval = await this.markers(homeReply(mail), mail.thread, true);
+        markers = approval;
         if (unreviewed) history = await this.courier.draftHistory?.(mail);
+        held = await this.courier.held?.(homeReply(mail), approval.hash);
       } catch (error) {
         return this.set(mail.key, "failed", this.courier.reason(error));
       }
       if (this.row(mail.key)?.state !== "held") return;
     }
     const home = this.homeSent(mail, pressed, markers?.()) ?? (held && { at: held.at, asked: pressed, draft: undefined });
+    if (held?.recovered && (unreviewed || home?.at !== held.at)) return this.set(mail.key, "failed", REVIEW);
     const retired = history === "retired";
     const original = unreviewed && home && (retired || (held?.same && held.at === home.at));
     const saved = mail.draft || mail.base !== undefined || held || history || home?.draft === "saved";
@@ -501,6 +505,7 @@ export class MailOutbox {
       const copy = await this.courier.sent(homeReply(mail), home.at, home.asked).catch(() => undefined);
       if (this.row(mail.key)?.state !== "held") return;
       if (copy !== "earlier") {
+        if (held?.recovered) return this.set(mail.key, "failed", REVIEW);
         this.sql.exec(`INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked)
           SELECT ?, ?, ?, '', '', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mail_from_home WHERE key = ?)`,
           crypto.randomUUID(), mail.account, mail.thread!, home.at, mail.key, home.asked, mail.key);

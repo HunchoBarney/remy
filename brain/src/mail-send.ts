@@ -138,6 +138,7 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
       }
       return { thread: mail.thread, id: messageId(found), at };
     }
+    if (scope && questions.some((one) => one.at === asked && !reviewed.has(one.id))) return;
     return asked > since && await onlyEarlierSent(copies, mail, since, run, mayAnswer) ? "earlier" : undefined;
   }
   const rows = await sentRows(run, { to: mail.to[0] });

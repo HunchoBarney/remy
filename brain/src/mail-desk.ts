@@ -134,18 +134,15 @@ export class MailDesk {
         const route = await this.route(mail.account), run = this.reader(route);
         const rows = await sentRows(run, { thread: mail.thread! });
         const incoming = rows.filter((row) => !gmailLabels(row).has("DRAFT") && !gmailLabels(row).has("SENT"));
-        const id = incoming.length === 1 && messageId(incoming[0]);
-        if (!id) return false;
-        const item = "gmail:" + await sha256(route.id) + ":" + id;
-        if (host.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_hidden'").toArray().length
-          && host.sql.exec("SELECT 1 FROM feed_hidden WHERE id = ? AND until > ?", item, Date.now()).toArray().length) return false;
+        if (incoming.length !== 1 || !messageId(incoming[0])) return false;
         return !await uniqueSent(rows.filter((row) => gmailLabels(row).has("SENT")), mail, 0, run);
       },
       draftHistory: async (mail) => this.replies.draftHistory(await sha256((await this.route(mail.account)).id), mail),
-      held: async (mail) => {
+      held: async (mail, hash) => {
         if (!mail.thread) return;
         const mailbox = await sha256((await this.route(mail.account)).id);
         const saved = this.replies.find(mailbox, mail.thread);
+        if (saved?.recovered && saved.recovered.hash === hash) return { at: saved.recovered.at, same: false, recovered: true };
         if (!saved?.tried?.startsWith("gmail:" + mailbox + ":") || saved.to !== mail.to[0].toLowerCase()) return;
         const row = this.host.sql.exec("SELECT at, text FROM feed_unsure WHERE item = ?", saved.tried).toArray()[0];
         if (!row || deliveryText(String(row.text)) !== deliveryText(mail.text)) return;

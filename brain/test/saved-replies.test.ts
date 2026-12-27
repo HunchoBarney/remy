@@ -2456,7 +2456,7 @@ async function resolvedSave(t: TestContext, enabled: boolean, changed: boolean) 
   restart(true);
   desk().outbox.next();
   assert.equal(sql.exec("SELECT 1 FROM mail_from_home").toArray().length, 0);
-  return { ...all, sent, now, revision };
+  return { ...all, sent, now, revision, advance: (ms: number) => { now += ms; } };
 }
 
 for (const enabled of [false, true]) for (const changed of [false, true]) for (const missing of [false, true]) {
@@ -2480,7 +2480,7 @@ for (const enabled of [false, true]) for (const changed of [false, true]) for (c
 
 for (const enabled of [false, true]) for (const fresh of ["new words", "second question"]) {
   test("a new review after Home finishes checking: " + JSON.stringify({ enabled, fresh }), async (t) => {
-    const { saved, compose, say, sent, now, restart, desk, replies, out, asksAgain } = await resolvedSave(t, enabled, true);
+    const { saved, compose, say, sent, now, restart, desk, replies, out, asksAgain, settle } = await resolvedSave(t, enabled, true);
     const second = fresh === "second question";
     if (second) await asksAgain(now - 1000);
     const text = second ? NEW : OLD;
@@ -2490,6 +2490,7 @@ for (const enabled of [false, true]) for (const fresh of ["new words", "second q
     restart(true);
     await say({ type: "mail.send", compose: { ...next, base: kept.version, draft: kept.draft }, hold: 0 });
     await desk().outbox.run();
+    await settle();
     assert.deepEqual([replies(), out()], [[NEW, text], [NEW, text]]);
   });
 }
@@ -2502,6 +2503,39 @@ test("snoozing the original question does not use the saved reply", async (t) =>
   await desk().outbox.run();
   assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
 });
+
+for (const enabled of [false, true]) for (const via of ["Home", "save", "queued", "unseen", "unknown"]) {
+  test("the original review stays with the first answer: " + JSON.stringify({ enabled, via }), async (t) => {
+    const { now, advance, sent, mine, saved, item, compose, say, sql, restart, desk, mailbox, replies, composio, settle, asksAgain } = await resolvedSave(t, enabled, true);
+    const old = compose(NEW, { shown: ["a1"] });
+    const prior = desk().replies.find(mailbox, "a").recovered;
+    assert.ok(prior?.hash && prior.at && prior.version === saved.version);
+    let current = saved;
+    if (via === "save") current = await say({ type: "mail.draft.save", compose: compose(OLD, { key: "compose-2", draft: saved.draft }), base: saved.version });
+    if (via === "unseen") await asksAgain(now - 1000);
+    else if (via !== "unknown") mine.messages.splice(mine.messages.indexOf(sent), 1);
+    const id = mine.drafts.get(current.draft);
+    assert.ok(id);
+    if (via === "queued") {
+      await say({ type: "mail.send", compose: old, hold: 10000 });
+      advance(10000);
+    }
+    restart(true);
+    if (via === "unknown") composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 503 } : undefined;
+    if (via === "Home") assert.deepEqual((await say(fromHome(item, NEW, { saved: current.version }))).sent, []);
+    else if (via !== "queued") await say({ type: "mail.send", compose: old, hold: 0 });
+    await desk().outbox.run();
+    await settle();
+    const kept = desk().replies.find(mailbox, "a");
+    assert.deepEqual([replies(), kept?.version, kept?.recovered, mine.drafts.get(current.draft),
+      composio.of("GMAIL_DELETE_DRAFT").length, sql.exec("SELECT 1 FROM mail_outbox WHERE tried IS NOT NULL OR state = 'sent'").toArray().length],
+      [[NEW], current.version, prior, id, 0, 0]);
+    if (via === "save") {
+      advance(prior.version + 30 * 24 * HOUR + 1 - now);
+      assert.equal(desk().replies.find(mailbox, "a").recovered, undefined);
+    }
+  });
+}
 
 test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {
   const { say, mine, composio, replies, out, compose, item, inside } = await both(t);
