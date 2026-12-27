@@ -49,5 +49,5 @@ export class MailLoader {
   again() { this.desk?.again() }
   dispose() { this.desk?.dispose() }
 
-  find: MailDesk["find"] = async (query, limit) => (await this.load()).find(query, limit)
+  find: MailDesk["find"] = async (...args) => (await this.load()).find(...args)
 }
