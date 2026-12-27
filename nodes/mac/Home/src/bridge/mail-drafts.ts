@@ -1,5 +1,5 @@
-import { written, composeOf, newKey, filesOf, replySubject, sameAddress, savedDraft, theirs, uploading } from "@/lib/mail-compose"
-import { CHECK_REPLACEMENT, OVER_ERROR, type MailAnswer, type MailCompose, type MailMessage, type MailThread, type MailUpload } from "@/lib/mail"
+import { written, composeOf, newKey, filesOf, replySubject, sameAddress, savedDraft, sourceKey, theirs, uploading } from "@/lib/mail-compose"
+import { CHECK_REPLACEMENT, CHECK_REPLY, OVER_ERROR, type MailAnswer, type MailCompose, type MailMessage, type MailThread, type MailUpload } from "@/lib/mail"
 import type { Composer } from "./mail-unsent"
 import type { ConnectionAccount, FeedItem, KeptBase } from "./types"
 import type { RemyState } from "./client"
@@ -61,7 +61,7 @@ export class MailDrafts {
   private asked = new Map<string, number>()
   private items: FeedItem[] = []
   /** What each draft saved from here carries, so more can be added to it. */
-  private files = new Map<string, { account: string; revision: string; files: MailUpload[] }>()
+  private files = new Map<string, { key: string; account: string; thread?: string; revision: string; files: MailUpload[] }>()
 
   private paused = new Map<string, { stopped: string } | { replacement: string }>()
   private writable = new Set<string>()
@@ -138,13 +138,24 @@ export class MailDrafts {
     return { ...compose, draft, opened: saved.revision, base: saved.version }
   }
 
+  closeSaved(composer: Composer) {
+    const { key, kind, thread, account, draft, opened } = composer
+    if (kind === "new" && thread && draft && this.uploads(account, draft, opened)) this.desk.closed(composer)
+    else this.desk.composer(key, null)
+  }
+
   resume(thread: MailThread, message: MailMessage, text: string) {
     if (!message.draft) return
-    const key = newKey()
     const alone = thread.messages.every((one) => one.draft !== undefined)
     const his = alone ? undefined : this.find(thread.account, thread.id)
     if (his) return this.desk.composer(his.key, { shut: undefined })
     const files = this.uploads(thread.account, message.draft, message.id)
+    const cached = this.files.get(message.draft)
+    const source = thread.messages.find((one) => one.draft === message.draft && one.id === message.id)
+    const receipt = alone ? thread.seen?.length === 0 && !message.files.length && !message.inline && source?.standalone_key : sourceKey(source, message.files.length)
+    const resume = cached && files?.length === message.files.length && cached.thread === (alone ? undefined : thread.id) &&
+      cached.key === receipt && !this.desk.sent(cached.key) && !this.saves.has(cached.key) && !this.desk.composers()[cached.key]
+    const key = resume ? cached.key : newKey()
     this.desk.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
       bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, opened: message.id, saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
@@ -217,7 +228,7 @@ export class MailDrafts {
 
   private due(composer: Composer) {
     const { key, touched, drafting, other, pressed } = composer
-    return !this.stopped(composer.account) && this.desk.online(composer.account) && touched && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !uploading(composer) && !typing(composer)
+    return !this.stopped(composer.account) && this.desk.online(composer.account) && touched && !composer.reviewRequired && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !uploading(composer) && !typing(composer)
   }
 
   /** The connection is back: what Gmail didn't get is saved now. */
@@ -230,6 +241,8 @@ export class MailDrafts {
 
   /** Saves a message to Gmail. One save at a time for each, and only the latest words wait their turn. */
   save(compose: MailCompose): Promise<string | undefined> {
+    const shown = this.desk.composers()[compose.key]?.saveShown?.ids
+    if (shown) compose = { ...compose, shown }
     const held = this.saves.get(compose.key)
     if (held) {
       held.next = compose
@@ -282,12 +295,22 @@ export class MailDrafts {
           if (draft) this.desk.discard(next.account, draft, opened)
           draft = opened = undefined
         } else {
-          if (draft && opened) this.files.set(draft, { account: next.account, revision: opened, files: next.files ?? [] })
+          if (draft && opened) this.files.set(draft, { key: next.key, account: next.account, thread: next.thread, revision: opened, files: next.files ?? [] })
           else if (draft) this.files.delete(draft)
           this.failed.delete(key)
-          this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...((answer.version !== undefined || (old && draft && opened && old !== draft)) && { base: answer.version }) })
+          this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...(!entry.next && this.desk.composers()[key]?.saveShown?.ids === next.shown && { saveShown: undefined }), ...((answer.version !== undefined || (old && draft && opened && old !== draft)) && { base: answer.version }) })
         }
       } catch (error) {
+        if ((error as Error).message === CHECK_REPLY && next.thread) {
+          this.saves.delete(entry.key)
+          const now = this.desk.composers()[entry.key]
+          const refused = JSON.stringify(next.shown)
+          if (now && (!now.saveShown?.ids.length || JSON.stringify(now.saveShown.ids) === refused)) {
+            this.desk.composer(entry.key, { saved: "failed", touched: true, shut: undefined, trouble: CHECK_REPLY, reviewRequired: true, ...(JSON.stringify(now.typedShown?.ids) === refused && { typedShown: undefined }) })
+            this.desk.reread(next.account, next.thread)
+          } else if (now) this.desk.composer(entry.key, { touched: true, saved: undefined })
+          return
+        }
         if ((error as Error).message === CHECK_REPLACEMENT) {
           this.saves.delete(entry.key)
           this.desk.composer(entry.key, { other: { review: null }, saved: undefined, touched: true, shut: undefined })
@@ -440,7 +463,10 @@ export class MailDrafts {
     const fresh = composer.other?.review
     if (fresh === undefined) return composer.other?.text !== undefined
     if (!fresh?.opened || (fresh.subject !== undefined && fresh.subject !== composer.subject)) return false
-    return (["to", "cc", "bcc", "kept"] as const).every((key) => JSON.stringify(composer[key]) === JSON.stringify(fresh[key]))
+    if (!(["to", "cc", "bcc"] as const).every((key) => JSON.stringify(composer[key]) === JSON.stringify(fresh[key]))) return false
+    if (composer.thread && composer.files) return composer.other?.upload === composer.key &&
+      (composer.kind === "new" ? !fresh.kept : fresh.base === composer.base) && composer.files.every((file) => !!file.key)
+    return JSON.stringify(composer.kept) === JSON.stringify(fresh.kept)
   }
 
   /** He picked between this and the one saved somewhere else. That holds everywhere. */
@@ -451,7 +477,7 @@ export class MailDrafts {
     if (review !== undefined) {
       if (!review?.opened) return
       return this.desk.composer(key, {
-        ...(keep ? { opened: review.opened } : { ...review, typing: undefined }),
+        ...(keep ? { opened: review.opened, ...(!review.kept && !composer.files?.length && { files: undefined }) } : { ...review, typing: undefined }),
         base: review.base, other: undefined, touched: keep, saved: keep ? undefined : "saved",
       })
     }

@@ -2,7 +2,7 @@ import { useId, useImperativeHandle, useMemo, useRef, useState, type ReactNode, 
 import { X } from "lucide-react"
 import { PersonAvatar } from "@/components/person"
 import { useDirectory } from "@/components/contact-search"
-import { isAddress, readAddresses, sameAddress } from "@/lib/mail-compose"
+import { additional, isAddress, readAddresses } from "@/lib/mail-compose"
 import { type Known, matchPeople, mailPeople } from "@/lib/mail-people"
 import { cn } from "@/lib/utils"
 import { useDesk, useMail } from "./use-mail"
@@ -23,7 +23,7 @@ export function Recipients({ ref, label, value, onChange, text = "", onText, aut
   const found = on && text.trim() ? matchPeople(known, text, without ?? value) : []
   const nameOf = (email: string) => known.get(email.toLowerCase())?.name || email
   const add = (emails: string[], rest = "") => {
-    onChange([...value, ...emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)], known)
+    onChange([...value, ...additional(value, emails)], known)
     onText(rest || undefined)
     setAt(0)
   }
