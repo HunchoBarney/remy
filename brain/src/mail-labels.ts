@@ -1,7 +1,7 @@
 import { Refusal } from "./calendar-store.ts";
 import { isGmailRow } from "./gmail-metadata.ts";
 import type { LabelEdit } from "./mail-contract.ts";
-import { addresses, gmailId, type MailRun, threadMessages } from "./mail-read.ts";
+import { addresses, gmailId, type MailRun, messageId, threadId, threadMessages } from "./mail-read.ts";
 
 const userId = (id: unknown): id is string => typeof id === "string" && /^Label_[\w-]{1,194}$/.test(id);
 const same = (name: string) => name.trim().normalize("NFKC").toLowerCase();
@@ -19,6 +19,26 @@ async function labels(run: MailRun) {
   }
   if (!found.has("INBOX")) throw stale();
   return found;
+}
+
+async function confirmed(run: MailRun, thread: string, label: string, on: boolean) {
+  const seen = new Set<string>();
+  const rows = await threadMessages(async (tool, args) => {
+    const page = await run(tool, args);
+    if (!isGmailRow(page) || !Array.isArray(page.messages) || !page.messages.length
+      || [page.nextPageToken, page.next_page_token].some((token) => token != null && typeof token !== "string")
+      || [page.id, page.threadId, page.thread_id].some((id) => id !== undefined && id !== thread)) throw uncertain();
+    for (const message of page.messages) {
+      if (!isGmailRow(message) || threadId(message) !== thread
+        || [message.threadId, message.thread_id].some((id) => id !== undefined && id !== thread)) throw uncertain();
+      const id = messageId(message);
+      if (!id || seen.has(id) || !Array.isArray(message.labelIds) || !message.labelIds.every(gmailId)
+        || message.labelIds.includes(label) !== on) throw uncertain();
+      seen.add(id);
+    }
+    return page;
+  }, thread, undefined, true);
+  return rows.length > 0 && rows.length === seen.size;
 }
 
 export async function editLabel(run: MailRun, address: string, edit: LabelEdit, fields: (tool: string) => Promise<string[]>) {
@@ -69,10 +89,8 @@ export async function editLabel(run: MailRun, address: string, edit: LabelEdit, 
   for (const thread of threads) {
     try {
       const result = await run("GMAIL_MODIFY_THREAD_LABELS", { thread_id: thread, [on ? "add_label_ids" : "remove_label_ids"]: [label] });
-      if (!isGmailRow(result) || (result.id ?? result.thread_id ?? result.threadId) !== thread) {
-        const messages = await threadMessages(run, thread, undefined, true);
-        if (!messages.length || !messages.every((message) => Array.isArray(message.labelIds) && message.labelIds.includes(label) === on)) break;
-      }
+      const ids = isGmailRow(result) ? [result.id, result.thread_id, result.threadId].filter((id) => id != null) : [];
+      if (ids.length ? ids.some((id) => id !== thread) : !await confirmed(run, thread, label, on)) break;
       done.push(thread);
     } catch {
       break;

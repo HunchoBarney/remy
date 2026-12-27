@@ -332,3 +332,26 @@ test("an interrupted mailbox review cannot reach a label write", async (t) => {
   assert.equal(composio.of("GMAIL_LIST_LABELS").length, 1);
   assert.equal(composio.of("GMAIL_DELETE_LABEL").length, 0);
 });
+
+test("a missing label receipt needs every raw row to confirm the requested conversation", async (t) => {
+  const { mine, say, composio } = brain(t);
+  const original = mine.run.bind(mine);
+  const one = { messageId: "m", threadId: "a", labelIds: ["INBOX"] };
+  let data: unknown;
+  mine.run = (tool, args) => {
+    if (tool === "GMAIL_MODIFY_THREAD_LABELS") return args.thread_id === "a" ? {} : { id: args.thread_id };
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return data;
+    return original(tool, args);
+  };
+  const remove = async () => (await say({ type: "mail.label", account: work, address: mine.address, id: "1",
+    edit: { kind: "remove", label: "Label_1", before: "Work/Clients", threads: ["first", "a", "last"] } }))[0];
+  for (const messages of [[{ ...one, threadId: "b" }], [one, { threadId: "a", labelIds: [] }], [one, null],
+    [one, { ...one, messageId: "n", labelIds: undefined }], [one, { ...one, messageId: "n", labelIds: ["Label_1"] }], []]) {
+    data = { messages };
+    const start = composio.of("GMAIL_MODIFY_THREAD_LABELS").length;
+    assert.deepEqual((await remove()).done, ["first"]);
+    assert.deepEqual(composio.of("GMAIL_MODIFY_THREAD_LABELS").slice(start).map(({ args }) => args.thread_id), ["first", "a"]);
+  }
+  data = { messages: [one, { ...one, messageId: "n", labelIds: [] }] };
+  assert.deepEqual((await remove()).done, ["first", "a", "last"]);
+});

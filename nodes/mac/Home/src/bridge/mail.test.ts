@@ -1311,3 +1311,36 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
   expect(sent.filter((type) => !set("toBrain").has(type))).toEqual([])
   expect([...set("loads")].filter((type) => type.startsWith("mail.")).sort()).toEqual(["mail.accounts", "mail.body", "mail.file", "mail.list", "mail.outbox", "mail.thread"])
 })
+
+describe("label deletion", () => {
+  it.each([
+    { search: false, folder: "work", selected: undefined, back: undefined },
+    { search: true, folder: "work", selected: undefined, back: undefined },
+    { search: true, folder: "work", selected: "work", back: "work" },
+    { search: true, folder: "home", selected: undefined, back: "home" },
+    { search: false, folder: "home", selected: undefined, back: "home" },
+  ])("returns to the selected Inbox only for the deleted folder (%o)", async ({ search, folder, selected, back }) => {
+    const t = setup()
+    const pending = t.desk.accounts(true)
+    const label = "Label_1"
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: ["work", "home"].map((key) => ({
+      key, labelsFor: key + "@example.com", labels: [{ id: label, name: "Trips", kind: "user" as const }],
+    })) })
+    await pending
+    if (selected) t.desk.pick(selected)
+    t.desk.open({ label }, folder)
+    if (search) t.desk.search("trip", true)
+    const deleted = t.desk.editLabel("work", "work@example.com", { kind: "delete", label, before: "Trips" })
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label, done: [] })
+    await deleted
+    if (search) {
+      expect(t.desk.snapshot().list.view).toEqual({ query: "trip" })
+      t.desk.search("")
+    }
+    expect(t.desk.snapshot().mailbox).toBe(selected)
+    expect(t.desk.snapshot().list.account).toBe(back)
+    expect(t.desk.snapshot().list.view).toEqual({ label: folder === "work" ? "INBOX" : label })
+    expect(t.desk.labelName("home", label)).toBe("Trips")
+    expect(t.desk.labelName("work", label)).toBeUndefined()
+  })
+})

@@ -309,7 +309,10 @@ export abstract class MailReader {
       const after = list.account === account && edit.kind === "remove" ? this.follower(keys.flatMap((key) => this.row(key) ?? []), [change]) : {}
       this.settle(keys, [change])
       this.show({ accounts, ...after })
-      if (edit.kind === "delete" && list.account === account && list.view.label === label) this.open(INBOX, account)
+      if (edit.kind === "delete") {
+        if (this.before?.account === account && this.before.view.label === label) this.before = { view: INBOX, account: this.state.mailbox }
+        if (list.account === account && list.view.label === label) this.open(INBOX, this.state.mailbox)
+      }
       return done.length
     } finally {
       if (current()) {
