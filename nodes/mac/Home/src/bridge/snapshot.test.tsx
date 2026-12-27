@@ -269,6 +269,41 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Standup")
   })
 
+  it.each(["legacy push", "legacy check", "retained", "replaced"])("bounds partial Calendar rows by their evidence: %s", kind => {
+    const from = today(), to = from + 3 * 86_400_000, first = from + 10 * 3_600_000
+    vi.setSystemTime(first)
+    const { client, push, sent } = open()
+    push({ type: "connection", state: "online" })
+    const page = {
+      type: "calendar", part: "brain", from, to, age: 0,
+      calendars: [{ id: "c", name: "Work", source: "googlecalendar", shown: true }],
+      events: ["a", "b"].map(id => ({ id, calendar: "c", title: id, start: from, end: to })),
+    }
+    push({ ...page, events: kind === "replaced" ? page.events.slice(0, 1) : page.events, checks: [{ slug: "googlecalendar", status: "ok", checked_at: first }] })
+    vi.advanceTimersByTime(45 * 60_000)
+    const latest = Date.now(), kept = kind === "legacy push" || kind === "retained"
+    client.browseCalendar(from, to)
+    if (kind === "legacy check") client.loadCalendar(from, to, true)
+    const id = kind === "legacy check" ? sent.filter(m => m.type === "calendar.get").at(-1)!.id : undefined
+    const start = sent.length
+    const fresh = { ...page.events[0], title: "rechecked" }
+    push({ ...page, id, events: kept ? [fresh, page.events[1]] : [fresh],
+      ...(kind === "retained" ? { oldest_at: first } : kind === "replaced" ? { oldest_at: latest } : {}),
+      checks: [{ slug: "googlecalendar", status: "partial", checked_at: latest }] })
+    for (const m of sent.slice(start)) if (m.type === "calendar.get") push({ type: "error", id: m.id, error: "Unavailable" })
+    vi.advanceTimersByTime((kept ? 15 : 60) * 60_000 - 1)
+    expect(client.state.calendar?.events.map(e => e.title)).toEqual(kept ? ["rechecked", "b"] : ["rechecked"])
+    expect(client.state.calendarGrid?.events.map(e => e.title)).toEqual(kept ? ["rechecked", "b"] : ["rechecked"])
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!).calendar.at).toBe(kept ? first : latest)
+    vi.advanceTimersByTime(1)
+    expect(client.state.calendar?.events ?? []).toEqual([])
+    expect(client.state.calendarGrid?.events).toEqual([])
+    if (kind === "legacy push") {
+      push({ ...page, checks: [{ slug: "googlecalendar", status: "partial", checked_at: latest }] })
+      expect(client.state.calendar?.events ?? []).toEqual([])
+    }
+  })
+
   it("expires a delayed pair from one provider at the earlier page, not the latest check or arrival", () => {
     const from = today(), first = from + 10 * 3_600_000
     vi.setSystemTime(first + 50 * 60_000)

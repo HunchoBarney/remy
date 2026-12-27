@@ -160,6 +160,22 @@ test("a cached push keeps the oldest list and event check even after a newer rea
   assert.equal(mixed.oldest_at, NOW);
 });
 
+test("a partial recheck dates only rows it actually kept from the saved week", async () => {
+  for (const before of [[], [event("a", NOW + HOUR)]]) {
+    const { at, google, get, week } = open(before);
+    await week();
+    at.now += 45 * 60_000;
+    google.rows = [event("a", NOW + HOUR, "new")];
+    google.cut = "events";
+    await get(...WEEK, true);
+    const current = await week();
+    assert.deepEqual(current.events.map(e => e.title), ["new"]);
+    assert.equal(current.checks?.[0].status, "partial");
+    assert.equal(current.oldest_at, at.now);
+    assert.equal(google.reads, 2);
+  }
+});
+
 test("a partial recheck does not renew rows borrowed from the earlier page", async () => {
   const { at, google, get, week } = open([event("a", NOW + HOUR), event("b", NOW + 2 * HOUR)]);
   await week();

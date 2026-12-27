@@ -98,7 +98,10 @@ function finishInboundFrame(host: ClientHost, message: Inbound, id: string | und
     const checks = (message.checks ?? []).map(check => check.checked_at)
     const age = Math.max(0, message.age ?? 0)
     const oldest = message.oldest_at ?? (checks.length ? Math.max(...checks) : now) - age
-    session.calendarAt[message.part ?? "brain"] = Math.min(now - age, oldest, ...checks)
+    const checked = message.id && message.id === session.todayRead?.id
+    const partialPush = message.part !== "mac" && !checked && message.oldest_at === undefined && message.checks?.some(check => check.status === "partial")
+    const prior = partialPush ? session.calendarAt.brain ?? 0 : Infinity
+    session.calendarAt[message.part ?? "brain"] = Math.min(now - age, oldest, prior, ...checks)
     watchCalendar(host)
   }
   if (refresh) client.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")
