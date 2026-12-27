@@ -90,7 +90,7 @@ export interface EventPlan {
 }
 
 /** The event with his changes on it, and what Save would send: only what still differs from Google's. */
-export function planOf(words: EventWords, details: EventDetails): EventPlan {
+export function planOf(words: EventWords, details: EventDetails, lastDuration = details.end - details.start): EventPlan {
   const was = fieldsOf(details.start, details.end, details.all_day)
   const opened = dayOf(details.start), own = details.day ?? opened, kept = details.repeat ?? null
   let chosen = words.repeat !== undefined && !sameRepeat(words.repeat, kept, own) ? words.repeat : undefined
@@ -122,7 +122,7 @@ export function planOf(words: EventWords, details: EventDetails): EventPlan {
   const left = details.guests.filter(({ email }) => !email || !has(remove.map((one) => ({ email: one })), email))
   return {
     title, from, to, all_day, place, notes, on, repeat, scope, scopes: offered,
-    duration: problem ? details.end - details.start : end - start,
+    duration: !all_day && (problem || !Number.isFinite(end - start) || end < start) ? lastDuration : end - start,
     guests: [...left, ...add.map(({ email, name }) => ({ name: name ?? email, email }))],
     change: {
       ...(title.trim() !== details.title && { title: title.trim() }), ...(moved && { start, end, all_day }),
