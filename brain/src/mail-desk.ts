@@ -525,17 +525,34 @@ export class MailDesk {
     const over = this.replies.overAs(mailbox, given);
     if (over) throw new Refusal(OVER_ERROR[over]);
     const his = this.replies.find(mailbox, thread);
+    let replace: (() => ReturnType<typeof saveDraftCopy>) | undefined;
     if (!given.draft && opened && base === undefined && !given.files?.length) {
-      const source = [...this.drafts.values()].find((entry) => entry.account === route.key && entry.thread === thread &&
-        entry.saved?.revision === opened && entry.files && typeof entry.files !== "boolean")?.saved;
-      if (!source) throw new Refusal("Open this draft again to check its files");
+      const prior = [...this.drafts].find(([, entry]) => entry.account === route.key && entry.thread === thread &&
+        entry.saved?.revision === opened && entry.files && typeof entry.files !== "boolean");
+      if (!prior?.[1].saved) throw new Refusal("Open this draft again to check its files");
+      const [key, entry] = prior, source = prior[1].saved;
       const body = await checkDraft(this.reader(route), source.draft, opened);
       if (!body || body.inline || !body.files.length) {
         throw new Refusal("Open this draft again to check its files");
       }
       await this.checkUploads({ ...given, files: [] }, source.draft, opened, true, body.files.length);
       if (this.replies.find(mailbox, thread)?.version !== his?.version) throw new Refusal("Open this draft again before changing it");
-      if (his?.draft !== source.draft) return this.saveDraft(this.writer(route), given, true);
+      replace = async () => {
+        if (this.drafts.get(key) !== entry) throw new Refusal("Open this draft again before changing it");
+        const pending = { ...entry, saved: undefined };
+        if (key !== given.key) this.drafts.set(key, pending);
+        const saving = this.saveDraft(this.writer(route), given, true);
+        try {
+          return await saving;
+        } catch (error) {
+          if (error instanceof ComposioError && error.status === 429 && this.drafts.get(given.key)?.saving === saving &&
+              (key === given.key || this.drafts.get(key) === pending)) this.drafts.set(key, entry);
+          throw error;
+        } finally {
+          if (this.drafts.get(key) === pending) this.drafts.delete(key);
+        }
+      };
+      if (his?.draft !== source.draft) return replace();
     }
     const previous = this.drafts.get(given.key);
     if (base === undefined && !given.draft && !given.files?.length && his?.draft && previous?.files && previous.account === route.key &&
@@ -598,7 +615,8 @@ export class MailDesk {
     const version = this.replies.saving(mailbox, thread, { ...mail, draft: this.free(mail) });
     let draft: string | undefined, revision: string | undefined;
     try {
-      ({ draft, revision } = await this.saveDraft(this.writer(route, mail.key.startsWith(AGENT_DRAFT)), mail, hidden || !!mail.draft || base !== undefined || his?.state === "native"));
+      const save = replace ?? (() => this.saveDraft(this.writer(route, mail.key.startsWith(AGENT_DRAFT)), mail, hidden || !!mail.draft || base !== undefined || his?.state === "native"));
+      ({ draft, revision } = await save());
     } finally {
       // Until Gmail has this one, the other is still his, so trying again takes its place then.
       if (row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other?.draft ? mail.text : undefined);

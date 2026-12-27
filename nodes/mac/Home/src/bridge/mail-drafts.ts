@@ -279,7 +279,7 @@ export class MailDrafts {
           if (draft && opened) this.files.set(draft, { account: next.account, revision: opened, files: next.files ?? [] })
           else if (draft) this.files.delete(draft)
           this.failed.delete(key)
-          this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
+          this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...((answer.version !== undefined || (old && draft && opened && old !== draft)) && { base: answer.version }) })
         }
       } catch (error) {
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft, opened)

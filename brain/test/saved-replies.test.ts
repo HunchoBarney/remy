@@ -452,9 +452,9 @@ async function uploadedReply(t: TestContext, primary: boolean) {
   return { mine, compose, say, composio, inside, out, restart, tracked, draft, a, key, saved };
 }
 
-for (const primary of [true, false]) for (const action of ["delay", "retry", "send after refusal", "lost", "lost after Open", "to", "bcc", "save to", "save bcc"]) test(`file-free replacement: ${action}, primary ${primary}`, async (t) => {
+for (const primary of [true, false]) for (const action of ["delay", "retry", "retry after Open", "retry after change", "send after refusal", "lost", "lost after Open", "to", "bcc", "save to", "save bcc"]) test(`file-free replacement: ${action}, primary ${primary}`, async (t) => {
   const { mine, compose, say, composio, inside, out, tracked, draft, key: original, saved } = await uploadedReply(t, primary);
-  const key = action === "lost after Open" ? "compose-open" : original;
+  const key = action.endsWith("after Open") ? "compose-open" : original;
   const create = () => say({ type: "mail.draft.save", compose: compose(NEW, { key }), opened: saved.revision });
   const sends = () => composio.of("GMAIL_REPLY_TO_THREAD");
   const made = () => composio.of("GMAIL_CREATE_EMAIL_DRAFT").length;
@@ -467,7 +467,7 @@ for (const primary of [true, false]) for (const action of ["delay", "retry", "se
     assert.deepEqual([out(), sends().map(({ args }) => args.attachment)], [[NEW], [undefined]]);
     if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
   };
-  if (action.startsWith("lost") || action === "retry" || action === "send after refusal") {
+  if (action.startsWith("lost") || action.startsWith("retry") || action === "send after refusal") {
     composio.fault = (tool) => tool === "GMAIL_CREATE_EMAIL_DRAFT" ? (action.startsWith("lost") ? "lost" : { status: 429 }) : undefined;
     assert.equal((await create()).type, "error");
     composio.fault = undefined;
@@ -475,6 +475,12 @@ for (const primary of [true, false]) for (const action of ["delay", "retry", "se
     if (action.startsWith("lost")) {
       assert.equal((await create()).type, "error");
       assert.deepEqual([made(), [...mine.drafts.values()].filter((id) => mine.get(id)?.text === NEW).length, out()], [start + 1, 1, []]);
+      return;
+    }
+    if (action === "retry after change") {
+      mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", body: "Newer", bcc: ["sam@acme.example"] });
+      const before = [...mine.drafts];
+      assert.deepEqual([(await create()).type, made(), [...mine.drafts], composio.of("GMAIL_DELETE_DRAFT"), out()], ["error", start + 1, before, [], []]);
       return;
     }
     if (action === "send after refusal") return send(saved);
@@ -504,7 +510,7 @@ for (const primary of [true, false]) for (const action of ["delay", "retry", "se
   await send(copy, edit);
   const { extra_recipients, bcc } = sends()[0].args;
   assert.deepEqual([extra_recipients, bcc], [action.endsWith("to") ? added : undefined, action.endsWith("bcc") ? added : undefined]);
-  if (action === "delay" || action === "retry") assert.equal(mine.drafts.has(copy.draft), false);
+  if (action === "delay" || action.startsWith("retry")) assert.equal(mine.drafts.has(copy.draft), false);
 });
 
 async function lateReply(t: TestContext, primary: boolean, undo: boolean, cold = false) {

@@ -1135,6 +1135,46 @@ describe("files", () => {
     expect(sent.base).toBe(base && 2)
   })
 
+  for (const field of ["to", "bcc"]) for (const pause of [true, false]) it(`edits the secondary recipient after replacing its last upload: ${field}, pause ${pause}`, async () => {
+    const t = setup(["work"])
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    const whole = thread("a")
+    const draft = { ...whole.messages[0], id: "v0", draft: "d1", labels: ["DRAFT"], text: "Attached", to: [{ name: "", email: "ana@example.com" }] }
+    const primary = { ...draft, id: "main", draft: "other", text: "Separate" }
+    t.desk.resume({ ...whole, saved: 10, saved_draft: "other", messages: [...whole.messages, primary, draft] }, draft)
+    const [key] = Object.keys(t.desk.snapshot().composers)
+    const writer = () => t.desk.snapshot().composers[key]
+    expect(writer().base).toBeUndefined()
+    t.desk.composer(key, { text: "With this file", touched: true })
+    t.desk.attach(key, [file("A.pdf")])
+    await flush()
+    const attach = t.sent.find((message) => (message.type as string) === "mail.attach")!
+    t.say({ type: "mail.attached", id: attach.id, key: "A" })
+    const save = async (draft: string, revision: string) => {
+      await vi.advanceTimersByTimeAsync(1_500)
+      const request = t.last("mail.draft.save")
+      expect(request.base).toBeUndefined()
+      t.say({ type: "mail.draft", id: request.id, draft, revision })
+      await flush()
+      return request
+    }
+    expect((await save("d1", "v1")).compose).toMatchObject({ draft: "d1", opened: "v0" })
+    t.desk.unattach(key, writer().files![0].id)
+    t.desk.composer(key, { text: "Without it", touched: true })
+    expect((await save("d2", "v2")).opened).toBe("v1")
+    expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "v1" })
+    t.say({ type: "ok", id: t.last("mail.draft.discard").id })
+    await flush()
+    const people = field === "to" ? [...writer().to, "lee@example.com"] : ["lee@example.com"]
+    t.desk.composer(key, { [field]: people, touched: true })
+    if (pause) expect((await save("d2", "v3")).compose).toMatchObject({ draft: "d2", opened: "v2", [field]: people })
+    t.desk.submit(key)
+    const sent = t.last("mail.send").compose
+    expect(sent).toMatchObject({ draft: "d2", opened: pause ? "v3" : "v2", [field]: people, files: [] })
+    expect(sent.base).toBeUndefined()
+    expect(t.count("mail.draft.discard")).toBe(1)
+  })
+
   it("leaves no file behind in Gmail's draft once he has removed them all", async () => {
     const t = await reply()
     t.desk.attach(t.key, [file("Wrong.pdf")])
