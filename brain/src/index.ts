@@ -5651,7 +5651,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             if (!independent) this.feed.sure(item.id);
             if (done) {
               this.feed.hide(item.id);
-              this.feed.hideWith(item, reply.seen);
+              if (went) this.feed.hideWith(item, reply.seen);
               sent.push(item.id);
             }
             if (item.app === "gmail" && (went || used)) this.ctx.waitUntil(this.mailReplied(home, item, desk, text, used, went && done ? reply.key : undefined, went && reply.over === used?.version));
