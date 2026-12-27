@@ -112,7 +112,7 @@ export class UnsentMail {
     const back: Record<string, Composer> = {}
     for (const [key, composer] of all) {
       if (mine[key] || waiting.has(key)) continue
-      const { draft, saved, touched, pressed, thread, card } = composer
+      const { draft, saved, touched, pressed } = composer
       if (draft !== undefined && saved === "saved" && !touched && !pressed) {
         this.parked.set(key, composer)
         continue

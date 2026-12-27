@@ -1867,6 +1867,11 @@ test("a send that timed out keeps its item locked until the app answers, so a se
     finish!();
     await new Promise((resolve) => setImmediate(resolve));
     executed.length = 0;
+    await say({ type: "feed.send", id: "incomplete", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
+    assert.deepEqual(executed, ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+    assert.equal(sent.pop().failed[0].maybe_sent, true);
+    thread = [{ messageId: "m9", threadId: "t1", to: "priya@example.com", labelIds: ["SENT"], messageTimestamp: new Date().toISOString(), messageText: "Yes" }];
+    executed.length = 0;
     await say({ type: "feed.send", id: "s3", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
     assert.deepEqual(executed, ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
     assert.deepEqual(sent.pop().failed, undefined);

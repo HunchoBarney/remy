@@ -410,7 +410,10 @@ test("an agent's draft is the conversation's one draft, and never takes the plac
   await desk.saveForAgent(work, compose(OLD, { key: "one" }), []);
   await desk.saveForAgent(work, compose(NEW, { key: "two" }), [OLD]);
   assert.deepEqual([mine.drafts.size, (await row()).draft], [1, NEW]);
-  await save("Mine.", { draft: [...mine.drafts.keys()][0] });
+  const [[draft, opened]] = mine.drafts;
+  assert.equal(await save("Mine.", { draft }), undefined);
+  assert.equal(mine.drafts.get(draft), opened);
+  assert.equal(await save("Mine.", { draft, opened }), draft);
   await assert.rejects(desk.saveForAgent(work, compose(OLD, { key: "three" }), ["Mine."]), /already begun/);
   assert.deepEqual([mine.drafts.size, (await row()).draft], [1, "Mine."]);
 });
