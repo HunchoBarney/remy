@@ -589,6 +589,12 @@ final class HomeLink {
         if mailOffer { typed[id] = .mailOffer }
         else if type == "feed.act" || type == "confirm.answer" || type == "task.help" { typed[id] = .home }
         var message = message
+        if type == "core.get" || type == "core.change" {
+            guard let key = message.removeValue(forKey: "workHome") as? String,
+                  acceptsWork(key) else {
+                return window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
+            }
+        }
         if type == "confirm.answer" {
             message["action"] = nil
             message["signature"] = nil
