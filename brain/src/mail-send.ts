@@ -56,7 +56,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
   const bcc = emails(from.bcc, "Bcc").filter((one) => !to.includes(one) && !cc.includes(one));
   const files = uploads(from.files);
   const count = from.opened_files;
-  if (count !== undefined && (!from.thread || from.forward || !from.draft || !gmailId(from.opened) || from.draft_files || !from.files || (draft && !files.length)
+  if (count !== undefined && (!from.thread || from.forward || !from.draft || !gmailId(from.opened) || from.draft_files || !from.files
     || !Number.isSafeInteger(count) || count < 1 || count > FILES_MAX)) throw new Refusal("Check the files on this draft");
   let opened_cc: MailCompose["opened_cc"];
   if (from.opened_cc !== undefined) {

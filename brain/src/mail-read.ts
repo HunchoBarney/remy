@@ -275,19 +275,26 @@ export function ccProof(mail: MailCompose, cc: string[]) {
   return sha256(JSON.stringify([mail.account, mail.thread, mail.draft, mail.opened, cc.map((one) => one.toLowerCase())]));
 }
 
-export async function editingDraft(raw: Raw, copy: string, mail: MailCompose, uploaded = false): Promise<boolean> {
+export function savedContent(text: string, { to, cc = [], bcc = [] }: Pick<MailCompose, "to" | "cc" | "bcc">) {
+  return sha256(JSON.stringify([text, ...[to, cc, bcc].map((list) => list.map((email) => email.toLowerCase()))]));
+}
+
+export async function editingDraft(raw: Raw, copy: string, mail: MailCompose, uploaded?: string): Promise<boolean> {
   const body = message(raw, false);
-  if (mail.opened_files !== undefined && (!uploaded || !carries(raw))) return false;
+  if ((mail.opened_files !== undefined || uploaded) && (!uploaded || !carries(raw))) return false;
   if (!body || body.text !== copy || body.html || body.clipped || body.inline || (carries(raw) && !mail.draft_files && !uploaded)) return false;
   for (const key of ["to", "cc", "bcc"] as const) {
     const kept = (body[key] ?? []).map(({ email }) => email.toLowerCase());
     if (shown(raw, key).some((email) => !kept.includes(email.toLowerCase()))) return false;
+    if (uploaded && (key !== "cc" || mail.opened_cc === undefined)) continue;
     const source = key === "cc" && mail.opened_cc !== undefined ? mail.opened_cc : mail[key] ?? [];
     if (typeof source === "string") {
       if (await ccProof(mail, kept) !== source) return false;
     } else if (kept.length !== source.length || kept.some((email, i) => email !== source[i].toLowerCase())) return false;
   }
-  return true;
+  if (!uploaded) return true;
+  const emails = (list: MailAddress[] = []) => list.map(({ email }) => email);
+  return uploaded === await savedContent(copy, { to: emails(body.to), cc: emails(body.cc), bcc: emails(body.bcc) });
 }
 
 const bare = ({ html: _html, text: _text, inline: _inline, clipped: _clipped, ...rest }: MailMessage): MailMessage => ({ ...rest, more: true });

@@ -1979,6 +1979,52 @@ describe("files", () => {
     expect(t.count("mail.send")).toBe(2)
   })
 
+  for (const secondary of [false, true]) for (const undo of [false, true]) for (const pause of [false, true]) it(`edits a copy after restoring an upload (pause: ${pause}, secondary: ${secondary}, Undo: ${undo})`, async () => {
+    const count = 1
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const key = "expired"
+    const compose = { key, account: "work", thread: "a", to: ["ana@example.com"], subject: "Re: Hello", text: "Answer", shown: ["a-1"],
+      draft: "d1", opened: "m2", ...(!secondary && { base: 8 }), opened_files: count, files: [{ key: "a", name: "a.pdf", mime: "application/pdf", size: 10 }] }
+    const failed: MailOut = { key, account: "work", thread: "a", to: compose.to, subject: compose.subject, at: NOW, state: "failed", error: "It wasn't sent in time", compose }
+    void t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [failed] })
+    await flush()
+    if (undo) {
+      await t.desk.sendAgain(key)
+      expect(t.last("mail.send").compose).toMatchObject(compose)
+      t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...failed, state: "held", error: undefined, due: NOW + 10_000 }] })
+      await flush()
+      const back = t.desk.takeBack(key)
+      t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+      await back
+    } else t.desk.reopen(key)
+    const writer = Object.values(t.desk.snapshot().composers)[0]
+    expect(writer.key).not.toBe(key)
+    expect(writer.sourceFiles).toEqual({ id: "m2", count })
+    expect(writer.discardRevision).toBeUndefined()
+    t.desk.unattach(writer.key, writer.files![0].id)
+    const cc = ["lee@example.com"]
+    t.desk.composer(writer.key, { cc, text: "Edited", touched: true })
+    if (pause) {
+      await vi.advanceTimersByTimeAsync(1_500)
+      const save = t.last("mail.draft.save")
+      expect(save.compose).toMatchObject({ ...compose, key: writer.key, cc, text: "Edited", files: [] })
+      expect(save.base).toBe(secondary ? undefined : 8)
+      t.say({ type: "mail.draft", id: save.id, draft: "d2", opened: "m3", ...(!secondary && { version: 9 }) })
+      await flush()
+      expect(t.count("mail.draft.discard")).toBe(0)
+    }
+    t.desk.submit(writer.key)
+    const next = t.last("mail.send").compose
+    expect(next).toMatchObject({ key: writer.key, cc, text: "Edited", draft: pause ? "d2" : "d1", shown: ["a-1"] })
+    expect(next.opened_files).toBe(pause ? undefined : 1)
+    expect(next.files).toEqual(pause ? undefined : [])
+    expect(next.opened).toBe(pause ? secondary ? "m3" : undefined : "m2")
+    expect(next.base).toBe(secondary ? undefined : pause ? 9 : 8)
+  })
+
   for (const secondary of [false, true]) for (const undo of [false, true]) for (const count of [1, 2]) it(`removes the last saved upload after restoring in a new window (original files: ${count}, secondary: ${secondary}, Undo: ${undo})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })
