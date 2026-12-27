@@ -14,7 +14,11 @@ import Reader from "./reader"
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() }) }))
 
-it("the Drafts reader keeps one failed reply through compact, full, Undo and reopen", async () => {
+it("the Drafts reader keeps one failed reply through compact, full, Undo and reopen", () => reader("before"))
+
+it.each(["after", "missing", "changed", "removed", "during read", "retry"])("renders one recovery after Undo of an abbreviated retry: %s", reader)
+
+async function reader(order: string) {
   const at = Date.now(), account = "work", key = "stuck-key", draft = "d1"
   const place = { account, id: "a" }
   const compose = { account, key, draft, thread: "a", opened: "v1", shown: ["a1"], to: ["ana@example.com"], subject: "Lunch", text: "Friday" }
@@ -25,7 +29,7 @@ it("the Drafts reader keeps one failed reply through compact, full, Undo and reo
     { ...message, id: "a1", labels: ["INBOX"], text: "When?" },
     { ...message, id: "v1", labels: ["DRAFT"], draft, text: compose.text },
   ] }
-  const open = async () => {
+  const open = async (initial = full) => {
     const sent: (Outbound & Record<string, any>)[] = []
     let receive!: (frame: Inbound) => void
     const client = new RemyClient({ send: (frame) => { sent.push(frame as never) }, subscribe: (fn) => { receive = fn; return () => {} } })
@@ -37,26 +41,28 @@ it("the Drafts reader keeps one failed reply through compact, full, Undo and reo
     const desk = client.mail.start(MailDesk)
     const last = (type: string) => sent.filter((one) => one.type === type).at(-1)!.id
     const push = async (frame: Inbound) => act(async () => { receive(frame) })
-    const refresh = async () => {
+    const refresh = async (row = full) => {
       void desk.loadOutbox()
-      await push({ type: "mail.outbox", id: last("mail.outbox"), items: [full] })
+      await push({ type: "mail.outbox", id: last("mail.outbox"), items: [row] })
     }
-    await refresh()
+    await refresh(initial)
     desk.go(place, true)
     await push({ type: "mail.thread", id: last("mail.thread"), thread })
     const el = document.body.appendChild(document.createElement("div"))
     const root = createRoot(el)
     await act(async () => root.render(<RemyProvider client={client}><TooltipProvider><Reader narrow={false} onLabel={() => {}} /></TooltipProvider></RemyProvider>))
-    const one = () => {
+    const one = (compact = false) => {
       const buttons = [...el.querySelectorAll("button")].filter((button) => button.textContent === "Send again")
       expect(buttons).toHaveLength(1)
       expect(el.querySelector("[data-mail-writer]")).toBeNull()
       expect(desk.snapshot().composers).toEqual({})
-      expect(desk.snapshot().outbox).toEqual([full])
+      expect([...el.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Draft") && button.textContent !== "Draft reply")).toBe(false)
+      if (compact) expect(desk.snapshot().outbox).toMatchObject([{ key, account, at, state: "failed", error: full.error, more: true }])
+      else expect(desk.snapshot().outbox).toEqual([full])
       expect(sent.filter(({ type }) => type === "mail.commit" || type === "mail.outbox.clear" || type === "mail.unsend")).toEqual([])
       return buttons[0]
     }
-    return { one, last, push, refresh, close: () => { act(() => root.unmount()); el.remove(); client.dispose() } }
+    return { one, last, push, refresh, sent, desk, close: () => { act(() => root.unmount()); el.remove(); client.dispose() } }
   }
   localStorage.clear()
   const first = await open()
@@ -66,13 +72,47 @@ it("the Drafts reader keeps one failed reply through compact, full, Undo and reo
     const undo = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { label: string; onClick(): void }
     expect(undo.label).toBe("Undo")
     await first.push({ type: "mail.outbox", items: [partial] })
-    await first.push({ type: "mail.outbox", items: [structuredClone(full)] })
+    const before = order === "before", reading = order === "during read"
+    if (before) await first.push({ type: "mail.outbox", items: [structuredClone(full)] })
+    if (reading) await first.push({ type: "mail.ready", id, permit: "checking" })
     await act(async () => undo.onClick())
-    await first.push({ type: "mail.ready", id, permit: "cancelled" })
-    first.one()
-    await first.refresh()
-    first.one()
+    first.one(!before)
+    if (reading) await first.push({ type: "mail.outbox.item", id: first.last("mail.outbox.item"), item: full })
+    else await first.push({ type: "mail.ready", id, permit: "cancelled" })
+    if (order === "after") await first.push({ type: "mail.outbox", items: [structuredClone(full)] })
+    if (["changed", "removed", "missing", "retry"].includes(order)) {
+      await first.refresh(partial)
+      await act(async () => first.one(true).click())
+      const read = first.last("mail.outbox.item")
+      expect(first.last("mail.prepare")).toBe(id)
+      if (order === "removed") await first.push({ type: "mail.outbox", items: [] })
+      if (order === "missing") await first.push({ type: "error", id: read, error: "Couldn’t check this message" })
+      else await first.push({ type: "mail.outbox.item", id: read, item: order === "changed" ? { ...full, compose: { ...compose, text: "Monday" } } : full })
+      if (order === "retry") {
+        const fresh = first.last("mail.prepare")
+        expect(fresh).not.toBe(id)
+        await first.push({ type: "mail.ready", id: fresh, permit: "fresh" })
+        expect(first.sent.filter(({ type }) => type === "mail.commit")).toMatchObject([{ compose, permit: "fresh" }])
+        return
+      }
+      expect(first.last("mail.prepare")).toBe(id)
+      if (order === "removed") {
+        expect(first.desk.snapshot().outbox).toEqual([])
+        expect(first.sent.some(({ type }) => type === "mail.commit" || type === "mail.unsend" || type === "mail.outbox.clear")).toBe(false)
+        return
+      }
+      if (order === "missing") first.one(true)
+    }
+    if (before || order === "after") first.one()
+    if (order !== "missing") {
+      await first.refresh()
+      first.one()
+    }
   } finally { first.close() }
-  const next = await open()
-  try { next.one() } finally { next.close(); localStorage.clear() }
-})
+  const next = await open(order === "missing" ? { ...partial, ...{ draft } } : full)
+  try {
+    next.one(order === "missing")
+    await next.refresh()
+    next.one()
+  } finally { next.close(); localStorage.clear() }
+}
