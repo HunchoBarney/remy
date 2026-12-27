@@ -33,20 +33,22 @@ export function botProblem(store: CoreStore, bot: Partial<AgentDraft>): string |
 export const subscriptionWork = (thread: Thread) => Boolean(thread.agent !== REMY_AGENT || thread.runner || thread.workspace ||
   thread.project || thread.issue || thread.plan || (thread.parent && !isCallThread(thread.id)) || thread.base || thread.include_uncommitted || thread.subscription_only);
 
-export function routeProblem(store: CoreStore, thread: Thread, run: Pick<Run, "runner" | "agent" | "parent" | "scheduled" | "issue" | "repo" | "sent">): string | undefined {
-  if (run.runner !== BRAIN_RUNNER) {
-    const problem = deviceProblem(store.get("runner", run.runner ?? ""));
-    if (problem) return problem;
-    const who = store.need("agent", run.agent);
-    if (who.tools !== "all" && !who.tools.includes("code")) return DEVICE_ONLY;
-    if (who.kind === "bot" && (!who.project || who.project !== thread.project || who.runner !== run.runner)) {
-      return "Use this bot's saved project and Mac, or choose another coding agent.";
-    }
-    const issue = run.issue ?? thread.issue;
-    if (issue && store.need("issue", issue).project !== thread.project) return "Choose the project this issue belongs to.";
-    if (!run.sent && thread.workspace?.runner !== run.runner) return folderProblem(store, run.runner!, thread.project, run.repo);
-    return;
+export function codingProblem(store: CoreStore, thread: Pick<Thread, "project" | "workspace" | "issue">, run: Pick<Run, "runner" | "agent" | "issue" | "repo" | "sent">): string | undefined {
+  const problem = deviceProblem(store.get("runner", run.runner ?? ""));
+  if (problem) return problem;
+  const who = store.need("agent", run.agent);
+  if (who.tools !== "all" && !who.tools.includes("code")) return DEVICE_ONLY;
+  if (who.kind === "bot" && (!who.project || who.project !== thread.project || who.runner !== run.runner)) {
+    return "Use this bot's saved project and Mac, or choose another coding agent.";
   }
+  const issue = run.issue ?? thread.issue;
+  if (issue && store.need("issue", issue).project !== thread.project) return "Choose the project this issue belongs to.";
+  if (!run.sent && thread.workspace?.runner !== run.runner) return folderProblem(store, run.runner!, thread.project, run.repo);
+  return;
+}
+
+export function routeProblem(store: CoreStore, thread: Thread, run: Pick<Run, "runner" | "agent" | "parent" | "scheduled" | "issue" | "repo" | "sent">): string | undefined {
+  if (run.runner !== BRAIN_RUNNER) return codingProblem(store, thread, run);
   if (run.agent !== REMY_AGENT || run.parent || run.scheduled || run.issue || subscriptionWork(thread) || store.all("plan", { thread: thread.id }).length) return DEVICE_ONLY;
 }
 

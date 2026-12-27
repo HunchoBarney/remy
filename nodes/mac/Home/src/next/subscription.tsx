@@ -5,11 +5,11 @@ import { isActive, useActions } from "@/views/code/parts"
 import { useWork } from "@/work/store"
 import { CodeHere } from "./code/here"
 
-export function ConnectPlan({ problem }: { problem: string }) {
+export function ConnectPlan({ problem }: { problem?: string }) {
   const client = useContext(CodeHere)
   const { codex, codexAccount, disconnectRequired, offline, threads } = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const actions = useActions(client)
-  const away = useWork().offline
+  const { offline: away, subscription } = useWork()
   const attached = client.connected?.() !== false
   const connected = disconnectRequired || codex === "ready" || codex === "limit" || codex === "signedOut" && Boolean(codexAccount)
   const busy = ["connect", "refresh", "disconnect"].some(actions.pending)
@@ -27,6 +27,15 @@ export function ConnectPlan({ problem }: { problem: string }) {
     void client.wake?.()
     return () => client.sleep?.()
   }, [client])
+  if (!problem) {
+    if (!attached || away || !subscription?.macs.length || !disconnectRequired && codex !== "limit" && codex !== "signedOut") return null
+    return <section className="mt-4 flex flex-wrap items-center gap-2 text-small">
+      <p role="status" className="min-w-0 flex-1 basis-52 text-muted-foreground">{recovery ?? "Connect ChatGPT to run tasks on this Mac."}</p>
+      {!offline && (connected
+        ? <Button size="sm" variant="outline" disabled={active || busy} onClick={() => void actions.run("disconnect", { type: "disconnect" })}>Disconnect ChatGPT</Button>
+        : <SignIn client={client} />)}
+    </section>
+  }
   return <section className="mx-auto flex max-w-md flex-col items-start gap-3 py-6">
     <h2 className="text-lead font-semibold">Use your ChatGPT plan</h2>
     <p role="status" className="text-body text-muted-foreground">{problem}</p>

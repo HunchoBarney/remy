@@ -5,7 +5,7 @@ import { planInput, unavailable } from "./plan-checkout.ts";
 import { CoreError } from "./store.ts";
 import { firstLine } from "./line.ts";
 import { BRAIN_RUNNER } from "./states.ts";
-import { DEVICE_ONLY, deviceProblem } from "./subscription.ts";
+import { DEVICE_ONLY, codingProblem } from "./subscription.ts";
 import type { Work } from "./work.ts";
 
 export const MAX_GOAL = 4000;
@@ -236,17 +236,17 @@ export class Plans {
 
   /** Why `piece` of a started plan can't start now. */
   private held({ project }: Plan, piece: PlanDraftPiece): string | undefined {
-    return this.store.need("project", project).archived ? "This project is archived." : this.unable(piece);
+    return this.store.need("project", project).archived ? "This project is archived." : this.unable(project, piece);
   }
 
   /** Why `piece` can't start as it is. */
-  private unable({ agent, runner, files }: PlanDraftPiece): string | undefined {
+  private unable(project: string, { agent, runner, files }: PlanDraftPiece): string | undefined {
     const who = this.store.get("agent", agent), where = this.store.get("runner", runner);
     if (!who || who.deleted) return `${who?.name ?? "Its agent"} was deleted.`;
     if (who.paused) return `${who.name} is paused.`;
     if (!where) return "Its computer isn't connected to Remy any more.";
     if (this.work.billing) {
-      const why = runner === BRAIN_RUNNER ? DEVICE_ONLY : deviceProblem(where);
+      const why = runner === BRAIN_RUNNER ? DEVICE_ONLY : codingProblem(this.store, { project }, { agent, runner });
       if (why) return why;
     }
     if (runner !== BRAIN_RUNNER && !may(who, "code")) return `${who.name} can't work on code, so it can't use ${where.name}.`;
@@ -259,7 +259,7 @@ export class Plans {
     if (left.size < pieces.length || pieces.some(({ id, after }) => after.includes(id) || after.some((before) => !left.has(before)))) throw new CoreError("invalid", "A piece can only wait for another piece of this plan.");
     if (pieces.some(({ files }) => this.work.files.all(files).some(({ parent }) => parent !== plan.id))) throw new CoreError("invalid", "A piece can only have files of its own goal.");
     for (const piece of pieces) {
-      const why = this.unable(piece);
+      const why = this.unable(plan.project, piece);
       if (why) throw new CoreError("refused", `“${piece.title}” can't start. ${why}`);
     }
     for (let size = -1; size !== left.size;) {

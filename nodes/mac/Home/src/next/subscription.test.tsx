@@ -21,7 +21,7 @@ afterEach(() => { view?.unmount(); source?.dispose(); localStorage.clear() })
 
 const mac = { id: "dev_mac", name: "Mac", kind: "mac" as const, engines: ["codex"], parallel: 1, folders: [{ folder: "here", name: "remy" }], online: true, created_at: 1, updated_at: 1, revision: 1 }
 
-function open(area: "code" | "bots") {
+function open(area: "code" | "bots", room?: string) {
   source = new MockWork("live")
   const work = { ...source.read(), threads: [], projects: source.read().projects.filter((p) => p.id === "remy").map((p) => ({ ...p, folders: [{ runner: mac.id, ...mac.folders[0] }] })), subscription: subscription([mac], true) }
   let tell = () => {}
@@ -30,7 +30,7 @@ function open(area: "code" | "bots") {
   source.read = () => shown
   const run = vi.spyOn(source, "run").mockResolvedValue({ id: "result" })
   const store = new WorkStore(source)
-  const route = new Route(area === "bots" ? { area, page: "new" } : { area })
+  const route = new Route(area === "bots" ? room ? { area, id: room } : { area, page: "new" } : { area })
   const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
   view = mountCode((code) => <TooltipProvider><RemyProvider client={client}><WorkProvider store={store}><CodeHere value={code}>
     {area === "code" ? <Create route={route} /> : <Bots route={route} container={null} />}
@@ -39,7 +39,13 @@ function open(area: "code" | "bots") {
     shown = { ...work, subscription: subscription([{ ...mac, codex }], true) }
     tell()
   })
-  return { change, run }
+  const twoMacs = () => act(async () => {
+    const a = { ...mac, codex: "limited" as const }, b = { ...mac, id: "studio", codex: "managed" as const }
+    shown = { ...work, coders: coders([a, b]), subscription: subscription([a, b], true),
+      projects: work.projects.map(p => ({ ...p, folders: [a, b].map(m => ({ runner: m.id, ...m.folders[0] })) })) }
+    tell()
+  })
+  return { change, run, twoMacs, store }
 }
 
 function locked() {
@@ -100,6 +106,24 @@ it("offers explicit sign-out without an account label even after interrupted sig
   await act(async () => view.push({ disconnectRequired: false }))
   await view.click("Connect ChatGPT")
   expect(view.asked().at(-1)).toEqual({ type: "connect" })
+  expect(run).not.toHaveBeenCalled()
+})
+
+it.each(["code", "bots"] as const)("offers local recovery in %s without disconnecting another eligible Mac", async area => {
+  const { run, twoMacs, store } = open(area, "patch")
+  await twoMacs()
+  await act(async () => view.push({ codex: "ready", threads: [] }))
+  expect(view.find("Disconnect ChatGPT")).toBeUndefined()
+  await act(async () => view.push({ codex: "signedOut", disconnectRequired: true }))
+  expect(botMac(store.read(), "remy")).toBe("studio")
+  expect(botMac(store.read(), "remy", store.read().agents.find(a => a.id === "patch"))).toBeUndefined()
+  if (area === "code") expect(view.field("Ask Patch")).not.toBeNull()
+  else expect(view.text()).toContain("Reconnect ChatGPT on this bot’s Mac.")
+  await view.click("Disconnect ChatGPT")
+  await act(async () => view.push({ disconnectRequired: false }))
+  await view.click("Connect ChatGPT")
+  expect(view.asked()).toEqual([{ type: "disconnect" }, { type: "connect" }])
+  expect(botMac(store.read(), "remy")).toBe("studio")
   expect(run).not.toHaveBeenCalled()
 })
 

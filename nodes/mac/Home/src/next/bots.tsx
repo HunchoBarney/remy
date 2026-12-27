@@ -347,7 +347,10 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
             {busy && <Button size="xs" variant="ghost" onClick={() => void stop(thread.id)}><Square className="size-2.5! fill-current" /> Stop</Button>}
           </div>
         )}
-        {work.subscription?.problem ? <ConnectPlan problem={work.subscription.problem} /> : blocked && bot ? <p role="status" className="text-body text-muted-foreground">{blocked}</p>
+        {work.subscription?.problem ? <ConnectPlan problem={work.subscription.problem} /> : blocked && bot ? <>
+          <p role="status" className="text-body text-muted-foreground">{blocked}</p>
+          {agent.runner_id && !work.subscription?.macs.includes(agent.runner_id) && <ConnectPlan />}
+        </>
           : <Ask key={agent.id} place={"bot:" + agent.id} agent={agent.id} quiet placeholder={"Ask " + agent.name} onStarted={route.open} onAddDevice={() => route.go(addDevice)} />}
         <div className="mt-6 grid gap-x-10 gap-y-7 group-data-[room~=720]/wide:grid-cols-[minmax(0,1fr)_280px]">
           <div className="space-y-7">

@@ -266,3 +266,43 @@ test("issue Start checks the saved description and plan on first arrival, not on
   assert.equal(mac.started[0].folder, "f1");
   assert.equal(h.asks.length, 0);
 });
+
+test("a changed bot blocks its dependent piece without rolling back the worker's checkout or receipt", async (t) => {
+  const { h, mac, project, runner, bot, plan, refused } = await setup(t);
+  mac.pins = true;
+  await plan("managed");
+  const other = new RunnerStandIn("Studio");
+  const studio = await h.mac(other, "c".repeat(64));
+  const send = other.link!;
+  other.link = (message) => send({ ...message, codex: "managed" });
+  other.hello();
+  await h.until(() => h.object("runner", studio).codex === "managed");
+  const { made: agent } = await h.change({ op: "agent.create", agent: bot });
+  const id = "pln_" + crypto.randomUUID();
+  h.core.change(({ store }) => store.add("plan", { id, title: "Fix", goal: "Fix", project, state: "ready", pieces: [
+    { id: "build", title: "Build", text: "Build it", runner, agent: "remy", after: [] },
+    { id: "verify", title: "Verify", text: "Check it", runner, agent, after: ["build"] },
+  ] }));
+  const read = () => h.object("plan", id);
+  await h.change({ op: "plan.start", plan: id, expect: read().revision });
+  await h.until(() => mac.started.length === 1);
+  const { run, folder, repo } = mac.started[0];
+  await h.until(() => h.core.store.reported(run) === 1);
+  await h.change({ op: "agent.update", agent, set: { runner: studio } });
+  const checkout = { workspace: run, folder: folder!, head: "c".repeat(40) };
+  const reports = [{ type: "workspace", id: run, repo: repo ?? undefined }, { type: "state", state: "done", checkout }] as const;
+  mac.report(run, ...reports);
+  await h.until(() => h.core.store.reported(run) === 3 && !mac.runs.get(run)!.unacked.length);
+  assert.equal(h.object("run", run).state, "done");
+  assert.deepEqual(h.object("run", run).checkout, checkout);
+  assert.deepEqual(read().pieces.map((p) => p.state), ["done", "blocked"]);
+  assert.equal(read().pieces[0].finished, run);
+  assert.match(read().pieces[1].reason!, /saved project and Mac/);
+  mac.link!({ type: "runner.report", run, seq: 2, reports });
+  refused({ op: "plan.go", plan: id, piece: "verify" }, /saved project and Mac/);
+  assert.deepEqual([mac.started.length, other.started.length, h.list("run").length, h.core.store.reported(run)], [1, 0, 1, 3]);
+  await h.change({ op: "agent.update", agent, set: { runner } });
+  await h.change({ op: "plan.go", plan: id, piece: "verify" });
+  await h.until(() => mac.started.length === 2);
+  assert.deepEqual([mac.started[1].base, mac.started[1].folder, other.started.length, h.asks.length], [checkout.head, folder, 0, 0]);
+});

@@ -122,6 +122,7 @@ function Start({ goals, route }: { goals: Goal[]; route: Route }) {
               onPlanned={(id) => route.go({ area: "code", page: "goal", id })} onStarted={route.open} onAddDevice={() => route.go(addDevice)}
               onProject={projectChoice.set} onNewProject={() => setAdding(true)} extra={(at) => at && <Repos project={at} />} />}
         {work.subscription?.macs.length ? <p className="mt-3 text-center text-small text-muted-foreground">One agent runs on your Mac with ChatGPT. Team planning isn’t supported.</p> : null}
+        {Boolean(work.subscription?.macs.length) && <ConnectPlan />}
         {on.length > 0 && <Group title="In progress" className="mt-8">{on.map((g) => {
           const now = says(g)
           return <Row key={g.id} lead={<span className="grid size-8 place-items-center"><Mark state={g.state} /></span>} title={g.title} label="" about={now && <Now className={g.state === "asks" ? "text-foreground" : undefined}>{now}</Now>} end={<Since from={g.since ?? g.at} />} onPress={() => route.go(goalPlace(g))} />
