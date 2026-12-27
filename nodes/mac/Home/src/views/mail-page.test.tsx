@@ -136,6 +136,33 @@ test("a disappeared keyboard choice never falls back to a shorter typed address"
   expect(preview().to).toEqual([longer])
 }, 20_000)
 
+test.each(["Enter", "Tab"])("%s accepts a pasted name after an address only while its single match holds", async (accept) => {
+  const { refresh, east, west, field, selected, key, preview, of } = await openRecipients()
+  const paste = (text: string) => act(() => {
+    field.focus()
+    const event = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(event, "clipboardData", { value: { getData: () => text } })
+    field.dispatchEvent(event)
+  })
+
+  refresh(east)
+  paste("sam@example.com, Alex")
+  expect(field.value).toBe("Alex")
+  expect(selected()).toContain(east)
+  refresh(west)
+  expect(selected()).toBeUndefined()
+  key(accept)
+  expect(preview().to).toEqual(["sam@example.com"])
+
+  refresh(east)
+  paste("lee@example.com, Alex")
+  refresh(east)
+  expect(selected()).toContain(east)
+  key(accept)
+  expect(preview().to).toEqual(["sam@example.com", "lee@example.com", east])
+  expect(of("mail.send")).toEqual([])
+}, 20_000)
+
 test("choosing between two Alexes keeps the address, not its position in the suggestions", async () => {
   const { client, of, east, west, display, refresh, writer, field, preview, type, key, selected } = await openRecipients()
   refresh(east, west)

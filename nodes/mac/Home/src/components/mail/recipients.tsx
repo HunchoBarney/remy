@@ -31,27 +31,24 @@ export function Recipients({ ref, label, value, onChange, text: typed = "", onTe
   if (choice && at < 0) setChoice(undefined)
   const found = on ? matches : []
   const choose = at < 0 && (!!search || !isAddress(text))
-  const add = (emails: string[], rest = "") => {
-    onChange([...value, ...emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)], known)
+  const update = (rest: string, emails?: string[]) => {
+    if (emails) onChange([...value, ...emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)], known)
     setSearch("")
     onText(rest || undefined)
     setChoice(undefined)
   }
-  const take = (person: Known) => add([person.email])
-  const edit = (next: string) => {
-    if (/[,;\n]/.test(next)) {
-      const { found, rest } = readAddresses(next)
-      return add(found, rest)
-    }
-    const options = next.trim() && !isAddress(next) ? matchPeople(known, next, without ?? value) : []
-    setSearch("")
-    setChoice(options.length === 1 ? { email: options[0].email, auto: true } : undefined)
-    onText(next || undefined)
+  const take = (person: Known) => update("", [person.email])
+  const edit = (next: string, pasted?: string[]) => {
+    const { found, rest } = !pasted && /[,;\n]/.test(next) ? readAddresses(next) : { found: pasted, rest: next }
+    update(rest, found)
+    if (!rest.trim() || isAddress(rest)) return
+    const options = matchPeople(known, rest, [...(without ?? value), ...(found ?? [])])
+    if (options.length === 1) setChoice({ email: options[0].email, auto: true })
   }
   const commit = () => {
     if (search) return false
     const { found, rest } = readAddresses(text)
-    if (found.length) add(found, rest)
+    if (found.length) update(rest, found)
     return !rest
   }
   useImperativeHandle(ref, () => ({ settle: () => { const all = commit(); if (!all) field.current?.focus(); return all } }))
@@ -70,7 +67,7 @@ export function Recipients({ ref, label, value, onChange, text: typed = "", onTe
           onFocus={() => setOn(true)}
           onBlur={() => { commit(); setOn(false) }}
           onChange={(e) => edit(e.target.value)}
-          onPaste={(e) => { const { found, rest } = readAddresses(e.clipboardData.getData("text")); if (found.length) { e.preventDefault(); add(found, rest) } }}
+          onPaste={(e) => { const { found, rest } = readAddresses(e.clipboardData.getData("text")); if (found.length) { e.preventDefault(); edit(rest, found) } }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
             if (found.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
