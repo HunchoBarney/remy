@@ -210,13 +210,14 @@ export class UnsentMail {
 
   private async asSaved(composer: Composer, message: MailMessage, subject: string): Promise<Partial<Composer>> {
     const whole = message.more ? await this.desk.body(composer.account, message.id) : message
+    if (whole.id !== message.id || whole.more || whole.clipped) throw new Error("Gmail didn’t return the full draft")
     const text = whole.text ?? (whole.html ? (await import("@/lib/mail-html")).mailText(whole.html) : "")
     const plain = (words: string) => words.replace(/\s+/g, " ").trim()
     const files = whole.files
     return {
-      text: plain(text) === plain(composer.text) ? composer.text : text, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
-      bcc: message.bcc?.map((one) => one.email) ?? composer.bcc, ...(!composer.thread && { subject }),
-      ...(composer.kind === "new" && { opened: message.id }),
+      text: plain(text) === plain(composer.text) ? composer.text : text, to: whole.to.map((one) => one.email), cc: whole.cc.map((one) => one.email),
+      bcc: whole.bcc?.map((one) => one.email) ?? (composer.kind === "new" ? [] : composer.bcc),
+      ...(composer.kind === "new" && { opened: message.id, subject }),
       ...((files.length !== (composer.files ?? composer.kept ?? []).length || (composer.kind === "new" && composer.opened !== message.id)) && { files: undefined, kept: files.length ? files : undefined }),
     }
   }

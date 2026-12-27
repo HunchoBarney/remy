@@ -371,7 +371,7 @@ export async function mailSubject(run: MailRun, id: string): Promise<string> {
 export async function mailBody(run: MailRun, id: string, signal?: AbortSignal): Promise<MailMessage> {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }, signal));
   const found = raw && message(raw, true);
-  if (!found || found.id !== id) throw new NoWords();
+  if (!raw || !found || found.id !== id || (found.draft !== undefined && !hasParts(raw) && typeof raw.payload?.body?.data !== "string")) throw new NoWords();
   if (jsonBytes(found) <= FRAME_BYTES) return found;
   if (found.html !== undefined && found.text !== undefined) delete found.text;
   const key = found.html !== undefined ? "html" : "text";
@@ -421,7 +421,7 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
   const messages = await Promise.all(raws.map(async (raw) => {
     if (open.has(messageId(raw))) return mailBody(run, messageId(raw)!, signal).catch((error) => {
       if (error instanceof Refusal) throw error;
-      return message(raw, true);
+      return message(raw, !gmailLabels(raw).has("DRAFT"));
     });
     return message(raw, hasParts(raw));
   }));

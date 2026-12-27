@@ -62,7 +62,7 @@ export class MailDesk extends MailReader {
       session: () => this.session,
       saving: (key) => this.writing.saving(key) !== undefined,
       taken: (composer) => Boolean(composer.thread && !composer.card && this.replyIn({ account: composer.account, id: composer.thread }))
-        || Object.values(this.state.composers).some((one) => one.draft === composer.draft) || this.state.outbox.some((out) => out.compose?.draft === composer.draft),
+        || Object.values(this.state.composers).some((one) => one.account === composer.account && one.draft === composer.draft) || this.state.outbox.some((out) => out.account === composer.account && out.compose?.draft === composer.draft),
       show: (composers) => this.set({ composers }),
       thread: (account, id, fresh) => this.thread(account, id, fresh),
       body: (account, id) => this.body(account, id),
@@ -414,7 +414,6 @@ export class MailDesk extends MailReader {
     this.sentFrom.delete(compose.key)
     const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, opened: compose.opened ?? from.opened, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
     if (composer.thread && !composer.card) for (const other of Object.values(this.state.composers)) if (!other.card && other.thread === composer.thread && other.account === composer.account) this.close(other.key)
-    if (composer.kind === "new" && compose.draft && compose.files?.length && !this.writing.files.get(compose.draft)?.files.length) this.writing.files.set(compose.draft, { files: [], hadUploads: true })
     this.composer(key, composer)
     if (composer.thread && !composer.card) openMail({ account: composer.account, thread: composer.thread })
     else showMail()
@@ -510,7 +509,7 @@ export class MailDesk extends MailReader {
   /** Writes it from another mailbox. The draft in the old one goes, also one still being saved there. */
   from(key: string, account: string) {
     const composer = this.state.composers[key]
-    if (!composer || composer.account === account) return
+    if (!composer || composer.kept || composer.account === account) return
     const saving = this.writing.saving(key)
     if (saving) Object.assign(saving, { account, next: undefined })
     else if (composer.draft && !theirs(composer)) void this.discardWritten(composer, composer.draft, composer.opened)
@@ -578,14 +577,15 @@ export class MailDesk extends MailReader {
 
   /** Opens a draft Gmail has: under its conversation, or by itself when nothing else is in it. */
   resume(thread: MailThread, message: MailMessage, text = message.text ?? "") {
-    const open = Object.values(this.state.composers).find((composer) => composer.draft === message.draft)
+    const open = Object.values(this.state.composers).find((composer) => composer.account === thread.account && composer.draft === message.draft)
     if (message.draft && open) return void (open.shut && this.composer(open.key, { shut: undefined }))
-    if (!message.draft || this.state.outbox.some((out) => out.compose?.draft === message.draft)) return
+    if (!message.draft || this.state.outbox.some((out) => out.account === thread.account && out.compose?.draft === message.draft)) return
+    if (message.more || message.clipped) return void toast.error("Couldn’t open the full draft", { description: "Check Drafts in Gmail." })
     const key = newKey()
     const alone = thread.messages.every((one) => one.draft !== undefined)
     const his = alone ? undefined : this.writing.find(thread.account, thread.id)
     if (his) return this.composer(his.key, { shut: undefined })
-    const cached = this.writing.files.get(message.draft)
+    const cached = this.writing.files.get(mailKey({ account: thread.account, id: message.draft }))
     const files = !alone || cached?.opened === message.id ? cached?.files : undefined
     this.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
@@ -643,6 +643,10 @@ export class MailDesk extends MailReader {
     const composer = this.state.composers[key]
     const file = composer?.files?.find((one) => one.id === id)
     if (!composer || !file) return
+    if (file.key && composer.kind === "new" && composer.draft && composer.opened) {
+      const id = mailKey({ account: composer.account, id: composer.draft })
+      if (!this.writing.files.has(id)) this.writing.files.set(id, { opened: composer.opened, files: [], hadUploads: true })
+    }
     this.composer(key, { files: composer.files!.filter((one) => one !== file), touched: true, trouble: undefined })
     this.stop(file)
   }
@@ -690,7 +694,7 @@ export class MailDesk extends MailReader {
     if (composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
     if (!written(composer)) {
       this.composer(key, null)
-      return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.draft && this.discardWritten(composer, composer.draft, composer.opened))
+      return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.touched && composer.draft && this.discardWritten(composer, composer.draft, composer.opened))
     }
     if (uploading(composer)) return this.composer(key, { shut: true })
     const lost = composer.files?.filter((file) => !file.key) ?? []

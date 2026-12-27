@@ -602,6 +602,40 @@ for (const changed of ["before", "after"]) test("moving From preserves an extern
   assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [changed === "after" ? 1 : 0, 0]);
 });
 
+for (const failure of ["offline", "metadata"]) test("an unread draft stays incomplete and cannot be discarded: " + failure, async (t) => {
+  const { ask, mine, composio } = setup();
+  const draft = mine.add({ from: mine.address, labels: ["DRAFT"], text: "Not empty" });
+  mine.drafts.set("d1", draft.id);
+  const run = mine.run.bind(mine);
+  const metadata = { messageId: draft.id, threadId: draft.thread, labelIds: draft.labels, sender: mine.address };
+  t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => {
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return { messages: [metadata] };
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return metadata;
+    return run(tool, args);
+  });
+  if (failure === "offline") composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" ? { status: 503 } : undefined;
+  const { thread } = await ask({ type: "mail.thread", thread: draft.thread, account: work });
+  const result = await ask({ type: "mail.draft.discard", account: work, draft: { id: "d1", opened: draft.id } });
+  assert.deepEqual([thread.messages[0].more, result.type, mine.drafts.get("d1"), composio.of("GMAIL_DELETE_DRAFT").length], [true, "error", draft.id, 0]);
+});
+
+for (const outcome of ["missing", "different", "lost"]) test("dispatch recovery needs the sent Gmail draft with its files: " + outcome, async () => {
+  const { mine, send, rest, composio } = setup();
+  const files = [{ id: "a", name: "menu.pdf", mime: "application/pdf" }];
+  const message = { from: mine.address, to: "priya@acme.example", subject: "Lunch", text: "Noon?" };
+  const opened = mine.add({ ...message, labels: ["DRAFT"], files }).id;
+  mine.drafts.set("d1", opened);
+  composio.fault = (tool) => {
+    if (tool !== "GMAIL_SEND_DRAFT") return;
+    if (outcome === "lost") return "lost";
+    mine.add({ ...message, at: Date.now(), labels: ["SENT"], files: outcome === "missing" ? [] : [{ ...files[0], id: "b" }] });
+    return { status: 503 };
+  };
+  await send({ draft: "d1", opened, draft_files: true });
+  assert.deepEqual([(await rest())[0].state, mine.drafts.has("d1"), composio.of("GMAIL_SEND_DRAFT").length],
+    [outcome === "lost" ? "sent" : "unsure", outcome !== "lost", 1]);
+});
+
 test("manual discard only removes the revision open in the composer", async () => {
   const { ask, mine, composio, restart } = setup();
   const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };

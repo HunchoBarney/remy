@@ -680,8 +680,13 @@ export class MailDesk {
         const settle = this.replies.discarding(mailbox, draft, (key) => this.outbox.items().some((item) => item.key === key));
         try {
           // A window that was away may still have it open, and is told by its words.
-          const text = this.replies.threadOf(mailbox, draft) ? undefined : await this.wordsIn(route, draft).catch(() => undefined);
-          if (typeof target !== "string" && (await draftIds(this.reader(route))).get(target.opened) !== draft) throw new Refusal("Open the draft again to check it.");
+          let text: string | undefined;
+          if (typeof target !== "string") {
+            const read = this.reader(route);
+            const current = await mailBody(read, target.opened).catch(() => undefined);
+            if (current?.draft === undefined || current.more || current.clipped || current.labels.includes("TRASH") || (await draftIds(read)).get(target.opened) !== draft) throw new Refusal("Open the draft again to check it.");
+            text = current.text;
+          } else if (!this.replies.threadOf(mailbox, draft)) text = await this.wordsIn(route, draft).catch(() => undefined);
           await this.deleteDraft(route, draft);
           const its = settle(true, text);
           if (its) this.host.over?.(route.key, its.thread, { draft, ...(its.key ? { key: its.key } : {}) });

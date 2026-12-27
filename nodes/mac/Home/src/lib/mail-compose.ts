@@ -91,5 +91,5 @@ export const composerOf = (compose: MailCompose, key: string): Composer => ({
 })
 
 /** Whether there's anything in it worth keeping. */
-export const written = (composer: Composer) => composer.text.trim() !== "" || Boolean(composer.files?.length || composer.kept) || (composer.kind === "new" && (composer.subject.trim() !== "" || composer.to.length > 0))
+export const written = (composer: Composer) => composer.text.trim() !== "" || Boolean(composer.files?.length || composer.kept) || (composer.kind === "new" && (composer.subject.trim() !== "" || composer.to.length + composer.cc.length + composer.bcc.length > 0))
 export const ready = (composer: Composer) => composer.to.length > 0 && (composer.files ?? []).every((file) => file.key) && (composer.kind === "forward" || Boolean(composer.files?.length || composer.kept) || composer.text.trim() !== "")

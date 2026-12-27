@@ -9,6 +9,7 @@ import { unanswered } from "@/lib/mail-needs"
 import { mailKey } from "@/lib/mail-rows"
 import { openMail } from "@/lib/mail"
 import { MailDesk } from "./mail"
+import { Words } from "./words"
 import type { ConnectedApp, Inbound, MailRow as HomeRow } from "./types"
 
 vi.mock("@/lib/mail", async (load) => ({ ...await load<typeof import("@/lib/mail")>(), openMail: vi.fn() }))
@@ -28,9 +29,9 @@ const thread = (id: string, account = "work"): MailThread => ({
 })
 const gmail = (...keys: string[]): ConnectedApp => ({ slug: "gmail", name: "Gmail", status: "connected", accounts: keys.map((key) => ({ key, account: key + "@example.com", status: "connected" })) })
 
-function setup(keys = ["work", "home"]) {
+function setup(keys = ["work", "home"], words?: Words) {
   const sent: Sent[] = []
-  const desk = new MailDesk((message) => { sent.push(message as Sent) })
+  const desk = new MailDesk((message) => { sent.push(message as Sent) }, words && (() => words))
   const home = { connection: "online" as "online" | "offline", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null as HomeRow[] | null, reading: [] as string[] }
   const sync = (change: Partial<typeof home> = {}) => desk.sync(Object.assign(home, change))
   sync()
@@ -754,6 +755,80 @@ describe("sending", () => {
     expect(t.count("mail.draft.save")).toBe(2)
     expect(t.last("mail.draft.discard")).toMatchObject({ draft: { id: "d1", opened: "m2" } })
   })
+})
+
+it("closing after a deliberate clear only removes the complete revision", () => {
+  const t = setup()
+  const draft = { ...thread("a").messages[0], labels: ["DRAFT"], draft: "d1" }
+  const whole = { ...thread("a"), subject: "", messages: [draft] }
+  t.desk.resume(whole, { ...draft, more: true })
+  t.desk.resume(whole, { ...draft, clipped: true })
+  expect(t.desk.snapshot().composers).toEqual({})
+  t.desk.resume(whole, draft)
+  const [open] = Object.values(t.desk.snapshot().composers)
+  t.desk.composer(open.key, { text: "", touched: true })
+  t.desk.close(open.key)
+  expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: { id: "d1", opened: draft.id } })
+})
+
+it.each(["cc", "bcc", "empty"])("closing an untouched standalone draft does not delete it: %s", (field) => {
+  const t = setup()
+  const draft = { ...thread("a").messages[0], text: "", labels: ["DRAFT"], draft: "d1", ...(field !== "empty" && { [field]: [{ name: "", email: "ana@example.com" }] }) }
+  t.desk.resume({ ...thread("a"), subject: "", messages: [draft] }, draft)
+  const [open] = Object.values(t.desk.snapshot().composers)
+  t.desk.close(open.key)
+  expect(t.desk.snapshot().composers).toEqual({})
+  expect(t.count("mail.draft.discard") + t.count("mail.draft.save")).toBe(0)
+})
+
+it("cannot move Gmail files to another mailbox on a cold failed-send reopen", async () => {
+  const t = setup()
+  const saved = compose({ draft: "d1", opened: "m1", draft_files: true })
+  void t.desk.loadOutbox()
+  t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [{ key: saved.key, account: saved.account, state: "failed", to: saved.to, subject: saved.subject, at: NOW, compose: saved }] })
+  await flush()
+  const key = t.desk.reopen("k1")!
+  t.desk.from(key, "home")
+  t.desk.submit(key)
+  expect(t.count("mail.draft.discard")).toBe(0)
+  expect(t.last("mail.send").compose).toMatchObject({ account: "work", draft: "d1", opened: "m1", draft_files: true })
+})
+
+it.each(["same", "changed", "mailbox", "parked", "parked change"])("reuses an upload only on the same draft revision in its mailbox: %s", async (when) => {
+  const words = new Words()
+  const t = setup(["work", "home"], words)
+  const file = { key: "upload", name: "menu.pdf", size: 10, mime: "application/pdf" }
+  const saved = compose({ files: [file] })
+  t.desk.composer("k1", { ...saved, kind: "new", thread: "a", cc: [], bcc: [], files: [{ ...file, id: "file" }] })
+  void t.desk.saveDraft(saved)
+  t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", opened: "m1" })
+  await flush()
+  const account = when === "mailbox" ? "home" : "work"
+  const id = when === "changed" || when === "parked change" ? "m2" : "m1"
+  const draft = { ...thread("a").messages[0], draft: "d1", id, labels: ["DRAFT"], files: [{ id: "gmail", name: file.name, size: file.size, mime: file.mime }] }
+  const whole = { ...thread("a", account), messages: [draft] }
+  const cold = when.startsWith("parked")
+  const next = cold ? setup(["work", "home"], words) : t
+  if (cold) {
+    await vi.advanceTimersByTimeAsync(500)
+    next.say({ type: "mail.thread", id: next.last("mail.thread").id, thread: whole })
+    await flush()
+  } else {
+    t.desk.close("k1")
+    t.desk.resume(whole, draft)
+  }
+  const [open] = Object.values(next.desk.snapshot().composers)
+  const mail = composeOf(open)
+  expect(mail).toMatchObject({ account, draft: "d1", opened: id })
+  if (when === "same" || when === "parked") {
+    expect(mail.files).toEqual([file])
+    next.desk.unattach(open.key, open.files![0].id)
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(next.last("mail.draft.save").replaces).toEqual({ draft: "d1", opened: id })
+  } else {
+    expect(mail.files).toBeUndefined()
+    expect(mail.draft_files).toBe(true)
+  }
 })
 
 it.each(["refused", "saved", "unknown"])("switching From during an autosave never discards by draft ID alone: %s", async (result) => {
