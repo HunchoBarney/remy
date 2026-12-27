@@ -269,6 +269,41 @@ for (const legacy of [false, true]) test(`alternating partial pages date only th
   assert.equal(google.reads, 5);
 });
 
+for (const mode of ["timed", "legacy", "unchanged"]) test(`a confirmed match keeps its read time without another copy of the saved event: ${mode}`, async () => {
+  const a = event("a", NOW + HOUR, "A0"), b = event("b", NOW + 2 * HOUR, "B0");
+  const { at, google, week, get, calendar } = open([a, b]);
+  const checked = () => calendar.cache.entries<{ rows: { title: string }[]; checked_at: number; rows_at?: number }>("cal:googlecalendar:events:me@example.com:today:")[0];
+  await week();
+  at.now += 10 * 60_000;
+  if (mode !== "unchanged") google.rows = [event("a", NOW + HOUR, "A1"), event("b", NOW + 2 * HOUR, "B1")];
+  await get(...WEEK, true);
+  at.now += 20 * 60_000;
+  google.cut = "events";
+  google.rows = [a];
+  await get(...WEEK, true);
+  if (mode === "legacy") {
+    const [key, page] = checked();
+    calendar.cache.rewrite(key, { rows: page.rows, checked_at: page.checked_at, rows_at: page.rows_at, incomplete: true });
+  }
+  at.now += 60_000;
+  const last = mode === "unchanged" ? b : event("b", NOW + 2 * HOUR, "B2");
+  google.rows = [last];
+  assert.deepEqual((await get(...WEEK, true)).events.map(e => e.title), [last.summary]);
+  assert.deepEqual(checked()[1].rows.map(e => e.title), [last.summary]);
+  at.now += 60_000;
+  for (const empty of [false, true]) {
+    if (empty) {
+      google.rows = [];
+      assert.deepEqual((await get(...WEEK, true)).events, []);
+    }
+    const merged = await week();
+    assert.deepEqual(merged.events.map(e => e.title), ["A0", last.summary]);
+    assert.equal(merged.oldest_at, NOW);
+    assert.equal(merged.age, (mode === "legacy" ? 22 : 2) * 60_000);
+  }
+  assert.equal(google.reads, 5);
+});
+
 test("a retained calendar list row still bounds freshly read events", async () => {
   const { at, google, week, get } = open([event("a", NOW + HOUR)]);
   await week();

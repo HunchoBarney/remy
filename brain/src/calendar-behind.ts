@@ -3,7 +3,7 @@ import type { PlanCache } from "./calendar.ts";
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
-type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; rows_at?: number; carried_at?: number[]; outdated?: true };
+type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; rows_at?: number; carried_at?: number[]; matched_at?: number[]; outdated?: true };
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
@@ -23,25 +23,38 @@ const together = <T extends { id: string }>(saved: Kept<T>, cut: Timed<T>): Time
   const newer = new Map(cut.rows.map((row) => [row.id, row]));
   const both = before.map((row) => newer.get(row.id) ?? row), had = new Set(before.map((row) => row.id));
   const rows = [...both, ...cut.rows.filter((row) => !had.has(row.id))];
-  const rows_at = before.some((row) => !newer.has(row.id)) ? timeOf(saved) : cut.rows_at;
+  let rows_at = cut.rows_at;
+  before.forEach((row, index) => {
+    if (newer.has(row.id)) return;
+    const matched = cut.matched_at?.length === before.length && cut.matched_at[index];
+    rows_at = Math.min(rows_at ?? timeOf(cut), matched || timeOf(saved));
+  });
   return rows_at === undefined ? { ...cut, rows } : { ...cut, rows, rows_at, oldest_at: timeOf(saved) };
 };
 
 function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cut: Timed<T>) {
   const saved = cache.saved<Kept<T>>(key);
-  if (!saved || Array.isArray(saved) || !saved.outdated || timeOf(cut) - timeOf(saved) >= cache.keeps) return cut;
+  if (!saved || Array.isArray(saved) || timeOf(cut) - timeOf(saved) >= cache.keeps) return cut;
   const checked = cache.saved<Kept<T>>(checkOf(key));
   if (!checked || Array.isArray(checked) || checked.outdated || timeOf(checked) < timeOf(saved)) return cut;
-  const missed = new Map(saved.rows.map((row) => [row.id, row]));
+  const missed = new Map(saved.rows.map((row, index) => [row.id, index]));
   for (const row of cut.rows) missed.delete(row.id);
+  const matched_at = saved.rows.map((row, index) =>
+    missed.has(row.id) && checked.matched_at?.length === saved.rows.length ? checked.matched_at[index] : 0);
   const keep: T[] = [], carried_at: number[] = [];
   const start = checked.rows.length - (checked.carried_at?.length ?? 0);
   const readAt = checked.carried_at ? timeOf(checked) : checked.rows_at ?? timeOf(checked);
   checked.rows.forEach((row, index) => {
-    if (!missed.has(row.id) || JSON.stringify(row) === JSON.stringify(missed.get(row.id))) return;
-    keep.push(row);
-    carried_at.push(checked.carried_at?.[index - start] ?? readAt);
+    const slot = missed.get(row.id);
+    if (slot === undefined) return;
+    const at = checked.carried_at?.[index - start] ?? readAt;
+    if (JSON.stringify(row) === JSON.stringify(saved.rows[slot])) matched_at[slot] = at;
+    else if (saved.outdated) {
+      keep.push(row);
+      carried_at.push(at);
+    }
   });
+  if (matched_at.some(Boolean)) cut = { ...cut, matched_at };
   return keep.length ? { ...cut, rows: [...cut.rows, ...keep], carried_at, rows_at: Math.min(...carried_at) } : cut;
 }
 
