@@ -58,10 +58,10 @@ function Work({ here, route, showConnection }: { here: string; route: Route; sho
   return (
     <>
       <Group title="Coding">
-        {showConnection && <Row label={codingStatus(online, current)} hint={seen} />}
-        {reconnect && <Row label={reconnect} hint={!showConnection ? seen : undefined} />}
-        {!showConnection && !reconnect && seen && <Row label={seen} />}
-        {device && <Row label={tools ? (current && online ? "Tools: " : "Last reported tools: ") + tools : "No coding tools reported"} hint={tools && device.parallel > 0 ? (device.parallel === 1 ? "1 task at a time" : "Up to " + device.parallel + " tasks at once") : undefined} />}
+        {showConnection && <Row label={codingStatus(online, current)} hint={seen}>{null}</Row>}
+        {reconnect && <Row label={reconnect} hint={!showConnection ? seen : undefined}>{null}</Row>}
+        {!showConnection && !reconnect && seen && <Row label={seen}>{null}</Row>}
+        {device && <Row label={tools ? (current && online ? "Tools: " : "Last reported tools: ") + tools : "No coding tools reported"} hint={tools && device.parallel > 0 ? (device.parallel === 1 ? "1 task at a time" : "Up to " + device.parallel + " tasks at once") : undefined}>{null}</Row>}
       </Group>
       {folders.length > 0 && <Group title={current && online ? "Folders" : "Last reported folders"}>{folders.map(({ folder, name }) => {
         const projects = work.projects.filter((p) => p.folders?.some((f) => f.runner === here && f.folder === folder))

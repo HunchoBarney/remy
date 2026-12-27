@@ -77,10 +77,11 @@ describe("Devices", () => {
       read: () => snapshot, subscribe: (listener) => { changed = listener; return () => {} },
       run: async () => ({}), entries: () => undefined, open: () => () => {}, workspace: async () => { throw Error("No workspace") },
     })
+    const update = (patch: Partial<Work>) => act(() => { snapshot = { ...snapshot, ...patch }; changed() })
     const route = new Route({ area: "devices" })
     const { el, push, list, client, messages } = mount(<WorkProvider store={store}><Devices route={route} /></WorkProvider>)
     const group = (title: string) => el.querySelector(`section[aria-label="${title}"]`)
-    const devices = () => [...el.querySelectorAll('nav[aria-label="Your devices"] button')]
+    const devices = () => [...el.querySelectorAll<HTMLButtonElement>('nav[aria-label="Your devices"] button')]
     const heading = () => el.querySelector("header h2")?.textContent
     push({ type: "devices", id: list, devices: [mac] })
     expect(devices()[0].textContent).toContain("1 · " + name)
