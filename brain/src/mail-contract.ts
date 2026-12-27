@@ -168,15 +168,15 @@ export type GmailReview = {
 };
 
 export type MailRequest =
-  | { type: "mail.review"; id: string; compose: MailCompose }
-  | { type: "mail.submit"; id: string; compose: MailCompose; ticket: string; hold?: number }
-  | { type: "mail.review.cancel"; id: string; ticket: string }
   | { type: "mail.accounts"; id: string }
   | { type: "mail.list"; id: string; accounts?: string[]; view: MailView; /** By account: only the mailboxes named here are read, each from its cursor. */ cursors?: Record<string, string> }
   | { type: "mail.thread"; id: string; account: string; thread: string }
   | { type: "mail.body"; id: string; account: string; message: string }
   | { type: "mail.file"; id: string; account: string; message: string; file: MailFile; /** A small picture's bytes as a data: URL instead of a link. */ inline?: true }
   | { type: "mail.change"; id: string; account: string; threads: string[]; change: MailChange }
+  | { type: "mail.review"; id: string; compose: MailCompose }
+  | { type: "mail.submit"; id: string; compose: MailCompose; ticket: string; hold?: number }
+  | { type: "mail.review.cancel"; id: string; ticket: string }
   | { type: "mail.send"; id: string; compose: MailCompose; /** How long Undo works, in ms. */ hold?: number }
   | { type: "mail.unsend"; id: string; key: string }
   /** `keys`: messages he pressed Send on that Home never heard about. */

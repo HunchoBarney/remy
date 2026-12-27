@@ -320,6 +320,12 @@ export class MailDesk {
     return (messages) => mailSort(messages, { sent, judged, timeZone }, whole);
   }
 
+  private readonly sessions = new WeakMap<MailRequest, Session>();
+
+  reviewSession(message: MailRequest, session: Session) {
+    this.sessions.set(message, session);
+  }
+
   private async deliver(mail: MailCompose, permit?: ReplyPermit) {
     const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
     const { thread, seen, shown } = mail;
@@ -591,11 +597,11 @@ export class MailDesk {
     return reason;
   }
 
-  async handle(message: MailRequest, send: Answer, mind?: MailMind, session?: Session): Promise<void> {
+  async handle(message: MailRequest, send: Answer, mind?: MailMind): Promise<void> {
     try {
       if (isMailRead(message)) await this.read(message, send);
       else if (message.type === "mail.help") send({ type: "mail.help", id: message.id, ...await this.help(message, mind) });
-      else await this.write(message, send, session);
+      else await this.write(message, send);
     } catch (error) {
       send({ type: "error", id: message.id, error: await this.failed(message.type, error) });
     }
@@ -690,8 +696,9 @@ export class MailDesk {
     return style;
   }
 
-  private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" }>, send: (answer: MailAnswer) => void, session?: Session): Promise<void> {
+  private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" }>, send: (answer: MailAnswer) => void): Promise<void> {
     const { id } = message;
+    const session = this.sessions.get(message);
     const outbox = (keys?: unknown, writing?: unknown, checked?: string) => send({ type: "mail.outbox", id, items: this.outbox.items(), ...(checked && { checked }), ...(keys ? { spent: this.outbox.spent(keys) } : {}),
       ...(Array.isArray(writing) ? { over: writing.slice(0, WRITING_MAX).filter((one) => typeof one === "string" && this.replies.ended(one)) } : {}) });
     switch (message.type) {

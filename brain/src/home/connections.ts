@@ -230,13 +230,17 @@ export async function mailRequest(host: ConnectionHost, ws: WebSocket, message: 
   if (!(await host.allow(helping ? "request" : "mail"))) return refuse(TOO_FAST);
   if (!mailLooks(message) && !host.mayApprove(ws)) return refuse("device_key_required");
   if (host.wiped) return;
-  const { home, install } = attached(ws);
+  const { home, install, conn } = attached(ws);
+  if (message.type === "mail.review" || message.type === "mail.submit" || message.type === "mail.review.cancel") {
+    desk.reviewSession(message, {
+      home: host, socket: ws,
+      live: () => !host.wiped && ws.readyState === 1 && attached(ws).home === home && attached(ws).conn === conn && host.mayApprove(ws),
+    });
+  }
   const mind = helping ? { model: host.homeEnv.MODEL,
     client: keysClient(host.homeEnv, install, undefined, undefined, host.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } }), undefined, { ...host.inLine(install, RANK.first), ms: HELP_MS,
       dispatch: () => { if (host.wiped || ws.readyState >= 2) throw new Error("The window closed"); } }) } : undefined;
-  await desk.handle(message, (answer) => { if (!host.wiped) send({ ...answer }); }, mind, {
-    home: host, socket: ws, live: () => !host.wiped && ws.readyState === 1 && attached(ws).home === home && host.mayApprove(ws),
-  });
+  await desk.handle(message, (answer) => { if (!host.wiped) send({ ...answer }); }, mind);
 }
 
 export async function connectionRemoved(host: ConnectionHost, slug: string, account: string): Promise<void> {
