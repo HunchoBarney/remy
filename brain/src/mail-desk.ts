@@ -444,9 +444,9 @@ export class MailDesk {
     const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
     if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text && other.to === given.to[0]?.toLowerCase() ? { text: other.text } : {}) } };
     const unverified = "Couldn't verify the draft in Gmail. Finish or delete it there first.";
-    if (his?.state === "saving" && his.draft && (given.draft === his.draft || base !== undefined)) throw new Refusal("Mail is still saving your reply. Try again in a moment.");
+    if (his?.state === "saving" && his.draft && this.free(given, his.draft) && (given.draft === his.draft || base !== undefined)) throw new Refusal("Mail is still saving your reply. Try again in a moment.");
     const hidden = his && ((his.state === "saved" && (!his.text || his.to !== given.to[0]?.toLowerCase())) || (his.state === "failed" && !!his.draft));
-    if (hidden && (other || base === his.version || given.draft === his.draft)) {
+    if (hidden && (base !== undefined || given.draft === his.draft)) {
       if (!opened || opened !== this.replies.messageIn(his.draft) || given.draft !== his.draft || base !== his.version) {
         throw new Refusal("Your unsent reply may include other recipients or files. Review it in Mail first.");
       }
