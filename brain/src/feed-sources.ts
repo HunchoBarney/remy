@@ -230,7 +230,7 @@ export const SOURCES: Record<string, {
       let other: string | null | undefined;
       const found = await uniqueSent(copies, { key: item.id, account: item.gmailAccount ?? "", thread: item.ref.thread, subject: "", text, to: [item.from.handle] }, since, run, item.at, (message) => time(message.messageTimestamp, 0), undefined, undefined, (text) => { other = other === undefined ? text : null; });
       if (!found) {
-        if (inspect && rows.some((row) => !messageId(row))) throw new Error("Gmail did not identify every message.");
+        if (inspect && (rows.some((row) => !messageId(row)) || new Set(rows.map((row) => messageId(row))).size !== rows.length)) throw new Error("Gmail did not identify every message.");
         inspect?.(rows);
         return;
       }

@@ -52,7 +52,7 @@ function setup(keys = ["work", "home"], words?: Words) {
     const checking = desk.reviewReply(compose)
     const request = last("mail.review")
     expect(request.compose).toEqual(compose)
-    say({ type: "mail.review", id: request.id, review: { ticket: crypto.randomUUID(), from: "me@example.com", to: compose.to, ...(compose.draft_files && { subject: "AW: Lunch", files: desk.snapshot().composers[key].kept }), messages: [{ id: "a-1", from: "ana@example.com", text: "Lunch?", at: NOW, sent: false }] } })
+    say({ type: "mail.review", id: request.id, review: { ticket: crypto.randomUUID(), from: "me@example.com", to: compose.to, ...(compose.draft_files && { subject: "AW: Lunch", files: desk.snapshot().composers[key].kept }), messages: [{ id: "a-1", from: "ana@example.com", text: "Lunch?", at: NOW, sent: false }, ...(compose.shown?.includes("a-2") ? [{ id: "a-2", from: "ana@example.com", text: "New question", at: NOW + 1, sent: false }] : [])] } })
     return { compose, ticket: (await checking).ticket }
   }
   const submitReply = async (key: string) => desk.submit(key, await review(key))
@@ -1414,7 +1414,8 @@ describe("writing", () => {
     await vi.advanceTimersByTimeAsync(2_000)
     expect(t.count("mail.submit")).toBe(1)
     expect(t.count("mail.draft.save")).toBe(0)
-    t.desk.close(key)
+    await t.desk.discard(key)
+    expect(t.count("mail.draft.discard") + t.count("mail.draft.save")).toBe(0)
     const conversation = thread("a")
     const files = [{ ...kept[0], id: "f2", name: "second.pdf" }]
     const phone = { ...conversation.messages[0], id: "m2", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Phone", files }
@@ -1463,7 +1464,8 @@ describe("writing", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
     expect(t.writer()?.opened).toBeUndefined()
     if (!separate) {
-      t.desk.close(key)
+      await t.desk.discard(key)
+      expect(t.count("mail.draft.discard") + t.count("mail.draft.save")).toBe(0)
       t.desk.resume({ ...conversation, saved: 2, saved_draft: "d1", messages: [...conversation.messages, other] }, other)
       expect(t.writer()).toMatchObject({ draft: "d1", opened: "m2", base: 2, text: other.text })
       expect(t.count("mail.submit")).toBe(1)
@@ -3036,7 +3038,9 @@ describe("files", () => {
       await t.submitReply(writer().key)
     }
     const final = t.last("mail.submit").compose
-    expect(final).toMatchObject(action === "queued" ? { ...edit, draft: "d2", ...(secondary && { opened: "m4" }), shown: ["a-1"] } : expected)
+    const seen = action === "later" ? ["a-1"] : ["a-1", "a-2"]
+    expect(t.last("mail.review").compose.shown).toEqual(seen)
+    expect(final).toMatchObject({ ...(action === "queued" ? { ...edit, draft: "d2", ...(secondary && { opened: "m4" }) } : expected), shown: seen })
     expect(final.base).toBe(secondary ? undefined : action === "queued" ? 10 : 9)
     expect(final.files ?? []).toEqual([])
     expect(final.opened_files).toBeUndefined()

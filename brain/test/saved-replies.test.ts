@@ -832,19 +832,33 @@ test("a send Gmail answers without naming the message counts only once it's in S
 test("a reply saved without its last file is a new draft, so discarding the old one keeps it", async (t) => {
   const { save, say, row, mine } = await both(t);
   const draft = await save(OLD, { files: [{ key: "k", name: "a.pdf", mime: "application/pdf", size: 1 }] });
+  const opened = mine.drafts.get(draft);
+  assert.ok(opened);
   const plain = await save(NEW);
   assert.notEqual(plain, draft);
-  await say({ type: "mail.draft.discard", draft, account: work });
+  assert.equal((await say({ type: "mail.draft.discard", draft, account: work })).type, "error");
+  assert.equal(mine.drafts.get(draft), opened);
+  await say({ type: "mail.draft.discard", draft, opened, account: work });
   assert.deepEqual([[...mine.drafts.keys()], (await row()).draft], [[plain], NEW]);
 });
 
+async function reviewAgain(inside: any, say: (frame: any) => Promise<any>, out: () => string[], key = "compose-1") {
+  const item = inside.mailDesk.desk.outbox.item(key);
+  assert.deepEqual([item.state, out()], ["failed", []]);
+  const { compose } = item;
+  assert.ok(compose.draft && compose.base && compose.opened);
+  await say({ type: "mail.send", compose: { ...compose, shown: ["a1"] }, hold: 0 });
+  await inside.mailDesk.desk.outbox.run();
+}
+
 test("sending one message from Mail leaves another he began in the same conversation", async (t) => {
-  const { save, say, compose, inside, sent, row } = await both(t);
+  const { save, say, compose, inside, sent, row, out } = await both(t);
   const draft = await save(OLD);
   await say({ type: "mail.send", compose: compose(OLD, { draft }), hold: 30_000 });
   await save(NEW, { key: "compose-2" });
   inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 10);
   await inside.mailDesk.desk.outbox.run();
+  await reviewAgain(inside, say, out);
   await until(() => sent.some((one) => one.type === "mail.outbox" && one.items?.some((item: any) => item.state === "sent")));
   assert.equal(inside.feed.sql.exec("SELECT text FROM feed_saved").toArray()[0]?.text, NEW);
 });
@@ -946,17 +960,18 @@ test("a Home from before saved replies can't send one he has since changed in Gm
 });
 
 test("what another window saves in a draft that is going stays", async (t) => {
-  const { save, say, compose, mine, inside, mailed, composio, row } = await both(t);
+  const { save, say, compose, mine, inside, mailed, composio, row, out } = await both(t);
   const draft = await save(OLD);
   await say({ type: "mail.send", compose: compose(OLD, { draft }), hold: 30_000 });
   const second = await save(NEW, { draft, key: "compose-2" });
   inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
   await inside.mailDesk.desk.outbox.run();
+  await reviewAgain(inside, say, out);
   await mailed();
   assert.deepEqual([...mine.drafts.keys()], [second]);
   const hold = Promise.withResolvers<void>();
   composio.delay = (tool) => tool === "GMAIL_DELETE_DRAFT" ? hold.promise : undefined;
-  const discarding = say({ type: "mail.draft.discard", account: work, draft: second });
+  const discarding = say({ type: "mail.draft.discard", account: work, draft: second, opened: mine.drafts.get(second) });
   await until(() => composio.of("GMAIL_DELETE_DRAFT").length === 2);
   const saving = save("One more thing", { draft: second, key: "compose-3" });
   await until(() => mine.messages.some((one) => one.text === "One more thing"));
@@ -1298,10 +1313,15 @@ for (const next of ["original", "saved again", "new inbound"]) test(`Mail checks
   const revision = mine.drafts.get(now.draft);
   assert.ok(revision && now.draft === first.draft && (revision === original) === (next === "original"));
   restart();
-  await say({ type: "mail.send", compose: compose("Yes", { draft: now.draft, base: now.version }), hold: 0 });
+  await say({ type: "mail.send", compose: compose("Yes", { draft: now.draft, base: now.version, ...(next === "new inbound" && { shown: ["a1", "a2"] }) }), hold: 0 });
   const held = next === "saved again";
   await until(() => sent.some((one) => one.type === "mail.outbox" && one.items?.some((it: any) => it.state === (held ? "failed" : "sent"))));
   await settle();
+  if (next === "original") {
+    assert.deepEqual([mine.drafts.get(now.draft), composio.of("GMAIL_DELETE_DRAFT").length], [original, 0]);
+    assert.deepEqual((await say(fromHome(item, "Yes", { over: first.version }))).sent, [item]);
+    await settle();
+  }
   const answers = next === "new inbound" ? ["Yes", "Yes"] : ["Yes"];
   assert.deepEqual([replies(), out()], [answers, answers]);
   assert.deepEqual([mine.drafts.get(now.draft), composio.of("GMAIL_DELETE_DRAFT").length], [held ? revision : undefined, held ? 0 : 1]);
@@ -1449,7 +1469,9 @@ for (const undo of [false, true]) for (const edited of [false, true]) for (const
   else {
     inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 10);
     await inside.mailDesk.desk.outbox.run();
-    await mailed();
+    assert.deepEqual([inside.mailDesk.desk.outbox.item("compose-1").state, replies(), out()], ["failed", [], []]);
+    await say({ type: "mail.send", compose: compose(OLD, { key: "compose-2", shown: ["a1"] }), hold: 0 });
+    await mailed("compose-2");
   }
   await settle();
   if (edited) assert.equal((await discard()).type, "error");
@@ -1589,8 +1611,11 @@ test("Mail Send without a reviewed draft does not adopt a later save or an older
     assert.ok(revision);
     inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
     await inside.mailDesk.desk.outbox.run();
-    if (stale) assert.equal(inside.mailDesk.desk.outbox.item("compose-1").state, "failed");
-    else await mailed();
+    assert.deepEqual([inside.mailDesk.desk.outbox.item("compose-1").state, out()], ["failed", []]);
+    if (!stale) {
+      await say({ type: "mail.send", compose: compose(OLD, { key: "compose-3", shown: ["a1"] }), hold: 0 });
+      await mailed("compose-3");
+    }
     await settle();
     assert.deepEqual([out(), mine.drafts.get(next.draft), composio.of("GMAIL_DELETE_DRAFT").length], [stale ? [] : [OLD], revision, 0]);
     assert.equal(inside.feed.sql.exec("SELECT version FROM feed_saved").toArray()[0]?.version, next.version);
@@ -2590,7 +2615,11 @@ for (const action of ["plain", "save", "send", "kept", "incoming", "held", "wron
     if (action === "incoming") mine.add({ id: "a2", thread: "a", from: to[0], subject: "Contract", text: "Wait", at: Date.now(), labels: ["INBOX"] });
     if (action === "hidden") copy.headers = { Bcc: "else@acme.example" };
     const invalid = ["wrong", "hidden", "incoming"].includes(action);
-    if (action === "save" || invalid) {
+    if (action === "kept") {
+      assert.ok((await say({ type: "mail.send", compose: mail, hold: 0 })).error);
+      assert.deepEqual(mutations(composio), before);
+    }
+    if (action === "save" || action === "kept" || invalid) {
       const saved = await say({ type: "mail.draft.save", compose: mail, base: mail.base });
       if (invalid) {
         assert.ok(saved.error || saved.changed);
@@ -2599,7 +2628,8 @@ for (const action of ["plain", "save", "send", "kept", "incoming", "held", "wron
         assert.ok(saved.opened && saved.draft === first.draft);
         const updated = mine.get(saved.opened)!;
         assert.deepEqual([updated.to, updated.cc ?? "", updated.bcc], [to[0], "", sam]);
-        mail = compose(NEW, { draft: saved.draft, base: saved.version, shown, bcc: [sam] });
+        mail = compose(NEW, { draft: saved.draft, base: saved.version, shown, bcc: [sam], ...file,
+          ...(original && { opened: saved.opened, opened_cc: [], opened_people: { to, bcc: [sam] } }) });
       }
     }
     await say({ type: "mail.send", compose: mail, hold: 30_000 });
@@ -3789,7 +3819,7 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
       restart(true);
       await press();
       const fresh = !delayed && (mode === "precise earlier" || mode === "second earlier" || mode.startsWith("later"));
-      const held = ["unsure", mail], expected = same || fresh ? ["sent", undefined] : held;
+      const held = ["unsure", saved ? { ...mail, opened: saved.opened } : mail], expected = same || fresh ? ["sent", undefined] : held;
       if (saved) {
         const kept = desk().replies.find(await sha256("ca_work"), "a");
         assert.deepEqual([kept?.composer, kept?.draft, kept?.version, kept?.text, mine.get(mine.drafts.get(saved.draft) ?? "")?.text],
@@ -3854,7 +3884,7 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
       const after = await status(mail.key);
       restart(true);
       await press();
-      const held = ["unsure", mail], expected = delivered ? ["sent", undefined] : held;
+      const held = ["unsure", { ...mail, opened: saved.opened }], expected = delivered ? ["sent", undefined] : held;
       const kept = desk().replies.find(await sha256("ca_work"), "a");
       assert.deepEqual([before, after, await status(), replies(), out(), composio.of("GMAIL_DELETE_DRAFT").length,
         kept?.version, mine.get(mine.drafts.get(saved.draft) ?? "")?.text],
@@ -4413,7 +4443,7 @@ test("a legacy saved-reply marker keeps its hold without claiming this save", as
   const press = () => say(fromHome(item, NEW, { saved: saved.version }));
   composio.fault = unclear("lost");
   assert.equal((await press()).failed[0].maybe_sent, true);
-  inside.feed.sql.exec("UPDATE feed_saved SET tried = ?", item);
+  inside.feed.sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", item);
   restart();
   assert.equal((await press()).failed[0].maybe_sent, true);
   composio.fault = undefined;
@@ -4434,7 +4464,7 @@ async function homeWithSave(t: TestContext, enabled: boolean) {
     mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: mail.to[0], body: NEW });
     const draft = [...mine.drafts.keys()][0];
     inside.feed.saved.made(draft, mine.drafts.get(draft), "saved");
-    inside.feed.saved.saved(mailbox, "a", version, draft, NEW);
+    inside.feed.saved.saved(mailbox, "a", version, draft, NEW, undefined, false, { draft, message: mine.drafts.get(draft)! });
     return { draft, version };
   };
   const saved = await save();
@@ -4453,8 +4483,8 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) for (c
     let now = Date.now();
     t.mock.method(Date, "now", () => now);
     const { item, saved, sql, say, mine, composio, restart, compose, desk, asksAgain, replies, out } = await homeWithSave(t, enabled);
-    sql.exec("UPDATE feed_saved SET tried = ?", item);
-    if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, unsure = 1", crypto.randomUUID(), saved.draft);
+    sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", item);
+    if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, version = NULL, revision = NULL, unsure = 1", crypto.randomUUID(), saved.draft);
     else sql.exec("DELETE FROM feed_unsure WHERE item GLOB 'approval:*'");
     const sent = mine.messages.find((one) => one.labels.includes("SENT"))!;
     if (mode === "no copy") sent.labels = [];
@@ -4519,8 +4549,8 @@ for (const enabled of [false, true]) test("an old Mail press cannot claim a late
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   const { item, saved, sql, say, mine, restart, compose, desk, asksAgain, replies, out } = await homeWithSave(t, enabled);
-  sql.exec("UPDATE feed_saved SET tried = ?", item);
-  if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?", crypto.randomUUID(), saved.draft);
+  sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", item);
+  if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, version = NULL, revision = NULL", crypto.randomUUID(), saved.draft);
   else sql.exec("DELETE FROM feed_unsure WHERE item GLOB 'approval:*'");
   const message = mine.messages.find((one) => one.labels.includes("SENT"))!;
   now += 5000;
@@ -4541,8 +4571,8 @@ for (const enabled of [false, true]) for (const order of ["Home", "Mail", "queue
     let now = Date.now();
     t.mock.method(Date, "now", () => now);
     const { item, saved, sql, say, mine, composio, restart, compose, desk, asksAgain, replies, out, inside, home, mailbox, said } = await homeWithSave(t, enabled);
-    sql.exec("UPDATE feed_saved SET tried = ?", item);
-    if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, unsure = 1", crypto.randomUUID(), saved.draft);
+    sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", item);
+    if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, version = NULL, revision = NULL, unsure = 1", crypto.randomUUID(), saved.draft);
     else sql.exec("DELETE FROM feed_unsure WHERE item GLOB 'approval:*'");
     const sent = mine.messages.find((one) => one.labels.includes("SENT"))!;
     const old = compose(NEW, { draft: saved.draft });
@@ -4623,8 +4653,8 @@ for (const enabled of [false, true]) for (const named of [false, true]) {
     let now = Date.now();
     t.mock.method(Date, "now", () => now);
     const { item, saved, sql, say, mine, restart, compose, desk, asksAgain, replies, out, home, settle } = await homeWithSave(t, enabled);
-    sql.exec("UPDATE feed_saved SET tried = ?", item);
-    if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, unsure = 1", crypto.randomUUID(), saved.draft);
+    sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", item);
+    if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, version = NULL, revision = NULL, unsure = 1", crypto.randomUUID(), saved.draft);
     else sql.exec("DELETE FROM feed_unsure WHERE item GLOB 'approval:*'");
     restart(enabled);
     assert.deepEqual((await home()).sent, [item]);
@@ -4669,8 +4699,8 @@ for (const named of [false, true]) test("confirming an old reply is not a new an
 
 for (const enabled of [false, true]) test("a resolved question does not become a first reply if Sent disappears: " + enabled, async (t) => {
   const { item, saved, sql, say, mine, restart, compose, desk, replies, home } = await homeWithSave(t, enabled);
-  sql.exec("UPDATE feed_saved SET tried = ?", item);
-  if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, unsure = 1", crypto.randomUUID(), saved.draft);
+  sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", item);
+  if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, version = NULL, revision = NULL, unsure = 1", crypto.randomUUID(), saved.draft);
   else sql.exec("DELETE FROM feed_unsure WHERE item GLOB 'approval:*'");
   restart(enabled);
   assert.deepEqual((await home()).sent, [item]);
@@ -4687,8 +4717,8 @@ async function resolvedSave(t: TestContext, enabled: boolean, changed: boolean) 
   t.mock.method(Date, "now", () => now);
   const all = await homeWithSave(t, enabled);
   const { item, saved, sql, say, mine, restart, inside, desk, home } = all;
-  sql.exec("UPDATE feed_saved SET tried = ?", item);
-  if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, unsure = 1", crypto.randomUUID(), saved.draft);
+  sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", item);
+  if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, version = NULL, revision = NULL, unsure = 1", crypto.randomUUID(), saved.draft);
   else sql.exec("DELETE FROM feed_unsure WHERE item GLOB 'approval:*'");
   restart(enabled);
   if (changed) assert.match((await say(fromHome(item, OLD, { saved: saved.version, edited: true }))).failed[0].error, /did go/);
@@ -4789,7 +4819,7 @@ for (const enabled of [false, true]) for (const via of ["Home", "save", "queued"
 
 for (const enabled of [false, true]) test("a rejected edit while Home is checking the first answer: " + enabled, async (t) => {
   const { item, saved, sql, mine, inside, home, compose, say, restart, desk, mailbox, replies, composio } = await homeWithSave(t, enabled);
-  sql.exec("UPDATE feed_saved SET tried = ?", item);
+  sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", item);
   const saving = inside.feed.saved;
   const row = saving.row(mailbox, "a");
   const version = saving.saving(mailbox, "a", compose(OLD, { key: "compose-2", draft: saved.draft }));
@@ -4852,7 +4882,7 @@ for (const enabled of [true, false]) test("a later save before confirmation keep
   const { saved, home, mine, composio, item, sql, restart, open, mailbox, compose, desk, say, inside, replies } = await homeWithSave(t, enabled);
   assert.equal(saved.version, start);
   if (!enabled) {
-    sql.exec("UPDATE feed_saved SET tried = ?", item);
+    sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", item);
     sql.exec("DELETE FROM feed_unsure WHERE item GLOB 'approval:*'");
   }
   restart(true);
@@ -4896,8 +4926,8 @@ test("review distinguishes a first reply from another window after history rolls
       composio.fault = unclear("lost");
       assert.equal((await say(fromHome(item, NEW, { saved: saved.version }))).failed[0].maybe_sent, true);
       composio.fault = undefined;
-      sql.exec("UPDATE feed_saved SET tried = ?", item);
-      sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, unsure = 1", crypto.randomUUID(), saved.draft);
+      sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", item);
+      sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, version = NULL, revision = NULL, unsure = 1", crypto.randomUUID(), saved.draft);
       restart();
       assert.match((await say(fromHome(item, OLD, { saved: saved.version, edited: true }))).failed[0].error, /did go/);
       const copy = mine.messages.findIndex((one) => one.labels.includes("SENT"));
@@ -5211,6 +5241,7 @@ test("a reply he begins while the last one is on its way is saved beside it, and
   assert.deepEqual([second.changed, second.draft === draft], [undefined, false]);
   inside.mailDesk.desk.outbox.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
   await inside.mailDesk.desk.outbox.run();
+  await reviewAgain(inside, say, out);
   await mailed();
   await settle();
   assert.deepEqual([out(), draftsOf(mine)], [[NEW], ["And one more thing"]]);

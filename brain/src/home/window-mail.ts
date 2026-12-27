@@ -341,9 +341,10 @@ async function precheckFeedReply(
   const seen = [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])];
   const his = { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at, draft: before?.state === "native" || before?.state === "saved" };
   const incoming = () => snapshot && unseenIn(snapshot, seen, his, draftsForItem);
-  const unshown = await incoming() ?? (item.app === "gmail" && thread
-    ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, seen, undefined, his, draftsForItem)
-    : undefined);
+  const latest = () => item.app === "gmail" && thread
+    ? unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, seen, undefined, his, draftsForItem)
+    : undefined;
+  const unshown = await incoming() ?? await latest();
   const saved = host.feed.savedFor(item);
   const shown = saved && host.feed.reply(item).draft;
   const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
@@ -395,7 +396,7 @@ async function precheckFeedReply(
       failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
       return { stop: true, refused: true };
     }
-    const stopped = check(await incoming());
+    const stopped = check(await incoming() ?? await latest());
     if (stopped) return stopped;
   }
   if (used?.draft && used.version === reply.saved && used.text === reply.text && reviewed && quotedDraft(reviewed.text, used.text)

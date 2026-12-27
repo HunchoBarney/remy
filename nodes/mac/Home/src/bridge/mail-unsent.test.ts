@@ -465,7 +465,7 @@ for (const primary of [false, true]) it.each(["add", "swap", "remove", "missing"
 
 it.each(["plain", "file", "clipped"])("checks the restored phone reply before Send: %s", async (kind) => {
   open().desk.composer("k1", { ...saved, opened: "m1", discardRevision: "m1", base: 1 })
-  const next = open()
+  let next = open()
   await vi.advanceTimersByTimeAsync(5_000)
   const files = kind === "file" ? [phoneFile] : []
   const read = inGmail({ text: "Saturday", files, clipped: kind === "clipped" })
@@ -473,8 +473,10 @@ it.each(["plain", "file", "clipped"])("checks the restored phone reply before Se
   if (kind === "clipped") {
     expect(next.composers().k1).toBeUndefined()
     expect([...next.of("mail.submit"), ...next.of("mail.draft.save"), ...next.of("mail.draft.discard")]).toEqual([])
+    next.desk.dispose()
+    next = open()
     await vi.advanceTimersByTimeAsync(5_000)
-    expect(next.of("mail.thread").length).toBeGreaterThan(1)
+    expect(next.of("mail.thread")).toHaveLength(1)
     const complete = inGmail({ text: "Saturday" })
     await next.say("mail.thread", { ...complete, thread: { ...complete.thread, saved: 2 } })
   }
