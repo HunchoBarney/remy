@@ -28,7 +28,7 @@ const unclear = (fault: Fault) => {
 };
 
 /** Kay's Home and Mail on one brain, with Dana's question waiting and Remy's suggested reply to it. */
-async function both(t: TestContext) {
+async function both(t: TestContext, mail = true) {
   for (const name of ["log", "warn", "error"] as const) t.mock.method(console, name, () => {});
   const composio = new FakeComposio();
   const mine = composio.connect("ca_work", new FakeMailbox("kay@work.example"));
@@ -44,7 +44,7 @@ async function both(t: TestContext) {
       delete: async (keys: string | string[]) => [keys].flat().filter((key) => stored.delete(key)).length,
     },
     getWebSockets: () => sockets, waitUntil: (promise: Promise<unknown>) => { pending.push(promise); },
-  } as never, { COMPOSIO_API_KEY: "key", DIRECTORY: directory, MAIL_VIEW: "on" } as never);
+  } as never, { COMPOSIO_API_KEY: "key", DIRECTORY: directory, MAIL_VIEW: mail ? "on" : undefined } as never);
   const inside = instance as any;
   const homes = [inside];
   t.after(() => { for (const one of homes) for (const timer of one.mailDesk?.desk.outbox.timers.values() ?? []) clearTimeout(timer); });
@@ -964,6 +964,51 @@ test("opposite words never confirm an uncertain Home approval", async (t) => {
   const again = await press();
   assert.deepEqual([again.sent, again.failed?.[0]?.maybe_sent, replies()], [[], true, ["Approve"]]);
 });
+
+for (const mail of [false, true]) for (const seconds of [false, true]) for (const first of ["A", "B"]) {
+  for (const scenario of ["both unsure", "A confirmed", "later B"]) {
+    test("one Home copy belongs to one approval: " + JSON.stringify({ mail, seconds, first, scenario }), async (t) => {
+      let now = Math.floor(Date.now() / 1000) * 1000;
+      t.mock.method(Date, "now", () => now);
+      const { item, say, mine, composio, restart, replies, out, open, inside } = await both(t, mail);
+      await open();
+      const run = mine.run.bind(mine);
+      let hidden = true;
+      t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+        const data = run(tool, args) as any;
+        if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && hidden) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+        if (seconds) for (const one of data?.messages ?? [data]) {
+          if (one?.labelIds?.includes("SENT")) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+        }
+        return data;
+      });
+      const press = (key: string) => say(fromHome(item, NEW, { key: "compose-" + key }));
+      const fail = () => { composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined; };
+      const bothUnsure = scenario === "both unsure", later = scenario === "later B";
+      if (bothUnsure) fail();
+      const a = await press("A");
+      assert.deepEqual([a.sent, a.failed?.[0]?.maybe_sent], bothUnsure ? [[], true] : [[item], undefined]);
+      now += 500;
+      if (bothUnsure || later) composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+      else fail();
+      assert.equal((await press("B")).failed[0].maybe_sent, true);
+      assert.deepEqual([replies(), out()], [[NEW, NEW], later ? [NEW, NEW] : [NEW]]);
+      assert.equal(inside.feed.sql.exec("SELECT name FROM sqlite_master WHERE name = 'mail_outbox'").toArray().length, Number(mail));
+      if (later) {
+        now += 1500;
+        mine.messages.filter((one) => one.labels.includes("SENT")).at(-1)!.at = now;
+      }
+      restart();
+      hidden = false;
+      composio.fault = undefined;
+      for (const key of [first, first === "A" ? "B" : "A"]) {
+        const answer = await press(key);
+        if (bothUnsure || key === "B") assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], later ? [[item], undefined] : [[], true]);
+        assert.deepEqual([replies(), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW, NEW], 0]);
+      }
+    });
+  }
+}
 
 for (const reveal of ["first", "second", "fresh"]) test("an unresolved Home reply cannot claim another approval's copy: " + reveal, async (t) => {
   const { item, say, mine, composio, restart, replies, out } = await both(t);
