@@ -2717,6 +2717,26 @@ for (const field of ["to", "cc", "bcc"] as const) test(`an uploaded Home reply n
   assert.deepEqual([composio.of("GMAIL_DELETE_DRAFT"), out()], [[], []]);
 });
 
+for (const field of ["to", "cc", "bcc"] as const) test(`a reopened Home PDF still requires review before changing ${field}`, async (t) => {
+  const { say, compose, mine, out, composio } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const { draft } = first;
+  const files = [{ name: "A.pdf", mime: "application/pdf", size: 10, key: "local-a" }];
+  const a = await say({ type: "mail.draft.save", compose: compose(OLD, { draft, files, opened: first.revision }), base: first.version });
+  const read = async () => (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+  const before = await read();
+  const pdf = before.messages.find((one: any) => one.id === a.revision);
+  const save = (shown?: string[]) => say({ type: "mail.draft.save", base: before.saved, opened: pdf.id,
+    compose: compose(OLD, { draft, opened: pdf.id, draft_files: true, draft_evidence: pdf.files, [field]: ["lee@acme.example"], shown }) });
+  mine.add({ id: "a2", thread: "a", from: "dana@acme.example", subject: "Contract", text: "Wait", at: Date.now(), labels: ["INBOX"] });
+  for (const shown of [before.seen, undefined, []]) assert.equal((await save(shown)).error, CHECK_REPLY);
+  assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, mine.drafts.get(draft)], [1, a.revision]);
+  const saved = await save((await read()).seen);
+  assert.equal(saved.draft, draft);
+  assert.deepEqual([mine.get(saved.revision)?.[field], mine.get(saved.revision)?.files?.map((one) => one.id)], ["lee@acme.example", ["local-a"]]);
+  assert.deepEqual([composio.of("GMAIL_DELETE_DRAFT"), out()], [[], []]);
+});
+
 for (const change of ["same", "phone", "cold"]) test(`reopening an upload identifies only its acknowledged copy: ${change}`, async (t) => {
   const { say, mine, draft, saved, key, restart, out, composio } = await uploadedReply(t, true);
   if (change === "phone") mine.run("GMAIL_UPDATE_DRAFT", { thread_id: "a", draft_id: draft, body: OLD });

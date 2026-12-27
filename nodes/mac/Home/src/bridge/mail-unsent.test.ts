@@ -385,6 +385,81 @@ for (const action of ["add", "swap", "remove"]) for (const source of ["same", "c
   }
 })
 
+for (const mode of ["pause", "retry", "close", "queued"]) it(`reopens a parked PDF and pins the entered address through ${mode}`, async () => {
+  const start = () => open("home-a", ["work"], false, true)
+  const first = start()
+  const file = { name: "A.pdf", mime: "application/pdf", size: 5 }
+  first.desk.composer("k1", { ...saved, opened: "m2", base: 1, files: [{ ...file, id: "local", key: "A" }] })
+  first.desk.dispose()
+  const { desk, say, of, composers } = start()
+  const read = (seen: string[]) => {
+    const { thread } = inGmail({ text: "Friday", files: [{ ...file, id: "pdf" }] })
+    return say("mail.thread", { type: "mail.thread", thread: { ...thread, seen, saved_draft: "d1", saved: 1 } })
+  }
+  await vi.advanceTimersByTimeAsync(5_000)
+  await read(["m1"])
+  desk.go({ account: "work", id: "t1" })
+  expect(composers().k1.kept?.[0].id).toBe("pdf")
+  if (mode === "queued") {
+    desk.composer("k1", { text: "Saturday", touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+  }
+  desk.composer("k1", { typing: { cc: "lee@example.com" } })
+  void desk.thread("work", "t1", true)
+  await read(["m1", "m3"])
+  if (mode === "close") desk.close("k1")
+  else {
+    desk.composer("k1", { cc: ["lee@example.com"], touched: true })
+    desk.composer("k1", { typing: {} })
+    await vi.advanceTimersByTimeAsync(1_500)
+  }
+  if (mode === "queued") await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m4", version: 2 })
+  if (mode === "retry") {
+    await say("mail.draft.save", { type: "error", error: "Try again" })
+    await vi.advanceTimersByTimeAsync(5_000)
+  }
+  expect(of("mail.draft.save")).toHaveLength(mode === "retry" || mode === "queued" ? 2 : 1)
+  expect(of("mail.draft.save").at(-1)?.compose).toMatchObject({ cc: ["lee@example.com"], draft_files: true, shown: ["m1"] })
+  expect(of("mail.send")).toEqual([])
+})
+
+for (const action of ["add", "swap", "remove"]) it(`keeps verified uploads across close, reopen, ${action} and restart`, async () => {
+  const start = () => open("home-a", ["work"], false, true)
+  const first = start()
+  const pdf = { name: "A.pdf", mime: "application/pdf", size: 5 }
+  first.desk.composer("k1", { ...saved, draft: undefined, saved: undefined, base: 0, touched: true })
+  first.desk.attach("k1", [new File(["first"], pdf.name, { type: pdf.mime })])
+  await vi.waitFor(() => expect(first.of("mail.attach")).toHaveLength(1))
+  await first.say("mail.attach", { type: "mail.attached", key: "A" })
+  await vi.advanceTimersByTimeAsync(1_500)
+  await first.say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m2", version: 1 })
+  first.desk.close("k1")
+  expect(first.composers()).toEqual({})
+  const { thread } = inGmail({ text: "Friday", upload_key: "k1", files: [{ ...pdf, id: "pdf" }] })
+  const read = { ...thread, seen: ["m1"], saved: 1, saved_draft: "d1" } as MailThread
+  const key = first.desk.answer(read, "reply")!
+  const a = first.composers()[key].files![0]
+  if (action !== "remove") {
+    first.desk.attach(key, [new File(["extra"], "B.pdf", { type: pdf.mime })])
+    await vi.waitFor(() => expect(first.of("mail.attach")).toHaveLength(2))
+    await first.say("mail.attach", { type: "mail.attached", key: "B" })
+  }
+  if (action !== "add") first.desk.unattach(key, a.id)
+  first.desk.dispose()
+  const next = start()
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", { type: "mail.thread", thread: read })
+  next.desk.go({ account: "work", id: "t1" })
+  const mine = next.composers()[key]
+  expect(mine.files!.map((one) => one.key)).toEqual(action === "add" ? ["A", "B"] : action === "swap" ? ["B"] : [])
+  expect(next.desk.writing.canKeep(mine)).toBe(true)
+  expect(next.of("mail.draft.save")).toHaveLength(0)
+  next.desk.writing.settle(key, true)
+  await vi.advanceTimersByTimeAsync(1_500)
+  expect(next.of("mail.draft.save")).toMatchObject([{ opened: "m2", compose: { shown: ["m1"] } }])
+  expect(next.of("mail.draft.discard")).toEqual([])
+})
+
 for (const whole of [true, false]) it(`rejoins a parked upload only as the current Gmail file, whole: ${whole}`, async () => {
   const file = { name: "lease.pdf", mime: "application/pdf", size: 5 }
   open().desk.composer("k1", { ...saved, opened: "m1", files: [{ ...file, id: "f", key: "A" }] })
