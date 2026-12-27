@@ -152,7 +152,7 @@ export class MailDesk {
         if (!saved?.tried?.startsWith("gmail:" + mailbox + ":") || saved.to !== mail.to[0].toLowerCase()) return;
         const row = this.host.sql.exec("SELECT at, text FROM feed_unsure WHERE item = ?", saved.tried).toArray()[0];
         if (!row || deliveryText(String(row.text)) !== deliveryText(mail.text)) return;
-        const same = saved.triedHere === true && saved.composer === mail.key && !!mail.draft && saved.draft === mail.draft
+        const same = (saved.triedHere || (!mail.opened && mail.base === undefined)) && saved.composer === mail.key && !!mail.draft && saved.draft === mail.draft
           && (mail.base === undefined || mail.base === saved.version) && deliveryText(saved.text) === deliveryText(mail.text);
         return { at: Number(row.at), same };
       },
@@ -612,7 +612,7 @@ export class MailDesk {
         if (!raw || ids.get(opened) !== draft || !await editingDraft(raw, unsentDraft(raw).text, given, await this.drafts.uploaded(given, opened))) throw check;
         return write(tool, args);
       }, given, undefined, `draft:${given.account}:${draft}`);
-      if (saved !== draft || (given.draft_files && (!receipt || receipt.draft !== draft || receipt.message === opened || await this.drafts.rewritten(this.reader(route), this.replies, route.id, given, receipt.message)))) throw check;
+      if (saved !== draft || (given.draft_files && (!receipt || receipt.draft !== draft || receipt.message === opened || await this.drafts.rewritten(this.reader(route), this.replies, route.id, given, receipt.message))) || revision !== this.revision) throw check;
       return { draft, ...(receipt?.draft === draft && receipt.message === this.replies.messageIn(draft) && { opened: receipt.message }) };
     }
     const before = base === undefined ? undefined : his;
@@ -661,6 +661,7 @@ export class MailDesk {
       const write = this.writer(route, mail.key.startsWith(AGENT_DRAFT), (made) => { receipt = made; });
       const saved = await this.drafts.save(write, mail, version);
       if (mail.draft_files && (!receipt || receipt.draft !== mail.draft || receipt.message === mail.opened || await this.drafts.rewritten(this.reader(route), this.replies, route.id, mail, receipt.message))) throw new Refusal(DRAFT_CHANGED);
+      if (revision !== this.revision) throw new Refusal(DRAFT_CHANGED);
       draft = saved;
     } catch (error) {
       if (confirmed && row && !receipt && (error instanceof DraftNotStarted || (error instanceof ComposioError && !unknownOutcome(error)))

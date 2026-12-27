@@ -4452,6 +4452,44 @@ test("a legacy saved-reply marker keeps its hold without claiming this save", as
   assert.deepEqual([replies(), out(), kept?.version, kept?.tried, mine.drafts.size], [[NEW], [NEW], saved.version, undefined, 1]);
 });
 
+test("Mail matches the saved Home version token to the old question, not a Gmail draft ID", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { saved, item, sql, mine, desk, restart, say, compose, asksAgain, replies, out, composio } = await homeWithSave(t, true);
+  sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", "=" + item);
+  sql.exec("UPDATE mail_from_home SET draft = ?, version = NULL, revision = NULL", "v:" + saved.version);
+  const opened = mine.drafts.get(saved.draft);
+  assert.ok(opened);
+  now += 5000;
+  await asksAgain(now - 1000);
+  restart();
+  await say({ type: "mail.send", compose: compose(NEW, { draft: saved.draft, base: saved.version, opened, shown: ["a1"] }), hold: 0 });
+  await desk().outbox.run();
+  assert.deepEqual([desk().outbox.items()[0].state, replies(), out(), mine.drafts.get(saved.draft)], ["sent", [NEW], [NEW], opened]);
+  assert.deepEqual(mutations(composio), [1, 0, 0, 0]);
+});
+
+for (const inherited of [false, true]) test("tagged Home attempt and saved version survive upgrade: inherited " + inherited, async (t) => {
+  const { saved, item, sql, mine, desk, mailbox, restart, say, compose, home, settle, replies, out, composio } = await homeWithSave(t, true);
+  sql.exec("UPDATE feed_saved SET tried = ?, tried_here = NULL", "=" + item);
+  sql.exec("UPDATE mail_from_home SET draft = ?, version = NULL, revision = NULL", "v:" + saved.version);
+  restart();
+  const held = () => desk().replies.find(mailbox, "a");
+  assert.deepEqual([held().tried, held().triedHere], [item, true]);
+  const first = mine.drafts.get(saved.draft);
+  assert.ok(first);
+  const original = compose(NEW, { draft: saved.draft, base: saved.version, opened: first });
+  const next = inherited ? await say({ type: "mail.draft.save", compose: original, base: saved.version }) : saved;
+  const revision = mine.drafts.get(saved.draft);
+  assert.ok(revision && next.draft === saved.draft && (revision === first) !== inherited);
+  restart();
+  assert.deepEqual([held().tried, held().triedHere], [item, !inherited]);
+  assert.deepEqual((await home()).sent, [item]);
+  await settle();
+  assert.deepEqual([replies(), out(), held()?.tried, mine.drafts.get(saved.draft)], [[NEW], [NEW], undefined, inherited ? revision : undefined]);
+  assert.deepEqual(composio.of("GMAIL_DELETE_DRAFT").map((one) => one.args.draft_id), inherited ? [] : [saved.draft]);
+});
+
 async function homeWithSave(t: TestContext, enabled: boolean) {
   const all = await both(t, enabled);
   const { compose, item, inside, mine, open, say, composio } = all;
@@ -4948,7 +4986,13 @@ test("review distinguishes a first reply from another window after history rolls
     assert.equal(sql.exec("SELECT 1 FROM did WHERE app = 'gmail'").toArray().length, 0);
     const frame = { type: "mail.send", compose: mail, hold: 0 };
     assert.match((await wire(frame)).error, /update remy/i);
-    if (!recovered) await say(frame);
+    if (!recovered) {
+      await say(frame);
+      await desk().outbox.run();
+      await settle();
+      assert.deepEqual([desk().outbox.items()[0].state, replies(), mine.drafts.get(saved.draft)], ["failed", [], saved.opened]);
+      await say({ ...frame, compose: { ...mail, base: saved.version, opened: saved.opened } });
+    }
     await desk().outbox.run();
     await settle();
     return { state, count: replies().length };

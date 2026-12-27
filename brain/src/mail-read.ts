@@ -258,7 +258,7 @@ function message(raw: Raw, whole: boolean): MailMessage | undefined {
   const body: Body = mime ? parts(raw, strict) : { files: attached(raw), inline: {} };
   if (strict && (body.unreadable || (mime && !body.text && !body.html && text(raw.messageText).trim()))) {
     body.text = body.html = undefined;
-  } else if (whole && body.html === undefined && body.text === undefined && (!draft || (!raw.payload && text(raw.messageText).trim()))) {
+  } else if (whole && body.html === undefined && body.text === undefined && (!draft || ((!raw.payload || (Array.isArray(raw.payload.headers) && Object.keys(raw.payload).length === 1)) && text(raw.messageText).trim()))) {
     const said = text(raw.messageText);
     body[HTML.test(said) ? "html" : "text"] = said;
   }

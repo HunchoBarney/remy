@@ -344,7 +344,8 @@ async function precheckFeedReply(
   const latest = () => item.app === "gmail" && thread
     ? unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, seen, undefined, his, draftsForItem)
     : undefined;
-  const unshown = await incoming() ?? await latest();
+  const waiting = snapshot ? undefined : approvals?.find();
+  const unshown = waiting ? undefined : await incoming() ?? await latest();
   const saved = host.feed.savedFor(item);
   const shown = saved && host.feed.reply(item).draft;
   const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
@@ -380,7 +381,7 @@ async function precheckFeedReply(
   if (held) return held;
   const used = shown !== undefined || reply.over !== undefined ? saved : undefined;
   const tried = used?.tried ? host.feed.unsent(used.tried) : undefined;
-  const unsure = approvals?.find();
+  const unsure = approvals?.find() ?? waiting;
   const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.triedHere)) ? tried : undefined);
   if (doubt) {
     const found = await within(source.sent!(run, { ...item, at: unsure?.after ?? 0 }, doubt.text, doubt.at, unsure?.disputed, [], inspect), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);

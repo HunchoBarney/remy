@@ -556,11 +556,11 @@ export class MailOutbox {
       if (original) home.asked = home.at;
       const copy = await this.courier.sent(homeReply(mail), home.at, home.asked).catch(() => undefined);
       if (this.row(mail.key)?.state !== "held") return;
-      if (copy !== "earlier") {
+      if (copy !== "earlier" || original) {
         this.sql.exec(`INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked)
           SELECT ?, ?, ?, '', '', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mail_from_home WHERE key = ?)`,
           crypto.randomUUID(), mail.account, mail.thread!, home.at, mail.key, home.asked, mail.key);
-        if (!copy || !await this.acceptCopy(mail, copy).catch(() => false)) return this.set(mail.key, "unsure", NO_ANSWER);
+        if (!copy || copy === "earlier" || !await this.acceptCopy(mail, copy).catch(() => false)) return this.set(mail.key, "unsure", NO_ANSWER);
         if (this.row(mail.key)?.state !== "held") return;
         this.sql.exec("UPDATE mail_outbox SET state = 'sending' WHERE key = ?", mail.key);
         return this.sent(mail, copy);
