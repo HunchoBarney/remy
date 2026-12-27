@@ -122,7 +122,7 @@ export class MailDesk {
   private readonly drafts = new Map<string, { id: Promise<string>; files: boolean; version?: number; uploads?: { scope: string; files: string[] } }>();
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */
   private readonly retired = new Set<string>();
-  private readonly accepted = new WeakMap<MailCompose, number>();
+  private readonly accepted = new WeakMap<MailCompose, { revision: number; id: string }>();
   /** Whom he has written to lately and when, by mailbox. Never stored. */
   private readonly sent = new Map<string, { at: number; read: Promise<MailSent | undefined> }>();
   /** What Remy is making from a conversation, by its mailbox. Removing that mailbox ends it, also while it waits for a place. */
@@ -142,13 +142,15 @@ export class MailDesk {
         const reply = thread && !mail.forward;
         const over = mailbox && reply ? this.replies.sent(mailbox, thread, mail) : undefined;
         if (reply) this.host.replied?.();
-        const draft = this.draftOf(mail);
-        if (over) return this.later(draft.then(async (id) => {
+        if (over) return this.later(this.draftOf(mail).then(async (id) => {
           if (await this.dropDraft(mail, id, undefined, over)) this.replies.deleted(id!);
           await this.end(account, thread, over);
         }));
-        const id = await draft;
-        if (!await this.dropDraft(mail, id, mailbox && reply ? this.replies.find(mailbox, thread) : undefined) || !mailbox) return;
+        const saved = this.drafts.get(mail.key);
+        const id = reply ? mail.draft : await this.draftOf(mail);
+        const dropped = await this.dropDraft(mail, id, mailbox && reply ? this.replies.find(mailbox, thread) : undefined);
+        if (saved && this.drafts.get(mail.key) === saved) this.drafts.delete(mail.key);
+        if (!dropped || !mailbox) return;
         this.replies.went(mailbox, mail, id!);
         this.host.over?.(account, thread, { draft: id });
       },
@@ -268,8 +270,8 @@ export class MailDesk {
     const approved = () => {
       if (revision !== this.revision || this.outbox.item(mail.key).state !== "sending") throw new Refusal("Check your mailbox before sending");
     };
-    return deliver(this.writer(route, false, undefined, approved), mail, timeZone, () => {
-      this.accepted.set(mail, revision);
+    return deliver(this.writer(route, false, undefined, approved), mail, timeZone, (id) => {
+      this.accepted.set(mail, { revision, id });
     }).finally(() => this.sent.delete(mail.account));
   }
 
@@ -288,7 +290,7 @@ export class MailDesk {
   /** Deletes a message's draft once the message itself is in Sent, but not the one that has `his` newer words, or others in Gmail than were saved in `over`. Answers with whether Gmail has it no more. */
   private async dropDraft(mail: MailCompose, draft: string | undefined, his?: SavedReply, over?: SavedReply): Promise<boolean> {
     if (!draft || his?.draft === draft) return false;
-    if (mail.draft_files) return draft === mail.draft;
+    if (mail.draft_files) return his?.state !== "native" && draft === mail.draft;
     try {
       const route = await this.route(mail.account);
       let before: (() => void) | undefined;
@@ -302,15 +304,19 @@ export class MailDesk {
         const current = unsentDraft(raw);
         if (current.bodyIssue || (over && (!this.replies.tracked(over, current) || (over.to && current.plainTo !== over.to)))) return false;
         if (!over) {
-          const key = `draft:${mail.account}:${draft}`;
-          const saved = this.drafts.get(key);
-          if (mail.base !== undefined || threadId(raw) !== thread || this.accepted.get(mail) !== this.revision
-            || !saved?.uploads || await saved.id !== draft || this.free(mail) !== draft) return false;
-          const mailbox = await sha256(route.id);
-          if (saved.uploads.scope !== await this.uploadScope(mail, draft, opened) || carries(raw) !== !!saved.uploads.files.length
+          const accepted = this.accepted.get(mail);
+          if (!accepted || accepted.revision !== this.revision || threadId(raw) !== thread || this.free(mail) !== draft) return false;
+          const copy = messages.find((one) => messageId(one) === accepted.id && threadId(one) === thread);
+          if (!copy || !gmailLabels(copy).has("SENT") || gmailLabels(copy).has("DRAFT") || gmailLabels(copy).has("TRASH")) return false;
+          const scope = await this.uploadScope(mail, draft, opened);
+          const entry = [...this.drafts].find(([, saved]) => saved.version === mail.base && saved.uploads?.scope === scope);
+          if (!entry) return false;
+          const [key, saved] = entry;
+          if (!saved.uploads || await saved.id !== draft || carries(raw) !== !!saved.uploads.files.length
             || !await editingDraft(raw, current.text, mail, await this.uploaded(mail, opened))) return false;
+          const mailbox = await sha256(route.id);
           before = () => {
-            if (this.accepted.get(mail) !== this.revision || this.outbox.item(mail.key).state !== "sending"
+            if (accepted.revision !== this.revision || this.outbox.item(mail.key).state !== "sending"
               || this.outbox.claims(mail.account, draft, mail.key) || this.drafts.get(key) !== saved
               || this.replies.messageIn(draft) !== opened || this.replies.ended(draft) || this.replies.threadOf(mailbox, draft)
               || this.replies.find(mailbox, thread)?.version !== his?.version) throw new Refusal(DRAFT_CHANGED);
@@ -381,7 +387,7 @@ export class MailDesk {
     const write: MailRun = async (tool, args) => {
       const data = await run(tool, args);
       const made = draftMade(data);
-      const uploads = mail.thread && (mail.files?.length || version === undefined) && made ? await this.uploadProof(mail, made.draft, made.message) : undefined;
+      const uploads = mail.thread && made ? await this.uploadProof(mail, made.draft, made.message) : undefined;
       const entry = this.drafts.get(key);
       if (entry?.id === saving) entry.uploads = uploads;
       return data;

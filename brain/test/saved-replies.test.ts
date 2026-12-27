@@ -1646,7 +1646,7 @@ for (const later of ["unchanged", "saved", "approved", "removed"]) test(`replaci
   assert.deepEqual([mine.drafts.get(primary.draft), mine.drafts.get(plain.draft)], [primary.opened, plain.opened]);
 });
 
-for (const later of ["unchanged", "same words", "evicted", "unknown", "different thread", "missing list", "unread", "wrong mailbox", "claimed", "incomplete", "receipt lost"]) {
+for (const later of ["unchanged", "same words", "evicted", "unknown", "different thread", "missing list", "unread", "wrong mailbox", "claimed", "incomplete", "wrong id", "draft receipt", "recovered", "receipt lost"]) {
   test(`retiring an accepted secondary reply: ${later}`, async (t) => {
     const { say, compose, mine, inside, composio, settle, mailed, out } = await both(t);
     const primary = await say({ type: "mail.draft.save", compose: compose("Primary", { key: "compose-2" }), base: 0 });
@@ -1658,6 +1658,7 @@ for (const later of ["unchanged", "same words", "evicted", "unknown", "different
     const mail = compose("Final", { draft, opened: saved.opened, shown: ["a1"] });
     const desk = inside.mailDesk.desk;
     if (later === "receipt lost") composio.fault = unclear("lost");
+    if (later === "recovered") composio.fault = (name) => name === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
     const run = mine.run.bind(mine);
     let revision = saved.opened;
     mine.run = (tool, request) => {
@@ -1666,6 +1667,8 @@ for (const later of ["unchanged", "same words", "evicted", "unknown", "different
         if (later === "same words") revision = run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: draft, body: NEW }).message.id;
         if (later === "evicted") desk.drafts.clear();
         if (later === "unknown") return { threadId: "a" };
+        if (later === "wrong id") return { ...result, id: "a1" };
+        if (later === "draft receipt") return { ...result, labelIds: ["DRAFT"] };
         if (later === "different thread") return { ...result, threadId: "b" };
         if (later === "missing list") composio.fault = (name) => name === "GMAIL_LIST_DRAFTS" ? { status: 403 } : undefined;
         if (later === "unread") composio.fault = (name) => name === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 403 } : undefined;

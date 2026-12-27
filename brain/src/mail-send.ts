@@ -83,7 +83,7 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
 };
 
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
-export async function deliver(run: MailRun, mail: MailCompose, timezone?: string, accepted?: () => void): Promise<string | undefined> {
+export async function deliver(run: MailRun, mail: MailCompose, timezone?: string, accepted?: (id: string) => void): Promise<string | undefined> {
   if (mail.draft_files && mail.draft) {
     // Gmail keeps a draft's files when an update doesn't name any. Until the draft is sent, nothing has gone.
     await saveDraft(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
@@ -96,7 +96,10 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
     : mail.thread
       ? run("GMAIL_REPLY_TO_THREAD", { thread_id: mail.thread, ...people(mail), message_body: mail.text, ...(timezone ? { timezone } : {}), ...said })
       : run("GMAIL_SEND_EMAIL", { ...people(mail), subject: mail.subject, body: mail.text, ...said })) as Raw | undefined;
-  if (mail.thread && !mail.forward && sent && threadId(sent) === mail.thread && messageId(sent)) accepted?.();
+  if (mail.thread && !mail.forward && sent && threadId(sent) === mail.thread) {
+    const id = messageId(sent);
+    if (id && id !== mail.opened && !gmailLabels(sent).has("DRAFT") && !gmailLabels(sent).has("TRASH")) accepted?.(id);
+  }
   const thread = threadId(sent ?? {}) ?? mail.thread;
   return gmailId(thread) ? thread : undefined;
 }
