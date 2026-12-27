@@ -35,8 +35,8 @@ function snapshot(text: string) {
   let directory: string | undefined;
   for (const record of zeroSplit(text)) {
     const match = /^(100644 blob|100755 blob|040000 tree) ([a-f0-9]{40})\t([ -~]+)$/.exec(record);
-    if (!match) return unsupported();
-    const [, kind, oid, path] = match as [string, string, string, string];
+    const [, kind, oid, path] = match ?? [];
+    if (!kind || !oid || !path) return unsupported();
     if (directory && !path.startsWith(directory + "/")) return unsupported();
     const key = path.toLowerCase();
     if (names.has(key) || path.includes("\\") || key.split("/").some((name) => ["", ".", "..", ".git"].includes(name))) return unsupported();
