@@ -81,7 +81,8 @@ test("a snooze left alone is sent after the Undo window", async () => {
 test("an answered coding question shows his answer, and a finished task's pull request shows its number, state and size", async () => {
   const mac = await until("no computer", async () => (await get({ op: "open" })).changes.find((one) => one.kind === "runner" && one.object.id !== "brain")?.object.id)
   const title = "Make empty notes return a helpful error"
-  const { made: id } = await change({ op: "thread.create", runner: mac, text: title })
+  const project = await until("no open folder", async () => (await get({ op: "open" })).changes.find((one) => one.kind === "project" && one.object.folders.some((f) => f.runner === mac))?.object.id)
+  const { made: id } = await change({ op: "thread.create", project, runner: mac, text: title })
   const started = await until("the computer never got it", () => runner.started.find((one) => one.thread === id))
   runner.report(started.run, { type: "request", key: "q1", kind: "question", title: "Which should an empty note return?", questions: [{ id: "q", text: "Which should an empty note return?", options: ["Return an error", "Return an empty string"] }] })
   const asked = await until("he was never asked", async () => (await get({ op: "list", kind: "request", thread: id })).changes.find(({ object }) => object.state === "open")?.object)

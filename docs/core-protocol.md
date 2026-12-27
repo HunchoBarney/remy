@@ -151,6 +151,8 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 
 Create and Bots need a supported device route. On Mac, `runner.hello.codex` is `managed` after the managed ChatGPT provider reports token sharing and a ready, non-retained model catalog. `refused`, `limited`, an omitted field, or a disconnected runner does not admit work. Only the named Mac gets the task; this is never authority to use the Brain's API. The helper checks the provider again before dispatch. The catalog cannot promise remaining usage or turn acceptance. After a usage limit, check Usage in ChatGPT and reconnect when it resets.
 
+A fresh start requires the chosen Mac’s current folder offer as well as its project link. If the repository is known, it must match. Reopen the folder on that Mac to try again. A bot’s project and runner are part of its consent; another connected device cannot take its work. On a provider refusal, disconnect ChatGPT on the affected Mac before signing in again. If a task’s model disappears, the helper holds its queued messages until a new model is explicitly chosen.
+
 Roll out the Brain guard first. Earlier helpers cannot start new work until updated. Existing history and Stop stay available. Team drafting, server bots and other runners have no subscription route; ordinary personal Chat is unchanged.
 
 | Runner sends | Meaning |

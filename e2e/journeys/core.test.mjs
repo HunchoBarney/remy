@@ -21,7 +21,7 @@ const change = (command, key = randomUUID()) => rig.mac.ask({ type: "core.change
 test("a Mac that asks for the shared record is offered it", () => assert.ok(rig.mac.features.includes("core.v1")))
 
 test("an issue and a thread made here are in the first copy a window gets", async () => {
-  const { made: issue } = await change({ op: "issue.create", issue: { title: "Webhook retry fires twice" } })
+  const { made: issue } = await change({ op: "issue.create", issue: { project, title: "Webhook retry fires twice" } })
   const { made: thread } = await change({ op: "thread.create", title: "Fix the retry", issue, runner: mac, text: "Find out why it fires twice" })
   const open = JSON.stringify(await get({ op: "open" }))
   for (const id of [issue, thread]) assert.ok(open.includes(id), id + " is missing")

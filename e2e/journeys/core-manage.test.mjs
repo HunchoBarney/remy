@@ -133,6 +133,9 @@ test("nothing can be renamed or deleted offline, and a chat he was deleting come
 
 test("he renames a goal in Create with the keyboard, and deletes it once the work he stops has ended", async () => {
   const id = await elsewhere({ op: "project.create", project: { name: "Reading room", prefix: "READ", repos: [{ repo: "acme/room" }] } })
+  runner.folders.push({ folder: "room", name: "Reading room", repo: "acme/room" })
+  runner.hello()
+  await until("Reading room never opened", async () => (await all("project")).find((p) => p.id === id)?.folders.some((f) => f.folder === "room"))
   const thread = await elsewhere({ op: "thread.create", project: id, runner: mac, text: "Paint the reading corner" })
   const kept = await elsewhere({ op: "thread.create", project: id, runner: mac, text: "Oil the hinges" })
   await until("the work never started", () => runner.started.find((run) => run.thread === thread))
@@ -192,6 +195,9 @@ test("a goal with a plan takes a new name, and its chat goes with it", async () 
 
 test("deleting a project says what goes, stops its work first, and keeps its bots, paused", async () => {
   const id = await elsewhere({ op: "project.create", project: { name: "Harbour Books shop", prefix: "SHOP", repos: [{ repo: "acme/shop" }] } })
+  runner.folders.push({ folder: "shop", name: "Harbour Books shop", repo: "acme/shop" })
+  runner.hello()
+  await until("The shop never opened", async () => (await all("project")).find((p) => p.id === id)?.folders.some((f) => f.folder === "shop"))
   const other = await elsewhere({ op: "project.create", project: { name: "Garden", prefix: "GARD", repos: [] } })
   const issue = await elsewhere({ op: "issue.create", issue: { title: "Sort the picture books", project: id } })
   const spared = await elsewhere({ op: "issue.create", issue: { title: "Plant the bulbs", project: other } })

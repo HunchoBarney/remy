@@ -147,13 +147,13 @@ export class Work {
 
   createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "plan" | "about" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
     const { store } = this;
-    this.agent(draft.agent ?? REMY_AGENT);
+    const who = this.agent(draft.agent ?? REMY_AGENT);
     if (draft.project) store.need("project", draft.project);
     if (draft.runner) store.need("runner", draft.runner);
     const issue = draft.issue ? store.need("issue", draft.issue) : undefined;
     const thread = store.add("thread", {
       id: draft.id ?? id("thr"), title: draft.title ?? (firstLine(issue?.title ?? draft.text ?? "", 80) || "New thread"), agent: draft.agent ?? REMY_AGENT,
-      project: draft.project ?? issue?.project, issue: issue?.id, parent: draft.parent, plan: draft.plan, about: draft.about, runner: draft.runner,
+      project: draft.project ?? issue?.project ?? (this.billing && !issue && who.kind === "bot" ? who.project : undefined), issue: issue?.id, parent: draft.parent, plan: draft.plan, about: draft.about, runner: draft.runner,
       base: draft.base, include_uncommitted: draft.include_uncommitted, read_only: draft.read_only, model: draft.model, effort: draft.effort, state: "idle", active: 0, last_at: store.now,
     });
     if (issue) this.link(issue.id, { kind: "thread", id: thread.id });
