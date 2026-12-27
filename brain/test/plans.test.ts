@@ -653,15 +653,20 @@ test("Outlook gets wall-clock times, a change keeps its full body and never reac
   assert.throws(() => calendar.show("mac:ABC-123", false), /can't show or hide/);
 });
 
-test("a cached read older than an hour is dropped from the home's storage once another read is made, but who the person is in an app is kept", async () => {
+test("event pages expire in memory on the hour without disturbing the stored app identity", async () => {
   const sql = memorySql();
   let now = NOW;
   const cache = new PlanCache(sql, () => now);
-  await cache.read("cal:googlecalendar:events:a", async () => ["Standup"]);
+  const prefix = "cal:googlecalendar:events:", keys = () => sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map(row => row.key);
+  await cache.read(prefix + "a", async () => ["Standup"]);
   await cache.read("me:linear", async () => "user-1", Number.POSITIVE_INFINITY);
-  now += 2 * HOUR;
-  await cache.read("cal:googlecalendar:events:b", async () => []);
-  assert.deepEqual(sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map((row) => row.key), ["cal:googlecalendar:events:b", "me:linear"]);
+  assert.deepEqual(cache.values(prefix), [["Standup"]]);
+  assert.deepEqual(keys(), ["me:linear"]);
+  now += HOUR;
+  assert.deepEqual(cache.values(prefix), []);
+  await cache.read(prefix + "b", async () => []);
+  assert.deepEqual(cache.values(prefix), [[]]);
+  assert.deepEqual(keys(), ["me:linear"]);
 });
 
 test("a voice add keeps a whole day across a clock change, refuses when the connected app can't be read, and writes nothing once stopped", async () => {
@@ -714,8 +719,11 @@ test("removing a Google account clears both access modes and prep, not its sibli
     sql.exec("INSERT INTO calendar_prep (event, day, value) VALUES (?, ?, ?)", `googlecalendar:${hash}:p:event`, "today", "[]");
   }
   calendar.invalidate("googlecalendar", "first");
-  assert.deepEqual(sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map((row) => row.key),
-    ["cal:googlecalendar:second:events:work:1:2", "cal:googlecalendar:view:second:events:work:1:2"]);
+  for (const mode of ["", "view:"]) {
+    assert.equal(calendar.cache.saved(`cal:googlecalendar:${mode}first:events:work:1:2`), undefined);
+    assert.deepEqual(calendar.cache.saved(`cal:googlecalendar:${mode}second:events:work:1:2`), []);
+  }
+  assert.deepEqual(sql.exec("SELECT key FROM plan_cache").toArray(), []);
   assert.deepEqual(sql.exec("SELECT event FROM calendar_prep").toArray().map((row) => row.event), ["googlecalendar:second:p:event"]);
 });
 
