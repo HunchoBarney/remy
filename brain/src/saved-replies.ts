@@ -30,6 +30,7 @@ export interface SavedReply {
   replaced?: true;
   /** The feed item Home sent this reply for without Gmail saying whether it went, whatever he has written since. */
   tried?: string;
+  triedHere?: true;
   /** What Gmail's copy may say while it is still this one, his last words first. None for a row from before they were kept. */
   copies: string[];
   revisions?: (Omit<UnsentDraft, "text"> & { beside?: UnsentDraft })[];
@@ -94,6 +95,7 @@ export class SavedReplies {
     sql.exec(`CREATE TABLE IF NOT EXISTS feed_saved (mailbox TEXT NOT NULL, thread TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL,
       person TEXT, draft TEXT, composer TEXT, state TEXT NOT NULL, since INTEGER NOT NULL, tried TEXT, PRIMARY KEY (mailbox, thread))`);
     if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_saved') WHERE name = 'copies'").toArray().length) sql.exec("ALTER TABLE feed_saved ADD COLUMN copies TEXT");
+    if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_saved') WHERE name = 'tried_here'").toArray().length) sql.exec("ALTER TABLE feed_saved ADD COLUMN tried_here INTEGER");
     if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_saved') WHERE name = 'revisions'").toArray().length) sql.exec("ALTER TABLE feed_saved ADD COLUMN revisions TEXT");
     sql.exec(`CREATE TABLE IF NOT EXISTS feed_over (id INTEGER PRIMARY KEY, mailbox TEXT NOT NULL, thread TEXT NOT NULL, draft TEXT, composer TEXT,
       person TEXT, copies TEXT NOT NULL, refused INTEGER NOT NULL, live INTEGER NOT NULL, at INTEGER NOT NULL)`);
@@ -116,7 +118,7 @@ export class SavedReplies {
     return drafts.filter(({ id }) => !this.sql.exec("SELECT 1 FROM feed_made WHERE message = ? AND remys = 1", id).toArray().length);
   }
 
-  private messageIn(draft: string | undefined): string | undefined {
+  messageIn(draft: string | undefined): string | undefined {
     const row = draft === undefined ? undefined : this.sql.exec("SELECT message FROM feed_made WHERE draft = ?", draft).toArray()[0];
     return row && String(row.message);
   }
@@ -153,13 +155,13 @@ export class SavedReplies {
   }
 
   find(mailbox: string, thread: string): SavedReply | undefined {
-    const row = this.sql.exec("SELECT version, text, person, draft, composer, state, since, tried, copies, revisions FROM feed_saved WHERE mailbox = ? AND thread = ?", mailbox, thread).toArray()[0];
+    const row = this.sql.exec("SELECT version, text, person, draft, composer, state, since, tried, tried_here, copies, revisions FROM feed_saved WHERE mailbox = ? AND thread = ?", mailbox, thread).toArray()[0];
     if (!row) return undefined;
     const state = row.state === "saving" && this.now() - Number(row.since) >= SAVING_MS ? "failed" : row.state as SavedReply["state"];
     return { version: Number(row.version), text: state === "failed" ? "" : String(row.text), ...(row.person == null ? {} : { to: String(row.person) }),
       ...(row.draft == null ? {} : { draft: String(row.draft) }), state,
       ...(row.revisions == null ? {} : { revisions: JSON.parse(String(row.revisions)) as SavedReply["revisions"] }),
-      ...(state === "native" && row.composer != null ? { replaced: true as const } : {}), ...(row.tried == null ? {} : { tried: String(row.tried) }),
+      ...(state === "native" && row.composer != null ? { replaced: true as const } : {}), ...(row.tried == null ? {} : { tried: String(row.tried) }), ...(row.tried_here ? { triedHere: true as const } : {}),
       ...(row.composer ? { composer: String(row.composer) } : {}), copies: row.copies != null ? JSON.parse(String(row.copies)) as string[] : row.text ? [String(row.text)] : [] };
   }
 
@@ -233,20 +235,12 @@ export class SavedReplies {
     this.sql.exec("DELETE FROM feed_saved WHERE mailbox = ? AND thread = ? AND version = COALESCE(?, version)", mailbox, thread, version ?? null);
   }
 
-  /** A reply went from Mail, Chat or an agent, so what it was saved as is over, and so is an agent's own draft. One he began beside it stays. Answers with the one that's over. */
-  sent(mailbox: string, thread: string, mail: Pick<MailCompose, "text"> & Partial<Pick<MailCompose, "key" | "draft" | "to" | "base">>): SavedReply | undefined {
+  sent(mailbox: string, thread: string, mail: MailCompose): SavedReply | undefined {
     const row = this.find(mailbox, thread);
-    if (!row) return undefined;
-    // Another window may have saved newer words in the same draft than the ones that went.
-    const its = Boolean((mail.key && row.composer === mail.key) || (mail.draft && row.draft === mail.draft && (mail.base === undefined || mail.base === row.version || unchanged(row.copies[0], mail.text))));
-    if ((its && row.state !== "native") || row.composer?.startsWith(AGENT_DRAFT) || (row.text && unchanged(row.text, mail.text) && (!mail.to || mail.to.some((one) => one.toLowerCase() === row.to)))) {
-      this.end(mailbox, thread, row, mail);
-      return row;
-    }
-    // Words he has put in that draft in Gmail since stay his, whatever went of it from here.
-    const newer = mail.draft && mail.base !== undefined && mail.base !== row.version && !row.copies.some((text) => unchanged(text, mail.text));
-    if (row.state === "native" && mail.key && !newer) this.gone(mailbox, thread);
-    return undefined;
+    if (!mail.opened || !mail.draft || row?.state !== "saved" || row.version !== mail.base || row.draft !== mail.draft
+      || row.revisions?.[0]?.id !== mail.opened || (!mail.draft_files && this.messageIn(mail.draft) !== mail.opened)) return;
+    this.end(mailbox, thread, row, mail);
+    return row;
   }
 
   /**
@@ -310,13 +304,13 @@ export class SavedReplies {
   }
 
   /** Home sent this version for `item` and nobody said whether it went. */
-  tried(mailbox: string, thread: string, version: number, item: string): void {
-    this.sql.exec("UPDATE feed_saved SET tried = ? WHERE mailbox = ? AND thread = ? AND version = ?", item, mailbox, thread, version);
+  tried(mailbox: string, thread: string, version: number, item: string, here = true): void {
+    this.sql.exec("UPDATE feed_saved SET tried = ?, tried_here = ? WHERE mailbox = ? AND thread = ? AND version = ?", item, Number(here), mailbox, thread, version);
   }
 
   /** It's settled whether that one went. */
   sure(item: string): void {
-    this.sql.exec("UPDATE feed_saved SET tried = NULL WHERE tried = ?", item);
+    this.sql.exec("UPDATE feed_saved SET tried = NULL, tried_here = NULL WHERE tried = ?", item);
   }
 
   /** A mailbox was removed, or Gmail altogether. */

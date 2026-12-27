@@ -112,7 +112,7 @@ export class MailDesk {
   private routes?: Promise<Route[]>;
   private revision = 0;
   /** The Gmail draft each message he's writing was last saved as, and whether with files, so saves of one message follow each other. */
-  private readonly drafts = new Map<string, { id: Promise<string>; files: boolean }>();
+  private readonly drafts = new Map<string, { id: Promise<string>; files: boolean; version?: number }>();
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */
   private readonly retired = new Set<string>();
   /** Whom he has written to lately and when, by mailbox. Never stored. */
@@ -268,13 +268,17 @@ export class MailDesk {
 
   /** Deletes a message's draft once the message itself is in Sent, but not the one that has `his` newer words, or others in Gmail than were saved in `over`. Answers with whether Gmail has it no more. */
   private async dropDraft(mail: MailCompose, draft: string | undefined, his?: SavedReply, over?: SavedReply): Promise<boolean> {
-    if (!draft || mail.draft_files) return Boolean(draft);
-    if (his && (his.state === "native" || his.draft === draft)) return false;
+    if (!draft || (his && (his.state === "native" || his.draft === draft))) return false;
+    if (mail.draft_files) return draft === mail.draft;
     try {
       const route = await this.route(mail.account);
-      if (over) {
-        const now = await this.says(route, mail.thread!, draft);
-        if (now !== undefined && ![mail.text, ...over.copies].some((text) => unchanged(now, text))) return false;
+      if (mail.thread && !mail.forward) {
+        if (!mail.opened || draft !== mail.draft || this.replies.messageIn(draft) !== mail.opened) return false;
+        const run = this.reader(route);
+        const [messages, ids] = await Promise.all([threadMessages(run, mail.thread, undefined, true), draftIds(run)]);
+        const raw = messages.find((one) => messageId(one) === mail.opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
+        if (!raw || ids.get(mail.opened) !== draft || this.replies.messageIn(draft) !== mail.opened) return false;
+        if (over && !this.replies.tracked(over, unsentDraft(raw))) return false;
       }
       await this.deleteDraft(route, draft);
       return true;
@@ -308,7 +312,7 @@ export class MailDesk {
     return now !== undefined && ![text, ...row.copies].some((copy) => unchanged(now, copy));
   }
 
-  private saveDraft(run: MailRun, mail: MailCompose): Promise<string> {
+  private saveDraft(run: MailRun, mail: MailCompose, version?: number): Promise<string> {
     const files = Boolean(mail.files?.length || mail.draft_files);
     const kept = this.drafts.get(mail.key);
     // Gmail keeps a draft's files when it's saved without any, so once he has removed them all Mail asks for a new one.
@@ -322,7 +326,7 @@ export class MailDesk {
         return saveDraft(run, { ...mail, draft: undefined });
       });
     })();
-    this.drafts.set(mail.key, { id: saving, files });
+    this.drafts.set(mail.key, { id: saving, files, version });
     if (this.drafts.size > 50) this.drafts.delete(this.drafts.keys().next().value!);
     return saving;
   }
@@ -345,15 +349,12 @@ export class MailDesk {
     return { ...(over.draft && !why ? { draft: over.draft } : {}), ...(over.composer && !over.composer.startsWith(AGENT_DRAFT) && why !== "filed" ? { key: over.composer } : {}) };
   }
 
-  /** A reply went from Chat, not through Mail. What he had saved with the same words, or an agent had for him, is over. */
-  async sentElsewhere(account: string | undefined, { thread, draft, text, to }: { thread?: string; draft?: string; text?: string; to?: string }): Promise<void> {
+  async sentElsewhere(account: string | undefined, { thread, draft }: { thread?: string; draft?: string }): Promise<void> {
     const routes = await this.accounts();
     const route = account ? routes.find(({ id }) => id === account) : routes.length === 1 ? routes[0] : undefined;
     if (!route) return;
-    const mailbox = await sha256(route.id);
-    const its = thread ?? (draft && this.replies.threadOf(mailbox, draft));
-    const over = its && this.replies.sent(mailbox, its, { text: text ?? this.replies.find(mailbox, its)?.copies[0] ?? "", draft, ...(to ? { to: [to] } : {}) });
-    if (over) await this.end(route.key, its, over);
+    const its = thread ?? (draft && this.replies.threadOf(await sha256(route.id), draft));
+    if (its) this.host.over?.(route.key, its, {});
   }
 
   /** Deletes the Gmail drafts of the replies here that are over, but none he has changed or put files in since: answers which those are. */
@@ -459,7 +460,7 @@ export class MailDesk {
     const version = this.replies.saving(mailbox, thread, { ...mail, draft: this.free(mail) });
     let draft: string | undefined;
     try {
-      draft = await this.saveDraft(this.writer(route, mail.key.startsWith(AGENT_DRAFT)), mail);
+      draft = await this.saveDraft(this.writer(route, mail.key.startsWith(AGENT_DRAFT)), mail, version);
     } finally {
       // Until Gmail has this one, the other is still his, so trying again takes its place then.
       if (row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other?.draft ? mail.text : undefined);
@@ -676,8 +677,21 @@ export class MailDesk {
       }
       case "mail.send": {
         const mail = composeOf(message.compose);
-        const over = this.replies.overAs(await sha256((await this.route(mail.account)).id), mail);
+        const mailbox = await sha256((await this.route(mail.account)).id);
+        const over = this.replies.overAs(mailbox, mail);
         if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);
+        const row = mail.thread && !mail.forward ? this.replies.find(mailbox, mail.thread) : undefined;
+        const revision = row?.revisions?.[0]?.id;
+        if (row?.state === "saved" && row.draft && revision && (!mail.draft || mail.draft === row.draft)) {
+          const own = row.composer === mail.key && this.drafts.get(mail.key)?.version === row.version;
+          const approved = mail.base === row.version && (mail.draft === row.draft || own);
+          const saved = mail.base === undefined && own && row.copies[0] === mail.text && row.to && mail.to.length === 1 && row.to === mail.to[0].toLowerCase();
+          if ((approved || saved) && this.replies.messageIn(row.draft) === revision) {
+            mail.base = row.version;
+            mail.draft = row.draft;
+            mail.opened = revision;
+          }
+        }
         this.outbox.hold(mail, message.hold);
         return outbox([mail.key]);
       }

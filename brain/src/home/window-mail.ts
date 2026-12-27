@@ -264,7 +264,7 @@ async function precheckFeedReply(
     }
     if (found.proof) {
       const his = host.feed.savedFor(item);
-      answered(found.proof, earlier.text, his?.tried === item.id && his.version <= earlier.at ? his : undefined, !unsent, earlier.text === reply.text);
+      answered(found.proof, earlier.text, his?.tried === item.id && his.triedHere ? his : undefined, !unsent, earlier.text === reply.text);
       if (earlier.text !== reply.text) {
         failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
         return { stop: true, refused: true };
@@ -282,6 +282,7 @@ async function precheckFeedReply(
   const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
   const outdated = () => {
     const over = mine && host.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), now = host.feed.savedFor(item);
+    if (now?.version !== before?.version || now?.revisions?.[0]?.id !== before?.revisions?.[0]?.id) return "Your reply changed in Mail. Check it, then send.";
     return over ? OVER_ERROR[over] : mailbox && staleReply(reply, now, now && host.feed.reply(item).draft, host.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined, item.from?.handle);
   };
   const stale = outdated();
@@ -294,7 +295,7 @@ async function precheckFeedReply(
     if (unshown.drafts && unsent) {
       // Nothing went this time, but the one before it still may have.
       host.feed.unsure(item.id, unsent.text, unsent.at);
-      if (before?.tried === item.id) host.feed.saved.tried(before.mailbox, before.thread, before.version, item.id);
+      if (before?.tried === item.id) host.feed.saved.tried(before.mailbox, before.thread, before.version, item.id, !!before.triedHere);
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again. ${unshown.why}.`, maybe_sent: true });
       return { stop: true, refused: reply.shows };
     }
@@ -315,7 +316,7 @@ async function precheckFeedReply(
     unsure?.settle(Boolean(found.proof));
     if (used?.tried) host.feed.sure(used.tried);
     if (found.proof) {
-      answered(found.proof, doubt.text, used && unchanged(used.copies[0], doubt.text) ? used : undefined, false, false);
+      answered(found.proof, doubt.text, used?.triedHere && doubt === tried ? used : undefined, false, false);
       failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
       return { stop: true, refused: true };
     }
