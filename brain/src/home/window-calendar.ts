@@ -70,7 +70,12 @@ async function handleCalendarWrite(
     host.undos.claim(key);
   } : undefined;
   if (key && !recheck) host.undos.claim(key);
-  const { apps, run, google } = await host.cloudReads(home);
+  const edit = message.type === "calendar.update" ? String(message.event?.id ?? "") : "";
+  const account = /^googlecalendar:([0-9a-f]{64}):/.exec(edit)?.[1];
+  const bound = account ? host.calendar.updateCheck(edit, account) : undefined;
+  const current = bound && (() => ctx.admission?.live() !== false && bound());
+  const { apps, run, google } = await host.cloudReads(home, true, current);
+  if (current && !current()) throw new Refusal("Refresh the calendar first.");
   const item = message.type === "calendar.create"
     ? await host.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim)
     : await host.calendar.update(apps, run, message.event, timeZone, google);

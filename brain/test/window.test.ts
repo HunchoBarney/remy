@@ -6502,6 +6502,47 @@ test("the same window can ask again at the original RSVP cutoff without reviving
   assert.deepEqual(writes.map((row) => row.rsvp_response), ["accepted"]);
 });
 
+test("a scoped Google move keeps its evidence through account lookup and the final dispatch check", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  for (const change of ["sign out at lookup", "cold disconnect", "identical", "changed", "expired"]) {
+    const { instance, sent, say } = home();
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    const now = Date.now();
+    const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+    const row = { id: "single", summary: "Reading", start: at(3), end: at(4) };
+    const read = async (tool: string) => tool === "GOOGLECALENDAR_LIST_CALENDARS"
+      ? { items: [{ id: "work", primary: true, accessRole: "owner" }] } : { items: [row] };
+    const route = { account: { app: "googlecalendar", id: "work" }, key: accountKey("work"), writable: true, run: read };
+    const today = () => instance.calendar.get(["googlecalendar"], read, now, now + DAY, "UTC", true, route, undefined, true);
+    const [event] = (await today()).events;
+    if (change === "sign out at lookup" || change === "cold disconnect") instance.calendar.forget(route);
+    const writes: string[] = [];
+    t.mock.method(instance, "cloudReads", async (_home: unknown, _check: boolean, canDispatch?: () => boolean) => {
+      if (change === "sign out at lookup") instance.calendar.cache.clearCalendarEvents();
+      const run = async (tool: string) => {
+        if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return read(tool);
+        if (tool === "GOOGLECALENDAR_EVENTS_GET") return { response_data: row };
+        if (change === "cold disconnect") instance.calendar.invalidate("googlecalendar", route.key);
+        else {
+          t.mock.timers.tick(10 * 60_000);
+          if (change === "changed") row.summary = "Changed";
+          await today();
+          if (change === "expired") t.mock.timers.tick(50 * 60_000);
+        }
+        if (canDispatch?.() === false) throw new Error("Stopped before dispatch");
+        writes.push(tool);
+        return {};
+      };
+      return { apps: ["googlecalendar"], run, google: { ...route, run } };
+    });
+    t.mock.method(instance, "calendarNow", async () => ({}));
+    await say({ type: "calendar.update", id: "move", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } });
+    const success = change === "identical";
+    assert.deepEqual(writes, success ? ["GOOGLECALENDAR_PATCH_EVENT"] : [], change);
+    assert.equal(sent.find((frame) => frame.id === "move")?.type, success ? "calendar" : "error", change);
+  }
+});
+
 test("an Outlook press keeps its original read through connection lookup, live comparison and dispatch", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   for (const expires of ["lookup", "read", "dispatch", "later", "other calendar"]) {

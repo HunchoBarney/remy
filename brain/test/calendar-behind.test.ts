@@ -105,6 +105,83 @@ test("a cold scoped Google move checks the original event even when the new time
   assert.equal(patches[0].description, undefined);
 });
 
+test("a cold single move stays bound to its own source across the scoped Google lookup", async () => {
+  for (const change of ["sign out", "disconnect", "clear", "expire", "other account", "Outlook"]) {
+    const { calendar, route, google, read, patches, at } = invitation();
+    google.rows = [event("single", NOW + 3 * HOUR)];
+    const [shown] = (await read(WEEK)).events;
+    calendar.forget(route);
+    const lookup = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const scoped: GoogleCalendarRoute = route;
+    const run = scoped.run;
+    scoped.run = async (...args) => {
+      const result = await run(...args);
+      if (args[0] === "GOOGLECALENDAR_EVENTS_GET") {
+        assert.deepEqual(args[1], { calendar_id: "me@example.com", event_id: "single" });
+        lookup.resolve();
+        await release.promise;
+      }
+      return result;
+    };
+    const move = calendar.update(["googlecalendar"], scoped.run, { ...shown, start: shown.start + HOUR, end: shown.end + HOUR }, "UTC", scoped);
+    await Promise.race([lookup.promise, move.then(() => assert.fail("patched without a lookup"))]);
+    if (change === "sign out") calendar.cache.clearCalendarEvents();
+    if (change === "disconnect") calendar.invalidate("googlecalendar", route.key);
+    if (change === "clear") calendar.forget(route);
+    if (change === "expire") at.now += HOUR;
+    if (change === "other account") calendar.invalidate("googlecalendar", "other");
+    if (change === "Outlook") await addOutlook(calendar);
+    release.resolve();
+    if (change === "other account" || change === "Outlook") {
+      await move;
+      assert.deepEqual(patches.map(({ event_id }) => event_id), ["single"]);
+    } else {
+      await assert.rejects(move, /Refresh the calendar/, change);
+      assert.deepEqual(patches, [], change);
+    }
+  }
+});
+
+async function addOutlook(calendar: Calendar) {
+  await calendar.create(["outlook"], async (tool) => {
+    if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "work", canEdit: true }] };
+    assert.equal(tool, "OUTLOOK_CALENDAR_CREATE_EVENT");
+    return {};
+  }, { calendar: "outlook:work", title: "Other", start: NOW + HOUR, end: NOW + 2 * HOUR }, "UTC");
+}
+
+test("an identical Today check and unrelated writes preserve a Google review only to its original hour", async () => {
+  const { calendar, google, read, ask, at } = invitation();
+  await read(WEEK, true);
+  const held = calendar.reviews.get((await ask()).action)!;
+  const reads = google.reads;
+  at.now += 10 * 60_000;
+  await read(WEEK, true);
+  assert.equal(google.reads, reads + 1);
+  assert.equal(held.current(), true);
+  await addOutlook(calendar);
+  assert.equal(held.current(), true);
+  calendar.invalidate("googlecalendar", "other");
+  assert.equal(held.current(), true);
+  const newer = calendar.reviews.get((await ask()).action)!;
+  at.now = NOW + HOUR;
+  assert.equal(held.current(), false);
+  assert.equal(newer.current(), true);
+});
+
+test("refilling identical Today rows after losing the source cannot revive an old review", async () => {
+  for (const change of ["disconnect", "clear"]) {
+    const { calendar, route, read, ask } = invitation();
+    await read(WEEK, true);
+    const held = calendar.reviews.get((await ask()).action)!;
+    if (change === "disconnect") calendar.invalidate("googlecalendar", route.key);
+    else calendar.forget(route);
+    await read(WEEK, true);
+    assert.equal(calendar.reviews.get((await ask()).action)?.current(), true);
+    assert.equal(held.current(), false);
+  }
+});
+
 test("an unrelated Today change leaves a later scoped move safe to recheck", async () => {
   const { calendar, google, read, route, patches } = invitation();
   google.rows = [{ ...event("late", NOW + 3 * DAY + 5 * HOUR), description: "n".repeat(3000) }, event("standup", NOW + 2 * HOUR)];

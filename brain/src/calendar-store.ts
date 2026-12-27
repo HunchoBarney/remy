@@ -123,6 +123,7 @@ const legacyCalendarEvents = /^cal:(?:googlecalendar:(?:~[^~]*~:)?(?:(?:view:)?[
 type EventRead = { at: number; value: unknown };
 class CalendarPages {
   readonly pages = new Map<string, EventRead>();
+  readonly sources = new Map<string, { until: number }>();
   readonly refreshing = new Map<string, Promise<unknown>>();
   generation = 0;
   resets = 0;
@@ -158,13 +159,15 @@ export class PlanCache {
   }
 
   expireCalendarEvents(): void {
-    const cutoff = this.now() - FEED_CACHE_MS;
+    const now = this.now(), cutoff = now - FEED_CACHE_MS;
+    for (const [key, source] of this.calendarPages.sources) if (source.until <= now) this.calendarPages.sources.delete(key);
     for (const [key, page] of this.calendarPages.pages) if (page.at <= cutoff) this.calendarPages.pages.delete(key);
   }
 
   clearCalendarEvents(): void {
     this.calendarPages.generation++;
     this.calendarPages.resets++;
+    this.calendarPages.sources.clear();
     this.calendarPages.pages.clear();
     this.calendarPages.refreshing.clear();
   }
@@ -184,9 +187,18 @@ export class PlanCache {
     const first = pages.outlook === undefined;
     pages.outlook = account;
     if (first && ![...pages.pages.keys(), ...pages.refreshing.keys()].some((key) => outlookEvent.test(key))) return;
+    pages.sources.delete("cal:outlook:events:");
     pages.generation++;
     pages.refreshing.clear();
     for (const key of pages.pages.keys()) if (outlookEvent.test(key)) pages.pages.delete(key);
+  }
+
+  eventCurrent(prefix: string, until: number): () => boolean {
+    const { sources } = this.calendarPages;
+    const source = sources.get(prefix) ?? { until };
+    if (until > source.until) source.until = until;
+    sources.set(prefix, source);
+    return () => this.now() < until && sources.get(prefix) === source;
   }
 
   guard(): () => void {
@@ -336,7 +348,8 @@ export class PlanCache {
     const scoped = /^\w+:\w+/.exec(prefix)?.[0] ?? prefix;
     const starts = [prefix, `${scoped}:~`];
     if (prefix.startsWith("cal:")) {
-      const { pages, refreshing } = this.calendarPages;
+      const { pages, refreshing, sources } = this.calendarPages;
+      for (const source of sources.keys()) if (source.startsWith(prefix)) sources.delete(source);
       this.calendarPages.generation++;
       if (!prefix.includes(":events:")) this.calendarPages.resets++;
       refreshing.clear();

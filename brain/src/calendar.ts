@@ -683,13 +683,6 @@ export class Calendar {
     return this.cachedEvent(id, eventKey(id.split(":")[0], google)) !== undefined;
   }
 
-  private reviewGuard() {
-    const check = this.cache.guard();
-    return () => {
-      try { check(); return true; } catch { return false; }
-    };
-  }
-
   inviteCheck(id: string, google?: GoogleCalendarRoute): (shown?: Kept, timeZone?: string) => boolean {
     const prefix = eventKey(id.split(":")[0], google);
     const found = this.cachedEvent(id, prefix);
@@ -698,10 +691,10 @@ export class Calendar {
   }
 
   private reviewCheck({ id, prefix, calendar, until, digest, deletion }: EventProof): (shown?: Kept, timeZone?: string) => boolean {
-    const valid = this.reviewGuard();
+    const valid = this.cache.eventCurrent(prefix, until);
     return (shown, timeZone = "UTC") => {
       const { current: next, copies } = this.cachedCopies(id, prefix, deletion ? calendar : undefined);
-      if (!valid() || this.now() >= until || next?.calendar !== calendar || eventDigest(next.cached) !== digest) return false;
+      if (!valid() || next?.calendar !== calendar || eventDigest(next.cached) !== digest) return false;
       if (deletion) return deletion.guests || !copies.some((copy) => copy.guests);
       if (!shown) return true;
       const event = next.cached;
@@ -899,6 +892,19 @@ export class Calendar {
     return item;
   }
 
+  updateCheck(id: string, key: string): () => boolean {
+    const prefix = `cal:googlecalendar:${key}:events:`;
+    const proof = () => {
+      const { current, copies, recheck } = this.cachedCopies(id, prefix);
+      const digest = current && eventDigest(current.cached);
+      const variants = [...new Set(copies.map(eventDigest))].sort();
+      return { until: current?.until, evidence: JSON.stringify([current?.calendar, digest, recheck, variants]) };
+    };
+    const { until, evidence } = proof();
+    const valid = this.cache.eventCurrent(prefix, until ?? this.now() + this.cache.keeps);
+    return () => valid() && proof().evidence === evidence;
+  }
+
   async update(apps: string[], run: Execute | undefined, event: unknown, timeZone: string, google?: GoogleCalendarRoute): Promise<ActivityItem> {
     const changed = checked(event);
     const said = (before?: number) => before !== undefined && before !== changed.start
@@ -911,8 +917,9 @@ export class Calendar {
       console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "update" }));
       return activity({ app: REMY, text: said(Number(before.start_at)), undoable: false, verified: true });
     }
-    const guard = this.cache.guard();
-    const initial = google && changed.id.startsWith(googleScope(google)) ? this.cachedCopies(changed.id, eventKey("googlecalendar", google)) : undefined;
+    const source = google && changed.id.startsWith(googleScope(google)) ? google : undefined;
+    const valid = source && this.updateCheck(changed.id, source.key);
+    const initial = source && this.cachedCopies(changed.id, eventKey("googlecalendar", source));
     const target = await this.writable(changed.calendar, apps, run, google);
     const app = target.source;
     const route = app === "googlecalendar" ? google : undefined;
@@ -923,10 +930,10 @@ export class Calendar {
     const id = changed.id.slice(eventScope.length);
     let live: CalEvent | undefined;
     if (route && initial?.recheck) {
-      guard();
+      if (!valid?.()) throw new Refusal("Refresh the calendar first.");
       const started = this.now();
       const result = await route.run("GOOGLECALENDAR_EVENTS_GET", { calendar_id: calendar, event_id: id }) as GoogleEvent & { response_data?: GoogleEvent };
-      guard();
+      if (!valid?.()) throw new Refusal("Refresh the calendar first.");
       const row = result?.response_data ?? result;
       if (!id || row?.id !== id || row.status === "cancelled" || this.now() - started >= this.cache.keeps) throw new Refusal("Refresh the calendar first.");
       const { answer, ...event } = googleEvent(row, timeZone);
@@ -939,8 +946,8 @@ export class Calendar {
     }
     const latest = this.cachedCopies(changed.id, eventKey(app, route), calendar);
     if (route) {
-      guard();
-      if (JSON.stringify(initial) !== JSON.stringify(latest)) throw new Refusal("Refresh the calendar first.");
+      if (!valid?.()) throw new Refusal("Refresh the calendar first.");
+      if (!live && initial?.current?.calendar !== calendar) throw new Refusal("Refresh the calendar first.");
     }
     const { current, copies } = latest;
     if (live) copies.push(live);
@@ -956,8 +963,7 @@ export class Calendar {
   deleteCheck(action: AppAction): () => boolean {
     const review = this.reviews.get(action);
     if (review) return review.current;
-    const valid = this.reviewGuard(), until = this.now() + this.cache.keeps;
-    return () => valid() && this.now() < until;
+    return this.cache.eventCurrent(eventKey("outlook"), this.now() + this.cache.keeps);
   }
 
   /** Deletes an event Remy made itself at once; any other event comes back as the question to ask, since a delete needs the person's yes. */
