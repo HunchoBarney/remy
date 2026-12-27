@@ -168,6 +168,7 @@ export class MailDrafts {
   private retryCurrent(entry: Saving) {
     this.saves.delete(entry.key)
     this.desk.composer(entry.key, { saved: undefined, touched: true })
+    return undefined
   }
 
   private async run(compose: MailCompose, entry: Saving) {
