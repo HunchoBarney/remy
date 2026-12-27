@@ -109,6 +109,74 @@ function asking() {
   return { ...all, asked, ask };
 }
 
+test("a plain From is enough on a handed conversation, but his own draft stays", async () => {
+  for (const writing of [false, true]) {
+    const { give, mine, composio } = setup();
+    delete mine.get("w1")!.replyTo;
+    if (writing) mine.add({ id: "p1", thread: "w", from: mine.address, text: "My reply", labels: ["DRAFT"], at: 3000 });
+    const agent = give("all", undefined, [{ account: work, thread: "w" }])!;
+    const said = await agent.use({ action: "draft", id: "given:1", body: "Friday" });
+    assert.match(said, writing ? /He has already begun his own reply/ : /Saved in Gmail's Drafts, to priya@/);
+    assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, writing ? 0 : 1);
+  }
+});
+
+test("a Reply-To the normal reader missed never gives permission to draft to From", async () => {
+  const { give, mine, composio, ask, asked, desk } = asking();
+  const source = mine.get("w1")!;
+  source.from = "Alex North <north@example.test>";
+  source.replyTo = "south@example.test (Alex South)";
+  const agent = give("all", undefined, [{ account: work, thread: "w" }], { ask })!;
+  const reply = { action: "draft", id: "given:1", body: "Friday" };
+  await agent.use(reply).catch(() => {});
+  assert.deepEqual(asked[0].action.arguments.to, ["south@example.test"]);
+  for (const unproven of ["garbled", "south@example.test, not an address", "south@example.test, north@example.test"]) {
+    source.replyTo = unproven;
+    assert.match(await agent.use(reply), /exact To address/);
+    await agent.use({ ...reply, to: "north@example.test" }).catch(() => {});
+  }
+  assert.equal(asked.length, 4);
+  assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, 0);
+  source.replyTo = "south@example.test (Alex South)";
+  assert.equal((await saveApprovedDraft(desk, "all", asked[0].action.arguments, new AbortController().signal)).ok, true);
+  assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT")[0].args.recipient_email, "south@example.test");
+});
+
+test("an incomplete conversation never authorizes a direct reply draft", async () => {
+  for (const repeat of [true, false]) {
+    const { give, mine, composio, ask, asked } = asking();
+    const read = mine.run.bind(mine);
+    let page = 0;
+    mine.run = (tool, args) => {
+      if (tool !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return read(tool, args);
+      const messages = page++ ? [] : (read(tool, args) as { messages: unknown[] }).messages;
+      return { messages, nextPageToken: repeat ? "again" : String(page) };
+    };
+    const agent = give("all", undefined, [{ account: work, thread: "w" }], { ask })!;
+    await agent.use({ action: "draft", id: "given:1", body: "Hi" }).catch(() => {});
+    assert.equal(page, repeat ? 2 : 5);
+    assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, 0);
+    assert.deepEqual(asked[0].action.arguments.to, ["desk@acme.example"]);
+  }
+});
+
+test("a missing receipt for a direct draft or update is not proof it failed or succeeded", async () => {
+  for (const update of [false, true]) {
+    const { give, mine, composio } = setup();
+    const agent = give("all", undefined, [{ account: work, thread: "w" }])!;
+    const reply = { action: "draft", id: "given:1", body: "Hi" };
+    if (update) assert.match(await agent.use(reply), /Saved in Gmail/);
+    const run = mine.run.bind(mine);
+    const write = update ? "GMAIL_UPDATE_DRAFT" : "GMAIL_CREATE_EMAIL_DRAFT";
+    mine.run = (tool, args) => {
+      const data = run(tool, args);
+      return tool === write ? {} : data;
+    };
+    assert.match(await agent.use({ ...reply, body: "Later" }), /^Unconfirmed: .*Check Drafts/);
+    assert.equal(composio.of(write).length, 1);
+  }
+});
+
 test("an unbound reply, a different To or an extra Cc needs its own draft confirmation", async () => {
   const { give, asked, ask, composio, desk, mine } = asking();
   const bound = give("all", undefined, [{ account: work, thread: "w" }], { ask })!;

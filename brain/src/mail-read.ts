@@ -428,12 +428,56 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
     ...(sort ? { sort } : {}), ...his });
 }
 
+function draftReply(raw: Raw, last: MailMessage, complete: boolean) {
+  const headers = [raw.payload?.headers, raw.headers].filter((value) => value !== undefined);
+  const fields = (name: string) => {
+    const matches = (key: string) => key.trim().toLowerCase().replace(/[-_]/g, "") === name;
+    return [
+      ...headers.flatMap((rows) => list(rows).filter((row) => matches(text(row.name))).map((row) => row.value)),
+      ...[raw, raw.payload, raw.data].flatMap((one) => isGmailRow(one) ? Object.entries(one).filter(([key]) => matches(key)).map(([, value]) => value) : []),
+    ];
+  };
+  const replies = fields("replyto");
+  const values = replies.length ? replies : [...fields("from"), ...fields("sender")];
+  const targets = values.map((value) => {
+    const field = text(value).trim();
+    const clean = field.replace(/\s*\([^()]*\)$/, "").trim();
+    if (field !== clean) complete = false;
+    const email = /^(?:"[^"\\]*"|[^<>"(),:;@]*)\s*<([^<>]+)>$/.exec(clean)?.[1] ?? clean;
+    return EMAIL.test(email) ? email : undefined;
+  });
+  const to = targets[0];
+  if (!to || !targets.every((address) => address === to)) return;
+  const full = headers.length > 0 && headers.every((rows) => Array.isArray(rows) && rows.length && rows.every((row) => isGmailRow(row) && text(row.name).trim()));
+  const answering = last.reply_to ?? [last.from];
+  return { to, bound: complete && full && replies.length <= 1 && answering.length === 1 && answering[0].email === to };
+}
+
 /** A conversation's messages with whatever words Gmail gave for each, for Remy to read rather than for showing. */
-export async function mailWords(run: MailRun, thread: string, signal?: AbortSignal): Promise<{ subject: string; messages: MailMessage[]; /** Every message there is, for `unseen`. */ seen: string[] }> {
-  const all = await threadMessages(run, thread, signal);
+export async function mailWords(run: MailRun, thread: string, signal?: AbortSignal, draft = false): Promise<{ subject: string; messages: MailMessage[]; /** Every message there is, for `unseen`. */ seen: string[]; reply?: { to: string; bound: boolean } }> {
+  let complete = true;
+  let count = 0;
+  const checked: MailRun = async (...args) => {
+    const page = await run(...args) as Raw | null;
+    if (!Array.isArray(page?.messages) || page.messages.some((raw: unknown) => !isGmailRow(raw) || !messageId(raw) || threadId(raw) !== thread)) complete = false;
+    if ([page?.nextPageToken, page?.next_page_token].some((token) => token != null && typeof token !== "string")) complete = false;
+    if (Array.isArray(page?.messages)) count += page.messages.length;
+    return page;
+  };
+  const all = await threadMessages(draft ? checked : run, thread, signal, draft).catch((error) => {
+    if (!draft || !(error instanceof Unproven)) throw error;
+    complete = false;
+    return error.found;
+  });
   const kept = all.filter((raw) => !gmailLabels(raw).has("TRASH"));
   const raws = kept.length ? kept : all;
-  return { subject: raws[0] ? subject(raws[0]) : "", messages: raws.flatMap((raw) => message(raw, true) ?? []), seen: delivered(all).map((raw) => messageId(raw)!) };
+  const messages = raws.flatMap((raw) => message(raw, true) ?? []);
+  const result = { subject: raws[0] ? subject(raws[0]) : "", messages, seen: delivered(all).map((raw) => messageId(raw)!) };
+  if (!draft) return result;
+  const incoming = messages.filter((one) => !one.from.you);
+  const last = incoming.at(-1);
+  const ordered = incoming.length === 1 || incoming.every(({ at }, i) => at && (!i || incoming[i - 1].at < at));
+  return last ? { ...result, reply: draftReply(raws.find((raw) => messageId(raw) === last.id)!, last, complete && count === all.length && ordered) } : result;
 }
 
 /** A draft gets quoted by nothing, and sending it makes it a new message. */

@@ -57,6 +57,34 @@ test("a bot can't use an app, an account or a change he didn't give it", async (
   assert.match(it.asks[1].all, /may only read there[\s\S]*isn't allowed to use that app[\s\S]*isn't one Bills may use/);
 });
 
+test("Core sends generic Gmail draft writes to the dedicated draft tool before asking or running", async (t) => {
+  const tries = [
+    use("apps", { action: "run", tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { recipient_email: "a@example.test" } }),
+    use("apps", { action: "run", tool: "GMAIL_UPDATE_DRAFT", account: "me@work.com", arguments: { draft_id: "r-1" } }),
+    use("apps", { action: "bulk", tool: "GMAIL_UPDATE_DRAFT", ids: ["r-1", "r-2"], id_arg: "draft_id", arguments: { body: "Hello" } }),
+  ];
+  const it = lab(t, (ask) => ask.input.some((item) => item.type === "function_call_output") ? say("Paused.") : tries, { MAIL_VIEW: "on" });
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Draft a note" })).made;
+  await it.ended(thread);
+  assert.deepEqual([it.ran, it.list("request")], [[], []]);
+  assert.equal(it.asks[1].all.match(/Gmail tool's draft action/g)?.length, 3);
+});
+
+test("a draft Gmail didn't name may have gone through after approval", async (t) => {
+  const it = lab(t, (ask) => ask.all.includes("He said yes") ? say("Check Drafts.") : ask.all.includes("He has been asked") ? say("Waiting.")
+    : use("gmail", { action: "draft", to: "alex@example.test", body: "Hi" }), { MAIL_VIEW: "on" });
+  it.onApp(async (tool) => Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" } : {}, successful: true } }));
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Write a note to Alex" })).made;
+  const [request] = await it.asked();
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  assert.equal(it.ran.filter(({ tool }) => tool === "GMAIL_CREATE_EMAIL_DRAFT").length, 1);
+  assert.match(it.asks.at(-1)!.all, /it may have gone through[\s\S]*Check Drafts/);
+  assert.doesNotMatch(it.asks.at(-1)!.all, /nothing changed/);
+});
+
 test("taking an account away stops even what he already saw and said yes to", async (t) => {
   const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("It couldn't be sent.") : ask.all.includes("He has been asked") ? say("Waiting.") : use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "a@b.c" } }));
   await it.open();

@@ -1,12 +1,14 @@
 import type { Tool } from "@openai/agents";
 import { object, jsonTool } from "./shared.ts";
+import { unknownOutcome } from "../apps.ts";
 import { Refusal } from "../calendar.ts";
 import type { RequestMail } from "../core-contract.ts";
 import type { MailCompose, MailMessage } from "../mail-contract.ts";
 import { type MailDesk, mailFailure } from "../mail-desk.ts";
 import { addresses, gmailId, htmlText, mailPage, mailSender, mailWords } from "../mail-read.ts";
-import { composeOf } from "../mail-send.ts";
+import { composeOf, MissingDraftReceipt } from "../mail-send.ts";
 import { mailWritten } from "../mail-source.ts";
+import { AGENT_DRAFT } from "../saved-replies.ts";
 import { untrusted } from "../untrusted.ts";
 
 /** What he let this agent do with one app's account; with no `key`, with every account of that app. */
@@ -63,9 +65,14 @@ export function answersMail(account: string, thread: string, { subject, messages
 }
 
 async function save(desk: MailDesk, mail: MailCompose, messages: MailMessage[], drafted?: GmailOptions["drafted"]) {
-  await desk.saveForAgent(mail.account, mail, messages.flatMap((message) => message.draft !== undefined ? [message.text ?? htmlText(message.html ?? "")] : []));
+  try {
+    await desk.saveForAgent(mail.account, mail, messages.flatMap((message) => message.draft !== undefined ? [message.text ?? htmlText(message.html ?? "")] : []));
+  } catch (error) {
+    if (!(error instanceof MissingDraftReceipt) && !unknownOutcome(error)) throw error;
+    return { ok: false, unsure: true, text: "Gmail didn't confirm saving the draft. It may have gone through. Don't repeat it. Check Drafts first." };
+  }
   drafted?.(mail);
-  return `Saved in Gmail's Drafts, to ${mail.to.join(", ")}. It hasn't been sent; only he can send it.`;
+  return { ok: true, text: `Saved in Gmail's Drafts, to ${mail.to.join(", ")}. It hasn't been sent; only he can send it.` };
 }
 
 export async function saveApprovedDraft(desk: MailDesk, grants: "all" | MailGrant[], given: Record<string, unknown>, signal: AbortSignal, drafted?: GmailOptions["drafted"]) {
@@ -82,7 +89,7 @@ export async function saveApprovedDraft(desk: MailDesk, grants: "all" | MailGran
     return { ok: false, text: "That conversation changed. Read it again before saving a draft." };
   }
   signal.throwIfAborted();
-  return { ok: true, text: await save(desk, mail, messages, drafted) };
+  return save(desk, mail, messages, drafted);
 }
 
 const FOUND_MAX = 25;
@@ -168,21 +175,22 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
     let people = addresses(to ?? "").map((one) => one.email);
     if (to?.trim() && !people.length) throw new Refusal("Say who it's to, as an email address.");
     let about = subject ?? "";
-    const its = reply && await mailWords(box.read, reply.thread, signal);
-    let answering: string[] = [];
+    const its = reply && await mailWords(box.read, reply.thread, signal, unfinished);
     if (its) {
       const { messages } = its;
       if (!messages.length) throw new Refusal("That conversation isn't there.");
       about = its.subject;
       const last = messages.filter((message) => !message.from.you).pop();
-      answering = (last?.reply_to ?? (last ? [last.from] : [])).map((one) => one.email).filter(Boolean);
-      if (!people.length) people = answering;
+      if (!people.length && unfinished && its.reply) people = [its.reply.to];
+      if (!people.length && !unfinished && last) people = (last.reply_to ?? [last.from]).map((one) => one.email).filter(Boolean);
+      if (!people.length && unfinished) throw new Refusal("I can't tell who that reply is for. Give an exact To address for him to confirm.");
     }
     if (!people.length) throw new Refusal("Say who it's to, as an email address.");
     if (!body?.trim()) throw new Refusal("Write the body.");
-    const mail = composeOf({ key: crypto.randomUUID(), account: box.key, to: people, cc: addresses(cc ?? "").map((one) => one.email), subject: about, text: body, ...(reply ? { thread: reply.thread } : {}) }, unfinished);
+    const key = (unfinished && !reply ? AGENT_DRAFT : "") + crypto.randomUUID();
+    const mail = composeOf({ key, account: box.key, to: people, cc: addresses(cc ?? "").map((one) => one.email), subject: about, text: body, ...(reply ? { thread: reply.thread } : {}) }, unfinished);
     signal?.throwIfAborted();
-    return { box, mail, its, answering };
+    return { box, mail, its };
   };
 
   const full = () => new Refusal(`That's ${DRAFTS_MAX} drafts already. Stop and tell him.`);
@@ -209,11 +217,12 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
   const draft = async (args: Written) => {
     if (drafts.count >= DRAFTS_MAX) throw full();
     const ready = await written(args, true);
-    const { mail, its, answering } = ready;
+    const { mail, its } = ready;
     if (drafts.count++ >= DRAFTS_MAX) throw full();
     if (its && given.length === 1 && given[0].account === mail.account && given[0].thread === mail.thread &&
-        !mail.cc && answering.length === mail.to.length && answering.every((address, i) => address === mail.to[i])) {
-      return save(desk, mail, its.messages, drafted);
+        !mail.cc && its.reply?.bound && mail.to.length === 1 && mail.to[0] === its.reply.to) {
+      const result = await save(desk, mail, its.messages, drafted);
+      return result.ok ? result.text : "Unconfirmed: " + result.text;
     }
     if (!ask) throw new Refusal("He needs to confirm who the draft is for.");
     return question(ready, true);
