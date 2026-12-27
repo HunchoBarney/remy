@@ -14,6 +14,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
     var taskCleanupIncomplete: () -> Void = {}
+    var signedInOwner: () -> UUID? = { nil }
     private var warned = false
     private var unmarked = Set<UUID>()
     private var cleanupRetry: Task<Void, Never>?
@@ -163,6 +164,10 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
 
     private func open(_ account: UUID) throws {
         guard finishTaskCleanup(account) else { throw CodeError.unavailable }
+        if signedInOwner() != account, brain?.serving != account,
+           let cache = try TaskFileCopies(in: directory(), account: account), try cache.hasUnverifiedCopies() {
+            throw CodeError.unavailable
+        }
         let generation = UUID()
         let directory = try directory()
         let pick: CodeSessions.PickFolder = { [weak self] in await self?.pick(generation) }

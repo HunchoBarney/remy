@@ -45,25 +45,61 @@ extension TaskFileCopies {
         let said: [Message]
     }
 
-    func recordedInputs() throws -> [String: [String: Input]] {
-        guard let runs = try harness.child("runs") else { return [:] }
-        var inputs: [String: [String: Input]] = [:]
+    func retireRecordedCopies() throws {
+        guard let runs = try harness.child("runs") else { return }
         for run in try runs.names() where run.hasPrefix("run_") && UUID(uuidString: String(run.dropFirst(4))) != nil {
             guard let folder = try runs.child(run, entry: true), let data = try folder.journalData(),
-                  let journal = try? JSONDecoder().decode(Journal.self, from: data), journal.spec.runId == run else { continue }
-            let work = journal.spec.workspace ?? run
+                  let journal = try? JSONDecoder().decode(Journal.self, from: data), journal.spec.runId == run,
+                  var saved = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  var copies = saved["localCopies"] as? [String: Any] else { continue }
+            let workspace = journal.spec.workspace ?? run
+            guard workspace.utf8.count == 40, workspace.hasPrefix("run_"),
+                  UUID(uuidString: String(workspace.dropFirst(4))) != nil else { continue }
+            let work = try files.child(workspace, entry: true)
+            let count = copies.count
             for input in (journal.spec.files ?? []) + journal.said.flatMap({ $0.files ?? [] }) {
-                inputs[work, default: [:]][input.id] = input
+                guard let value = copies[input.id] as? [String: String],
+                      let proof = try? JSONDecoder().decode(Proof.self, from: JSONSerialization.data(withJSONObject: value)) else { continue }
+                if try retire(input, work: work, proof: proof) { copies.removeValue(forKey: input.id) }
+            }
+            if copies.count != count {
+                if copies.isEmpty { saved.removeValue(forKey: "localCopies") } else { saved["localCopies"] = copies }
+                try folder.saveJournal(JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys]), replacing: data)
             }
         }
-        return inputs
     }
 }
 
 extension TaskFileCopies.Folder {
-    func journalData() throws -> Data? {
-        guard let expected = try file("run.json"), expected.st_nlink == 1 else { return nil }
-        let handle = openat(fd, "run.json", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    func saveJournal(_ data: Data, replacing original: Data) throws {
+        let next = "run.json.next"
+        let handle = openat(fd, next, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        if handle < 0, errno == EEXIST, try journalData(next) == data, try journalData() == original {
+            guard renameat(fd, next, fd, "run.json") == 0 else { throw CocoaError(.fileWriteUnknown) }
+            return
+        }
+        guard handle >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        let file = FileHandle(fileDescriptor: handle, closeOnDealloc: true)
+        defer { try? file.close() }
+        var opened = stat()
+        guard fstat(handle, &opened) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        func sameFile() throws -> Bool {
+            guard let pending = try self.file(next) else { return false }
+            return pending.st_nlink == 1 && pending.st_ino == opened.st_ino && pending.st_dev == opened.st_dev
+        }
+        do {
+            try file.write(contentsOf: data)
+            try file.synchronize()
+            guard try journalData() == original, try sameFile(), renameat(fd, next, fd, "run.json") == 0 else { throw CocoaError(.fileWriteUnknown) }
+        } catch {
+            if (try? sameFile()) == true { try? unlink(next) }
+            throw error
+        }
+    }
+
+    func journalData(_ name: String = "run.json") throws -> Data? {
+        guard let expected = try file(name), expected.st_nlink == 1 else { return nil }
+        let handle = openat(fd, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard handle >= 0 else { throw CocoaError(.fileReadUnknown) }
         let file = FileHandle(fileDescriptor: handle, closeOnDealloc: true)
         defer { try? file.close() }

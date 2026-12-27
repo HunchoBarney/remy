@@ -46,6 +46,7 @@ extension TaskFileCopies {
             }
         }
         guard let before = try pending() else { return false }
+        try retireRecordedCopies()
         let preserved = try hasUnverifiedCopies()
         guard let after = try pending(), before.st_dev == after.st_dev, before.st_ino == after.st_ino else {
             throw CocoaError(.fileWriteUnknown)

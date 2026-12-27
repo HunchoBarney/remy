@@ -1,6 +1,8 @@
 import { linkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { lstatSync as imageInfo } from "node:fs";
+import { download, reconcileCopies } from "./localCopies.ts";
+import type { Journal } from "./journal.ts";
 import { checkTaskFiles } from "../owner.ts";
 import type { ChatAttachment, ChatAttachmentId } from "@t3tools/contracts";
 import { FileStore } from "../../../../../runner/src/files.ts";
@@ -14,9 +16,19 @@ const uuidOf = (id: string) => /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.ex
 export class SentFiles extends FileStore {
   private readonly shown: string;
 
-  constructor({ root, shown, ask }: { root: string; shown: string; ask: ConstructorParameters<typeof FileStore>[1] }) {
+  constructor({ root, shown, ask, journal }: { journal: (id: string) => Journal | undefined; root: string; shown: string; ask: ConstructorParameters<typeof FileStore>[1] }) {
     super(root, ask);
     this.shown = shown;
+    this.startCopy = (runId, id, coming, path) => {
+      const run = journal(runId);
+      if (!run) throw new Error("The task is no longer available.");
+      if (run.saved.localCopies?.[id]) this.reconcile(run, [id]);
+      return download(run, id, coming, path);
+    };
+  }
+
+  reconcile(journal: Journal, ids?: readonly string[]) {
+    reconcileCopies(journal, this.root, this.shown, ids);
   }
 
   protected override readonly currentFiles = new Set<string>();

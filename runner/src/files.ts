@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync, fstatSync, linkSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, sep } from "node:path";
 import type { Identity } from "./proc.ts";
 import type { Down, FileRef, Up } from "./protocol.ts";
@@ -50,6 +50,11 @@ export class FileStore {
   protected readonly root: string;
   protected checkAccess?: () => void;
   protected readonly currentFiles?: Set<string>;
+  protected startCopy?: (runId: string, id: string, coming: string, path: string) => {
+    append(bytes: Buffer): void;
+    publish(): void;
+    close(): void;
+  };
   private readonly ask: (message: Extract<Up, { type: "file" }>) => void;
   private readonly waiting = new Map<string, { ask(): void; got(part: Part): void }>();
   private asked = 0;
@@ -157,13 +162,15 @@ export class FileStore {
   private async fetch(runId: string, { id, name, size }: FileRef, path: string, as: Identity | undefined, signal: AbortSignal): Promise<void> {
     const folder = join(path, "..");
     const coming = `${folder}.${process.pid}.${++this.asked}`;
+    let copy: ReturnType<NonNullable<FileStore["startCopy"]>> | undefined;
     try {
       // A work's own user can read what is in here by its path, and can neither list nor replace it.
       for (const dir of [this.root, join(folder, ".."), folder]) {
         mkdirSync(dir, { recursive: true });
         chmodSync(dir, as ? 0o711 : 0o700);
       }
-      writeFileSync(coming, "", { mode: 0o600 });
+      copy = this.startCopy?.(runId, id, coming, path);
+      if (!copy) writeFileSync(coming, "", { mode: 0o600 });
       for (let at: number | undefined = 0, had = 0; at !== undefined; ) {
         const part: Part = await this.part(runId, id, at, signal);
         this.checkAccess?.();
@@ -172,22 +179,24 @@ export class FileStore {
           return;
         }
         const bytes = Buffer.from(part.data ?? "", "base64");
-        appendFileSync(coming, bytes);
+        if (copy) copy.append(bytes);
+        else appendFileSync(coming, bytes);
         had += bytes.length;
         if (part.next === undefined ? had !== size : part.next !== had || !bytes.length) throw new Error(`${name} didn't arrive whole.`);
         at = part.next;
       }
       if (as) chownSync(coming, as.uid, as.gid);
       this.checkAccess?.();
-      if (this.currentFiles) {
-        linkSync(coming, path);
-        this.currentFiles.add(path);
+      if (copy) {
+        copy.publish();
+        this.currentFiles?.add(path);
       } else renameSync(coming, path);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOSPC") throw new Error(`There is no room for ${name} on this computer.`);
       throw error;
     } finally {
-      rmSync(coming, { force: true });
+      if (copy) copy.close();
+      else if (!this.startCopy) rmSync(coming, { force: true });
     }
   }
 

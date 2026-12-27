@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { LocalCopy } from "./localCopies.ts";
 import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer } from "../harness/publish.ts";
 import { ENDED, checkRunId, type EventKind, type FileRef, type FolderSpec, type RunEvent, type RunState } from "../../../../../runner/src/protocol.ts";
@@ -78,6 +79,7 @@ export interface Merging {
 }
 
 export interface Saved {
+  readonly localCopies?: Readonly<Record<string, LocalCopy>> | undefined;
   readonly at: number;
   /** Missing for a run that was stopped before it ever came here, and for one that merges. */
   readonly spec?: FolderSpec;
@@ -185,10 +187,17 @@ export class Journal {
     return !this.ended || this.owed.length > 0;
   }
 
+  setCopy(id: string, proof: LocalCopy | undefined) {
+    const localCopies = { ...this.saved.localCopies };
+    if (proof) localCopies[id] = proof;
+    else delete localCopies[id];
+    this.save({ localCopies: Object.keys(localCopies).length ? localCopies : undefined });
+  }
+
   save(change: Partial<Saved>) {
     const saved = { ...this.saved, ...change };
     const next = join(this.folder, "run.json.next");
-    writeFileSync(next, JSON.stringify(saved), { mode: 0o600 });
+    writeFileSync(next, JSON.stringify(saved), { mode: 0o600, flush: "localCopies" in change });
     renameSync(next, join(this.folder, "run.json"));
     this.saved = saved;
   }

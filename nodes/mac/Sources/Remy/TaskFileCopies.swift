@@ -40,7 +40,11 @@ struct TaskFileCopies {
 
     func hasUnverifiedCopies() throws -> Bool {
         for name in try files.names() where name.hasPrefix("run_") && UUID(uuidString: String(name.dropFirst(4))) != nil {
-            if let work = try files.child(name, entry: true), !(try work.names()).isEmpty { return true }
+            guard let work = try files.child(name, entry: true) else { continue }
+            for entry in try work.names() where entry.hasPrefix("fil_") {
+                guard let copy = try work.child(entry, entry: true) else { return true }
+                if !(try copy.names()).isEmpty { return true }
+            }
         }
         return false
     }
@@ -70,6 +74,7 @@ struct TaskFileCopies {
             guard copy >= 0 else { throw CocoaError(.fileReadUnknown) }
             guard let entries = fdopendir(copy) else { close(copy); throw CocoaError(.fileReadUnknown) }
             defer { closedir(entries) }
+            rewinddir(entries)
             var result: [String] = []
             while true {
                 errno = 0

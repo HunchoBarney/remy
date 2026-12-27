@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 import Testing
 import WebKit
@@ -20,13 +22,24 @@ struct TaskFileCopiesTests {
         return link
     }
 
+    private func fingerprint(_ url: URL) throws -> [String: String] {
+        var info = stat()
+        let status = lstat(url.path, &info)
+        try #require(status == 0)
+        let created = info.st_birthtimespec
+        let digest = SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
+        return ["volume": String(UInt32(bitPattern: info.st_dev)), "inode": String(info.st_ino),
+                "createdNs": String(Int64(created.tv_sec) * 1_000_000_000 + Int64(created.tv_nsec)), "sha256": digest]
+    }
+
     private func fixture(_ link: HomeLink) throws -> (helper: URL, picture: URL, image: URL, partial: URL) {
         let owner = try #require(link.codeAccount())
         let helper = try link.window.codeHost.directory().appending(path: "\(owner.uuidString)/Helper")
         let copies = helper.appending(path: "harness/files/\(run)")
         let picture = copies.appending(path: "fil_\(id)/test.png")
         let image = helper.appending(path: "userdata/attachments/thread-\(id).png")
-        let partial = copies.appending(path: "fil_\(id).15.2")
+        let partialID = "fil_" + UUID().uuidString.lowercased()
+        let partial = copies.appending(path: "\(partialID).15.2")
         for url in [picture, image] { try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) }
         try Data([1]).write(to: picture)
         try fm.linkItem(at: picture, to: image)
@@ -34,7 +47,9 @@ struct TaskFileCopiesTests {
         let journal = helper.appending(path: "harness/runs/\(run)/run.json")
         try fm.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
         let file: [String: Any] = ["id": "fil_\(id)", "name": "test.png", "size": 1, "type": "image/png"]
-        let saved: [String: Any] = ["spec": ["runId": run, "files": [file]], "said": []]
+        let pending: [String: Any] = ["id": partialID, "name": "part.txt", "size": 1, "type": "text/plain"]
+        let saved: [String: Any] = ["spec": ["runId": run, "files": [file, pending]], "said": [],
+                                    "localCopies": ["fil_\(id)": try fingerprint(picture), partialID: try fingerprint(partial)]]
         try JSONSerialization.data(withJSONObject: saved).write(to: journal)
         return (helper, picture, image, partial)
     }
@@ -80,7 +95,8 @@ struct TaskFileCopiesTests {
         let journal = copy.helper.appending(path: "harness/runs/\(later)/run.json")
         try fm.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
         let file: [String: Any] = ["id": laterID, "name": " report?.txt ", "size": 1, "type": "text/plain"]
-        let saved: [String: Any] = ["spec": ["runId": later, "workspace": run], "said": [["files": [file]]]]
+        let saved: [String: Any] = ["spec": ["runId": later, "workspace": run], "said": [["files": [file]]],
+                                    "localCopies": [laterID: try fingerprint(laterCopy)]]
         try JSONSerialization.data(withJSONObject: saved).write(to: journal)
         try Data([0xff]).write(to: journal.deletingLastPathComponent().appending(path: "events.jsonl"))
 
@@ -391,6 +407,8 @@ struct TaskFileCopiesTests {
         fresh.directory = { root.appending(path: "two") }
         fresh.helperExecutable = { nil }
         fresh.resumeTaskCleanup()
+        #expect(throws: (any Error).self) { try fresh.attach(to: WKWebView(), account: owner) }
+        fresh.signedInOwner = { link.codeAccount() }
         try fresh.attach(to: WKWebView(), account: owner)
         #expect(await fresh.shutdown())
         #expect(try Data(contentsOf: copy.picture) == Data([9]))
@@ -400,6 +418,53 @@ struct TaskFileCopiesTests {
         #expect(otherOwner != owner)
         let otherRoot = try fresh.directory().appending(path: "\(otherOwner.uuidString)/Helper/harness/files")
         #expect(!fm.fileExists(atPath: otherRoot.path))
+    }
+
+    @Test(arguments: ["source", "shown", "staged", "singleton", "retry", "replaced"])
+    func changedBytesRetireOnlyTheirRecord(_ step: String) throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let copy = try fixture(link)
+        let directory = root.appending(path: "two")
+        let cache = try #require(try TaskFileCopies(in: directory, account: owner))
+        let saved = copy.helper.appending(path: "harness/runs/\(run)/run.json")
+        func recorded() throws -> Bool {
+            let json = try JSONSerialization.jsonObject(with: Data(contentsOf: saved)) as? [String: Any]
+            return (json?["localCopies"] as? [String: Any])?["fil_\(id)"] != nil
+        }
+        try cache.mark()
+        let folder = copy.picture.deletingLastPathComponent()
+        let stage = folder.deletingLastPathComponent().appending(path: "fil_\(id).1.2")
+        var target = step == "shown" ? copy.image : copy.picture
+        if ["staged", "singleton", "replaced"].contains(step) {
+            try fm.moveItem(at: copy.image, to: stage)
+            if step != "staged" { try fm.removeItem(at: copy.picture) }
+            target = stage
+        }
+        if step == "retry" {
+            try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+            defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+            #expect(throws: (any Error).self) { _ = try cache.finish() }
+            #expect(!fm.fileExists(atPath: copy.image.path))
+            #expect(try recorded())
+        }
+        if step == "replaced" {
+            try fm.removeItem(at: target)
+            try Data([1]).write(to: target)
+        } else {
+            let handle = try FileHandle(forWritingTo: target)
+            try handle.write(contentsOf: Data([9]))
+            try handle.close()
+        }
+        let fresh = try #require(try TaskFileCopies(in: directory, account: owner))
+        _ = try fresh.finish()
+        #expect(try !recorded())
+        #expect(try Data(contentsOf: target) == Data([step == "replaced" ? 1 : 9]))
+        if ["source", "shown", "staged"].contains(step) {
+            #expect(try Data(contentsOf: copy.picture) == Data([9]))
+            #expect(try Data(contentsOf: step == "staged" ? stage : copy.image) == Data([9]))
+        }
     }
 
     @Test func aLookalikeFlagCannotAuthorizeRemoval() throws {

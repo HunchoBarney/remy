@@ -40,6 +40,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     init(appOnly: Bool = false) {
         surface = appOnly ? AppSurface() : nil
         super.init()
+        codeHost.signedInOwner = { [weak self] in self?.codeAccount() }
         codeHost.taskCleanupIncomplete = { [weak self] in
             self?.cleanupNotice = true
             Task { [weak self] in self?.showCleanupNotice() }
