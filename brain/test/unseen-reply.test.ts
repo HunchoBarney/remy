@@ -413,6 +413,20 @@ test("Home: a draft he has emptied doesn't hold his reply, but one with only a f
   }
 });
 
+for (const kind of ["missing HTML data", "missing MIME type"]) test(`Home: an unread draft with empty summaries holds Send (${kind})`, async (t) => {
+  const it = await kay(t);
+  const body = { data: Buffer.from("Not finished").toString("base64url") };
+  const parts = kind === "missing HTML data"
+    ? [{ mimeType: "text/plain", body }, { mimeType: "text/html", body: {} }]
+    : [{ mimeType: "text/plain", body: { data: "" } }, { body }];
+  answering(t, { messages: [{ messageId: "a1", threadId: "a", sender: DANA, labelIds: ["INBOX"], messageText: "Can you confirm?", messageTimestamp: new Date(Date.now() - HOUR).toISOString() },
+    { messageId: "d1", threadId: "a", sender: "kay@work.example", labelIds: ["DRAFT"], messageText: "", preview: { body: "" }, payload: { mimeType: "multipart/alternative", parts }, messageTimestamp: new Date().toISOString() }] });
+  assert.equal((await it.card(["a1"])).failed[0].error, HIS);
+  const [{ saved_reply: { version } }] = await it.rows();
+  const picked = await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], over: version }] });
+  assert.deepEqual([picked.failed.length, it.replies(), it.composio.of("GMAIL_DELETE_DRAFT").length], [1, [], 0]);
+});
+
 test("Home: a draft whose words Gmail gives only among its parts holds his reply", async (t) => {
   const it = await kay(t);
   const payload = { mimeType: "multipart/alternative", parts: [{ mimeType: "text/plain", body: { data: Buffer.from("Not finished").toString("base64url") } }] };

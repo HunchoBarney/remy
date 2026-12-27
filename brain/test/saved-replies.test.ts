@@ -1624,6 +1624,28 @@ for (const kind of ["native", "secondary", "tracked"]) test(`only a complete Gma
   assert.deepEqual([next.text, next.cc, next.bcc], [NEW, cc[0], bcc[0]]);
 });
 
+test("discarding the primary cannot authorize a stale save to the remaining draft", async (t) => {
+  const { say, compose, mine, composio, inside } = await both(t);
+  const mail = { thread_id: "a", recipient_email: "lawyer@law.example", body: "To the lawyer" };
+  const { id: draft } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", mail);
+  const primary = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const first = thread.messages.find((one: { draft?: string }) => one.draft === draft).id;
+  assert.equal((await say({ type: "mail.draft.discard", account: work, draft: primary.draft, opened: primary.opened })).type, "ok");
+  assert.equal(inside.feed.sql.exec("SELECT 1 FROM feed_saved").toArray().length, 0);
+  mine.run("GMAIL_UPDATE_DRAFT", { ...mail, draft_id: draft });
+  const second = mine.drafts.get(draft);
+  assert.ok(second && second !== first);
+  const save = (opened?: string, base?: number) => say({ type: "mail.draft.save", compose: compose("Again", { key: "compose-2", to: [mail.recipient_email], draft, opened }), base });
+  for (const base of [undefined, primary.version]) for (const opened of [undefined, first]) assert.equal((await save(opened, base)).type, "error");
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_CREATE_EMAIL_DRAFT").length], [second, 0, 1]);
+  const { message } = await say({ type: "mail.body", account: work, message: second });
+  assert.deepEqual([message.id, message.text], [second, mail.body]);
+  const saved = await save(message.id);
+  assert.ok(saved.opened && saved.opened !== second);
+  assert.deepEqual([saved.draft, saved.opened, composio.of("GMAIL_UPDATE_DRAFT").length], [draft, mine.drafts.get(draft), 1]);
+});
+
 test("a second reply needs its own reviewed revision on every save, even with identical words", async (t) => {
   const { say, compose, mine, composio, row } = await both(t);
   const mail = { thread_id: "a", recipient_email: "lawyer@law.example", body: "To the lawyer" };

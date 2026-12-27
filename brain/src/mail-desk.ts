@@ -464,6 +464,8 @@ export class MailDesk {
         return { draft: "", changed: { version: changed.version } };
       }
       if (other || (!his.to && !given.draft && base === undefined)) this.drafts.delete(given.key);
+    } else if (given.draft && !this.replies.ended(given.draft)) {
+      throw new Refusal("Open the conversation again and check your draft before saving.");
     }
     const mail = other?.text && other.draft && !given.draft && !given.files?.length ? { ...given, draft: other.draft } : given;
     const row = other && this.replies.row(mailbox, thread);

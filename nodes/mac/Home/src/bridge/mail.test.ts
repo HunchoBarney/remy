@@ -606,6 +606,60 @@ describe("writing", () => {
     expect(t.last("mail.draft.save").compose.opened).toBeUndefined()
   })
 
+  for (const result of ["saved", "refused"]) it(`cancels discard of a Gmail-file reply before its pending save finishes (${result})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const conversation = thread("a")
+    const files = [{ id: "f", name: "Lease.pdf", mime: "application/pdf" }]
+    const draft = { ...conversation.messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "See attached", files }
+    t.desk.resume({ ...conversation, saved: 1, saved_draft: "d1", messages: [...conversation.messages, draft] }, draft)
+    const { key } = t.writer()!
+    t.desk.composer(key, { text: "Edited", touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    const save = t.last("mail.draft.save")
+    expect(save).toMatchObject({ base: 1, compose: { key, draft: "d1", opened: "m1", draft_files: true, text: "Edited" } })
+    t.desk.discard(key)
+    expect(t.writer()).toBeUndefined()
+    const undo = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { label: string; onClick: () => void }
+    expect(undo.label).toBe("Undo")
+    await vi.advanceTimersByTimeAsync(1_000)
+    undo.onClick()
+    expect(t.writer()?.key).not.toBe(key)
+    t.say(result === "saved" ? { type: "mail.draft", id: save.id, draft: "d1", version: 2, opened: "m2" } : { type: "error", id: save.id, error: "Save refused" })
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(t.writer()).toMatchObject({ kind: "reply", text: "Edited", draft: "d1", kept: files })
+    expect(t.count("mail.draft.discard")).toBe(0)
+    expect(toast.error).not.toHaveBeenCalledWith("Couldn’t confirm discard", expect.anything())
+  })
+
+  for (const result of ["saved", "refused"]) it(`offers Undo only after confirming discard of a pending first reply save (${result})`, async () => {
+    const t = await reply()
+    t.desk.composer(t.key, { text: "My reply", touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    const save = t.last("mail.draft.save")
+    t.desk.discard(t.key)
+    expect(toast).not.toHaveBeenCalled()
+    t.say(result === "saved" ? { type: "mail.draft", id: save.id, draft: "d1", version: 1, opened: "m1" } : { type: "error", id: save.id, error: "Save refused" })
+    await flush()
+    expect(toast).not.toHaveBeenCalled()
+    if (result === "refused") {
+      expect(t.count("mail.draft.discard")).toBe(0)
+      expect(toast.error).toHaveBeenCalledWith("Couldn’t confirm discard", expect.anything())
+      return
+    }
+    const discard = t.last("mail.draft.discard")
+    expect(discard).toMatchObject({ draft: "d1", opened: "m1" })
+    t.say({ type: "ok", id: discard.id })
+    await flush()
+    const undo = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { label: string; onClick: () => void }
+    expect(undo.label).toBe("Undo")
+    undo.onClick()
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(t.writer()).toMatchObject({ kind: "reply", text: "My reply", draft: undefined })
+    expect(t.count("mail.draft.discard")).toBe(1)
+  })
+
   for (const pending of [false, true]) it(`discards only the reply revision acknowledged for this composer (pending: ${pending})`, async () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Mine" })
