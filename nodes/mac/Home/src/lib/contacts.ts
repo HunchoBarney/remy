@@ -63,10 +63,12 @@ function numbers(items: string[]) {
   })
 }
 
+export const mailWorkId = (row: MailRow) => `gmail:${row.account}:${row.id}`
+
 export function mailWork(rows: MailRow[]): Sighting[] {
   return rows.flatMap(row => {
     const people = row.people.filter(p => !p.you && EMAIL_PATTERN.test(p.email.trim()))
-    return people.map(p => ({ app: "gmail", handle: p.email, name: p.name, id: `gmail:${row.account}:${row.id}`, title: row.subject, at: row.at, ...(people.length > CROWD && { crowd: true as const }) }))
+    return people.map(p => ({ app: "gmail", handle: p.email, name: p.name, id: mailWorkId(row), title: row.subject, at: row.at, ...(people.length > CROWD && { crowd: true as const }) }))
   })
 }
 

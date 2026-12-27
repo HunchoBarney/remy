@@ -29,6 +29,7 @@ function nextPage(events: CalEvent[]) {
 
 /** Asks for everything between him and the people he opens: their meetings, mail, texts and photo. */
 export class ContactSources {
+  readonly readAt = new WeakMap<CalEvent | MailRow, number>()
   private asks = new Map<string, Ask>()
   private epoch = 0
   private sequence = 0
@@ -61,7 +62,7 @@ export class ContactSources {
   loadSent(find: FindMail) {
     const { sent } = this.directory.snapshot()
     if (sent && (sent.state === "loading" || Date.now() - sent.at < FRESH_MS)) return
-    void this.read(find, "in:sent", 50, this.directory.snapshot().sent, sent => this.directory.set({ sent }))
+    void this.read(find, "in:sent", 50, sent, sent => this.directory.set({ sent }), this.readAt)
   }
 
   loadMail(query: string, find: FindMail, again = false) {
@@ -70,7 +71,7 @@ export class ContactSources {
     void this.read(find, query, 25, prior, read => this.directory.set({ mail: keep(this.directory.snapshot().mail, query, read) }))
   }
 
-  private async read(find: FindMail, query: string, limit: number, prior: Read<MailRow> | undefined, save: (read: Read<MailRow>) => void) {
+  private async read(find: FindMail, query: string, limit: number, prior: Read<MailRow> | undefined, save: (read: Read<MailRow>) => void, readAt?: WeakMap<MailRow, number>) {
     const { epoch } = this
     save({ rows: prior?.rows ?? [], state: "loading", at: Date.now() })
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -78,8 +79,10 @@ export class ContactSources {
     const found = await Promise.race([Promise.resolve().then(() => find(query, limit)), late]).catch(() => undefined)
     clearTimeout(timer)
     if (epoch !== this.epoch) return
+    const at = Date.now()
+    if (readAt && found) for (const row of found.rows) readAt.set(row, at)
     const partly = found?.errors.length ? prior?.rows.filter(row => !found.rows.some(other => other.account === row.account)) ?? [] : []
-    save(found ? { rows: [...found.rows, ...partly], state: found.errors.length ? "failed" : "ready", at: Date.now() } : { rows: prior?.rows ?? [], state: "failed", at: Date.now() })
+    save(found ? { rows: [...found.rows, ...partly], state: found.errors.length ? "failed" : "ready", at } : { rows: prior?.rows ?? [], state: "failed", at })
   }
 
   loadPhoto(contact: string) {
@@ -117,12 +120,14 @@ export class ContactSources {
     const rest = nextPage(message.events)
     if (rest !== undefined && rest > ask.from) this.askMeetings(rest, ask.to)
     const fresh = new Map(message.events.filter(event => event.attendees?.length).map(event => [event.id, event]))
+    const at = Date.now()
+    for (const event of fresh.values()) this.readAt.set(event, at - Math.max(0, message.age ?? 0))
     const waiting = [...this.asks.values()].some(other => other.kind === "meetings")
     this.directory.set({
       calendars: message.calendars,
       meetings: {
         rows: [...meetings.rows.filter(event => !fresh.has(event.id) && (event.start < ask.from || event.start >= ask.to)), ...fresh.values()],
-        state: meetings.state === "failed" ? "failed" : waiting ? "loading" : "ready", at: Date.now(),
+        state: meetings.state === "failed" ? "failed" : waiting ? "loading" : "ready", at,
       },
     })
   }

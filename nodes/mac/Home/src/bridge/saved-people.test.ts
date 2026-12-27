@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { SavedContact } from "@/work/model"
 import { MAIL_CAPABILITY } from "@/lib/mail"
 import { RemyClient } from "./client"
+import { sourcesOf } from "./contact-sources"
 import { expirePeople, savedPeople } from "./saved-people"
 import { clearing, PEOPLE_KEY, SNAPSHOT_KEY } from "./snapshot"
 import type { ConnectedApp, ContactWork, Inbound, MacContact, Outbound } from "./types"
@@ -33,7 +34,7 @@ function open() {
   }
   const names = () => people.snapshot().people.map(person => person.name)
   const pending = () => [...people.snapshot().pending].map(person => person.name)
-  return { client, push, online, readMac, readMail, names, pending, people }
+  return { client, push, sent, online, readMac, readMail, names, pending, people }
 }
 /** The page goes away as it is, once it has had a second to save. */
 const close = () => { vi.advanceTimersByTime(1000); vi.clearAllTimers(); clearing.clear() }
@@ -288,6 +289,77 @@ it("keeps a saved name when a meeting gives only the address, until mail answers
   expect(home.names()).not.toContain("cleo@example.com")
   vi.advanceTimersByTime(1000)
   expect(at()).toBe(before)
+})
+
+function connectedPeople() {
+  const home = open()
+  home.online([{ slug: "gmail", name: "Gmail", status: "connected" }, { slug: "googlecalendar", name: "Calendar", status: "connected" }])
+  home.push({ type: "features", types: [MAIL_CAPABILITY] })
+  const { contacts } = home.client
+  const sources = sourcesOf(contacts)
+  const meetings = (guests?: string[], failSecond = false) => {
+    sources.loadMeetings()
+    const [past, future] = home.sent.filter(m => m.type === "calendar.get").filter(m => m.id.startsWith("contacts-meetings-")).slice(-2)
+    const calendars = [{ id: "c", name: "c", source: "googlecalendar", color: "", writable: true, shown: true }]
+    const attendees = guests?.map(name => ({ name, email: name + "@example.com" }))
+    const event = { id: "m", calendar: "c", title: "Lunch", start: START - DAY, end: START, attendees }
+    if (guests) contacts.answer({ type: "calendar", id: past.id, from: 0, to: 0, calendars, events: [event] })
+    else contacts.answer({ type: "error", id: past.id, error: "offline" })
+    if (failSecond) contacts.answer({ type: "error", id: future.id, error: "offline" })
+    else contacts.answer({ type: "calendar", id: future.id, from: 0, to: 0, calendars, events: [] })
+  }
+  const sent = async (...names: string[]) => {
+    const people = names.map(name => ({ name, email: name + "@example.com" }))
+    const row = { id: "s", account: "a", subject: "Hi", at: START, people, messages: [], labels: [], snippet: "", unread: false, starred: false }
+    sources.loadSent(async () => ({ rows: names.length ? [row] : [], errors: [] }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(contacts.snapshot().sent?.state).toBe("ready")
+  }
+  return { ...home, meetings, sent }
+}
+
+it("does not renew a retained attendee when both meeting requests fail and Sent succeeds empty", async () => {
+  const home = connectedPeople()
+  home.meetings(["Guest"], true)
+  await home.sent()
+  vi.advanceTimersByTime(1000)
+  expect(JSON.parse(disk()!).people).toMatchObject([{ name: "Guest", at: START }])
+  vi.setSystemTime(START + 2 * DAY)
+  home.meetings(undefined, true)
+  await home.sent()
+  expect(home.client.contacts.snapshot().meetings?.state).toBe("failed")
+  expect(home.names()).toEqual(["Guest"])
+  close()
+  expect(JSON.parse(disk()!).people).toMatchObject([{ name: "Guest", at: START }])
+  vi.setSystemTime(START + 4 * DAY)
+  expect(open().names()).toEqual([])
+  expect(disk()).toBeNull()
+})
+
+it("uses the oldest contributing read only for someone in both Meetings and Sent", async () => {
+  const home = connectedPeople()
+  await home.sent("Shared", "Recipient")
+  vi.setSystemTime(START + 2 * DAY)
+  home.meetings(["Shared", "Guest"])
+  expect(home.names().sort()).toEqual(["Guest", "Recipient", "Shared"])
+  close()
+  vi.setSystemTime(START + 4 * DAY)
+  expect(open().pending()).toEqual(["Guest"])
+})
+
+it("does not let an old meeting expire a new recipient, or keep them after a profile change", async () => {
+  const home = connectedPeople()
+  home.meetings(["Guest"])
+  vi.setSystemTime(START + 2 * DAY)
+  await home.sent("Recipient")
+  close()
+  vi.setSystemTime(START + 4 * DAY)
+  const offline = open()
+  expect(offline.pending()).toEqual(["Recipient"])
+  offline.push({ type: "home.key", key: "home-b" })
+  close()
+  expect(offline.names()).toEqual([])
+  expect(disk()).toBeNull()
 })
 
 it("lets nobody go because mail answered before his apps did", () => {
