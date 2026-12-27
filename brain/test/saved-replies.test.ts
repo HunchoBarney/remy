@@ -3871,3 +3871,25 @@ for (const keyed of [false, true]) for (const prior of ["none", "sent", "lost", 
     if (!delivered) assert.equal(home.feed.unsent(item)?.text, NEW);
   });
 }
+
+for (const mail of [false, true]) test(`Mark done cannot replace missing Home activity with permission to resend, Mail ${mail}`, async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+  t.mock.method(Date, "now", () => now);
+  const { inside, item, open, say, restart, mine, replies, out } = await both(t, mail);
+  await open();
+  const first = homeFrame(item, 1, true);
+  t.mock.method(inside.record, "record", () => { throw new Error("write failed"); });
+  assert.deepEqual((await say(first)).sent, [item]);
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    if (tool === "GMAIL_ADD_LABEL_TO_EMAIL") return {};
+    const data = run(tool, args) as any;
+    if (mail && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+    return data;
+  };
+  now += mail ? 1000 : 63 * 60_000;
+  assert.equal((await say({ type: "feed.act", item, action: "done" })).type, "feed");
+  restart();
+  const again = await say({ ...first, id: oldPress(item, 2).id });
+  assert.deepEqual([again.sent, again.failed?.[0]?.maybe_sent, replies(), out()], [[], true, [NEW], [NEW]]);
+});

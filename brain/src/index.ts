@@ -5634,23 +5634,24 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           this.sending.add(item.id);
           try {
             const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
-            const thread = item.ref?.thread;
+            const thread = item.ref?.thread, to = item.from?.handle ?? "";
             const unsent = this.feed.unsent(item.id), before = this.feed.savedFor(item);
             const competing = !!mailbox && !!unsent && sameReceipt(unsent.text, reply.text);
             const approval = mailbox ? await sha256(JSON.stringify([item.id, reply.key ? "composer" : "press", reply.key ?? message.id])) : undefined;
             const approvals = competing ? unsent?.approvals : undefined;
-            const mailRival = (text: string) => !!(mailbox && thread && desk?.outbox.rivals({ account: mailbox, thread, to: [item.from?.handle ?? ""], text, subject: item.title }).length);
-            const guarded = !!mailbox && (!reply.key || reply.shows || rows.homePressAt(message.id) !== undefined);
+            const mailRival = (text: string) => !!(mailbox && thread && desk?.outbox.rivals({ account: mailbox, thread, to: [to], text, subject: item.title }).length);
+            const press = rows.homePressAt(message.id);
+            const guarded = !!mailbox && (!reply.key || reply.shows || press !== undefined);
             const remember = (text: string, proof: Proof) => !this.wiped && this.record.confirmReply(message.id, item, text, proof.proof?.url, gone);
-            const prior = guarded && this.record.priorReply(message.id, item.id, reply.text, unsent ? undefined : item.at);
+            const prior = guarded && (this.record.priorReply(message.id, item.id, reply.text, unsent ? undefined : item.at)
+              || (!unsent && thread && desk?.outbox.sentFromHome(mailbox, thread, to, reply.text, item.at)));
             const earlier = unsent ?? (prior || this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
-              const changed = earlier.text !== reply.text && rows.homePressAt(message.id) !== undefined;
-              const recheck = prior || (guarded && (this.feed.hidden(item.id, Number.MAX_SAFE_INTEGER) || changed));
+              const recheck = prior || (guarded && press !== undefined && (earlier.text !== reply.text || (!unsent && press < earlier.at)));
               if (guarded && !unsent) receipt.replay = true;
               const found = await checkSentReply(source.sent!(run, item, earlier.text, earlier.at, receipt));
               const replay = recheck || (competing && (!approvals || approvals.length >= 8 || !approval || approvals.includes(approval)));
-              const pending = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text) : undefined;
+              const pending = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, to, earlier.text) : undefined;
               const disputed = found?.conflict || unsent?.disputed || this.feed.unsent(item.id)?.disputed || mailRival(earlier.text) || pending?.disputed;
               independent = !!(disputed && !competing && reply.key && approval && unsent?.approvals?.length && !unsent.approvals.includes(approval) && !before?.tried && !this.feed.hidden(item.id));
               if (!found || (prior && unsent) || (!found.proof && replay) || (found.proof && receipt.replay && prior !== "same")
@@ -5706,7 +5707,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             }
             const used = shown !== undefined || reply.over !== undefined ? before : undefined;
             const tried = used?.tried ? this.feed.unsent(used.tried) : undefined;
-            const unsure = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", reply.text) : undefined;
+            const unsure = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, to, reply.text) : undefined;
             const doubt = unsure ?? (used && tried && (sameReceipt(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
             if (doubt) {
               // Sent for an earlier email here, so it counts whatever has come in since.
@@ -5734,7 +5735,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             }
             const started = Date.now();
             const disputed = competing || !!unsure || mailRival(reply.text);
-            settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, item.title, disputed, started) : undefined;
+            settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, to, reply.text, used?.draft, item.title, disputed, started) : undefined;
             work = source.reply(run, item, reply.text);
             let proof: Proof | undefined;
             try {

@@ -262,7 +262,12 @@ export async function sentReply(
     throw new Error("Gmail didn't confirm the original question");
   }
   const { before } = replyPeriod(messages, since, undefined, { at: receipt?.replay ? after : since, message: after ? mail.message : undefined });
-  return !!(await sentMessage(run, (one) => unchanged(one.messageText, mail.text) || same(one.messageText, mail.text), copies, { ...mail, before }, since, after, stamp));
+  const possible = (one: Raw) => unchanged(one.messageText, mail.text) || same(one.messageText, mail.text);
+  if (receipt?.replay && copies.some((one) => {
+    const at = stamp(one);
+    return at >= after && at < before && at < since - SLACK_MS && (!text(one.messageText) || possible(one));
+  })) throw new DisputedSent("Gmail showed a possible earlier reply outside the check.");
+  return !!(await sentMessage(run, possible, copies, { ...mail, before }, since, after, stamp));
 }
 
 function snippet(raw: Raw): string {

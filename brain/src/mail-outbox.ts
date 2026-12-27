@@ -152,6 +152,11 @@ export class MailOutbox {
   }
 
 
+  sentFromHome(account: string, thread: string, person: string, text: string, after: number): boolean {
+    return this.sql.exec("SELECT text FROM mail_from_home WHERE key IS NULL AND unsure IS NULL AND account = ? AND thread = ? AND person = ? AND at >= ?", account, thread, person.toLowerCase(), after)
+      .toArray().some((row) => sameReceipt(row.text, text));
+  }
+
   /** When Home first sent these words here without Gmail saying whether they went. Call `settle` once Gmail's Sent has told. */
   unsureFromHome(account: string, thread: string, person: string, text: string): { at: number; text: string; disputed: boolean; dispute(): void; settle(went: boolean): void } | undefined {
     const rows = this.sql.exec("SELECT id, at, text, unsure FROM mail_from_home WHERE key IS NULL AND unsure IS NOT NULL AND account = ? AND thread = ? AND person = ? ORDER BY at", account, thread, person.toLowerCase()).toArray()
