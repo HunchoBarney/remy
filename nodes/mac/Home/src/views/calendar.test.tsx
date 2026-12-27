@@ -1237,7 +1237,8 @@ describe("deleting an event", () => {
     act(() => details().requestDelete(id))
     expect(vi.mocked(toast)).toHaveBeenLastCalledWith("Remy is still refreshing this. Try again in a moment.", { id: "stale-held" })
     const { from, to } = client.state.calendar!
-    push({ type: "calendar", part: "brain", from, to, calendars: [work], events: [{ ...gym, notes: "Bring shoes" }] })
+    act(() => client.loadCalendar(from, to, true))
+    push({ ...reads().at(-1)!, type: "calendar", part: "brain", calendars: [work], events: [{ ...gym, notes: "Bring shoes" }] })
     expect(provider.props.events).toMatchObject([{ title: "Gym", description: "Bring shoes" }])
     expect(details().refreshing(id)).toBe(false)
     expect(sent.filter((m) => /^(calendar|event)\.(delete|update|save)$/.test(m.type))).toEqual([])
