@@ -10,6 +10,7 @@ final class AppVoiceTests: XCTestCase {
         var instructions = ""
         var inApp = false
         var armed = false
+        let relay = LiveInputRelay(sampleRate: 1000)
         var hearsWake = true
         var onHearsWake: (() -> Void)?
         var hears = true
@@ -24,14 +25,23 @@ final class AppVoiceTests: XCTestCase {
         func arm(allowSpeechAuthorization: Bool) throws {
             if fails { throw VoiceError("fixture") }
             armed = true
+            relay.beginInput(at: 0)
         }
         func listenNow() -> Bool {
             guard armed, hears else { return false }
+            relay.capture(since: 0)
+            relay.startSending()
             onState?(.listening)
             return true
         }
-        func hush() { onState?(.idle) }
-        func disarm() { armed = false }
+        func hush() {
+            relay.stop()
+            onState?(.idle)
+        }
+        func disarm() {
+            armed = false
+            relay.forget()
+        }
         func reply(to id: String, text: String, quiet: Bool, brain: [BrainCallTiming]) { if !quiet { said.append(text) } }
         func timeSent(_ id: String) {}
         func timeBrain(_ id: String, _ marks: BrainMarks) {}
@@ -47,6 +57,8 @@ final class AppVoiceTests: XCTestCase {
         let engine = Engine()
         let talk: AppVoice
         let sent = Box()
+        var input: UInt32? = 1
+        var inputChanged: (@MainActor @Sendable () -> Void)?
         let defaults = UserDefaults(suiteName: "AppVoiceTests-\(UUID())")!
         final class Box { var frames: [[String: Any]] = []; var shown: [AppVoice.Shown] = []; var waiting: [AppVoice.Waiting] = [] }
 
@@ -56,6 +68,11 @@ final class AppVoiceTests: XCTestCase {
             talk = AppVoice(brain: brain, defaults: defaults) { engine }
             talk.microphone = { true }
             talk.allowed = { true }
+            talk.inputID = { [weak self] in self?.input }
+            talk.watchInput = { [weak self] changed in
+                self?.inputChanged = changed
+                return { [weak self] in self?.inputChanged = nil }
+            }
             talk.onWaiting = { sent.waiting.append($0) }
             talk.settleAfter = .milliseconds(20)
             talk.onShown = { sent.shown.append($0) }
@@ -161,6 +178,167 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertFalse(rig.sent.frames.contains { ["stop", "request.stop"].contains($0["type"] as? String) })
         rig.brain.handle(.object(["type": .string("reply"), "id": .string("d1"), "text": .string("Found three."), "state": .string("done")]))
         XCTAssertTrue(rig.engine.said.isEmpty)
+    }
+
+    func testChangingInputMidSentenceDisarmsAndRetiresOnlyThatTalk() async throws {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        let changed = try XCTUnwrap(rig.inputChanged)
+        let heard = try XCTUnwrap(rig.engine.onHeard)
+        let spoke = try XCTUnwrap(rig.engine.onSpoke)
+        let delegated = try XCTUnwrap(rig.engine.onDelegated)
+        let request = try XCTUnwrap(rig.engine.onRequest)
+        let state = try XCTUnwrap(rig.engine.onState)
+        rig.sent.frames = []
+        let relay = rig.engine.relay
+        let samples = [Float](repeating: 0.1, count: 100)
+        XCTAssertTrue(samples.withUnsafeBufferPointer { relay.write($0, endingAt: 0.4) })
+        XCTAssertEqual(relay.captured(), samples)
+        heard(delta("Look up the", 0, 400), false)
+        XCTAssertEqual(rig.talk.shown.partial, "Look up the")
+        rig.input = 2
+        changed()
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertNil(rig.inputChanged)
+        XCTAssertEqual(rig.talk.shown.phase, .standby)
+        XCTAssertEqual(rig.talk.shown.partial, "")
+        XCTAssertNotNil(rig.talk.shown.error)
+        XCTAssertTrue(relay.captured().isEmpty)
+        XCTAssertFalse(samples.withUnsafeBufferPointer { relay.write($0, endingAt: 0.5) })
+        var out = samples
+        XCTAssertFalse(out.withUnsafeMutableBufferPointer { relay.read(into: $0) })
+        XCTAssertTrue(out.allSatisfy { $0 == 0 })
+        request("late", "Look up the", "", clear)
+        XCTAssertTrue(rig.sent.frames.isEmpty)
+
+        rig.brain.request(id: "typed", text: "Hello")
+        XCTAssertEqual(rig.sent.frames.compactMap { $0["via"] as? String }, ["typed"])
+        _ = await rig.talk.start()
+        rig.engine.onHeard?(delta("New question", 0, 400), false)
+        changed()
+        heard(delta(" old", 400, 500), false)
+        spoke(delta("Old reply", 500, 600))
+        delegated()
+        request("old", "Old question", "", clear)
+        state(.error("Old error"))
+        state(.idle)
+        XCTAssertTrue(rig.engine.armed)
+        XCTAssertEqual(rig.talk.shown, .init(phase: .listening, partial: "New question"))
+        rig.engine.onDelegated?()
+        rig.engine.onRequest?("new", "New question", "", clear)
+        XCTAssertEqual(rig.sent.frames.compactMap { $0["via"] as? String }, ["typed", "voice"])
+        XCTAssertEqual(rig.sent.frames.last?["text"] as? String, "New question")
+        rig.talk.stop()
+        XCTAssertFalse(rig.sent.frames.contains { $0["type"] as? String == "voice.turns" })
+    }
+
+    func testAnInterruptedSplitCannotExtendTheNextTalk() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        rig.sent.frames = []
+        let queue = VoiceRequestQueue()
+        let start = ContinuousClock.now
+        let first = delta("Type into the fixture the first part of the sentence", 0, 1000)
+        XCTAssertTrue(queue.append(VoiceRequest(id: "first", offsetMs: 1200, fragments: [first],
+                                                spokenThrough: [], readyAt: start + .milliseconds(600))))
+        XCTAssertTrue(queue.absorb("second", offsetMs: 3700, fragments: [], at: start + .milliseconds(700)))
+        XCTAssertTrue(queue.consume(delta(" Open Mail", 3100, 3500), at: start + .milliseconds(900)))
+        rig.engine.onDelegated?()
+        rig.input = 2
+        var working = Set<String>()
+        var dispatched: [String] = []
+        queue.dispatch("first", at: start + .seconds(4), quiet: .seconds(2), isCurrent: { rig.engine.armed }) { request, text, _ in
+            dispatched.append(request.id)
+            let wasArmed = rig.engine.armed
+            working.insert(request.id)
+            rig.engine.onRequest?(request.id, text, "", clear)
+            if wasArmed && !rig.engine.armed {
+                working.removeAll()
+                queue.reset()
+            }
+        }
+        XCTAssertEqual(dispatched, ["first"])
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertTrue(rig.sent.frames.isEmpty)
+        _ = await rig.talk.start()
+        XCTAssertTrue(rig.engine.armed)
+        XCTAssertTrue(TalkQuiet(since: 0).over(at: 21, waiting: !working.isEmpty || queue.waiting))
+        rig.talk.stop()
+    }
+
+    func testButtonTalkWhileWaitingForWakeReturnsToStandbyOnInterruption() async throws {
+        for cause in ["stop", "notification", "request"] {
+            let rig = Rig()
+            rig.connect()
+            _ = await rig.talk.setWake(true)
+            XCTAssertNil(rig.inputChanged)
+            _ = await rig.talk.start()
+            let changed = try XCTUnwrap(rig.inputChanged)
+            let request = try XCTUnwrap(rig.engine.onRequest)
+            rig.sent.frames = []
+            rig.engine.onHeard?(delta("Look up the", 0, 400), false)
+            XCTAssertEqual(rig.talk.shown.partial, "Look up the")
+            if cause == "stop" {
+                rig.engine.onSpoke?(delta("On", 410, 430))
+                rig.talk.stop()
+            } else {
+                rig.input = 2
+                if cause == "notification" { changed() }
+            }
+            request("old", "Look up the", "", clear)
+            XCTAssertTrue(rig.sent.frames.isEmpty)
+            XCTAssertNil(rig.inputChanged)
+            XCTAssertEqual(rig.talk.shown.phase, .standby)
+            XCTAssertEqual(rig.talk.shown.partial, "")
+            XCTAssertTrue(rig.engine.armed && rig.engine.wakes)
+            XCTAssertEqual(rig.talk.waiting, .on)
+            rig.brain.request(id: "typed", text: "Hello")
+            _ = await rig.talk.start()
+            changed()
+            request("late", "Look up the", "", clear)
+            rig.engine.onRequest?("new", "New question", "", clear)
+            XCTAssertEqual(rig.sent.frames.compactMap { $0["via"] as? String }, ["typed", "voice"])
+            XCTAssertEqual(rig.sent.frames.last?["text"] as? String, "New question")
+            rig.talk.stop()
+            XCTAssertEqual(rig.talk.waiting, .on)
+        }
+    }
+
+    func testPendingRequestCannotBeatTheInputNotification() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        rig.sent.frames = []
+        rig.engine.onHeard?(delta("Look up", 0, 400), false)
+        rig.engine.onDelegated?()
+        rig.input = nil
+        rig.engine.onRequest?("old", "Look up", "", clear)
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertNil(rig.inputChanged)
+        XCTAssertTrue(rig.sent.frames.isEmpty)
+    }
+
+    func testInterruptingAnUnsettledExchangeDoesNotSendIt() async throws {
+        for stop in [true, false] {
+            let rig = Rig()
+            rig.connect()
+            _ = await rig.talk.start()
+            rig.sent.frames = []
+            rig.engine.onHeard?(delta("Look up the", 0, 400), false)
+            rig.engine.onSpoke?(delta("On", 410, 420))
+            if stop {
+                rig.talk.stop()
+            } else {
+                rig.input = 2
+                rig.inputChanged?()
+            }
+            XCTAssertFalse(rig.engine.armed)
+            XCTAssertNil(rig.inputChanged)
+            try await Task.sleep(for: .milliseconds(60))
+            XCTAssertTrue(rig.sent.frames.isEmpty)
+        }
     }
 
     func testABrainThatStopsTakingSpeechEndsTheTalkAndGetsNoSpeech() async throws {
