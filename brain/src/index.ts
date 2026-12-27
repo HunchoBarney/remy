@@ -18,7 +18,7 @@ import { RemoteUsage } from "./remote-usage.ts";
 import type { MailScope } from "./mail-actions.ts";
 import type { SpokenLine } from "./app-voice.ts";
 import { ModelLine, type Rank } from "./line.ts";
-import type { Budget } from "./keys.ts";
+import { type Budget, keysFetch, refusal } from "./keys.ts";
 import { PromptCache } from "./prompt-cache.ts";
 import type { PlanUsage, Service } from "./spend.ts";
 import { NOTICE_PERCENT, type Plan } from "./plans.ts";
@@ -196,6 +196,12 @@ export class Home extends ConnectedHome implements HomeRPC {
   }
 
   fetch(request: Request): Promise<Response> {
+    if (request.url === `${this.env.KEYS_URL}/v1/live/phone` || request.url === `${this.env.KEYS_URL}/v1/responses`) {
+      if (!phoneSetup(this.env) || this.wiped || usageOps.hostedState(this.ctx.storage).paused) {
+        return Promise.resolve(refusal("hosted_paused"));
+      }
+      return keysFetch(this.env)(request);
+    }
     return access.fetch(this, () => this.phoneSocket(), request);
   }
 
@@ -286,7 +292,7 @@ export class Home extends ConnectedHome implements HomeRPC {
     const key = install ?? this.env.KEYS_TOKEN;
     const line = this.lines.get(key) ?? new ModelLine();
     this.lines.set(key, line);
-    return { line, rank, month: (percent: number, limit: number) => this.spendingSeen(percent, limit) };
+    return { line, rank, paused: () => this.wiped || usageOps.hostedPaused(this.ctx.storage), month: (percent: number, limit: number) => this.spendingSeen(percent, limit) };
   }
 
   /** From NOTICE_PERCENT of the owner's monthly cap on, his windows hear it with each call. Home shows it until he has seen it. */
@@ -684,6 +690,12 @@ export class Home extends ConnectedHome implements HomeRPC {
 
   private runnerSocket(runner: string): WebSocket | undefined {
     return this.ctx.getWebSockets().find((ws) => this.reachable(ws) && attached(ws).runner === runner);
+  }
+
+  hostedMac(ws: WebSocket): boolean {
+    const { home, install, registered, keyed } = attached(ws);
+    return home === OWNER && !!install && registered === "mac" && keyed === true && !this.wiped
+      && this.reachable(ws) && this.ctx.getWebSockets().includes(ws);
   }
 
   private reachable(ws: WebSocket): boolean {

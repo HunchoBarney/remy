@@ -1,6 +1,7 @@
 import type { OpenMail } from "../recent-mail.ts";
 import { KEYED_ALWAYS, OPEN_WINDOW } from "./constants.ts";
 import { attached } from "./helpers.ts";
+import { hostedSettings } from "./usage.ts";
 import { handleAppsWindow } from "./window-apps.ts";
 import { handleCalendarWindow } from "./window-calendar.ts";
 import { handleCoreWindow } from "./window-core.ts";
@@ -14,6 +15,7 @@ import type { MailServices } from "./mail-services.ts";
 type WindowHost = Parameters<typeof handleMemoryWindow>[0] & Parameters<typeof handleDevicesWindow>[0]
   & Parameters<typeof handleCalendarWindow>[0] & Parameters<typeof handleAppsWindow>[0]
   & Parameters<typeof handleMailWindow>[0] & Parameters<typeof handleCoreWindow>[0]
+  & { hostedMac(ws: WebSocket): boolean }
   & Pick<MailServices, "updateGeneration" | "feedNow" | "gmailUnlinks" | "gmailInventory" | "updateReads" | "withSaved" | "mayApprove">;
 
 /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
@@ -65,6 +67,8 @@ export async function handleWindow(host: WindowHost, ws: WebSocket, message: Win
     case "apps.disconnect": case "scan.status": case "scan.retry":
     case "github.status": case "github.connect": case "github.disconnect": case "github.token":
     case "whoop.status": case "whoop.connect": case "whoop.disconnect": case "whoop.day":
+    case "hosted.settings":
+      return hostedSettings(host, ws, message);
     case "usage.get": case "billing.open":
       return handleAppsWindow(host, ctx, message);
     case "feed.get": case "feed.act": case "feed.draft": case "feed.find":

@@ -225,6 +225,7 @@ export type Inbound =
   | { type: "feed.unmute"; id: string; app: string; sender: string; /** The mailbox to forget what he taught about this sender in, instead of a mute. */ taught?: string }
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
   | { type: "quick.remove"; id: string; text: string }
+  | { type: "hosted.settings"; id: string; paused?: boolean; expect?: number }
   | { type: "usage.get"; id: string }
   | { type: "billing.open"; id: string; action: "checkout" | "portal" | "site"; plan?: Offer["plan"]; interval?: Offer["interval"] }
   | { type: "place.set"; id: string; place: Place }

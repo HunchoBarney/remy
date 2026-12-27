@@ -215,6 +215,7 @@ export type BrainIn =
   | ({ type: "catchup"; id?: string; suggestion: string } & Catchup)
   | ({ type: "errand"; id?: string; task: string } & Errand)
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
+  | { type: "hosted.settings"; id?: string; paused: boolean; revision: number; conflict?: true }
   | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"]; billing?: BillingStatus | null }
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
   /** The owner's own monthly spending limit, nearly used. */
@@ -314,6 +315,7 @@ export type BrainOut =
   | { type: "memory.learning"; id: string; on: boolean }
   | { type: "confirm.answer"; id: string; yes: boolean }
   | { type: "stop"; id: string; run?: string }
+  | { type: "hosted.settings"; id: string; paused?: boolean; expect?: number }
   | { type: "usage.get"; id: string }
   | { type: "billing.open"; id: string; action: BillingAction; plan?: BillingPlan; interval?: "month" | "year" }
   | { type: "phone.get"; id: string }

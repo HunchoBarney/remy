@@ -55,6 +55,7 @@ export const keysFetch = (env: KeysEnv) => (request: Request) => (env.KEYS ? env
 /** What Remy says when jarvis-keys refused a call for a limit, a burst of requests or a revoked install; undefined for any other failure. */
 export function limitReply(error: unknown): string | undefined {
   switch ((error as { code?: unknown } | null)?.code) {
+    case "hosted_paused": return "Hosted AI is paused. You can resume it in Settings under Plan and usage.";
     case "daily_limit": return "You've reached today's limit. It resets at midnight UTC.";
     case "monthly_limit": return "I've paused tasks until your plan renews. You can upgrade in Settings to keep going.";
     case "owner_monthly_limit": return "Remy has reached the spending limit you set for this month. It resets on the 1st.";
@@ -180,9 +181,9 @@ function retryAfter(code: string, now: number): number {
   return Math.ceil((reset - now) / 1000);
 }
 
-const refusal = (code: string) => Response.json({ error: { code, message: limitReply({ code }) } },
+export const refusal = (code: string) => Response.json({ error: { code, message: limitReply({ code }) } },
   code === "billing_status_unavailable" ? { status: 503 } :
-    ["trial_ended", "billing_plan_required", "billing_plan_ended"].includes(code) ? { status: 403 } :
+    ["hosted_paused", "trial_ended", "billing_plan_required", "billing_plan_ended"].includes(code) ? { status: 403 } :
     { status: 429, headers: { "retry-after": String(retryAfter(code, Date.now())) } });
 
 /** One model call's tokens, from the reply's `usage`: cached and cache_write are parts of input. */
@@ -261,6 +262,8 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
 }
 
 interface ClientOptions {
+  paused?: () => boolean | Promise<boolean>;
+  send?: ReturnType<typeof keysFetch>;
   line?: ModelLine;
   rank?: Rank | (() => Rank);
   ms?: number;
@@ -303,10 +306,12 @@ interface Client {
  */
 export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: ClientOptions): OpenAI {
   const client: Client = {
-    send: keysFetch(env), line: options?.line ?? new ModelLine(), work: options?.work ?? crypto.randomUUID(),
+    send: options?.send ?? keysFetch(env), line: options?.line ?? new ModelLine(), work: options?.work ?? crypto.randomUUID(),
     cacheCalls: 0, stats, tier, budget, cache, options,
   };
   const shaped: typeof fetch = async (input, init) => {
+    const paused = options?.paused?.();
+    if (paused === true || (paused && await paused)) return refusal("hosted_paused");
     const queued: Queued = { turn: client.line.turn(options?.rank ?? RANK.asked), dispatched: false, outstanding: false, ordinal: 0 };
     for (;;) {
       const reply = await sendOnce(client, queued, input, init);
@@ -404,6 +409,8 @@ async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof
   let late: ReturnType<typeof setTimeout> | undefined;
   try {
     for (let attempt = 0; ;) {
+      const paused = options?.paused?.();
+      if (paused === true || (paused && await paused)) return refusal("hosted_paused");
       init?.signal?.throwIfAborted();
       clearTimeout(late);
       late = setTimeout(() => call.abort(new DOMException("The model call timed out.", "TimeoutError")), options?.ms ?? CALL_MS);

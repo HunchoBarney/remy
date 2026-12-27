@@ -961,6 +961,13 @@ export class RemyClient {
     this.session.travelAsked.set(id, { place: event.place, start: event.start })
   }
 
+  hostedAI(paused?: boolean) {
+    const { hosted, connection, features } = this.state
+    if (connection !== "online" || !features.includes("hosted.settings")) return
+    if (paused === undefined) this.once({ type: "hosted.settings" }, "hosted")
+    else if (hosted && paused !== hosted.paused) this.once({ type: "hosted.settings", paused, expect: hosted.revision }, "hosted")
+  }
+
   loadUsage() { if (this.state.features.includes("usage.get")) this.send({ type: "usage.get" }) }
 
   loadEarlier() {
