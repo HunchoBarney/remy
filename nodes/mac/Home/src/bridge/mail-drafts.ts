@@ -38,6 +38,8 @@ const REFUSED = 3
 /** Whether a message is just words to one person: only those can take another reply's place as they are. */
 const plain = ({ to, cc, bcc, files, kept }: Composer) => to.length === 1 && !cc.length && !bcc.length && !files?.length && !kept
 
+const reviewEdit = ({ opened_people, opened_uploads, opened_files, files }: MailCompose) => !!(opened_people || opened_uploads || (opened_files && !files?.length))
+
 /** Whether a message goes to just the person Home would send this item's reply to, so both can show it. */
 export const forItem = (composer: Composer, item: FeedItem) => plain(composer) && sameAddress(composer.to[0], item.from?.handle ?? "")
 
@@ -111,9 +113,9 @@ export class MailDrafts {
   }
 
   needsReview(composer: Composer, seen?: string[]) {
-    const { thread, draft, shown, saved, sourceRecipients } = composer
+    const { thread, draft, shown, saved } = composer
     if (!thread || !draft || (shown && !(saved === "failed" && seen?.some((id) => !shown.includes(id))))) return false
-    return !!recipientEdit(sourceRecipients, composer).opened_people
+    return reviewEdit(composeOf(composer))
   }
 
   review(key: string, thread: MailThread) {
@@ -189,18 +191,13 @@ export class MailDrafts {
         const reply = next.thread && current?.kind !== "new"
         const shown = reply && current?.account === next.account && current.thread === next.thread ? current.shown : undefined
         const known = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.files.length
-        const old: string | undefined = known && !(shown && (queued ? entry.sourceFiles : next.opened_files)) ? draft : undefined
-        const removed = old && current?.draft === old && current.account === next.account && current.thread === next.thread
-          ? queued ? entry.opened : current.discardRevision
-          : undefined
+        const old = known && !reply ? draft : undefined
         const source = queued ? { opened: current?.base === undefined || next.draft_files ? entry.opened : undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined, opened_uploads: undefined, ...recipientEdit(entry.sourceRecipients, next), ...fileEdit(entry.sourceFiles, next.files) } : {}
         const receipt = queued ? entry.opened : current?.draft === draft ? current?.sourceRecipients?.id : undefined
         const request = { ...next, ...source, ...(shown && draft && { shown }),
           ...(shown && receipt && !next.files?.length && !next.draft_files && (queued || !next.opened) && { opened: receipt }), ...(old && { opened: undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined, opened_uploads: undefined }), draft: old ? undefined : draft }
-        if (request.opened_people && !shown) {
-          if (queued) this.desk.composer(entry.key, { sourceRecipients: entry.sourceRecipients })
-          return this.retryCurrent(entry)
-        }
+        if (!shown && reviewEdit(request)) return this.retryCurrent(entry)
+        if (reply && known && request.opened_files === undefined) throw new Error("Check your draft in Gmail before continuing.")
         const base = old ? undefined : current?.base
         entry.pending = shown && request.draft && request.thread ? { draft: request.draft, thread: request.thread, account: request.account, opened: request.opened, base } : undefined
         const answer = await this.desk.save(request, base)
@@ -213,7 +210,7 @@ export class MailDrafts {
           this.desk.composer(key, { other: text !== undefined && now && plain(now) ? { version, text, ...(answer.draft && { draft: answer.draft }) } : { version: 0 }, saved: undefined, touched: true, shut: undefined })
           return
         }
-        if (entry.pending) {
+        if (entry.pending || (reply && request.draft && answer.draft !== request.draft)) {
           const replacing = key !== request.key || request.opened_files !== undefined && !request.files?.length
           const valid = base === undefined ? answer.version === undefined : answer.version !== undefined && answer.version > base
           if (!valid || !answer.opened || answer.opened === request.opened || !answer.draft || (answer.draft !== request.draft) !== replacing) {
@@ -226,14 +223,14 @@ export class MailDrafts {
         entry.sourceRecipients = answer.opened ? { id: answer.opened, cc: next.cc ?? [], ...(!next.files?.length && { people: { to: next.to, bcc: next.bcc ?? [] } }) } : undefined
         draft = answer.draft || (old ? undefined : draft)
         const cleanup = active() && !this.desk.sent(key)
-        if (cleanup && old && draft && old !== draft && (!reply || removed)) this.desk.discard(next.account, old, removed)
+        if (cleanup && old && draft && old !== draft) this.desk.discard(next.account, old)
         if (next.account !== entry.account) {
           if (cleanup && draft && (!reply || answer.opened)) this.desk.discard(next.account, draft, answer.opened)
           draft = undefined
         } else {
           if (draft) this.files.set(draft, { account: next.account, thread: next.thread, opened: answer.opened, files: next.files ?? [] })
           this.failed.delete(key)
-          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, ...((entry.pending || !request.draft || !entry.next) && { opened: answer.version === undefined ? answer.opened : undefined, sourceRecipients: entry.sourceRecipients, sourceFiles: entry.sourceFiles }) }) })
+          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, sourceRecipients: entry.sourceRecipients, sourceFiles: entry.sourceFiles, ...((entry.pending || !request.draft || !entry.next) && { opened: answer.version === undefined ? answer.opened : undefined }) }) })
         }
       } catch (error) {
         if (this.saves.get(entry.key) !== entry) return

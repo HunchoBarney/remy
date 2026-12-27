@@ -2007,7 +2007,11 @@ describe("files", () => {
     await flush()
     t.desk.unattach(key, t.writer().files![0].id)
     t.desk.submit(key)
+    expect(t.count("mail.send")).toBe(0)
+    t.desk.writing.review(key, { ...thread("a"), seen: ["a-1"] })
+    t.desk.submit(key)
     const press = t.last("mail.send")
+    expect(press.compose.shown).toEqual(["a-1"])
     const plain = { draft: "d1", base: 8, opened: "m2", opened_files: 1, files: [] }
     expect(press.compose).toMatchObject(plain)
     expect(press.compose.draft_files).toBeUndefined()
@@ -2194,6 +2198,10 @@ describe("files", () => {
     await attach(next, "B.pdf")
     t.desk.composer(next, { cc: ["bo@example.com"], touched: true })
     t.desk.submit(next)
+    expect(t.count("mail.send")).toBe(1)
+    t.desk.writing.review(next, { ...thread("a"), seen: ["a-1"] })
+    t.desk.submit(next)
+    expect(t.last("mail.send").compose.shown).toEqual(["a-1"])
     expect(t.last("mail.send").compose).toMatchObject({ key: next, draft: "d1", base: 8, opened: "m2", opened_files: 1, opened_cc: [], cc: ["bo@example.com"], files: [{ key: "A.pdf" }, { key: "B.pdf" }] })
     expect(t.count("mail.send")).toBe(2)
   })
@@ -2538,6 +2546,10 @@ describe("files", () => {
     if (!queued) await saved(2)
     await add("B.pdf")
     if (queued) await saved(2)
+    expect(t.count("mail.draft.save")).toBe(1)
+    t.desk.writing.review(key, { ...thread("a"), seen: ["a-1"] })
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(t.last("mail.draft.save").compose.shown).toEqual(["a-1"])
     const both = { draft: "d1", opened: "m2", opened_files: 1, files: [{ key: "A.pdf" }, { key: "B.pdf" }] }
     expect(t.last("mail.draft.save").compose).toMatchObject(both)
     await saved(3)
@@ -2545,6 +2557,8 @@ describe("files", () => {
     await vi.advanceTimersByTimeAsync(1_500)
     const one = { draft: "d1", opened: "m3", opened_files: 2, files: [{ key: "B.pdf" }] }
     expect(t.last("mail.draft.save").compose).toMatchObject(one)
+    t.say({ type: "error", id: t.last("mail.draft.save").id, error: "Busy" })
+    await flush()
     t.desk.submit(key)
     const press = t.last("mail.send")
     expect(press.compose).toMatchObject(one)
@@ -2663,13 +2677,16 @@ describe("files", () => {
     t.desk.unattach(t.key, t.writer().files![0].id)
     t.desk.composer(t.key, { text: "Without it" })
     void t.desk.saveDraft(composeOf(t.writer()))
-    expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+    expect(t.count("mail.draft.save")).toBe(1)
+    t.desk.writing.review(t.key, { ...thread("a"), seen: ["a-1"] })
+    void t.desk.saveDraft(composeOf(t.writer()))
+    const request = t.last("mail.draft.save")
+    expect(request.compose).toMatchObject({ draft: "d1", opened: "m2", opened_files: 1, opened_uploads: [{ key: "k1" }], shown: ["a-1"], files: [], text: "Without it" })
     expect(t.count("mail.draft.discard")).toBe(0)
-    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d2" })
+    t.say({ type: "mail.draft", id: request.id, draft: "d2" })
     await flush()
-    expect(t.last("mail.draft.discard").draft).toBe("d1")
-    expect(t.last("mail.draft.discard").opened).toBe("m2")
-    expect(t.writer().draft).toBe("d2")
+    expect(t.count("mail.draft.discard")).toBe(0)
+    expect(t.writer()).toMatchObject({ draft: "d1", discardRevision: "m2", saved: "failed", files: [], text: "Without it" })
   })
 
   for (const after of ["queued", "missing", "sending", "paused", "removed"]) it(`only cleans up the reply upload this window saved: ${after}`, async () => {
@@ -2688,14 +2705,22 @@ describe("files", () => {
       void t.desk.saveDraft(composeOf(t.writer()))
     }
     if (after === "queued") remove()
-    t.say({ type: "mail.draft", id: attached.id, draft: "d1", ...(after !== "missing" && { opened: "m2" }) })
+    t.say({ type: "mail.draft", id: attached.id, draft: "d1", version: 1, ...(after !== "missing" && { opened: "m2" }) })
     await flush()
     if (after !== "queued") remove()
+    expect(t.count("mail.draft.save")).toBe(1)
+    expect(t.count("mail.draft.discard")).toBe(0)
+    if (after === "missing") {
+      expect(t.writer()).toMatchObject({ draft: "d1", files: [], saved: "failed", text: "Keep these words" })
+      return
+    }
+    t.desk.writing.review(t.key, { ...thread("a"), seen: ["a-1"] })
+    await vi.advanceTimersByTimeAsync(1_500)
     const replacement = t.last("mail.draft.save")
-    expect(replacement.compose.draft).toBeUndefined()
+    expect(replacement).toMatchObject({ base: 1, compose: { draft: "d1", opened: "m2", opened_files: 1, opened_uploads: attached.compose.files, files: [], shown: ["a-1"] } })
     expect(replacement.compose.text).toBe("Keep these words")
     if (after === "sending") t.desk.submit(t.key)
-    t.say({ type: "mail.draft", id: replacement.id, draft: "d2", opened: "m4" })
+    t.say({ type: "mail.draft", id: replacement.id, draft: "d2", opened: "m4", version: 2 })
     if (after === "paused") {
       const paused = gmail("work")
       paused.accounts![0].status = "needs_auth"
@@ -2704,8 +2729,8 @@ describe("files", () => {
     }
     if (after === "removed") t.desk.removed("gmail", "work")
     await flush()
-    if (after === "queued") expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: "d1", opened: "m2" })
-    else expect(t.count("mail.draft.discard")).toBe(0)
+    if (after === "queued") expect(t.writer()).toMatchObject({ draft: "d2", discardRevision: "m4", base: 2, files: [], saved: "saved" })
+    expect(t.count("mail.draft.discard")).toBe(0)
     if (after === "sending") expect(t.count("mail.send")).toBe(1)
   })
 

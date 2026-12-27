@@ -159,7 +159,7 @@ export function Writer({ composer, thread, onClose }: { composer: Composer; thre
       )}
       {check && !composer.other && (
         <div role="status" className="mt-3 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
-          <p className="min-w-0 flex-1 basis-48 text-muted-foreground">{seen?.length ? "Check the conversation above before saving these addresses." : "Reopen the conversation to check it before saving these addresses."}</p>
+          <p className="min-w-0 flex-1 basis-48 text-muted-foreground">{seen?.length ? "Check the conversation above before saving." : "Reopen the conversation to check it before saving."}</p>
           {thread && !!seen?.length && <Button disabled={paused || !!composer.pressed} size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => desk.writing.review(key, thread)}>Save changes</Button>}
         </div>
       )}

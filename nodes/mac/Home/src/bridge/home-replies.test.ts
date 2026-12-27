@@ -575,6 +575,84 @@ it.each([
   expect(t.count("mail.draft.discard")).toBe(0)
 })
 
+it.each(["to", "add", "swap", "remove", "id only", "refused"])("reviews the latest Home draft after another save: %s", async (change) => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  t.client.setReplyDraft(ana.id, "Noon")
+  await t.saved({ draft: "d1", version: 1, opened: "r1" })
+  const { key } = t.composers()[0]
+  const file = (name: string) => ({ name, key: name, mime: "application/pdf", size: 10 })
+  const a = file("A.pdf"), b = file("B.pdf")
+  const files = (list: typeof a[]) => list.map((one) => ({ ...one, id: one.key }))
+  const typing = change === "to"
+  const to = ["ana@example.com"], extra = "bob@example.com"
+  const proposal = change === "add" ? [a, b] : change === "swap" ? [b] : []
+  desk.composer(key, { text: "Two", touched: true, ...(!typing && { files: files([a]) }) })
+  await vi.advanceTimersByTimeAsync(1_500)
+  const saving = t.last("mail.draft.save")
+  expect(saving).toMatchObject({ base: 1, compose: { draft: "d1", text: "Two", ...(!typing && { files: [a] }) } })
+  const queued = typing || change === "swap" || change === "remove"
+  const edit = () => desk.composer(key, { text: "Three", touched: true, ...(!typing && { files: files(proposal) }) })
+  if (queued) {
+    edit()
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(desk.writing.saving(key)?.next?.text).toBe("Three")
+  }
+  const { el, unmount } = mountWriter(t)
+  const button = () => Array.from(el.querySelectorAll("button")).find((one) => one.textContent === "Save changes")
+  try {
+    const box = el.querySelector<HTMLInputElement>("input[role=combobox]")!
+    if (typing) act(() => {
+      box.focus()
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, extra)
+      box.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await act(async () => {
+      t.push({ type: "mail.draft", id: saving.id, draft: "d1", version: 2, opened: "r2" } as never)
+      await flush()
+      if (!queued) edit()
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+    if (typing) {
+      expect(document.activeElement).toBe(box)
+      expect(t.composers()).toMatchObject([{ to, typing: { to: extra } }])
+      expect(button()).toBeUndefined()
+      act(() => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(t.count("mail.draft.save")).toBe(2)
+    expect(t.composers()[0].shown).toBeUndefined()
+    act(() => button()!.click())
+  } finally {
+    unmount()
+  }
+  await vi.advanceTimersByTimeAsync(1_500)
+  const save = t.last("mail.draft.save")
+  const recipients = typing ? [...to, extra] : to
+  const compare = typing ? { opened_people: { to, bcc: [] } } : { opened_files: 1, opened_uploads: [a], files: proposal }
+  expect(t.count("mail.draft.save")).toBe(3)
+  expect(save).toMatchObject({ base: 2, compose: { key, draft: "d1", text: "Three", shown: ["m1"], opened: "r2", to: recipients, ...compare } })
+  const draft = !typing && !proposal.length ? "d2" : "d1"
+  if (change === "refused") t.push({ type: "error", id: save.id, error: "Busy" } as never)
+  else t.push({ type: "mail.draft", id: save.id, draft, ...(change !== "id only" && { version: 3, opened: "r3" }) } as never)
+  await flush()
+  if (change === "id only" || change === "refused") {
+    expect(t.composers()).toMatchObject([{ draft: "d1", base: 2, discardRevision: "r2", sourceFiles: { id: "r2", original: [a] }, text: "Three", files: [], saved: "failed" }])
+  } else {
+    expect(t.composers()).toMatchObject([{ draft, base: 3, discardRevision: "r3", saved: "saved" }])
+    desk.composer(key, { text: "Four", touched: true })
+    await t.saved({ draft, version: 4, opened: "r4" })
+    expect(t.count("mail.draft.save")).toBe(4)
+    const last = t.last("mail.draft.save")
+    expect(last).toMatchObject({ base: 3, compose: { key, draft, text: "Four", to: recipients, shown: ["m1"] } })
+    expect(last.compose.files ?? []).toEqual(proposal)
+    expect(last.compose.opened_uploads ?? last.compose.opened_people ?? last.compose.opened_files).toBeUndefined()
+    expect(t.composers()).toMatchObject([{ draft, base: 4, saved: "saved" }])
+  }
+  expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
+})
+
 it.each(["sent", "early", "refused"])("keeps focused Bcc text uncommitted through Home settlement: %s", async (outcome) => {
   const t = open()
   await flush()
