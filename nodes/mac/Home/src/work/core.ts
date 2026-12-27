@@ -652,9 +652,9 @@ export class CoreSource implements WorkSource {
     this.bridge.send({ type: "core.watch", id: "core-" + uuid(), logs: [], talk: next, aim: this.aim } as unknown as Outbound)
   }
 
-  private apply(changes: Reply["changes"] = [], fresh = false) {
+  private apply(changes: Reply["changes"] = [], fresh = false, reading?: string) {
     const previous = new Map<string, Issue | undefined>()
-    for (const log of this.shown.keys()) if (!log.startsWith("thr_")) previous.set(log, this.copy.get("issue", log))
+    for (const log of this.shown.keys()) if (log !== reading && !log.startsWith("thr_")) previous.set(log, this.copy.get("issue", log))
     if (fresh) this.copy.clear()
     this.copy.apply(changes)
     for (const [log, issue] of previous) {
@@ -680,7 +680,7 @@ export class CoreSource implements WorkSource {
     const first = through ?? this.issueStarts.get(log) ?? copy.logs.get(log)?.events[0]?.seq
     const pages = [reply.events ?? []]
     let more = reply.more ?? false
-    let before = pages[0][0]?.seq
+    let before = reply.events?.[0]?.seq
     let check = false
     while (more && first && before && before > first) {
       const page = await this.get({ op: "events", log, before, limit: Math.min(50, before - first) })
@@ -697,7 +697,7 @@ export class CoreSource implements WorkSource {
     if (!current()) return
     const held = copy.logs.get(log)?.events[0]?.seq
     if (more && held && before && held < before) return this.loadIssue(log, held)
-    copy.apply(reply.changes)
+    this.apply(reply.changes, false, log)
     if (copy.get("issue", log)?.revision !== issue.revision) {
       if (copy.get("issue", log)) void this.load(log)
       return
