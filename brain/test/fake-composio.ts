@@ -70,7 +70,11 @@ export function fakeComposio(accounts: FakeAccount[], user = "owner") {
       return { messages: found.slice(from, next).map((mail) => shape(mail, args.verbose !== false)), resultSizeEstimate: found.length, ...(next < found.length ? { nextPageToken: String(next) } : {}) };
     }
     const mail = all.find((one) => one.id === args.message_id);
-    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && mail) return mail.whole === false && args.format === "full" ? {} : { ...shape(mail), payload: { headers: [{ name: "From", value: mail.from }, ...mail.headers ?? []] } };
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && mail) {
+      if (mail.whole === false && args.format === "full") return {};
+      const message = shape(mail);
+      return { ...message, payload: { headers: [{ name: "From", value: mail.from }, ...(mail.labels.includes("SENT") ? [{ name: "To", value: message.to }] : []), ...mail.headers ?? []] } };
+    }
     if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return { messages: all.filter((one) => (one.thread ?? one.id) === args.thread_id).map((mail) => shape(mail)) };
     return {};
   };
