@@ -192,7 +192,7 @@ export class MailDrafts {
     if (now?.shut && !times) this.desk.lost(now)
   }
 
-  discard(composer: Composer, remove: (draft: string, revision?: string) => void) {
+  discard(composer: Composer, remove: (draft: string, revision?: string) => Promise<void>) {
     const { account, thread, draft, opened, key } = composer
     const saving = this.saves.get(key)
     if (saving) saving.next = undefined
@@ -205,17 +205,17 @@ export class MailDrafts {
       if (thread) this.desk.reread(account, thread)
       return () => restore(draft, opened)
     }
-    const discard = () => {
-      if (saving) void saving.running.then((id) => { if (id) remove(id, saving.saved?.revision) })
-      else if (draft) remove(draft, opened)
+    const discard = async () => {
+      const id = saving ? await saving.running : draft
+      if (id) await remove(id, saving ? saving.saved?.revision : opened)
     }
     if (!draft || !composer.kept) {
-      discard()
+      void discard()
       return () => restore()
     }
     const timer = setTimeout(() => {
       this.discarding.delete(timer)
-      discard()
+      void discard()
     }, 7_000)
     this.discarding.add(timer)
     return () => {
