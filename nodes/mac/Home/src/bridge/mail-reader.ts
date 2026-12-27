@@ -12,7 +12,7 @@ import type { RemyState } from "./client"
 import type { MailRow as HomeRow } from "./types"
 
 import {
-  AGAIN, DRAFTS, INBOX, KnownMail, LABEL_BUSY, MailError, PendingLabel, WAIT, beginChange, chipHolds, idle, initial, dropSwitchedChips, listKey, none, noteLabelChanges, pickerHolds, undoing,
+  AGAIN, DRAFTS, INBOX, KnownMail, LABEL_BUSY, MailError, PendingLabel, WAIT, beginChange, chipHolds, chipProfileChanged, idle, initial, dropSwitchedChips, listKey, none, noteLabelChanges, pickerHolds, undoing,
   type Answer, type Ask, type Asking, type Aside, type Box, type Cached, type ChangeOptions, type MailList,
   type MailState, type Op, type OpenThread, type Pending, type Place, type Said, type Sorted, type Step,
 } from "./mail-reader-state"
@@ -246,7 +246,7 @@ export abstract class MailReader {
       if (at !== this.accountsRequest || at < this.labelsChanged) return this.state.accounts ?? []
       const allowed = accounts.filter((account) => this.readable(account.key))
       const chipsChanged = dropSwitchedChips(this.ops, allowed)
-      this.shifts = this.shifts.filter((shift) => shift.seq > at && shift.op.rows.size > 0)
+      this.shifts = this.shifts.filter(({ seq, op }) => seq > at && op.rows.size > 0 && !chipProfileChanged(op, allowed))
       let refresh = false
       for (const op of this.labelEdits) {
         const { account, address, edit, receipt } = op
@@ -347,7 +347,10 @@ export abstract class MailReader {
     for (const box of this.state.accounts ?? []) {
       if (account && box.key !== account) continue
       count += box.labels.find((entry) => entry.id === label)?.unread ?? 0
-      for (const shift of this.shifts) for (const [key, id, by] of shift.at) if (key === box.key && id === label) count += by
+      for (const { op, at } of this.shifts) {
+        if (op.address !== undefined && (!box.labelsFor || op.address !== box.labelsFor)) continue
+        for (const [key, id, by] of at) if (key === box.key && id === label) count += by
+      }
     }
     return Math.max(0, count)
   }

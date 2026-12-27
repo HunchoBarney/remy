@@ -1827,11 +1827,15 @@ describe("chip and picker label writes", () => {
     const t = setup(["work"])
     const account = "work", address = "work@example.com", label = "Label_1", other = "Label_2"
     const labels = [{ id: label, name: "Trips", kind: "user" as const }, { id: other, name: "Plans", kind: "user" as const }]
-    const read = async (labelsFor: string | null = address, unread = 7) => {
+    const countRead = () => {
       const request = t.desk.accounts(true)
-      t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: account, labelsFor, labels: labels.map((item) => ({ ...item, unread })) }] })
-      await request
+      const { id } = t.last("mail.accounts")
+      return async (labelsFor: string | null = address, unread = 7) => {
+        t.say({ type: "mail.accounts", id, accounts: [{ key: account, labelsFor, labels: labels.map((item) => ({ ...item, unread })) }] })
+        await request
+      }
     }
+    const read = (labelsFor?: string | null, unread?: number) => countRead()(labelsFor, unread)
     await read(owner)
     await t.open([row("a", 1, { labels: ["INBOX", label] })])
     const has = (target = label) => t.desk.row("work:a")?.labels.includes(target)
@@ -1847,7 +1851,7 @@ describe("chip and picker label writes", () => {
       await pending
     }
     const inThread = () => t.desk.threadOf(place).thread?.labels.includes(label)
-    return { ...t, read, has, chip, picker, label, other, openThread, inThread }
+    return { ...t, read, countRead, has, chip, picker, label, other, openThread, inThread }
   }
 
   it.each([true, false])("does not send Apply while the same chip removal is pending (confirmed: %s)", async (confirmed) => {
@@ -1905,7 +1909,7 @@ describe("chip and picker label writes", () => {
     await flush()
     const id = t.last("mail.change").id
     expect(t.has()).toBe(false)
-    expect(t.desk.unread(t.label, "work")).toBe(6)
+    expect(t.desk.unread(t.label, "work")).toBe(known ? 6 : 7)
     await t.read("replacement@example.com")
     expect(t.has()).toBe(true)
     expect(t.desk.snapshot().list.rows[0].labels).toContain(t.label)
@@ -1924,6 +1928,35 @@ describe("chip and picker label writes", () => {
     expect(t.count("mail.change")).toBe(1)
   })
 
+  it.each([false, true])("does not keep a settled chip adjustment after a profile changes (known before: %s)", async (known) => {
+    const t = await labelled(known ? undefined : null)
+    const remove = t.chip()
+    await flush()
+    const count = t.countRead()
+    t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["a"], failed: [] })
+    await expect(remove).resolves.toEqual({ done: ["work:a"], failed: [] })
+    expect(t.desk.unread(t.label, "work")).toBe(known ? 6 : 7)
+    await count("replacement@example.com")
+    expect(t.desk.unread(t.label, "work")).toBe(7)
+    await t.read(undefined, 9)
+    expect(t.desk.unread(t.label, "work")).toBe(9)
+    expect(t.count("mail.change")).toBe(1)
+  })
+
+  it.each([false, true])("only corrects a stale account count from the same verified profile (verified: %s)", async (verified) => {
+    const t = await labelled()
+    const remove = t.chip()
+    await flush()
+    const stale = t.countRead()
+    t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["a"], failed: [] })
+    await expect(remove).resolves.toEqual({ done: ["work:a"], failed: [] })
+    await stale(verified ? undefined : null)
+    expect(t.desk.unread(t.label, "work")).toBe(verified ? 6 : 7)
+    await t.read(undefined, 6)
+    expect(t.desk.unread(t.label, "work")).toBe(6)
+    expect(t.count("mail.change")).toBe(1)
+  })
+
   it("recovers a legitimate chip write when the same verified profile returns", async () => {
     const t = await labelled()
     await t.openThread()
@@ -1931,6 +1964,7 @@ describe("chip and picker label writes", () => {
     await flush()
     const id = t.last("mail.change").id
     await t.read(null)
+    expect(t.desk.unread(t.label, "work")).toBe(7)
     await t.read()
     expect(t.has()).toBe(false)
     expect(t.desk.unread(t.label, "work")).toBe(6)

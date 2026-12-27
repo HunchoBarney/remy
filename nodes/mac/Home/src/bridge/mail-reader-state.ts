@@ -112,9 +112,13 @@ export function pickerHolds(pending: Set<PendingLabel>, rows: MailRow[], changes
     && rows.some((row) => row.account === account) && changes.some((change) => typeof change === "object" && change.label === edit.label))
 }
 
+export function chipProfileChanged(op: Op, accounts: MailAccount[]) {
+  return op.address !== undefined && accounts.some(({ key, labelsFor }) => key === op.account && labelsFor && labelsFor !== op.address)
+}
+
 export function dropSwitchedChips(ops: Op[], accounts: MailAccount[]) {
   let changed = false
-  for (const op of ops) if (op.rows.size && op.address !== undefined && accounts.some(({ key, labelsFor }) => key === op.account && labelsFor && labelsFor !== op.address)) {
+  for (const op of ops) if (op.rows.size && chipProfileChanged(op, accounts)) {
     op.rows.clear()
     changed = true
   }
