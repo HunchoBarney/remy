@@ -340,6 +340,48 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
   await page.keyboard.press("Backspace")
   assert.equal(await composer.inputValue(), draft)
   console.log("Create New goal shortcut focus", 1263)
+
+  async function pressAndTrace(key) {
+    const trace = await page.evaluateHandle(() => {
+      const hit = []
+      document.addEventListener("keydown", ({ target, key }) => {
+        hit.push({ key, target: target.getAttribute("aria-label") ?? target.localName })
+      }, { capture: true, once: true })
+      return hit
+    })
+    await page.keyboard.press(key)
+    const hit = await trace.jsonValue()
+    await trace.dispose()
+    return hit
+  }
+
+  await sidebar.getByRole("button", { name: "Find a goal" }).click()
+  await main.getByRole("button", { name: /^(Northstar|Project)$/ }).first().click()
+  await page.getByRole("option", { name: "New project" }).click()
+  const projectName = main.getByRole("textbox", { name: "Project name" })
+  await projectName.and(page.locator(":focus")).waitFor()
+  const oldName = await projectName.inputValue()
+  await page.keyboard.press("Meta+n")
+  const projectKey = await pressAndTrace("y")
+  const projectValue = await projectName.inputValue()
+  console.log("Create New goal with inline project", JSON.stringify({ keydown: projectKey, before: oldName, value: projectValue }))
+
+  await sidebar.getByRole("button", { name: /Check the launch plan/ }).first().click()
+  await projectName.waitFor({ state: "hidden" })
+  await sidebar.getByRole("button", { name: "Find a goal" }).click()
+  await search.and(page.locator(":focus")).waitFor()
+  await page.keyboard.press("Meta+[")
+  await composer.waitFor()
+  const backKey = await pressAndTrace("z")
+  const searchValue = await search.inputValue()
+  const backDraft = await composer.inputValue()
+  console.log("Create Back from goal after inline project", JSON.stringify({ keydown: backKey, search: searchValue, composer: backDraft }))
+
+  assert.deepEqual(projectKey, [{ key: "y", target: "Project name" }])
+  assert.equal(projectValue, oldName + "y")
+  assert.deepEqual(backKey, [{ key: "z", target: "Find a goal" }])
+  assert.equal(searchValue, "z")
+  assert.equal(backDraft, draft)
 })
 
 test("Create keeps the selected helper and its draft while sizing the panes, including a narrow window", async () => {
