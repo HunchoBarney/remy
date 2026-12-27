@@ -103,13 +103,13 @@ it("shows a PC that has Remy and codes as one device, and stops its coding befor
   const pc = { id: "pc", kind: "windows" as const, name: "Karanvir's PC", linked_at: 1 }
   const { el, client, part } = await open(Devices, { type: "features", types: ["devices.link"] }, { type: "devices", devices: [
     { id: "mac", kind: "mac", name: "Mac", online: true, this: true },
-    { ...pc, id: "old", computer: "studio-pc", online: false },
+    { ...pc, id: "old", computer: "previous-pc", online: false },
     { ...pc, computer: "studio-pc", online: true },
     { ...pc, id: "other", computer: "DEN-PC", online: true },
   ] })
   const rows = () => [...el.querySelectorAll("nav button")].map((b) => b.textContent)
   const press = (name: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim().startsWith(name))!.click() })
-  expect(rows()).toEqual(["This MacOnline", "Karanvir's PC (studio-pc)Asleep", "Karanvir's PC (studio-pc)Ready to code", "Karanvir's PC (DEN-PC)Online"])
+  expect(rows()).toEqual(["This MacOnline", "Karanvir's PC (previous-pc)Asleep", "Karanvir's PC (studio-pc)Ready to code", "Karanvir's PC (DEN-PC)Online"])
   expect(el.querySelector("aside p")?.textContent).toBe("3 of 4 online")
   await act(async () => { el.querySelectorAll<HTMLElement>("nav button")[2].click() })
   await pass(500)
@@ -127,6 +127,127 @@ it("shows a PC that has Remy and codes as one device, and stops its coding befor
   await pass(1000)
   expect(left).toHaveBeenLastCalledWith({ type: "computer.remove", computer: "rnr_studio" })
   expect(sent).toHaveBeenCalledWith({ type: "device.remove", device: "pc" }, "devices")
+})
+
+it("holds both removal actions on a missed nickname push without rematching two Windows PCs", async () => {
+  const pc = { kind: "windows" as const, computer: "STUDY-PC" }
+  const a = { ...pc, id: "older", name: "Office", computer: "OFFICE-PC", online: true, linked_at: 1 }
+  const b = { ...pc, id: "newer", name: "Studio", online: false, linked_at: 2 }
+  const mac = { id: "here", kind: "mac" as const, this: true, name: "Mac", online: true }
+  const work = source.read()
+  const runner = { ...work.computers[0], name: pc.computer, engines: ["codex"] }
+  vi.spyOn(source, "read").mockReturnValue({ ...work, computers: [
+    { ...runner, id: "rnr_one", name: a.computer, online: true, parallel: 1 },
+    { ...runner, id: "rnr_two", online: false, parallel: 2 },
+  ] })
+  const remove = vi.spyOn(source, "run").mockResolvedValue({})
+  const { el, client, part } = await open(Devices, { type: "features", types: ["device.nickname"] }, { type: "devices", devices: [{ ...mac, nickname: "Travel" }, a, b] })
+  const sent = vi.spyOn(client, "send")
+  const id = (type: string) => sent.mock.calls.filter(([m]) => m.type === type).at(-1)![0].id!
+  const press = (label: string) => act(async () => { [...el.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)!.click() })
+  const choose = (index: number) => act(async () => { el.querySelectorAll<HTMLElement>("nav button")[index].click() })
+  const receive = (message: Inbound) => act(async () => { push(message) })
+
+  await choose(2)
+  expect(part("What it does")).toContain("Up to 2 tasks")
+  await choose(0)
+  await press("Edit nickname")
+  await act(async () => { [...document.querySelectorAll("button")].find((button) => button.textContent === "Reset nickname")!.click() })
+  await receive({ type: "ok", id: id("device.nickname") })
+  await choose(2)
+  expect(part("What it does")).toContain("Up to 2 tasks")
+  expect(part("This home")).toBeUndefined()
+  await receive({ type: "error", id: id("devices.list"), error: "unavailable" })
+  expect(part("This home")).toBeUndefined()
+  await press("Retry")
+  expect(part("This home")).toBeUndefined()
+  await receive({ type: "devices", id: id("devices.list"), devices: [mac, a, b] })
+  await press("Stop coding…")
+  expect(part("This home")).toContain("Stop coding on Studio?")
+  const renamed = { ...b, name: "Studio East" }
+  await receive({ type: "devices", devices: [mac, a, renamed] })
+  expect(part("This home")).not.toContain("?")
+  await press("Stop coding…")
+  expect(part("This home")).toContain("Stop coding on Studio East?")
+  await act(async () => { client.loadDevices() })
+  expect(part("This home")).toBeUndefined()
+  await receive({ type: "devices", id: id("devices.list"), devices: [mac, a, renamed] })
+  expect(part("This home")).not.toContain("?")
+  expect(remove).not.toHaveBeenCalled()
+  await press("Stop coding…")
+  await press("Stop coding")
+  expect(remove).toHaveBeenCalledTimes(1)
+  expect(remove).toHaveBeenCalledWith({ type: "computer.remove", computer: "rnr_two" })
+  expect(sent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "device.remove" }), "devices")
+})
+
+it.each([1, 2])("keeps two matching installs separate from %i coding connection(s) through reconnect and retry", async (count) => {
+  const pc = { kind: "windows" as const, computer: "study-pc" }
+  const a = { ...pc, id: "older", name: count === 1 ? "Studio" : "Office", online: true, linked_at: 1 }
+  const b = { ...pc, id: "newer", name: "Studio", online: false, linked_at: 2 }
+  const mac = { id: "here", kind: "mac" as const, this: true, name: "Mac", online: true }
+  const work = source.read()
+  const runner = { ...work.computers[0], name: "STUDY-PC", engines: ["codex"] }
+  const computers = [{ ...runner, id: "rnr_one", online: true }, { ...runner, id: "rnr_two", online: false }].slice(0, count)
+  const read = vi.spyOn(source, "read").mockReturnValue({ ...work, computers })
+  const remove = vi.spyOn(source, "run").mockResolvedValue({})
+  const { el, client, part } = await open(Devices, { type: "features", types: ["device.nickname"] }, { type: "devices", devices: [{ ...mac, nickname: "Travel" }, a, b] })
+  const sent = vi.spyOn(client, "send")
+  const id = (type: string) => sent.mock.calls.filter(([m]) => m.type === type).at(-1)![0].id!
+  const press = (label: string) => act(async () => { [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)!.click() })
+  const choose = (index: number) => act(async () => { el.querySelectorAll<HTMLElement>("nav button")[index].click() })
+  const receive = (message: Inbound) => act(async () => { push(message) })
+
+  expect(el.querySelectorAll("nav button")).toHaveLength(3 + count)
+  await press("Edit nickname")
+  await press("Reset nickname")
+  await receive({ type: "ok", id: id("device.nickname") })
+  await choose(2)
+  await receive({ type: "error", id: id("devices.list"), error: "unavailable" })
+  await press("Retry")
+  await act(async () => {
+    read.mockReturnValue({ ...work, computers: computers.map((c) => ({ ...c, online: true })) })
+    source.setOffline(false)
+  })
+  expect(part("This home")).toBeUndefined()
+  await receive({ type: "devices", id: id("devices.list"), devices: [mac, a, b] })
+  expect(el.querySelectorAll("nav button")).toHaveLength(3 + count)
+  expect(part("What it does")).toBeUndefined()
+  expect(part("This home")).not.toContain("Stop coding")
+  await press("Remove…")
+  expect(part("This home")).toContain("Coding connections stay.")
+  await press("Remove")
+  expect(remove).not.toHaveBeenCalled()
+  expect(sent).toHaveBeenCalledWith({ type: "device.remove", device: b.id }, "devices")
+  await choose(2 + count)
+  const label = el.querySelector("h2")!.textContent
+  expect(label).toBe(count === 1 ? "STUDY-PC" : "2 · STUDY-PC")
+  await press("Remove…")
+  expect(part("This home")).toContain("Remove " + label + "?")
+  await press("Remove")
+  expect(remove).toHaveBeenCalledTimes(1)
+  expect(remove).toHaveBeenCalledWith({ type: "computer.remove", computer: count === 1 ? "rnr_one" : "rnr_two" })
+  expect(sent.mock.calls.filter(([m]) => m.type === "device.remove")).toHaveLength(1)
+})
+
+it.each(["Stop coding", "Remove"])("requires a new %s confirmation when the raw nickname changes under the same label", async (action) => {
+  const pc = { id: "a", kind: "windows" as const, name: "PC", computer: "STUDIO-PC", nickname: "1 · Work", online: true }
+  const mac = { id: "b", kind: "mac" as const, name: "Mac", nickname: "Work", this: true }
+  const remove = vi.spyOn(source, "run").mockResolvedValue({})
+  const { el, client, part } = await open(Devices, { type: "features", types: ["device.nickname"] }, { type: "devices", devices: [pc, mac] })
+  const sent = vi.spyOn(client, "send")
+  const press = (label: string) => act(async () => { [...el.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)!.click() })
+  await press(action + "…")
+  expect(part("This home")).toContain("1 · Work?")
+  await act(async () => { push({ type: "devices", devices: [{ ...pc, nickname: "Work" }, mac] }) })
+  expect(el.querySelector("h2")?.textContent).toBe("1 · Work")
+  expect(part("This home")).not.toContain("?")
+  expect(remove).not.toHaveBeenCalled()
+  await press(action + "…")
+  await press(action)
+  expect(remove).toHaveBeenCalledTimes(1)
+  expect(remove).toHaveBeenCalledWith({ type: "computer.remove", computer: "rnr_studio" })
+  expect(sent.mock.calls.filter(([m]) => m.type === "device.remove").map(([m]) => m)).toEqual(action === "Remove" ? [{ type: "device.remove", device: "a" }] : [])
 })
 
 it("asks again when the computer behind a question changes, and doesn't take a PC away before it knows if it codes", async () => {

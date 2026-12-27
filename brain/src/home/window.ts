@@ -58,7 +58,7 @@ export async function handleWindow(host: WindowHost, ws: WebSocket, message: Win
     case "memory.update": case "memory.forget": case "memory.learning": case "did.get":
       return handleMemoryWindow(host, ctx, message);
     case "devices.list": case "devices.link": case "devices.join.answer":
-    case "runners.invite": case "runners.remove": case "device.remove":
+    case "runners.invite": case "runners.remove": case "device.remove": case "device.nickname":
       return handleDevicesWindow(host, ctx, message);
     case "calendar.get": case "calendar.find": case "calendar.create": case "calendar.update":
     case "calendar.delete": case "event.rsvp": case "event.open": case "event.save":

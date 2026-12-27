@@ -203,6 +203,7 @@ function buildFeatureList(home: IngressHost, ws: WebSocket, device: NonNullable<
     ...(home.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []),
     ...(current.voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []),
     ...(home.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []),
+    ...(current.core && current.keyed ? ["device.nickname"] : []),
     ...(current.keyed ? [...(env.BRAIN_URL ? ["devices.link"] : []), ...(home.runnerGate ? ["runners"] : [])] : []),
     ...controls,
     ...(env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []),
@@ -761,7 +762,7 @@ export async function handleInboundMessage(home: IngressHost, ws: WebSocket, mes
     case "quick.pin": case "quick.remove": case "memory.list": case "memory.remember":
     case "memory.update": case "memory.forget": case "memory.learning": case "did.get":
     case "devices.list": case "devices.link": case "devices.join.answer":
-    case "runners.invite": case "runners.remove": case "device.remove":
+    case "runners.invite": case "runners.remove": case "device.remove": case "device.nickname":
     case "calendar.get": case "calendar.find": case "calendar.create": case "calendar.update":
     case "calendar.delete": case "event.rsvp": case "event.open": case "event.save":
     case "event.delete": case "calendar.show": case "tasks.get": case "tasks.create":

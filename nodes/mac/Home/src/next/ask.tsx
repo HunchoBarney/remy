@@ -337,7 +337,7 @@ function AskOptions({ props, composer, buttons }: {
       {extra?.(project)}
       {codes && work.coders.length > 0 && (
         <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={work.coders.map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
-          <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" aria-label={coder && "Runs on " + coder.name + (coder.online ? "" : ", offline")}>
+          <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" title={coder?.name} aria-label={coder && "Runs on " + coder.name + (coder.online ? "" : ", offline")}>
             {coder?.kind === "cloud" ? <Cloud /> : <Monitor />} <span className="truncate">{coder?.name ?? "Choose a computer"}</span>{coder && !coder.online && <span className="text-muted-foreground">Offline</span>}
           </Button>
         </Pick>

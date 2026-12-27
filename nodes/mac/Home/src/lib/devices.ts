@@ -1,6 +1,9 @@
 import type { Device, Run, TurnAction } from "@/bridge/types"
+import { pairs } from "./computer-names"
 import { ago } from "@/lib/format"
 import { useRemyState } from "@/state"
+
+export { pairs }
 
 export type DeviceKind = NonNullable<Device["kind"]>
 export const kindOf = (d: Device): DeviceKind => d.kind ?? "mac"
@@ -10,18 +13,6 @@ export const acts = (x: { device_id?: string; device?: string }, d: Device) => (
 
 /** A device with what it's doing now. A run that names no device in this home counts as this Mac's, where the brain started it. known is false while Home is offline and can only vouch for this Mac. */
 export interface Seen { d: Device; known: boolean; online: boolean; runs: Run[]; last?: TurnAction & { at: number }; status: string; stuck: boolean }
-
-/** Which device each coding computer is, by what Windows calls both. A PC whose app was set up again is listed twice for a while, so the one in use counts. */
-export function pairs<C extends { name: string; pc: boolean; online: boolean }>(devices: Seen[], coders: C[]): Map<string, C> {
-  const found = new Map<string, C>()
-  for (const coder of [...coders].reverse().sort((a, b) => Number(b.online) - Number(a.online))) {
-    if (!coder.pc) continue
-    const [same] = devices.filter(({ d }) => d.kind === "windows" && d.computer?.toLowerCase() === coder.name.toLowerCase() && !found.has(d.id))
-      .sort((a, b) => Number(b.online) - Number(a.online) || (b.d.linked_at ?? 0) - (a.d.linked_at ?? 0))
-    if (same) found.set(same.d.id, coder)
-  }
-  return found
-}
 
 /** How many of his devices are on, as every screen says it. A PC that has Remy and also codes counts once. */
 export function onlineWords(devices: Seen[], coders: { name: string; pc: boolean; online: boolean }[]) {

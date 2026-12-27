@@ -27,7 +27,7 @@ export interface ConnectedApp { accounts?: ConnectionAccount[]; slug: string; na
 /** Someone a detail shows: their name, and a photo when the app gives one. */
 export type DeviceKind = "mac" | "windows" | "ios" | "tv"
 /** A device in this home. One with no hello yet has no kind and the name "New device". */
-export interface Device { id: string; kind?: DeviceKind; name: string; /** What its system calls it, as a computer that codes does too. */ computer?: string; linked_at?: number; online?: boolean; this?: boolean; seen_at?: number }
+export interface Device { id: string; nickname?: string; kind?: DeviceKind; name: string; /** What its system calls it, as a computer that codes does too. */ computer?: string; linked_at?: number; online?: boolean; this?: boolean; seen_at?: number }
 /**
  * Proposed with JARA-165, not a shipped brain endpoint: what a device is playing and its volume, keyed by Device.id, or "tv" for the paired TV.
  * can says which controls it has: Fire TV reads and sets a volume level, Roku only steps it and toggles mute. Home shows controls only when the brain advertises device.control.
@@ -271,6 +271,7 @@ export type BrainOut =
   | { type: "devices.list"; id: string }
   | { type: "devices.link"; id: string }
   | { type: "device.remove"; id: string; device: string }
+  | { type: "device.nickname"; id: string; target: "device" | "runner"; device: string; nickname: string | null; was: string | null }
   | { type: "device.control"; id: string; device_id: string; action: DeviceAction; level?: number }
   | { type: "apps.connect"; id: string; slug: string; add?: true }
   | { type: "apps.remove"; id: string; slug: string; key: string }
