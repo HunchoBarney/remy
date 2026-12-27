@@ -154,8 +154,7 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
 
 /** Reads one range or the list, `key`, from what was saved or from the app. A read of the app marks the other saved ranges it proves out of date. */
 export async function readPage<T extends { id: string }>(cache: PlanCache, now: () => number, key: string, read: (partial: () => void) => Promise<T[]>,
-  { check, retry, onSaved }: { check: Check; retry: boolean; onSaved?: (started_at: number) => void }): Promise<Timed<T> & { behind?: true }> {
-  const current = cache.guard();
+  { check, retry, onSaved, current = cache.guard() }: { check: Check; retry: boolean; onSaved?: (started_at: number) => void; current?: () => void }): Promise<Timed<T> & { behind?: true }> {
   const saved = cache.saved<Kept<T>>(key), checked = cache.saved<Kept<T>>(checkOf(key));
   const old = saved && !Array.isArray(saved) && saved.outdated;
   const newer = checked && (old ? timeOf(checked) >= timeOf(saved) : timeOf(checked) > timeOf(saved)) ? checked as Timed<T> : undefined;

@@ -538,12 +538,11 @@ export class Calendar {
   }
 
   /** Remy's own calendar and every calendar of `apps` (the connected ones), each with whether the window shows it. `strict` fails when an app can't be read instead of leaving it out. */
-  async calendars(apps: string[], run?: Execute, strict = false, google?: GoogleCalendarRoute, reads?: Map<string, CalendarRead>, retry = false, checkToday: Check = false): Promise<(CalendarSource & { default?: boolean })[]> {
-    const current = this.cache.guard();
+  async calendars(apps: string[], run?: Execute, strict = false, google?: GoogleCalendarRoute, reads?: Map<string, CalendarRead>, retry = false, checkToday: Check = false, current = this.cache.guard()): Promise<(CalendarSource & { default?: boolean })[]> {
     const read = run ? apps.filter((app) => CALENDAR_APPS[app]) : [];
     const found = await Promise.all(read.map((app) => {
       const route = app === "googlecalendar" ? google : undefined;
-      return readPage(this.cache, this.now, `${calendarKey(app, route)}:calendars`, (partial) => CALENDAR_APPS[app].calendars(route?.run ?? run!, partial), { check: checkToday === "days" ? "just_read" : checkToday, retry })
+      return readPage(this.cache, this.now, `${calendarKey(app, route)}:calendars`, (partial) => CALENDAR_APPS[app].calendars(route?.run ?? run!, partial), { check: checkToday === "days" ? "just_read" : checkToday, retry, current })
         .then(({ rows: calendars, ...check }) => {
           reads?.set(app, check);
           if (!route) return calendars;
@@ -968,8 +967,7 @@ export class Calendar {
     const initial = cachedCopies(this.cache, this.now, changed.id, prefix);
     const reread = initial.reread;
     const source = google && changed.calendar.startsWith("googlecalendar:") && reread ? this.cache.providerCurrent(prefix) : undefined;
-    const until = this.now() + this.cache.keeps;
-    const target = await this.writable(changed.calendar, apps, run, google);
+    const target = await this.writable(changed.calendar, apps, run, google, initial.current?.check ?? source);
     const app = target.source;
     const route = app === "googlecalendar" ? google : undefined;
     const scope = route ? googleScope(route) : `${app}:`;
@@ -980,7 +978,7 @@ export class Calendar {
     const before = current?.cached;
     if (app === "outlook" && copies.some(({ guests }) => guests)) throw new Refusal("That event has guests, and Outlook would email them about any change, so change it in Outlook.");
     const check = initial.current?.check ?? (route && source
-      ? () => source() && this.now() < until && cachedCopies(this.cache, this.now, changed.id, prefix, calendar).reread === reread : undefined);
+      ? () => source() && cachedCopies(this.cache, this.now, changed.id, prefix, calendar).reread === reread : undefined);
     if ((route || app === "outlook") && (!check?.() || (initial.current && !current))) throw new Refusal("Refresh the calendar first.");
     if (check) guard?.(check);
     const execute: Execute = (tool, args) => {
@@ -1076,11 +1074,12 @@ export class Calendar {
     else if (app === "outlook" || app === "googlecalendar") this.sql.exec("DELETE FROM calendar_prep WHERE event LIKE ?", `${app}:%`);
   }
 
-  private async writable(calendar: string, apps: string[], run?: Execute, google?: GoogleCalendarRoute): Promise<CalendarSource & { default?: boolean }> {
+  private async writable(calendar: string, apps: string[], run?: Execute, google?: GoogleCalendarRoute, check?: () => boolean): Promise<CalendarSource & { default?: boolean }> {
     const app = calendar.split(":")[0];
     if (!CALENDAR_APPS[app]) throw new Refusal("Remy can't reach that calendar.");
     if (!run || !apps.includes(app)) throw new Refusal(`Connect ${CALENDAR_APPS[app].name} first.`);
-    const found = (await this.calendars(apps, run, false, google)).find((source) => source.id === calendar);
+    const current = check && (() => { if (!check()) throw new Refusal("Refresh the calendar first."); });
+    const found = (await this.calendars(check ? [app] : apps, run, false, google, undefined, false, false, current)).find((source) => source.id === calendar);
     if (!found) throw new Refusal("That calendar has gone; refresh the calendar.");
     if (!found.writable) throw new Refusal(`You can't change the "${found.name}" calendar.`);
     return found;

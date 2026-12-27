@@ -6135,12 +6135,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         } : undefined;
         if (key && !recheck) this.undos.claim(key);
         let current: (() => boolean) | undefined = message.type === "calendar.update" ? this.calendar.inviteCheck(String(message.event?.id ?? "")) : undefined;
-        const setup = message.type === "calendar.update" && !current ? this.calendar.cache.guard() : undefined;
-        const allowed = () => {
-          if (message.type !== "calendar.update") return true;
-          if (!current) setup?.();
-          return this.reachable(ws) && admission?.live() !== false && (current?.() ?? true);
-        };
+        const calendar = message.type === "calendar.update" && !current ? String(message.event?.calendar ?? "") : "";
+        const account = /^googlecalendar:([a-f0-9]{64}):/.exec(calendar)?.[1];
+        const prefix = account ? `cal:googlecalendar:${account}:events:` : calendar.startsWith("outlook:") ? "cal:outlook:events:" : undefined;
+        const setup = prefix && this.calendar.cache.providerCurrent(prefix);
+        const allowed = () => message.type !== "calendar.update" || (this.reachable(ws) && admission?.live() !== false
+          && (!setup || setup()) && (current?.() ?? true));
         const { apps, run, google } = await this.cloudReads(home, true, allowed);
         if (!allowed()) throw new Refusal("Refresh the calendar first.");
         const item = message.type === "calendar.create"

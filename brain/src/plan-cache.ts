@@ -66,7 +66,8 @@ export class PlanCache {
     const key = this.own(prefix);
     const token = this.root.providerTokens.get(key) ?? Symbol();
     this.root.providerTokens.set(key, token);
-    return () => this.root.providerTokens.get(key) === token;
+    const until = this.now() + this.keeps;
+    return () => this.now() < until && this.root.providerTokens.get(key) === token;
   }
 
   guard(): () => void {

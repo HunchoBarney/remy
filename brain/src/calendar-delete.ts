@@ -9,11 +9,7 @@ const CHANGED = "That event has changed or gone since you saw it, so nothing was
 export function outlookPressCheck(calendar: Calendar, ask: Ask): () => boolean {
   const review = calendar.reviewed.get(ask.action);
   if (review?.until !== undefined) return review;
-  const unchanged = calendar.cache.guard(), until = calendar.now() + calendar.cache.keeps;
-  return () => {
-    unchanged();
-    return calendar.now() < until;
-  };
+  return calendar.cache.providerCurrent("cal:outlook:events:");
 }
 
 /**

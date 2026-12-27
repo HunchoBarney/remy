@@ -6838,6 +6838,66 @@ for (const stage of ["fresh", "setup", "live read", "dispatch", "clear", "cold",
   assert.equal(sent.find((frame) => frame.id === "delete")?.type, allowed ? "calendar" : "error");
 });
 
+for (const action of ["Google move", "cold Outlook delete", "outdated Outlook delete"]) {
+  const move = action === "Google move";
+  for (const stage of move ? ["lookup", "list", "read", "dispatch"] : ["lookup", "read", "dispatch"]) {
+    test(`${action} stays bound to its own source during ${stage}`, async (t) => {
+      t.mock.timers.enable({ apis: ["Date"], now: NOW });
+      for (const change of ["other", "removed", "cleared", "expired"]) {
+        const { instance, say, sent } = home();
+        const inside = instance as any, calendar = inside.calendar;
+        const now = Date.now(), start = now + 2 * HOUR, end = start + HOUR;
+        const event = { id: move ? googleEvent("ca-cal", "short") : "outlook:short", calendar: move ? googleId("ca-cal", "work") : "outlook:work", title: "Review", start, end };
+        if (action.startsWith("outdated")) await calendar.cache.read("cal:outlook:events:work:1:2", async () => ({ rows: [event], checked_at: now, outdated: true }));
+        const account = { key: accountKey("ca-cal"), account: { app: "googlecalendar", id: "ca-cal" }, writable: true };
+        const list = { items: [{ id: "work", primary: true, accessRole: "owner" }] };
+        const writes: string[] = [];
+        let changed = false;
+        const interrupt = async (point: string) => {
+          if (point !== stage || changed) return;
+          changed = true;
+          if (change === "expired") return t.mock.timers.tick(HOUR);
+          if (change === "cleared") return calendar.cache.clearProviderPages();
+          if (change === "removed") return move ? calendar.invalidate("googlecalendar", account.key) : calendar.invalidate("outlook");
+          const other = async (tool: string) => {
+            if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "work", canEdit: true }] };
+            if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return list;
+            assert.equal(tool, move ? "OUTLOOK_CALENDAR_CREATE_EVENT" : "GOOGLECALENDAR_CREATE_EVENT");
+            writes.push(tool);
+            return {};
+          };
+          await calendar.create([move ? "outlook" : "googlecalendar"], other,
+            { calendar: move ? "outlook:work" : googleId("ca-cal", "work"), title: "Other", start }, "UTC", false, move ? undefined : { ...account, run: other });
+        };
+        inside.cloudReads = async (_home: string, _selected: boolean, current?: () => boolean) => {
+          await interrupt("lookup");
+          const run = async (tool: string, args: Record<string, unknown>) => {
+            if (tool === "GOOGLECALENDAR_LIST_CALENDARS") { await interrupt("list"); return list; }
+            if (tool === "GOOGLECALENDAR_EVENTS_GET" || tool === "OUTLOOK_GET_CALENDAR_VIEW") {
+              await interrupt("read");
+              const row = { id: "short", subject: event.title, summary: event.title, start: { dateTime: new Date(start).toISOString() }, end: { dateTime: new Date(end).toISOString() } };
+              return move ? row : { value: [row] };
+            }
+            assert.equal(tool, move ? "GOOGLECALENDAR_PATCH_EVENT" : "OUTLOOK_DELETE_CALENDAR_EVENT");
+            await interrupt("dispatch");
+            if (!current?.()) throw new Error("Stopped before dispatch.");
+            assert.equal(args.event_id, "short");
+            writes.push(tool);
+            return {};
+          };
+          return { apps: [move ? "googlecalendar" : "outlook"], run, google: move ? { ...account, run } : undefined };
+        };
+        inside.calendarNow = async () => ({});
+        await say(move ? { type: "calendar.update", id: "write", event: { ...event, title: "Moved" } } : { type: "calendar.delete", id: "write", event, seen: [] });
+        assert.ok(changed, change);
+        const expected = move ? ["OUTLOOK_CALENDAR_CREATE_EVENT", "GOOGLECALENDAR_PATCH_EVENT"] : ["GOOGLECALENDAR_CREATE_EVENT", "OUTLOOK_DELETE_CALENDAR_EVENT"];
+        assert.deepEqual(writes, change === "other" ? expected : [], change);
+        assert.equal(sent.find((frame) => frame.id === "write")?.type, change === "other" ? "calendar" : "error", change);
+      }
+    });
+  }
+}
+
 test("a legacy Outlook cancellation with no guest evidence needs a fresh review", async () => {
   const { say, sent } = home();
   const event = { id: "outlook:meeting", calendar: "outlook:work", title: "Review", start: NOW, end: NOW + HOUR };
