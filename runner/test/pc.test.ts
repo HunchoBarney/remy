@@ -192,9 +192,42 @@ test("on real Docker it builds, proves itself safe, joins, and says what is miss
   brain.remove(brain.joined[0]!.runner);
   const removed = await run("", "-Do", "check");
   assert.match(removed.said, /NO {3}This computer was removed in Remy[\s\S]*Something needs you/);
+  assert.equal(compose("stop", "runner").status, 0);
+  const setup = (script: string) => compose("run", "--rm", "-T", "setup", "node", "--input-type=module", "-e", script);
+  const files = `
+    import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+    const root = "/data/runner", work = "run_" + "1".repeat(36), id = "fil_" + "2".repeat(36);
+    const record = root + "/local-copies/" + work;
+    const dir = root + "/files/" + work + "/" + id, path = dir + "/file.txt";
+  `;
+  const stored = setup(files + `
+    import { download } from "./src/pc-copy.ts";
+    mkdirSync(dir, { recursive: true });
+    const copy = download({ dir: root + "/runs/" + work, saved: { spec: { workspace: work } } }, id, dir + ".1.2", path);
+    copy.append(Buffer.from("local"));
+    copy.publish();
+    copy.close();
+    writeFileSync(record + ".next", "{}");
+    writeFileSync(dir + "/other.txt", "keep");
+  `);
+  assert.equal(stored.status, 0, stored.stderr);
+  const kept = () => setup(files + `
+    console.log([existsSync(record), existsSync(record + ".next"), readFileSync(path, "utf8"), readFileSync(dir + "/other.txt", "utf8")].join(" "));
+  `).stdout.trim();
+  assert.equal(kept(), "true true local keep");
+  for (const status of [426, 503, 0]) {
+    const uncertain = setup(`
+      globalThis.fetch = async () => { if (!${status}) throw new Error("offline"); return new Response(null, { status: ${status} }); };
+      process.argv = ["node", "setup", "retire"];
+      await import("./src/setup.ts");
+    `);
+    assert.notEqual(uncertain.status, 0);
+    assert.equal(kept(), "true true local keep");
+  }
   const third = await run(`${brain.code}\n`);
   assert.equal(third.code, 0, third.said);
   assert.equal(brain.joined.length, 2, "a removed PC is asked for a new code");
+  assert.equal(kept(), "false false local keep");
 
   assert.equal((await run("REMOVE\n", "-Do", "remove")).code, 0);
   assert.equal(compose("ps", "-aq").stdout.trim(), "");
