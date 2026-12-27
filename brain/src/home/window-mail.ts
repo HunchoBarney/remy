@@ -293,11 +293,12 @@ async function precheckFeedReply(
       return { stop: true, refused: false };
     }
     if (found.proof) {
-      if (replay?.confirmed && !(unsent?.confirmed && unsent.at === replay.at)) return { stop: true, refused: false, repeated: true };
+      const pending = unsent?.at === earlier.at && unsent.text === earlier.text;
+      if (replay?.confirmed && !pending) return { stop: true, refused: false, repeated: true };
       attempt?.confirm();
       const his = host.feed.savedFor(item);
-      if (unsent?.at === earlier.at) host.feed.sure(item.id);
-      answered(found.proof, earlier.text, his?.tried === item.id && his.triedHere && unsent?.at === earlier.at && unsent.text === earlier.text ? his : undefined, !unsent, earlier.text === reply.text, replay ? reply.key : undefined);
+      if (pending) host.feed.sure(item.id);
+      answered(found.proof, earlier.text, pending && his?.tried === item.id && his.triedHere ? his : undefined, !unsent, earlier.text === reply.text, replay ? reply.key : undefined);
       if (earlier.text !== reply.text) {
         failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
         return { stop: true, refused: true };

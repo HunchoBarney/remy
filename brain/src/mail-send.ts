@@ -113,7 +113,10 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
           if (!id || !at) return;
           if (scope && !reviewed.has(id)) unseen = Math.min(unseen, at);
           if (pressed !== undefined) {
-            if (at > pressed) continue;
+            if (at > pressed) {
+              if (!scope && pressed === since) unseen = Math.min(unseen, at);
+              continue;
+            }
             questions.push({ id, at, through: messageThrough(raw) });
           }
         }

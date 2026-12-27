@@ -131,6 +131,17 @@ export class MailDesk {
       evidence: async (account, id) => sentEvidence(this.reader(await this.route(account)), id),
       mailbox: async (account) => (await this.route(account)).id,
       retired: async (mail) => this.replies.sentAs(await sha256((await this.route(mail.account)).id), mail),
+      held: async (mail) => {
+        if (!mail.thread) return;
+        const mailbox = await sha256((await this.route(mail.account)).id);
+        const saved = this.replies.find(mailbox, mail.thread);
+        if (!saved?.tried?.startsWith("gmail:" + mailbox + ":") || saved.to !== mail.to[0].toLowerCase()) return;
+        const row = this.host.sql.exec("SELECT at, text FROM feed_unsure WHERE item = ?", saved.tried).toArray()[0];
+        if (!row || deliveryText(String(row.text)) !== deliveryText(mail.text)) return;
+        const same = saved.composer === mail.key && !!mail.draft && saved.draft === mail.draft
+          && (mail.base === undefined || (saved.triedHere === true && mail.base === saved.version)) && deliveryText(saved.text) === deliveryText(mail.text);
+        return { at: Number(row.at), same };
+      },
       sent: async (mail, since, pressed, eligible) => {
         const route = await this.route(mail.account);
         return sentCopy(this.reader(route), mail, since, pressed, eligible, () => this.homeQuestion(route, mail, since));
@@ -680,7 +691,8 @@ export class MailDesk {
         if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);
         if (mail.thread && !mail.forward && mail.base === undefined) {
           const saved = this.replies.find(mailbox, mail.thread);
-          if (saved?.composer === mail.key && (!mail.draft || mail.draft === saved.draft)) mail.base = saved.version;
+          if (saved?.composer === mail.key && (!mail.draft || mail.draft === saved.draft)
+            && (!saved.tried || mail.seen || mail.shown || saved.triedHere)) mail.base = saved.version;
         }
         this.outbox.hold(mail, message.hold);
         return outbox([mail.key]);

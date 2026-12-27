@@ -29,6 +29,7 @@ export interface MailCourier {
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
   mailbox?(account: string): Promise<string>;
   retired?(mail: MailCompose): Promise<boolean>;
+  held?(mail: MailCompose): Promise<{ at: number; same: boolean } | undefined>;
   sent(mail: MailCompose, since: number, asked?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>): Promise<Receipt | "earlier" | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
   gone(mail: MailCompose): Promise<void>;
@@ -358,6 +359,7 @@ export class MailOutbox {
     const home = row.tried === undefined && this.homeSent(mail, row.at);
     if (home) mail = homeReply(mail);
     const markers = home && thread ? await this.markers(mail, thread) : undefined;
+    const held = home && markers ? await this.courier.held?.(mail) : undefined;
     if (row.tried !== undefined && at && !await this.eligible(mail, row.tried, thread, at)) return false;
     const matches = id && this.pending(mail).length ? (await this.courier.evidence?.(mail.account, id).catch(() => undefined))?.matches : undefined;
     const current = this.row(mail.key);
@@ -368,7 +370,9 @@ export class MailOutbox {
       if (!attempt) {
         const next = this.nextDispatch(mail, home.at);
         if (next !== undefined && (!at || (at % 1000 ? at : at + 999) >= next)) return false;
-        return this.homeRows(mail, markers).some((one) => one.at === home.at && one.state == null);
+        const rows = this.homeRows(mail, markers);
+        if (!rows.length && held?.at === home.at) return !this.priorMail(mail, home.at) && !this.unattributed(mail.account, home.at, at ?? home.at);
+        return rows.some((one) => one.at === home.at && one.state == null);
       }
       if (attempt.disputed(at && at % 1000 ? at : (at ?? 0) + 999) || (at ?? 0) < attempt.after) return false;
       attempt.confirm();
@@ -467,18 +471,20 @@ export class MailOutbox {
   private async send(mail: MailCompose, pressed: number): Promise<void> {
     let markers: (() => HomeApproval[]) | undefined;
     let retired = false;
+    let held: { at: number; same: boolean } | undefined;
     if (mail.thread && this.couldBeHome(mail)) {
       try {
         markers = await this.markers(homeReply(mail), mail.thread, true);
+        held = await this.courier.held?.(homeReply(mail));
         if (mail.draft && mail.base === undefined && !mail.shown && !mail.seen) retired = await this.courier.retired?.(mail) ?? false;
       } catch (error) {
         return this.set(mail.key, "failed", this.courier.reason(error));
       }
       if (this.row(mail.key)?.state !== "held") return;
     }
-    const home = this.homeSent(mail, pressed, markers?.());
+    const home = this.homeSent(mail, pressed, markers?.()) ?? (held && { at: held.at, asked: pressed });
     if (home) {
-      if (retired) home.asked = home.at;
+      if (retired || (held?.same && !mail.shown && !mail.seen)) home.asked = home.at;
       const copy = await this.courier.sent(homeReply(mail), home.at, home.asked).catch(() => undefined);
       if (this.row(mail.key)?.state !== "held") return;
       if (copy !== "earlier") {

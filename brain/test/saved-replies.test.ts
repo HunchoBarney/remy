@@ -2270,6 +2270,27 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) for (c
   });
 }
 
+for (const enabled of [false, true]) test("an old Mail press cannot claim a later answer: " + enabled, async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { item, saved, sql, say, mine, restart, compose, desk, asksAgain, replies, out } = await homeWithSave(t, enabled);
+  sql.exec("UPDATE feed_saved SET tried = ?", item);
+  if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?", crypto.randomUUID(), saved.draft);
+  else sql.exec("DELETE FROM feed_unsure WHERE item GLOB 'approval:*'");
+  const message = mine.messages.find((one) => one.labels.includes("SENT"))!;
+  now += 5000;
+  await asksAgain(now - 1000);
+  message.at = now;
+  restart(true);
+  const box = desk().outbox;
+  const mail = compose(NEW, { draft: saved.draft });
+  await say({ type: "mail.send", compose: mail, hold: 0 });
+  await box.run();
+  restart(true);
+  const check = await say({ type: "mail.outbox", check: mail.key });
+  assert.deepEqual([check.items[0].state, replies(), out(), mine.drafts.size], ["unsure", [NEW], [NEW], 1]);
+});
+
 test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {
   const { say, mine, composio, replies, out, compose, item, inside } = await both(t);
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW) });
