@@ -1,5 +1,5 @@
 import { toast } from "sonner"
-import type { MailAccount, MailAnswer, MailChange, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
+import type { LabelEdit, MailAccount, MailAnswer, MailChange, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
 import type { Composer, UnsentMail } from "./mail-unsent"
 import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
 import { startWaits } from "@/lib/mail-fallback"
@@ -85,7 +85,7 @@ const THREADS = 60
 const SECOND = 1_000
 const WAIT: Record<Asking["type"], number> = {
   "mail.accounts": 45 * SECOND, "mail.list": 45 * SECOND, "mail.thread": 45 * SECOND, "mail.body": 45 * SECOND, "mail.file": 60 * SECOND,
-  "mail.change": 30 * SECOND, "mail.send": 20 * SECOND, "mail.unsend": 15 * SECOND, "mail.outbox": 15 * SECOND, "mail.outbox.clear": 15 * SECOND, "mail.outbox.item": 15 * SECOND,
+  "mail.label": 50 * SECOND, "mail.change": 30 * SECOND, "mail.send": 20 * SECOND, "mail.unsend": 15 * SECOND, "mail.outbox": 15 * SECOND, "mail.outbox.clear": 15 * SECOND, "mail.outbox.item": 15 * SECOND,
   "mail.draft.save": 30 * SECOND, "mail.draft.discard": 30 * SECOND, "mail.upload": 30 * SECOND, "mail.help": 90 * SECOND,
   "mail.attach": 60 * SECOND, "mail.save": 600 * SECOND,
 }
@@ -123,6 +123,7 @@ export abstract class MailReader {
   private homeSays = verdicts()
   private retired = new Map<string, { left: boolean }>()
   private accountsAsked = 0
+  private labelsChanged = 0
   protected local = new Map<string, MailOut>()
   /** The last count, the same list until a count in it changes. */
   private sorted?: { revision: number; parts: Part[] }
@@ -275,6 +276,7 @@ export abstract class MailReader {
     const at = ++this.seq
     this.accountsAsked = Date.now()
     return this.ask({ type: "mail.accounts" }, "mail.accounts").then(({ accounts }) => {
+      if (at < this.labelsChanged) return this.state.accounts ?? []
       const allowed = accounts.filter((account) => this.allows(account.key))
       this.shifts = this.shifts.filter((shift) => shift.seq > at)
       this.set({ accounts: allowed, accountsError: undefined })
@@ -283,6 +285,39 @@ export abstract class MailReader {
       if (error.kind !== "gone" && !this.state.accounts) this.set({ accountsError: error.message })
       throw error
     })
+  }
+
+  async editLabel(account: string, address: string, edit: LabelEdit) {
+    const session = this.session
+    const current = () => session === this.session && this.allows(account) && this.state.accounts?.some((box) => box.key === account && box.labelsFor === address)
+    if (!current()) throw new MailError("Reopen Labels to check the mailbox.", "gone")
+    try {
+      const { label, done } = await this.ask({ type: "mail.label", account, address, edit }, "mail.labelled")
+      if (!current()) throw new MailError("Mailbox changed", "gone")
+      const accounts = this.state.accounts?.map((box) => {
+        if (box.key !== account) return box
+        if (edit.kind === "delete") return { ...box, labels: box.labels.filter((item) => item.id !== label) }
+        if ("name" in edit) {
+          const labels = box.labels.filter((item) => item.id !== label)
+          return { ...box, labels: [...labels, { ...box.labels.find((item) => item.id === label), id: label, name: edit.name, kind: "user" as const }] }
+        }
+        return box
+      })
+      const keys = edit.kind === "delete" ? [...this.known].filter(([, row]) => row.account === account).map(([key]) => key) : done.map((thread) => account + ":" + thread)
+      const change = { label, on: edit.kind === "create" || edit.kind === "apply" }
+      const { list } = this.state
+      const after = list.account === account && edit.kind === "remove" ? this.follower(keys.flatMap((key) => this.row(key) ?? []), [change]) : {}
+      this.settle(keys, [change])
+      this.show({ accounts, ...after })
+      if (edit.kind === "delete" && list.account === account && list.view.label === label) this.open(INBOX, account)
+      return done.length
+    } finally {
+      if (current()) {
+        this.labelsChanged = ++this.seq
+        void this.accounts(true).catch(() => {})
+        this.refresh()
+      }
+    }
   }
 
   private reload() {

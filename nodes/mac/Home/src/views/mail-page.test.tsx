@@ -618,3 +618,64 @@ test("an email's menu is only there with something in it", async () => {
   await see(() => expect(page.querySelector('[role=toolbar][aria-label="Conversation"]')).toBeTruthy())
   expect(more()).toBeNull()
 }, 20_000)
+
+const longLabel = "Finance/International renewals/契約 📎/Northwind-Industries-Holdings-International-2026"
+const labelFixture = (message: Inbound): Inbound => message.type !== "mail.accounts" ? message : {
+  ...message, accounts: message.accounts.map((box, i) => ({
+    ...box, labelsFor: i ? "jo@example.org" : "bartholomew.fitzgerald@northwind-industries-holdings.example.com",
+    labels: [...box.labels, { id: "Label_shared", kind: "user", name: longLabel }],
+  })),
+}
+const pressLabel = async (name: string) => {
+  await see(() => expect(named(name)).toBeTruthy())
+  await act(async () => named(name)!.click())
+}
+const fillLabel = async (name: string, value: string) => {
+  const field = document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value)
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+}
+
+test("creating from a mixed selection reviews just one mailbox, and a partial result isn't success", async () => {
+  const { client, of } = await open(labelFixture)
+  await see(() => {
+    const state = client.mail.desk?.snapshot()
+    expect(state?.accounts?.length).toBe(2)
+    expect(new Set(state?.list.rows.map((row) => row.account)).size).toBe(2)
+  })
+  const desk = client.mail.desk!
+  const [box, other] = desk.snapshot().accounts!
+  const rows = [box, other].map((item) => desk.snapshot().list.rows.find((row) => row.account === item.key)!)
+  act(() => desk.select(rows.map((row) => row.account + ":" + row.id)))
+  await key("l")
+  await pressLabel(box.labelsFor!)
+  await fillLabel("Find a label", "Trips")
+  await pressLabel("Create “Trips”")
+  expect(of("mail.label")).toHaveLength(0)
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("1 conversation")
+  await pressLabel("Create and apply")
+  expect(of("mail.label")).toMatchObject([{ account: box.key, address: box.labelsFor, edit: { kind: "create", name: "Trips", threads: [rows[0].id] } }])
+  await act(async () => { desk.receive({ type: "mail.labelled", id: of("mail.label")[0].id, label: "Label_76", done: [] }) })
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("Label created. Gmail confirmed 0 of 1 conversation")
+  expect(of("mail.label")).toHaveLength(1)
+})
+
+test("deleting a label names the entire mailbox, cancel is harmless and a removed account cannot approve", async () => {
+  const { desk, row, of } = await opened(1, labelFixture)
+  await key("l")
+  await pressLabel("Manage " + longLabel)
+  await fillLabel("New label name", "Inbox")
+  expect(named("Rename")?.hasAttribute("disabled")).toBe(true)
+  await pressLabel("Delete…")
+  const dialog = document.querySelector("[role=dialog]")!
+  expect(dialog.textContent).toContain("from every message in this mailbox")
+  expect(dialog.textContent).toContain(longLabel)
+  await pressLabel("Cancel")
+  await pressLabel("Manage " + longLabel)
+  await pressLabel("Delete…")
+  act(() => desk.removed("gmail", row.account))
+  expect(named("Delete label")).toBeUndefined()
+  expect(of("mail.label")).toHaveLength(0)
+})

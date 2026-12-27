@@ -5,6 +5,7 @@ import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
 import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, OVER_ERROR } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
+import { editLabel } from "./mail-labels.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
 import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
@@ -45,6 +46,8 @@ export const mailLooks = (message: { type: string }) => isMailRead(message) || [
 const isMailRead = (message: { type: string }): message is MailRead => (MAIL_READS as readonly string[]).includes(message.type);
 
 interface Mailboxes {
+  activeAccount?(route: AccountRoute, signal: AbortSignal, verifyOwner: boolean): Promise<boolean>;
+  gmailLabelFields?(tool: string, signal: AbortSignal): Promise<string[]>;
   activeAccounts(signal?: AbortSignal): Promise<AccountRoute[]>;
   execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: AccountRoute): Promise<unknown>;
   upload(tool: string, file: { app: string; name: string; mime: string; md5: string }): Promise<{ key: string; url: string; headers?: Record<string, string> }>;
@@ -111,6 +114,7 @@ function viewOf(view: unknown): MailView {
 export class MailDesk {
   private routes?: Promise<Route[]>;
   private revision = 0;
+  private readonly labelling = new Set<string>();
   /** The Gmail draft each message he's writing was last saved as, and whether with files, so saves of one message follow each other. */
   private readonly drafts = new Map<string, { id: Promise<string>; files: boolean }>();
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */
@@ -481,10 +485,31 @@ export class MailDesk {
     return reason;
   }
 
-  async handle(message: MailRequest, send: Answer, mind?: MailMind): Promise<void> {
+  private async label(message: Extract<MailRequest, { type: "mail.label" }>, live: () => boolean) {
+    const { account, address, edit } = message;
+    if (this.labelling.has(account)) throw new Refusal("Another label change is still finishing.");
+    this.labelling.add(account);
+    const revision = this.revision;
+    const signal = AbortSignal.timeout(40_000);
+    try {
+      const route = await this.route(account);
+      const apps = await this.host.apps();
+      if (!apps || !await apps.activeAccount?.(route, signal, true)) throw new Refusal("That mailbox isn't connected");
+      const run: MailRun = (tool, args) => {
+        if (!live() || signal.aborted || revision !== this.revision) throw new Refusal("Reopen Labels to check the mailbox.");
+        return apps.execute(tool, args, signal, { app: route.app, id: route.id });
+      };
+      return await editLabel(run, address, edit, (tool) => apps.gmailLabelFields?.(tool, signal) ?? Promise.resolve([]));
+    } finally {
+      this.labelling.delete(account);
+    }
+  }
+
+  async handle(message: MailRequest, send: Answer, mind?: MailMind, live = () => true): Promise<void> {
     try {
       if (isMailRead(message)) await this.read(message, send);
       else if (message.type === "mail.help") send({ type: "mail.help", id: message.id, ...await this.help(message, mind) });
+      else if (message.type === "mail.label") send({ type: "mail.labelled", id: message.id, ...await this.label(message, live) });
       else await this.write(message, send);
     } catch (error) {
       send({ type: "error", id: message.id, error: await this.failed(message.type, error) });
@@ -580,7 +605,7 @@ export class MailDesk {
     return style;
   }
 
-  private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" }>, send: (answer: MailAnswer) => void): Promise<void> {
+  private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" | "mail.label" }>, send: (answer: MailAnswer) => void): Promise<void> {
     const { id } = message;
     const outbox = (keys?: unknown, writing?: unknown) => send({ type: "mail.outbox", id, items: this.outbox.items(), ...(keys ? { spent: this.outbox.spent(keys) } : {}),
       ...(Array.isArray(writing) ? { over: writing.slice(0, WRITING_MAX).filter((one) => typeof one === "string" && this.replies.ended(one)) } : {}) });

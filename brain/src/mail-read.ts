@@ -538,23 +538,24 @@ export async function mailAccount(run: MailRun, key: string, signal?: AbortSigna
       if (signal?.aborted) throw error;
       return mailLabels(await run("GMAIL_LIST_LABELS", {}, signal));
     }),
-    mailSender(run, signal),
+    mailSender(run, signal, true),
   ]);
   return { key, labels, ...me };
 }
 
 /** Who mail sent from this mailbox comes from. */
-export async function mailSender(run: MailRun, signal?: AbortSignal): Promise<Pick<MailAccount, "address" | "name" | "signature">> {
+export async function mailSender(run: MailRun, signal?: AbortSignal, labels = false): Promise<Pick<MailAccount, "address" | "name" | "signature" | "labelsFor">> {
   const [sendAs, profile] = await Promise.all([
     run("GMAIL_LIST_SEND_AS", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
     run("GMAIL_GET_PROFILE", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
   ]);
   const identities = list(sendAs?.sendAs ?? sendAs?.send_as);
   const me = identities.find((one) => one.isDefault) ?? identities.find((one) => one.isPrimary) ?? identities[0];
-  const address = addresses(me?.sendAsEmail)[0]?.email ?? addresses(profile?.emailAddress ?? profile?.email_address)[0]?.email;
+  const primary = addresses(profile?.emailAddress ?? profile?.email_address)[0]?.email;
+  const address = addresses(me?.sendAsEmail)[0]?.email ?? primary;
   const name = headerText(me?.displayName);
   const signature = htmlText(text(me?.signature)).slice(0, 2000);
-  return { ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
+  return { ...(labels ? { labelsFor: primary ?? null } : {}), ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
 }
 
 /** The https link in Composio's answer for a file, wherever its version of the tool puts it. */

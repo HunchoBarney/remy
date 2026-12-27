@@ -91,6 +91,23 @@ export class FakeMailbox {
       case "GMAIL_GET_PROFILE": return { emailAddress: this.address };
       case "GMAIL_LIST_DRAFTS": return { drafts: [...this.drafts].map(([id, message]) => ({ id, message: { id: message } })) };
       case "GMAIL_GET_ATTACHMENT": return { file: { name: args.file_name, mimetype: "application/pdf", s3url: `https://files.example.com/${args.attachment_id}` } };
+      case "GMAIL_CREATE_LABEL": {
+        const label = { id: "Label_" + (100 + ++this.made), name: args.name, type: "user" };
+        this.labels.push(label);
+        return label;
+      }
+      case "GMAIL_PATCH_LABEL":
+      case "GMAIL_DELETE_LABEL": {
+        const at = this.labels.findIndex((item) => item.id === args.label_id && item.type === "user");
+        if (at < 0) throw { status: 404 };
+        if (tool === "GMAIL_PATCH_LABEL") {
+          this.labels[at].name = args.name;
+          return this.labels[at];
+        }
+        this.labels.splice(at, 1);
+        this.relabel(this.messages, [], [args.label_id]);
+        return {};
+      }
       case "GMAIL_MODIFY_THREAD_LABELS": {
         if (!this.thread(args.thread_id).length) throw { status: 404 };
         this.relabel(this.thread(args.thread_id), args.add_label_ids, args.remove_label_ids);
@@ -167,6 +184,11 @@ export class FakeComposio {
     this.requests.push(`${init?.method ?? "GET"} ${path.replace(/session\/[^/]+/, "session/*")}`);
     if (url.hostname === "files.example.com") return new Response(new Uint8Array([1, 2, 3]));
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    if (path.startsWith("/tools/GMAIL_")) {
+      const slug = path.slice("/tools/".length);
+      const properties = slug === "GMAIL_CREATE_LABEL" ? { name: {} } : slug === "GMAIL_DELETE_LABEL" ? { label_id: {} } : { label_id: {}, name: {} };
+      return Response.json({ slug, toolkit: { slug: "gmail" }, input_parameters: { properties } });
+    }
     if (path === "/files/upload/request") {
       const { toolkit_slug, tool_slug, filename } = JSON.parse(String(init?.body));
       if (this.refuseFiles) return Response.json({ error: { message: "no" } }, { status: this.refuseFiles });
