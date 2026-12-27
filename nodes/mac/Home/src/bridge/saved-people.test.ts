@@ -2,9 +2,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { SavedContact } from "@/work/model"
 import { MAIL_CAPABILITY } from "@/lib/mail"
+import { sourcesOf } from "./contact-sources"
 import { RemyClient } from "./client"
 import { expirePeople, savedPeople } from "./saved-people"
-import { clearing, PEOPLE_KEY } from "./snapshot"
+import { clearing, PEOPLE_KEY, SNAPSHOT_KEY } from "./snapshot"
 import type { ConnectedApp, ContactWork, Inbound, MacContact, Outbound } from "./types"
 
 const DAY = 86_400_000
@@ -33,7 +34,7 @@ function open() {
   }
   const names = () => people.snapshot().people.map(person => person.name)
   const pending = () => [...people.snapshot().pending].map(person => person.name)
-  return { client, push, online, readMac, readMail, names, pending, people }
+  return { client, push, sent, online, readMac, readMail, names, pending, people }
 }
 /** The page goes away as it is, once it has had a second to save. */
 const close = () => { vi.advanceTimersByTime(1000); vi.clearAllTimers(); clearing.clear() }
@@ -93,6 +94,42 @@ it("shows nobody after three days and deletes them, however often Remy was opene
   expect(disk()).toBeNull()
 })
 
+it("does not renew a card name or second address from mail to the first address", () => {
+  const home = open()
+  home.online()
+  home.readMac([mac("a", "Old name", ["a@example.com", "b@example.com"])])
+  vi.setSystemTime(START + 2 * DAY)
+  home.readMail([mail("", "a@example.com"), mail("Fresh", "fresh@example.com")])
+  close()
+  expect(disk()).toContain("b@example.com")
+  vi.setSystemTime(START + 3 * DAY + 3_600_000)
+  expect(open().names()).toEqual(["Fresh"])
+  expect(disk()).not.toContain("b@example.com")
+  expect(disk()).not.toContain("Old name")
+})
+
+it("does not save a display-only name under the address's read time", () => {
+  const home = open()
+  home.online()
+  home.client.contacts.update([mail("", "a@example.com")], [mail("Display only", "a@example.com")])
+  expect(home.names()).toEqual(["Display only"])
+  close()
+  expect(open().names()).toEqual(["a@example.com"])
+})
+
+it("does not trust a v1 joined card's latest timestamp or clear the rest of Home", () => {
+  vi.setSystemTime(START + 2 * DAY)
+  firstDay()
+  localStorage.setItem(PEOPLE_KEY, JSON.stringify({ v: 1, key: "home-a", people: [
+    { id: "mac:a", name: "Old name", emails: ["a@example.com", "b@example.com"], at: START + 2 * DAY },
+  ] }))
+  vi.setSystemTime(START + 3 * DAY + 3_600_000)
+  const home = open()
+  expect(home.names()).toEqual([])
+  expect(disk()).toBeNull()
+  expect(home.client.state.apps).toHaveLength(1)
+})
+
 it("counts three days for each person, from when a source last had them", () => {
   firstDay()
   vi.setSystemTime(START + 2 * DAY)
@@ -111,6 +148,42 @@ it("lets someone's three days run out in an open window too", () => {
   expect(home.names()).toHaveLength(3)
   vi.advanceTimersByTime(3 * DAY + 5000)
   expect(home.names()).toEqual([])
+  expect(disk()).toBeNull()
+})
+
+it("expires saved names and addresses at the three-day boundary, even with a save pending", () => {
+  firstDay()
+  vi.setSystemTime(START + 3 * DAY - 1)
+  const home = open()
+  expect(home.pending()).toHaveLength(3)
+  vi.advanceTimersByTime(1)
+  expect(home.names()).toEqual([])
+  expect(disk()).toBeNull()
+  close()
+  expect(open().names()).toEqual([])
+})
+
+it("forgets the open offline Home if its key changes without a preceding clear", () => {
+  firstDay()
+  const home = open()
+  home.push({ type: "connection", state: "offline" })
+  expect(home.pending()).toHaveLength(3)
+  home.push({ type: "home.key", key: "home-a" })
+  expect(home.pending()).toHaveLength(3)
+  home.push({ type: "home.key", key: "home-b" })
+  expect(home.names()).toEqual([])
+  expect(home.client.state.apps).toEqual([])
+  close()
+  expect(disk()).toBeNull()
+  expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
+  window.remyHomeKey = "home-a"
+  expect(open().names()).toEqual([])
+})
+
+it("rejects expired names on the very first read at three days", () => {
+  firstDay()
+  vi.setSystemTime(START + 3 * DAY)
+  expect(open().names()).toEqual([])
   expect(disk()).toBeNull()
 })
 
@@ -199,6 +272,129 @@ it("takes today's order by itself while nobody looks, and when the window loses 
     expect(home.people.snapshot().held).toBe(false)
     close()
   }
+})
+
+const cleo = { name: "Cleo Park", email: "cleo@example.com" }
+const dev = { name: "Dev Shah", email: "dev@example.com" }
+
+function bothSources() {
+  const home = open()
+  home.online([{ slug: "gmail", name: "Gmail", status: "connected" }, { slug: "googlecalendar", name: "Google Calendar", status: "connected" }])
+  home.push({ type: "features", types: [MAIL_CAPABILITY] })
+  const sources = sourcesOf(home.client.contacts)
+  const meetings = (past?: typeof cleo[], future?: typeof cleo[], age = 0, failed = false, checkedAt = Date.now()) => {
+    sources.loadMeetings()
+    const asks = home.sent.filter(m => m.type === "calendar.get").filter(m => m.id.startsWith("contacts-meetings-")).slice(-2)
+    expect(asks).toHaveLength(2)
+    asks.forEach(({ id, from, to }, i) => {
+      const attendees = i ? future : past
+      if (!attendees) return home.push({ type: "error", id, error: "Unavailable" })
+      const calendars = [{ id: "c", name: "Work", source: "googlecalendar", color: "#888", shown: true, writable: true }]
+      const start = from + DAY
+      const events = attendees.length ? [{ id, calendar: "c", title: "Lunch", start, end: start + 1000, attendees }] : []
+      const checks = [{ slug: "googlecalendar", status: failed ? "failed" as const : "ok" as const, checked_at: checkedAt }]
+      home.push({ type: "calendar", id, from, to, calendars, events, age, checks })
+    })
+  }
+  const sent = async (people: typeof cleo[], account = "a", errors: string[] = []) => {
+    const rows = people.length ? [{ id: "t", account, subject: "Plans", at: START, people, snippet: "", unread: false, starred: false, labels: [], messages: [] }] : []
+    sources.loadSent(async () => ({ rows, errors }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(home.client.contacts.snapshot().sent?.state).toBe(errors.length ? "failed" : "ready")
+  }
+  return { home, meetings, sent }
+}
+
+it("keeps the original meeting deadline after a split failure, a failed retry and an empty Sent refresh", async () => {
+  const { home, meetings, sent } = bothSources()
+  meetings([cleo])
+  await sent([])
+  expect(home.client.contacts.snapshot().meetings?.state).toBe("failed")
+  vi.advanceTimersByTime(1000)
+  expect(JSON.parse(disk()!).people).toMatchObject([{ name: cleo.name, at: START }])
+  vi.setSystemTime(START + 2 * DAY)
+  meetings()
+  await sent([])
+  expect(home.names()).toEqual([cleo.name])
+  close()
+  expect(JSON.parse(disk()!).people).toMatchObject([{ name: cleo.name, at: START }])
+  vi.setSystemTime(START + 4 * DAY)
+  expect(open().names()).toEqual([])
+  expect(disk()).toBeNull()
+})
+
+it("dates only a shared person from the older Sent read, not another guest at the same meeting", async () => {
+  const { meetings, sent } = bothSources()
+  await sent([cleo])
+  vi.setSystemTime(START + 2 * DAY)
+  meetings([cleo, dev], [])
+  close()
+  expect(JSON.parse(disk()!).people).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: cleo.name, at: START }),
+    expect.objectContaining({ name: dev.name, at: START + 2 * DAY }),
+  ]))
+  vi.setSystemTime(START + 4 * DAY)
+  expect(open().names()).toEqual([dev.name])
+  close()
+  vi.setSystemTime(START + 5 * DAY)
+  expect(open().names()).toEqual([])
+})
+
+it("distinguishes newly returned Sent rows from another mailbox kept through a partial read", async () => {
+  const { sent } = bothSources()
+  await sent([cleo])
+  vi.setSystemTime(START + 2 * DAY)
+  await sent([dev], "b", ["Unavailable"])
+  close()
+  vi.setSystemTime(START + 4 * DAY)
+  expect(open().names()).toEqual([dev.name])
+})
+
+it("counts a cached page only once when its provider check is already 45 minutes old", () => {
+  const checked = Date.parse("2026-12-20T10:00:00Z")
+  const age = 45 * 60_000
+  vi.setSystemTime(checked + age)
+  const { meetings } = bothSources()
+  meetings([cleo], [], age, false, checked)
+  close()
+  expect(JSON.parse(disk()!).people).toMatchObject([{ name: cleo.name, at: checked }])
+  vi.setSystemTime(checked + 3 * DAY - 1)
+  expect(open().names()).toEqual([cleo.name])
+  vi.advanceTimersByTime(1)
+  expect(disk()).toBeNull()
+})
+
+it("preserves the meeting check when an edit replaces the event and its guest becomes a saved contact", () => {
+  const { home, meetings } = bothSources()
+  meetings([cleo], [])
+  const { contacts, edits } = home.client
+  const original = contacts.snapshot().meetings!.rows[0]
+  vi.setSystemTime(START + DAY)
+  edits.saved(original, { title: "Brunch" })
+  expect(contacts.meeting(original.id)).toMatchObject({ title: "Brunch" })
+  expect(contacts.meeting(original.id)).not.toBe(original)
+  contacts.keep([saved("1", cleo.name, cleo.email)])
+  close()
+  expect(JSON.parse(disk()!).people).toMatchObject([{ id: "saved:1", name: cleo.name, at: START }])
+  expect(open().names()).toEqual([cleo.name])
+  close()
+  vi.setSystemTime(START + 3 * DAY)
+  expect(open().names()).toEqual([])
+})
+
+it("counts the age of a cached meeting and clears its saved guest at sign-out", () => {
+  const { home, meetings } = bothSources()
+  meetings([cleo], [], DAY)
+  vi.advanceTimersByTime(1000)
+  expect(JSON.parse(disk()!).people).toMatchObject([{ name: cleo.name, at: START - DAY }])
+  vi.setSystemTime(START + DAY)
+  meetings([cleo, dev], [], 0, true)
+  vi.advanceTimersByTime(1000)
+  expect(JSON.parse(disk()!).people).toMatchObject([{ name: cleo.name, at: START - DAY }])
+  home.push({ type: "snapshot.clear" })
+  expect(disk()).toBeNull()
+  vi.advanceTimersByTime(1000)
+  expect(disk()).toBeNull()
 })
 
 it("keeps a saved name when a meeting gives only the address, until mail answers, and its three days don't start again", () => {

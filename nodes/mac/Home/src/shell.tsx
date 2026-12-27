@@ -23,7 +23,6 @@ import { Home } from "@/views/home"
 import { inboxItems } from "@/lib/inbox"
 import { useMailFallback } from "@/lib/mail-fallback"
 import type { SettingsSection } from "@/views/settings"
-import { HomeDither } from "@/components/home-dither"
 import { pick } from "@/lib/cursor"
 import { useDither } from "@/lib/dither"
 import { useMailCheck } from "@/hooks/use-mail-check"
@@ -41,6 +40,12 @@ import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
 
 /** First paint is Home and this frame. Everything else loads right after it, in this order, so opening one never waits. */
 const ChatView = retryableLazy<{ openCode: () => void; target?: { id: string } }>(() => import("@/views/chat").then((m) => ({ default: m.Chat })))
+const HomeDither = later(() => import("@/components/home-dither").then((m) => m.HomeDither), function StillBand() {
+  const { resolvedTheme } = useTheme()
+  return <div aria-hidden className="home-dither" data-theme={resolvedTheme === "dark" ? "dark" : "light"}>
+    <div className="home-dither-band"><div className="home-dither-still" /></div>
+  </div>
+})
 const DetailHost = later(() => import("@/components/details").then((m) => m.DetailHost))
 const InboxView = retryableLazy<{ onChat: () => void }>(() => import("@/views/inbox").then((m) => ({ default: m.Inbox })))
 const MailPage = retryableLazy<object>(() => import("@/views/mail").then((m) => ({ default: m.MailPage })))

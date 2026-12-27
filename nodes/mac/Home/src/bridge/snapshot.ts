@@ -1,6 +1,6 @@
 import { isNative } from "./native"
 import type { Check } from "./connections"
-import type { CalendarSource, CalEvent, ConnectedApp, Device, FeedItem, Inbound, MailRow, Part, Suggestion, Task, TaskList } from "./types"
+import type { CalendarSource, CalEvent, ConnectedApp, Device, FeedItem, Inbound, MailRow, Part, Settings, Suggestion, Task, TaskList } from "./types"
 
 declare global {
   interface Window {
@@ -28,12 +28,15 @@ export const PEOPLE_KEY = "remy.home.people"
 export const clearing = new Set<() => void>()
 /** Older than this, a part is too old to be worth showing even as stale. */
 export const SNAPSHOT_MAX_AGE_MS = 3 * 86_400_000
+export const CALENDAR_MAX_AGE_MS = 3_600_000
+
+export const currentCalendar = (at: number, now: number) => at <= now && now - at < CALENDAR_MAX_AGE_MS
 
 export type SnapshotPart = "feed" | "suggestions" | "tasks" | "calendar" | "apps" | "devices"
 type Halves<T> = Partial<Record<Part, T>>
 
 export interface Snapshot {
-  v: 2
+  v: 2 | 3
   key: string
   feed?: { at: number; items: FeedItem[]; mail?: MailRow[]; more?: true; partial: string[]; checks?: Check[] }
   suggestions?: { at: number; items: Suggestion[]; used: number }
@@ -66,15 +69,16 @@ export function readSnapshot(now: number, today: number, key: string | null): (S
     const raw = localStorage.getItem(SNAPSHOT_KEY)
     if (!raw) return null
     const saved = JSON.parse(raw) as Snapshot
-    if (!key || saved?.v !== 2 || saved.key !== key) {
+    if (!key || (saved?.v !== 2 && saved?.v !== 3) || saved.key !== key) {
       clearSnapshot()
       return null
     }
-    const kept: Snapshot = { v: 2, key }
+    const kept: Snapshot = { v: 3, key }
     let earlier: Snapshot["calendar"]
     for (const part of parts) {
       const value = saved[part]
       if (!value || typeof value.at !== "number" || now - value.at > SNAPSHOT_MAX_AGE_MS || value.at > now + 60_000) continue
+      if (part === "calendar" && (saved.v === 2 || !currentCalendar(value.at, now))) continue
       if (part === "calendar" && saved.calendar!.from !== today) {
         const { from, to, parts: halves } = saved.calendar!
         // With nothing left from today on, it can't say whether today is free
@@ -84,7 +88,7 @@ export function readSnapshot(now: number, today: number, key: string | null): (S
       Object.assign(kept, { [part]: value })
     }
     if (!parts.some((part) => kept[part])) {
-      clearSnapshot()
+      localStorage.removeItem(SNAPSHOT_KEY)
       return null
     }
     if (parts.some((part) => saved[part] && !kept[part])) localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(kept))
@@ -111,10 +115,10 @@ export function writeSnapshot(snapshot: Snapshot) {
   const { feed, suggestions, tasks, calendar } = snapshot
   const slim: Snapshot = {
     ...snapshot,
-    ...(feed ? { feed: { ...feed, items: feed.items.map(feedRow), ...(feed.mail ? { mail: feed.mail.map(mailRow) } : {}) } } : {}),
-    ...(suggestions ? { suggestions: { ...suggestions, items: suggestions.items.map(suggestionRow) } } : {}),
-    ...(tasks ? { tasks: { ...tasks, parts: halves(tasks.parts, (half) => ({ lists: half.lists, tasks: half.tasks.map(taskRow) })) } } : {}),
-    ...(calendar ? { calendar: { ...calendar, parts: halves(calendar.parts, (half) => ({ calendars: half.calendars, events: half.events.map(eventRow) })) } } : {}),
+    feed: feed && { ...feed, items: feed.items.map(feedRow), mail: feed.mail?.map(mailRow) },
+    suggestions: suggestions && { ...suggestions, items: suggestions.items.map(suggestionRow) },
+    tasks: tasks && { ...tasks, parts: halves(tasks.parts, (half) => ({ lists: half.lists, tasks: half.tasks.map(taskRow) })) },
+    calendar: calendar && currentCalendar(calendar.at, Date.now()) ? { ...calendar, parts: halves(calendar.parts, (half) => ({ calendars: half.calendars, events: half.events.map(eventRow) })) } : undefined,
   }
   try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(slim)) } catch {}
 }
@@ -134,5 +138,32 @@ export function freshParts(message: Inbound, calendar: { from: number; to: numbe
     case "apps": return Array.isArray(message.apps) ? ["apps"] : []
     case "devices": return Array.isArray(message.devices) ? ["devices"] : []
     default: return []
+  }
+}
+
+export function homeChanged(previous: Settings | null, next: Settings) {
+  if (!previous) return false
+  if (previous.epoch && previous.epoch !== next.epoch) return true
+  if (previous.account_key) return previous.account_key !== next.account_key
+  return !next.account_key && !previous.epoch && Boolean(previous.account?.home) && previous.account?.home !== next.account?.home
+}
+
+export function wholeMacPart(message: Inbound, calendar: { from: number; to: number } | null) {
+  if (message.type === "tasks" && message.part === "mac" && Array.isArray(message.tasks) && Array.isArray(message.lists)) return "tasks"
+  if (message.type === "calendar" && message.part === "mac" && Array.isArray(message.events) && Array.isArray(message.calendars)
+      && (!calendar || (calendar.from === message.from && calendar.to === message.to))) return "calendar"
+}
+
+export function calendarRows({ mac, brain }: NonNullable<Snapshot["calendar"]>["parts"]) {
+  return {
+    calendars: [...mac?.calendars ?? [], ...brain?.calendars ?? []],
+    events: [...mac?.events ?? [], ...brain?.events ?? []],
+  }
+}
+
+export function taskRows({ mac, brain }: NonNullable<Snapshot["tasks"]>["parts"]) {
+  return {
+    lists: [...mac?.lists ?? [], ...brain?.lists ?? []],
+    tasks: [...mac?.tasks ?? [], ...brain?.tasks ?? []],
   }
 }
