@@ -328,10 +328,12 @@ it.each([
   expect(client.shown.calendarGrid).toMatchObject({ events: [moved], unseen: split })
 })
 
-it.each([
+const observationCases = [
   { borrowed: false, split: true }, { borrowed: false, split: false },
   { borrowed: true, split: true }, { borrowed: true, split: false },
-])("keeps the newest check on unchanged rows (borrowed: $borrowed, split: $split)", ({ borrowed, split }) => {
+].flatMap(test => (["equal", "changed sibling", "reordered", "partial"] as const).map(churn => ({ ...test, churn })))
+
+it.each(observationCases)("keeps the newest check per occurrence (borrowed: $borrowed, split: $split, $churn)", ({ borrowed, split, churn }) => {
   const { client, go, asked, push, pass } = home()
   const first = borrowed ? THIS : NEXT, later = [at(34), at(41)] as const
   const day = borrowed ? 22 : 27
@@ -339,10 +341,10 @@ it.each([
   const sibling = { ...instance, id: "googlecalendar:studio:p:standup_20261223T230000Z", start: at(day + 1, 15), end: at(day + 1, 16) }
   const moved = { ...instance, start: at(35, 15), end: at(35, 16) }
   const rows = [old, sibling]
-  const read = (events: CalEvent[], checked_at: number, writable: boolean, complete: boolean) => {
+  const read = (events: CalEvent[], checked_at: number, writable: boolean, complete: boolean, status: "ok" | "partial" = "ok") => {
     const days = asked().at(-1)!
     push({ ...days, type: "calendar", part: "brain", calendars: [{ ...work, writable }], events: structuredClone(events),
-      checks: [{ slug: work.source, status: "ok", checked_at }] })
+      checks: [{ slug: work.source, status, checked_at }] })
     if (complete) push({ ...days, type: "calendar", part: "mac", calendars: [], events: [] })
   }
   const reopen = (range: readonly [number, number]) => {
@@ -358,14 +360,22 @@ it.each([
   expect(retained).toEqual(rows)
   read(rows, Date.now(), false, true)
   expect(client.shown.calendarGrid!.events).toBe(retained)
+  const changed = churn === "changed sibling" ? { ...sibling, title: "Sibling updated" } : sibling
+  const kept = churn === "reordered" ? [changed, old] : [old, changed]
+  if (churn !== "equal") {
+    const partial = churn === "partial"
+    go(first)
+    read(kept, Date.now() - 2 * MIN, true, !partial, partial ? "partial" : "ok")
+    expect(client.shown.calendarGrid).toMatchObject({ events: kept, calendars: [{ writable: false }] })
+  }
   go(later)
-  read([moved], Date.now() - MIN, true, !split)
-  expect(reopen(first)).toMatchObject({ events: rows, calendars: [{ writable: false }] })
+  read([moved], Date.now() - MIN, true, !split, churn === "partial" ? "partial" : "ok")
+  expect(reopen(first)).toMatchObject({ events: kept, calendars: [{ writable: false }] })
   expect(reopen(later).events).toEqual([])
   pass(1)
   act(() => client.browseCalendar(...later, true))
   read([moved], Date.now(), true, !split)
-  expect(reopen(first).events).toEqual([sibling])
+  expect(reopen(first).events).toEqual([changed])
   expect(reopen(later)).toMatchObject({ events: [moved], calendars: [{ writable: true }] })
 })
 

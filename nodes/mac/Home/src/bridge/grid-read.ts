@@ -46,6 +46,9 @@ type Confirmation = { event: CalEvent; home: boolean; homeAt?: number }
 type Move = { calendar: string; provider: string; start: number; end: number; at: number; borrowed: boolean; account?: string; preview?: true; access?: Access; answer?: Confirmation | "missing"; checkedAt?: number }
 type Reply = Pick<Read, "from" | "to" | "events" | "calendars" | "checks" | "age" | "incomplete">
 
+const sameOwner = (a: CalendarSource, b: CalendarSource) =>
+  a.id === b.id && a.source === b.source && a.connection_key === b.connection_key
+
 const owns = (c: CalendarSource, move: Move) =>
   c.id === move.calendar && c.source === move.provider && c.connection_key === move.account
 
@@ -245,8 +248,12 @@ export class GridRead {
 
   private observe(event: CalEvent, read: Observation) {
     const known = this.observed.get(event)
-    if (!known || known.source.connection_key !== read.source.connection_key) this.observed.set(event, read)
-    else if (latest(known, read) === read) this.observed.set(event, { ...read, at: known.at })
+    if (!known || !sameOwner(known.source, read.source)) this.observed.set(event, read)
+    else {
+      const access = latest(known, read)
+      const at = Math.min(known.at, read.at)
+      if (access !== known || at !== known.at) this.observed.set(event, { ...access, at })
+    }
   }
 
   private observePlacements(placements: Map<string, CalEvent>, { from, to, calendars, checks, age, incomplete }: Reply) {
@@ -258,9 +265,21 @@ export class GridRead {
       if (check ? check.status === "failed" : incomplete?.length || checks?.some(c => c.slug === source.source)) continue
       reads.set(source.id, { source, at, checkedAt: check?.checked_at ?? (age === undefined ? undefined : at - age) })
     }
+    const retained = new Map<string, Observation>()
+    for (const event of [...this.seen.events, ...(this.home.state().calendarGrid?.events ?? [])]) {
+      if (!placements.has(eventKey(event))) continue
+      const read = reads.get(event.calendar), previous = this.observed.get(event)
+      if (!read || !previous || !sameOwner(previous.source, read.source)) continue
+      const key = occurrence(event), known = retained.get(key)
+      if (!known) retained.set(key, previous)
+      else retained.set(key, { ...latest(known, previous), at: Math.min(known.at, previous.at) })
+    }
     for (const event of placements.values()) {
       const read = reads.get(event.calendar)
-      if (read) this.observe(event, read)
+      if (!read) continue
+      const previous = retained.get(occurrence(event))
+      if (previous) this.observe(event, previous)
+      this.observe(event, read)
     }
     for (const event of this.seen.events) {
       if (event.start < to && event.end > from) continue
@@ -337,6 +356,20 @@ export class GridRead {
     if (this.old()) this.staying = setTimeout(() => this.again(), STAY)
   }
 
+  private keepObservedAccess({ events, calendars }: Reply) {
+    const access = new Map<string, Observation>()
+    for (const event of events) {
+      const read = this.observed.get(event)
+      if (!read) continue
+      const current = access.get(event.calendar)
+      if (latest(current, read) === read) access.set(event.calendar, read)
+    }
+    return calendars.map(source => {
+      const read = access.get(source.id)
+      return source.writable && read && sameOwner(source, read.source) && !read.source.writable ? { ...source, writable: false } : source
+    })
+  }
+
   receive(message: Inbound, id: string) {
     const grid = this.home.state().calendarGrid
     if (!grid || !this.home.reading(id)) return
@@ -354,15 +387,16 @@ export class GridRead {
     const to = Math.min(grid.to, grid.from + MOST_DAYS)
     this.reconcile({ ...message, to })
     const shown = this.parts[part]
-    if (cut) this.parts[part] = together(message, shown)
+    const days = part === "brain" ? { ...message, calendars: this.keepObservedAccess(message) } : message
+    if (cut) this.parts[part] = together(days, shown)
     else if (interrupted && shown) {
       const events = shown.events.filter(e => this.move(e, shown.calendars))
       const calendars = shown.calendars.filter(c => {
         const check = sourceCheck(c, message.checks)
         return check && check.status !== "ok" && events.some(e => e.calendar === c.id)
       })
-      this.parts[part] = together(message, { calendars, events })
-    } else this.parts[part] = { calendars: message.calendars, events: message.events }
+      this.parts[part] = together(days, { calendars, events })
+    } else this.parts[part] = { calendars: days.calendars, events: days.events }
     this.arrived.add(part)
     this.borrowed.delete(part)
     if (part === "brain") this.readAt = this.asksApp ? clock() : readAt(message, this.seen.spans.find(span => span.from === grid.from && span.changes === this.changes)?.at)
