@@ -179,3 +179,18 @@ for (const kind of ["permission", "link", "recorded"]) {
     if (kind === "recorded") assert.ok(journal.saved.localCopies?.[a.id]);
   });
 }
+
+test("an unchanged cached picture remains usable without adopting it", async (t) => {
+  const { a, b, open, journal } = returning(t);
+  const { store, bring } = open();
+  const text = await bring([a, b]);
+  assert.equal(store.attach("thread", text).length, 1);
+  assert.equal(store.attach("thread", text).length, 1);
+  assert.ok(!journal.saved.localCopies?.[a.id]);
+});
+
+test("an access hold still interrupts a late message", async (t) => {
+  const { a, b, path, open } = returning(t);
+  const { bring } = open(() => writeFileSync(join(path, "..", "..", "..", ".cleanup-pending"), ""));
+  await assert.rejects(bring([a, b]), /not available/);
+});

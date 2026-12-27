@@ -92,28 +92,30 @@ extension TaskFileCopies {
 extension TaskFileCopies.Folder {
     func saveJournal(_ data: Data, replacing original: Data) throws {
         let next = "run.json.next"
-        let handle = openat(fd, next, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        if handle < 0, errno == EEXIST, try journalData(next) == data, try journalData() == original {
-            guard renameat(fd, next, fd, "run.json") == 0 else { throw CocoaError(.fileWriteUnknown) }
-            return
+        let flags = O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_APPEND
+        var handle = openat(fd, next, flags | O_CREAT | O_EXCL, 0o600)
+        if handle < 0, errno == EEXIST, try self.file(next) != nil {
+            handle = openat(fd, next, flags)
         }
         guard handle >= 0 else { throw CocoaError(.fileWriteUnknown) }
         let file = FileHandle(fileDescriptor: handle, closeOnDealloc: true)
         defer { try? file.close() }
         var opened = stat()
-        guard fstat(handle, &opened) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        guard fstat(handle, &opened) == 0, opened.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              opened.st_uid == geteuid(), opened.st_mode & 0o7777 == 0o600, opened.st_nlink == 1,
+              opened.st_size >= 0, opened.st_size <= data.count else { throw CocoaError(.fileWriteUnknown) }
         func sameFile() throws -> Bool {
             guard let pending = try self.file(next) else { return false }
             return pending.st_nlink == 1 && pending.st_ino == opened.st_ino && pending.st_dev == opened.st_dev
         }
-        do {
-            try file.write(contentsOf: data)
-            try file.synchronize()
-            guard try journalData() == original, try sameFile(), renameat(fd, next, fd, "run.json") == 0 else { throw CocoaError(.fileWriteUnknown) }
-        } catch {
-            if (try? sameFile()) == true { try? unlink(next) }
-            throw error
-        }
+        try file.seek(toOffset: 0)
+        let prefix = try file.readToEnd() ?? Data()
+        guard prefix.count == opened.st_size, data.starts(with: prefix),
+              try journalData() == original, try sameFile() else { throw CocoaError(.fileWriteUnknown) }
+        try file.write(contentsOf: data.dropFirst(prefix.count))
+        try file.synchronize()
+        guard try sameFile(), try journalData(next) == data, try journalData() == original,
+              renameat(fd, next, fd, "run.json") == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
     func journalData(_ name: String = "run.json") throws -> Data? {
