@@ -17,10 +17,14 @@ enum ContactsLookup {
     /// Reading every contact takes about 1.5 s on his Mac (224 contacts, KAR-353), so a request
     /// reuses the last read for `fresh`, and reads again only when that read finds nobody.
     static func people(named name: String, recent: [String] = [], reachable: @escaping @Sendable (Person) -> Bool = { _ in true }) async -> [Person]? {
+        await search { match(name, among: $0, recent: recent, reachable: reachable) }
+    }
+
+    static func search(_ matches: @escaping @Sendable ([Person]) -> [Person]) async -> [Person]? {
         _ = watchForChanges
         if CNContactStore.authorizationStatus(for: .contacts) == .authorized,
            let kept = everyone.withLock({ $0 }), ContinuousClock.now - kept.at < fresh {
-            let found = match(name, among: kept.people, recent: recent, reachable: reachable)
+            let found = matches(kept.people)
             if !found.isEmpty { return found }
         }
         return await Task.detached { () -> [Person]? in
@@ -44,7 +48,7 @@ enum ContactsLookup {
                 everyone.withLock { $0 = (.now, all) }
                 return true
             }
-            return current ? match(name, among: all, recent: recent, reachable: reachable) : nil
+            return current ? matches(all) : nil
         }.value
     }
 
@@ -63,19 +67,19 @@ enum ContactsLookup {
     /// Of the contacts `reachable` keeps, the ones with exactly that name or
     /// nickname; failing that, the close ones; failing that, the likely ones
     /// by sound.
-    static func match(_ name: String, among all: [Person], recent: [String], reachable: (Person) -> Bool = { _ in true }) -> [Person] {
+    static func match(_ name: String, among all: [Person], recent: [String], shortlist: Bool = true, reachable: (Person) -> Bool = { _ in true }) -> [Person] {
         let people = all.filter(reachable)
         let exact = people.filter { $0.names.contains { sameName($0, name) } }
         if !exact.isEmpty { return exact }
         let close = people.filter { $0.names.contains { closeName($0, name) } }
-        return close.isEmpty ? likely(name, among: people, recent: recent) : close
+        return close.isEmpty ? likely(name, among: people, recent: recent, shortlist: shortlist) : close
     }
 
     /// The contacts a misheard name most likely means: one when it clearly
     /// wins, the best two or three when they're too close to call, none when
     /// nothing sounds like it. "Jascar and Lolly" is Jaskarn Lally, "Iknoor"
     /// is Eknoor.
-    static func likely(_ spoken: String, among people: [Person], recent: [String]) -> [Person] {
+    static func likely(_ spoken: String, among people: [Person], recent: [String], shortlist: Bool = true) -> [Person] {
         let scored = people.map { person -> (person: Person, score: Double) in
             var score = person.names.map { likeness(spoken, $0) }.max() ?? 0
             if let index = recent.prefix(20).firstIndex(where: { title in person.names.contains { sameName($0, title) } }) {
@@ -83,6 +87,7 @@ enum ContactsLookup {
             }
             return (person, score)
         }.filter { $0.score >= 0.8 }.sorted { $0.score > $1.score }
+        if !shortlist { return scored.map(\.person) }
         guard let top = scored.first else { return [] }
         if top.score >= 0.88, scored.count == 1 || top.score - scored[1].score >= 0.06 { return [top.person] }
         return scored.prefix(3).map(\.person)
