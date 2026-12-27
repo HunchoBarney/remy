@@ -26,10 +26,16 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc", subscrip
     try { const value = work(); db.exec("COMMIT"); return value; } catch (error) { db.exec("ROLLBACK"); throw error; }
   };
   let socket: WebSocket | undefined;
+  let pc: { id: string; heard: Json[] } | undefined;
   const heard: Json[] = [];
   const open = () => new Core(sql, transaction, () => [], {
-    online: () => (socket ? [RUNNER] : []),
-    send: (_: string, message: object) => { socket?.send(JSON.stringify(message)); return socket !== undefined; },
+    online: () => [...(socket ? [RUNNER] : []), ...(pc ? [pc.id] : [])],
+    send: (runner: string, message: object) => {
+      if (pc?.id === runner) { pc.heard.push(message); return true; }
+      if (runner !== RUNNER || !socket) return false;
+      socket.send(JSON.stringify(message));
+      return true;
+    },
   }, undefined, subscription ? { billing: "api", schedules: false, wake() {}, over() {}, wait() { throw new Error("Unexpected server work"); } } : undefined);
   let it = open();
   let server: Server;
@@ -68,6 +74,12 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc", subscrip
     deaf: false,
     url: `ws://127.0.0.1:${port}`, heard, change, wait, listen: () => listen(port),
     online: () => wait("online", () => it.store.get("runner", RUNNER)?.online),
+    standInPC(id: string, folders: { folder: string; name: string; repo: string }[]): Json[] {
+      const heard: Json[] = [];
+      pc = { id, heard };
+      it.runners.handle(id, "pc", { type: "runner.hello", name: "Stand-in PC", engines: ["codex"], parallel: 1, folders, runs: [] });
+      return heard;
+    },
     async down() {
       const gone = once(server, "close");
       server.close();

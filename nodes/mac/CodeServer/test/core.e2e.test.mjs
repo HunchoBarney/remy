@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
@@ -225,9 +225,28 @@ const steady = async (read, ms = 1_500) => {
   assert.equal(JSON.stringify(read()), before);
 };
 
+const managedMac = async () => {
+  const mac = await setUp({ subscription: true, env: { FAKE_CODEX_CATALOG: "managed" } });
+  await mac.core.wait("managed Mac", () => mac.core.get("runner", "dev_test").codex === "managed");
+  return mac;
+};
+
+const firstOrder = (mac, thread) => mac.swift.down.find(({ type, command }) => type === "runner.command" && command.op === "start" && command.run === mac.first(thread))?.command;
+
+const firstTurn = (mac, task) => {
+  const frames = codexFrames(mac).filter(({ direction }) => direction === "in").map(({ frame }) => frame);
+  const starts = frames.filter(({ method }) => method === "thread/start");
+  const turns = frames.filter(({ method }) => method === "turn/start");
+  assert.equal(starts.length, 1);
+  assert.equal(turns.length, 1);
+  assert.equal(realpathSync(starts[0].params.cwd), realpathSync(task.path));
+  assert.equal(realpathSync(turns[0].params.cwd), realpathSync(task.path));
+  return turns[0].params;
+};
+
 describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
   test("a managed Mac must offer the matching folder before CoreWire can start the first turn", async () => {
-    const mac = await setUp({ subscription: true, env: { FAKE_CODEX_CATALOG: "managed" } });
+    const mac = await managedMac();
     const { core } = mac;
     const [offer] = mac.listed();
     assert.equal(offer.repo, "owner/app");
@@ -247,17 +266,31 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
   });
 
   test("a task runs in the folder of its repository, and the next message goes on in the same place", async () => {
-    const mac = await setUp();
+    const mac = await managedMac();
     const { core } = mac;
-    const thread = mac.thread(SIMPLE);
+    git(mac.repo, "switch", "-qc", "selected");
+    writeFileSync(join(mac.repo, "src/a.txt"), "on the selected branch\n");
+    git(mac.repo, "commit", "-qam", "selected");
+    const head = git(mac.repo, "rev-parse", "HEAD");
+    const thread = mac.thread(SIMPLE, { repo: "owner/app" });
     const { state, reason } = await core.ended(mac.first(thread));
     assert.deepEqual({ state, reason }, { state: "done", reason: undefined });
     assert.deepEqual(mac.said(thread), ["fixture simple ok"]);
+    const { folder, project, repo, base, access } = firstOrder(mac, thread);
+    assert.deepEqual([folder, project.id, repo, base, access], [mac.listed()[0].folder, mac.project, "owner/app", undefined, "write"]);
     const { workspace } = core.get("thread", thread);
+    assert.equal(workspace.runner, "dev_test");
     assert.equal(workspace.repo, "owner/app");
     assert.match(workspace.branch, /^remy\/replay-simple-say-it-[a-z]{4}$/);
     const [task] = await mac.tasks();
     assert.equal(task.branch, workspace.branch);
+    const { cwd, sandboxPolicy, approvalPolicy } = firstTurn(mac, task);
+    assert.notEqual(realpathSync(cwd), realpathSync(mac.repo));
+    assert.equal(git(cwd, "rev-parse", "HEAD"), head);
+    assert.equal(readFileSync(join(cwd, "src/a.txt"), "utf8"), "on the selected branch\n");
+    assert.equal(sandboxPolicy.type, "workspaceWrite");
+    assert.equal(sandboxPolicy.networkAccess, false);
+    assert.equal(approvalPolicy, "on-request");
 
     mac.send(thread, `${SIMPLE} Again.`);
     await core.ended(core.runs(thread)[1].id);
@@ -266,6 +299,61 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.equal(mac.times("Again."), 1);
     assert.equal(mac.given().length, 2);
     assert.equal(core.get("thread", thread).workspace.branch, workspace.branch);
+  });
+
+  test("a first read-only run copies requested edits without changing the original checkout", async () => {
+    const mac = await managedMac();
+    const { core } = mac;
+    const head = git(mac.repo, "rev-parse", "HEAD");
+    const file = join("src", "a.txt");
+    writeFileSync(join(mac.repo, file), "staged\n");
+    git(mac.repo, "add", "src/a.txt");
+    writeFileSync(join(mac.repo, file), "unstaged\n");
+    writeFileSync(join(mac.repo, "local.txt"), "untracked\n");
+    const original = () => [
+      git(mac.repo, "rev-parse", "HEAD"), git(mac.repo, "status", "--short"), git(mac.repo, "show", ":src/a.txt"),
+      readFileSync(join(mac.repo, file), "utf8"), readFileSync(join(mac.repo, "local.txt"), "utf8"),
+    ];
+    const before = original();
+    const thread = mac.thread(SIMPLE, { repo: "owner/app", base: head, include_uncommitted: true, read_only: true });
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    const { base, access, include_uncommitted } = firstOrder(mac, thread);
+    assert.deepEqual([base, access, include_uncommitted], [head, "read", true]);
+    const [task] = await mac.tasks();
+    const { cwd, sandboxPolicy, approvalPolicy } = firstTurn(mac, task);
+    assert.notEqual(realpathSync(cwd), realpathSync(mac.repo));
+    assert.equal(git(cwd, "rev-parse", "HEAD"), head);
+    assert.equal(readFileSync(join(cwd, file), "utf8"), "unstaged\n");
+    assert.equal(readFileSync(join(cwd, "local.txt"), "utf8"), "untracked\n");
+    assert.deepEqual(sandboxPolicy, { type: "readOnly" });
+    assert.equal(approvalPolicy, "never");
+    assert.deepEqual(original(), before);
+  });
+
+  test("a first run with its Mac folder gone doesn't use the same project on another computer", async () => {
+    const mac = await managedMac();
+    const { core } = mac;
+    const folder = mac.listed()[0].folder;
+    const pc = core.standInPC("dev_other", [{ folder: "pc-app", name: "app", repo: "owner/app" }]);
+    assert.ok(pc.some(({ type }) => type === "runner.ready"));
+    core.change({ op: "project.update", project: mac.project, set: { folders: [
+      { runner: "dev_test", folder, name: "app", repo: "owner/app" },
+      { runner: "dev_other", folder: "pc-app", name: "app", repo: "owner/app" },
+    ] } });
+    assert.deepEqual(core.get("project", mac.project).folders.map(({ runner }) => runner), ["dev_test", "dev_other"]);
+
+    renameSync(mac.repo, mac.repo + "-moved");
+    const thread = mac.thread(SIMPLE, { repo: "owner/app" });
+    const { state, reason, runner } = await core.ended(mac.first(thread));
+    assert.deepEqual([state, runner], ["failed", "dev_test"]);
+    assert.match(reason, /That folder isn't in Remy on this computer any more/);
+    assert.equal(firstOrder(mac, thread)?.folder, folder);
+    assert.equal(core.get("thread", thread).workspace, undefined);
+    assert.equal(core.runs(thread).length, 1);
+    assert.ok(!pc.some(({ type, command, commands }) => (type === "runner.command" && command.op === "start") || (type === "runner.ready" && commands.some(({ op }) => op === "start"))));
+    assert.deepEqual(await mac.tasks(), []);
+    assert.deepEqual(mac.trees(), []);
+    assert.ok(!codexFrames(mac).some(({ direction, frame }) => direction === "in" && ["thread/start", "turn/start"].includes(frame.method)));
   });
 
   test("a yes, a no and a question's answer reach Codex", async () => {
