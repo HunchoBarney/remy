@@ -3809,3 +3809,21 @@ test("a snoozed later question checks the first Home attempt in its own interval
   await say(first);
   assert.deepEqual([replies(), out()], [[NEW, NEW], [NEW, NEW]]);
 });
+
+for (const keyed of [false, true]) test(`an immediate Home readback preserves its attempt if recording failed, keyed ${keyed}`, async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+  t.mock.method(Date, "now", () => now);
+  const { inside, item, open, composio, say, restart, replies, out } = await both(t);
+  await open();
+  const first = homeFrame(item, 1, keyed);
+  t.mock.method(inside.record, "record", () => { throw new Error("write failed"); });
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+  assert.equal((await say(first)).failed[0].maybe_sent, true);
+  assert.equal(inside.feed.unsent(item)?.text, NEW);
+  composio.fault = undefined;
+  await say({ type: "feed.act", item, action: "snooze", until: now + 2 * HOUR });
+  now += 63 * 60_000;
+  restart();
+  assert.deepEqual((await say(first)).sent, [item]);
+  assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+});
