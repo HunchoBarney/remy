@@ -113,16 +113,21 @@ export async function readPage<T extends { id: string }>(cache: PlanCache, now: 
   const again = (page: Kept<T>) => !Array.isArray(page) && (page.outdated === true || page.pruned === true || (retry && page.incomplete === true));
   if (!check && last && !again(last) && now() - timeOf(last) < cache.keeps) return last;
   const current = days ? cache.guard() : undefined;
-  let fresh: Timed<T> | undefined;
+  let fresh: Timed<T> | undefined, result: Timed<T> | undefined;
   const page = await cache.read<Kept<T>>(check ? checkOf(key) : key, async () => {
     let incomplete = false;
     const readAt = now();
     const rows = await read(() => { incomplete = true; });
     fresh = { rows, incomplete, checked_at: now(), ...(days ? { read_at: readAt } : {}) };
-    return days && check && incomplete ? keepChecked(cache, key, fresh) : fresh;
+    result = days && check && incomplete ? keepChecked(cache, key, fresh) : fresh;
+    return result;
   }, check ? 0 : cache.keeps, onSaved, check ? undefined : (kept) => last !== undefined || again(kept));
   current?.();
   if (!fresh) return Array.isArray(page) ? { rows: page } : page;
+  if (page !== result) {
+    if (Array.isArray(page) || page.outdated || page.pruned || page.row_origins) throw new Refusal("Refresh the calendar first.");
+    return page;
+  }
   if (days) return { ...fresh, ...(dropBehind(cache, prefix!, days, fresh) && check ? { behind: true as const } : {}) };
   const before = last ?? saved;
   if (!check || !before || !differ(whole(before), whole(fresh))) return fresh;

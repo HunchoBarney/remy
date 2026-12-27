@@ -129,6 +129,7 @@ class CalendarPages {
   readonly pages = new Map<string, EventRead>();
   readonly sources = new Map<string, { until: number }>();
   readonly refreshing = new Map<string, Promise<unknown>>();
+  readonly reading = new Map<string, { started: number; saved: number; pending: number }>();
   generation = 0;
   resets = 0;
   outlook: string | false | undefined;
@@ -283,7 +284,7 @@ export class PlanCache {
 
   private async readCalendarPage<T>(key: string, find: () => Promise<T>, ttl: number, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
     this.expireCalendarEvents();
-    const { pages, refreshing } = this.calendarPages;
+    const { pages, refreshing, reading } = this.calendarPages;
     const outlookKey = outlookEvent.test(key);
     const provider = outlookKey ? "outlook" : "googlecalendar";
     const grants = this.scope.split(",").filter((grant) => grant.startsWith(provider + "="));
@@ -294,7 +295,10 @@ export class PlanCache {
     const cached = reusable ? pages.get(key) : undefined;
     if (cached && this.now() - cached.at < ttl && !refresh?.(cached.value as T)) return cached.value as T;
     const { outlook, generation, resets } = this.calendarPages;
-    const started = this.now();
+    const reads = reading.get(key) ?? { started: 0, saved: 0, pending: 0 };
+    reading.set(key, reads);
+    reads.pending++;
+    const order = ++reads.started, started = this.now();
     const work = (async () => {
       const value = await find();
       if (resets !== this.calendarPages.resets || (outlookKey && outlook !== this.calendarPages.outlook)) {
@@ -304,6 +308,13 @@ export class PlanCache {
       const at = this.pageTime(value, started);
       if (at <= cutoff) throw new Error("Calendar read expired");
       if (reusable && generation === this.calendarPages.generation) {
+        if (order < reads.saved) {
+          this.expireCalendarEvents();
+          const latest = pages.get(key);
+          if (!latest) throw new Refusal("Refresh the calendar first.");
+          return latest.value as T;
+        }
+        reads.saved = order;
         pages.set(key, { at, value });
         onSaved?.();
       }
@@ -311,7 +322,10 @@ export class PlanCache {
     })();
     if (refresh && reusable) refreshing.set(key, work);
     try { return await work; }
-    finally { if (refreshing.get(key) === work) refreshing.delete(key); }
+    finally {
+      if (refreshing.get(key) === work) refreshing.delete(key);
+      if (--reads.pending === 0) reading.delete(key);
+    }
   }
 
   private pageTime(value: unknown, at: number): number {

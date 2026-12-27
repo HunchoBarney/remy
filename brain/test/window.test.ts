@@ -6602,7 +6602,9 @@ function beforeCalendarDispatch(instance: ReturnType<typeof home>["instance"], t
   };
 }
 
-for (const change of ["same", "guests", "stop", "expired", "changed"]) test(`an Outlook move waits for its metered call (${change})`, async (t) => {
+for (const scenario of ["same", "guests", "stop", "expired", "changed", "today same", "today guests", "today expired"]) test(`an Outlook move waits for its metered call (${scenario})`, async (t) => {
+  const today = scenario.startsWith("today ");
+  const change = scenario.replace(/^today /, "");
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });
   const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
@@ -6638,14 +6640,14 @@ for (const change of ["same", "guests", "stop", "expired", "changed"]) test(`an 
     } }) };
     const { instance, ws, say, sent } = home({ COMPOSIO_API_KEY: "fixture", DIRECTORY });
     ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac", timeZone: "UTC" });
-    const read = (id: string, days: number) => say({ type: "calendar.get", id, from: now, to: now + days * DAY });
+    const read = (id: string, days: number) => say({ type: "calendar.get", id, from: now, to: now + days * DAY, ...(days === 3 ? { check_today: true } : {}) });
     await read("day", 1);
     const [event] = sent.find((frame) => frame.id === "day").events;
     t.mock.timers.tick(60_000);
-    const earlier = read("week", 7);
+    const earlier = read("week", today ? 3 : 7);
     await wait(week, earlier);
     t.mock.timers.tick(60_000);
-    const newer = read("month", 28);
+    const newer = read("month", today ? 3 : 28);
     await wait(month, newer);
     beforeCalendarDispatch(instance, "OUTLOOK_UPDATE_CALENDAR_EVENT", async () => { updating = true; });
     const move = say({ type: "calendar.update", id: "move", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } });
@@ -6654,9 +6656,15 @@ for (const change of ["same", "guests", "stop", "expired", "changed"]) test(`an 
     await newer;
     week.release.resolve();
     await earlier;
+    if (today) {
+      const pages = instance.calendar.cache.entries<{ read_at: number }>("cal:outlook:events:work:today:");
+      assert.equal(pages.length, 1);
+      assert.equal(pages[0][1].read_at, Date.now());
+      assert.deepEqual(sent.find((frame) => frame.id === "week").events, sent.find((frame) => frame.id === "month").events);
+    }
     assert.equal(sent.find((frame) => frame.id === "week").events[0].title, change === "changed" ? "New" : row.subject);
     const pages = instance.calendar.cache.values<{ rows: { guests?: boolean }[]; outdated?: boolean }>("cal:outlook:events:");
-    assert.equal(pages.some((page) => page.outdated && page.rows.some((item) => item.guests)), change === "guests");
+    assert.equal(pages.some((page) => (today ? !page.outdated : page.outdated) && page.rows.some((item) => item.guests)), change === "guests");
     if (change === "stop") await say({ type: "stop" });
     t.mock.timers.tick(58 * 60_000 - (change === "expired" ? 0 : 1));
     assert.equal(instance.calendar.cached(event.id), true);
@@ -6673,9 +6681,12 @@ for (const change of ["same", "guests", "stop", "expired", "changed"]) test(`an 
   }
 });
 
-for (const change of [
+for (const scenario of [
   "same", "returning guest", "new guest", "stop", "complete 50", "live 51", "month 51", "live missing", "month missing",
-]) test(`an Outlook delete keeps the guests he saw through a Google create (${change})`, async (t) => {
+  "today same", "today new guest", "today stop",
+]) test(`an Outlook delete keeps the guests he saw through a Google create (${scenario})`, async (t) => {
+  const today = scenario.startsWith("today ");
+  const change = scenario.replace(/^today /, "");
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });
   const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
@@ -6721,9 +6732,9 @@ for (const change of [
     } }) };
     const { instance, ws, say, sent } = home({ COMPOSIO_API_KEY: "fixture", DIRECTORY });
     ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac", timeZone: "UTC" });
-    const read = (id: string, days: number) => say({ type: "calendar.get", id, from: now, to: now + days * DAY });
+    const read = (id: string, days: number) => say({ type: "calendar.get", id, from: now, to: now + days * DAY, ...(days === 3 ? { check_today: true } : {}) });
     const withB = () => instance.calendar.cache.values<{ rows: { attendees?: { email?: string }[] }[]; outdated?: boolean }>("cal:outlook:events:")
-      .filter((page) => page.outdated && page.rows.some((item) => item.attendees?.some(({ email }) => email === "B@example.test"))).length;
+      .filter((page) => (today ? !page.outdated : page.outdated) && page.rows.some((item) => item.attendees?.some(({ email }) => email === "B@example.test"))).length;
     await read("older", 14);
     t.mock.timers.tick(60_000);
     await read("day", 1);
@@ -6741,7 +6752,7 @@ for (const change of [
     }, "UTC", false, { account: { app: "googlecalendar", id: "other" }, key: accountKey("other"), writable: true, run: google });
     await wait(other, create);
     t.mock.timers.tick(60_000);
-    const earlier = liveOnly ? undefined : read("week", 7);
+    const earlier = liveOnly ? undefined : read("week", today ? 3 : 7);
     if (earlier) await wait(week, earlier);
     beforeCalendarDispatch(instance, "OUTLOOK_DELETE_CALENDAR_EVENT", async () => { deleting = true; });
     const press = say({ type: "calendar.delete", id: "press", event, seen });
@@ -6757,8 +6768,8 @@ for (const change of [
       assert.equal(sent.find((frame) => frame.id === "press")?.type, "error");
       return;
     }
-    t.mock.timers.tick(60_000);
-    const newer = read("month", 28);
+    if (!today) t.mock.timers.tick(60_000);
+    const newer = read("month", today ? 3 : 28);
     await wait(month, newer);
     live.release.resolve();
     await wait(refill, press);
@@ -6766,6 +6777,12 @@ for (const change of [
     await newer;
     week.release.resolve();
     await earlier;
+    if (today) {
+      const pages = instance.calendar.cache.entries<{ read_at: number }>("cal:outlook:events:work:today:");
+      assert.equal(pages.length, 1);
+      assert.equal(pages[0][1].read_at, Date.now());
+      assert.deepEqual(sent.find((frame) => frame.id === "week").events, sent.find((frame) => frame.id === "month").events);
+    }
     other.release.resolve();
     await create;
     assert.equal(instance.calendar.cached(event.id), true);
