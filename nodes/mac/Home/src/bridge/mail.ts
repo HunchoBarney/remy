@@ -1548,7 +1548,7 @@ export class MailDesk {
       const { account, thread, draft, opened } = now
       const source = thread && draft && opened ? { thread, draft, opened } : undefined
       const { key } = await this.ask({ type: "mail.attach", account, source, name: file.name, mime: file.mime, data }, "mail.attached", undefined, request)
-      this.finish(this.mark(mine, { key, request: undefined, file: undefined }))
+      this.finish(this.mark(mine, { key, request: undefined, file: undefined, review: undefined }))
     } catch (error) {
       if (error instanceof MailError && error.kind !== "answer") this.send({ type: "mail.attach.stop", id: request })
       this.finish(this.mark(mine, { request: undefined, error: error instanceof MailError ? error.message : "Couldn’t read it" }))
@@ -1607,8 +1607,8 @@ export class MailDesk {
     const was = this.state.composers[key]
     if (!was) return
     if (this.writing.stopped(was.account)) return this.composer(key, { shut: true })
-    const composer = withTyped(was)
-    if (composer !== was) this.composer(key, composer)
+    let composer = withTyped(was)
+    if (composer !== was) { this.composer(key, composer); composer = this.state.composers[key] }
     // He hasn't picked between the two, so both wait here.
     if (composer.trouble === CHECK_REPLY || composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
     if (!written(composer)) {

@@ -64,14 +64,13 @@ export const theirs = ({ other }: Composer) => other?.version !== undefined || o
 export const additional = (value: string[], emails: string[]) => emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)
 
 let order = 0
-export const capture = (ids: string[] = []) => ({ ids, order: ++order })
+export const capture = (ids?: string[]) => ids && { ids, order: ++order }
 
 function apply(next: Composer, review: Composer["saveShown"]) {
   if (review && review.order > (next.saveShown?.order ?? 0)) {
     next.saveShown = review
     if (next.trouble === CHECK_REPLY) delete next.trouble
   }
-  return next
 }
 
 /** A message with the addresses he had typed but not yet entered. */
@@ -80,7 +79,7 @@ export function withTyped(composer: Composer): Composer {
   const more = (had: string[], text = "") => additional(had, readAddresses(text).found)
   const found = { to: more(to, typing?.to), cc: more(cc, typing?.cc), bcc: more(bcc, typing?.bcc) }
   if (!found.to.length && !found.cc.length && !found.bcc.length) return composer
-  return apply({ ...composer, to: [...to, ...found.to], cc: [...cc, ...found.cc], bcc: [...bcc, ...found.bcc], typing: undefined, touched: true }, composer.typedShown)
+  return { ...composer, to: [...to, ...found.to], cc: [...cc, ...found.cc], bcc: [...bcc, ...found.bcc], typing: undefined, touched: true }
 }
 
 /** Gmail's limit for everything attached to one message. */
@@ -111,17 +110,18 @@ export function edited(was: Composer | undefined, change: Partial<Composer>, vie
   const next = { ...was, ...change, ...(was?.pressed && change.touched && { pressed: "changed" }) } as Composer
   if (viewed && was?.thread && (was.files || was.kept)) {
     const different = (a: Composer, b: Composer) => (["to", "cc", "bcc"] as const).find((field) => !sameAddress(String(a[field]), String(b[field])))
-    if (change.typing) {
+    if (next.typing !== was.typing) {
       const typed = withTyped(next)
-      if (different(typed, withTyped(was))) next.typedShown = typed === next ? undefined : capture(viewed())
+      if (typed === next) delete next.typedShown
+      else if (different(typed, withTyped(was))) next.typedShown = capture(viewed() ?? [])
     }
     if (change.files && was.trouble === CHECK_REPLY) next.trouble = CHECK_REPLY
     if (change.touched) {
       const field = !was.shut && different(next, was)
       if (field && sameAddress(String(next[field]), String(withTyped(was)[field]))) apply(next, was.typedShown)
-      else if (field || next.text !== was.text || change.opened && was.other?.review ||
-        change.files && uploaded(next).length < uploaded(was).length) apply(next, capture(viewed()))
-      else if (change.files) apply(next, change.files.find((file) => file.key && !was.files?.includes(file))?.review)
+      else if (field || next.text !== was.text || change.opened && was.other?.review) apply(next, capture(viewed() ?? []))
+      else if (change.files && uploaded(next).length < uploaded(was).length) apply(next, capture(viewed()))
+      else if (change.files) apply(next, was.files?.[change.files.findIndex((file) => file.key && !was.files?.includes(file))]?.review)
     }
   }
   if (written(next)) delete next.cleared

@@ -430,7 +430,7 @@ for (const action of ["unchanged", "add", "swap", "remove"]) for (const source o
   }
 })
 
-for (const mode of ["add", "last", "delayed", "retry", "close", "failed", "cancel", "newer", "queued", "refused"]) it(`reviews the file edit, not its upload or the preceding save: ${mode}`, async () => {
+for (const mode of ["add", "last", "delayed", "retry", "close", "failed", "cancel", "newer", "queued", "refused", "during"]) it(`reviews the file edit, not its upload or the preceding save: ${mode}`, async () => {
   const { desk, say, of, composers } = open("home-a", ["work"], false, true)
   const file = { id: "a", key: "A", name: "A.pdf", mime: "application/pdf", size: 5 }
   const read = async (seen: string[]) => {
@@ -448,7 +448,7 @@ for (const mode of ["add", "last", "delayed", "retry", "close", "failed", "cance
   const held = ["failed", "cancel", "refused"].includes(mode)
   if (held) await say("mail.draft.save", { type: "error", error: CHECK_REPLY })
   else {
-    if (mode !== "queued") await ack()
+    if (mode !== "queued" && mode !== "during") await ack()
     void desk.thread("work", "t1", true)
   }
   await read(["m1", "m3"])
@@ -460,6 +460,7 @@ for (const mode of ["add", "last", "delayed", "retry", "close", "failed", "cance
     }
   } else {
     desk.attach("k1", [new File(["extra"], "B.pdf", { type: file.mime })])
+    if (mode === "during") await ack()
     await vi.waitFor(() => expect(of("mail.attach")).toHaveLength(1))
     if (mode === "cancel") desk.unattach("k1", composers().k1.files![1].id)
     if (mode === "close") desk.close("k1")
@@ -489,7 +490,7 @@ for (const mode of ["add", "last", "delayed", "retry", "close", "failed", "cance
   expect(of("mail.draft.discard")).toEqual([])
 })
 
-for (const mode of ["commit", "close", "ack", "queued", "stale", "cancel", "retry"]) it(`separates raw input from the edit being saved: ${mode}`, async () => {
+for (const mode of ["commit", "close", "close retry", "ack", "queued", "stale", "cancel", "retry"]) it(`separates raw input from the edit being saved: ${mode}`, async () => {
   const { desk, say, of, composers } = open("home-a", ["work"], false, true)
   const file = { id: "a", key: "A", name: "A.pdf", mime: "application/pdf", size: 5 }
   const read = async (seen: string[]) => {
@@ -529,18 +530,21 @@ for (const mode of ["commit", "close", "ack", "queued", "stale", "cancel", "retr
     expect(saves()).toHaveLength(1)
     return
   }
-  if (mode === "close") desk.close("k1")
+  if (mode.startsWith("close")) desk.close("k1")
   else if (mode !== "queued") {
     edit({ cc: [cc], touched: true })
     edit({ typing: {} })
     await vi.advanceTimersByTimeAsync(1_500)
   }
-  if (mode === "retry" || mode === "stale") {
-    await say("mail.draft.save", { type: "error", error: mode === "retry" ? "Try later" : CHECK_REPLY })
+  expect(composers().k1.trouble).toBeUndefined()
+  expect(composers().k1.typedShown).toBeUndefined()
+  const retry = mode.endsWith("retry")
+  if (retry || mode === "stale") {
+    await say("mail.draft.save", { type: "error", error: retry ? "Try later" : CHECK_REPLY })
     if (mode === "stale") await read(["m1", "m3", "m5"])
     await vi.advanceTimersByTimeAsync(5_000)
   }
-  expect(saves()).toHaveLength(mode === "retry" ? 3 : 2)
+  expect(saves()).toHaveLength(retry ? 3 : 2)
   for (const save of saves().slice(1)) expect(save.compose).toMatchObject({ cc: [cc], shown: ["m1", "m3"], opened: pending ? "m4" : "m2" })
   if (mode === "stale") expect(composers().k1.trouble).toBe(CHECK_REPLY)
   expect(of("mail.send")).toEqual([])
