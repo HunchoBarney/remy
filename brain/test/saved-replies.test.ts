@@ -4451,3 +4451,85 @@ test("review alone leaves the failed Mail row and original draft intact for the 
   assert.deepEqual((await list()).map((one: any) => [one.key, one.state]), [[original.key, "sent"]]);
   assert.deepEqual([replies(), out(), mine.drafts.size], [[NEW, NEW], [NEW], 0]);
 });
+
+for (const enabled of [true, false]) for (const keyed of [true, false]) for (const proof of ["empty", "late", "still unclear"]) test(`search retry on the same composer: Mail ${enabled}, keyed ${keyed}, ${proof}`, async (t) => {
+  const { wire, mine, replies, out, composio, inside } = await both(t, enabled);
+  mine.add({ id: "b1", thread: "b", from: "Dana Wu <dana@acme.example>", subject: "Bicycle", text: "Can I borrow the bicycle?", at: Date.now() - 45 * 24 * HOUR, labels: ["INBOX"] });
+  const search = async () => {
+    const list = await wire({ type: "feed.get", mail: true });
+    assert.ok(![...list.items, ...list.mail].some((one) => one.title === "Bicycle"));
+    const [{ id }] = (await wire({ type: "feed.find", query: "Bicycle" })).items;
+    return (await wire({ type: "feed.detail", item: id })).item;
+  };
+  const detail = await search(), item = detail.id;
+  const route = { account: detail.connection_key, thread: detail.conversation, to: detail.from.handle, version: null };
+  const prepare = async (id: string, retry = false) => {
+    const batch = [{ item, text: NEW, seen: detail.seen ?? [], route, ...(keyed && { key: "same-composer" }), ...(retry && { retry: true }) }];
+    const { permit } = await wire({ type: "feed.prepare", replies: batch });
+    assert.ok(permit);
+    return { type: "feed.commit", replies: batch, id, permit };
+  };
+  const first = await prepare(oldPress(item, 1).id);
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+  assert.equal((await wire(first)).failed[0].maybe_sent, true);
+  const pending = inside.feed.unsent(item);
+  assert.equal(pending.approvals.length, 1);
+  composio.fault = undefined;
+  assert.equal((await search()).id, item);
+  assert.match((await wire(first)).error, /Check Sent/);
+  assert.equal((await wire(await prepare(oldPress(item, 2).id))).failed[0].maybe_sent, true);
+  assert.equal((await wire(await prepare(first.id, true))).failed[0].maybe_sent, true);
+  assert.deepEqual(inside.feed.unsent(item), pending);
+  assert.deepEqual([replies(), out()], [[NEW], []]);
+  const retry = await prepare(oldPress(item, 3).id, true);
+  if (proof === "late") mine.add({ id: "s1", thread: "b", from: mine.address, to: route.to, labels: ["SENT"], text: NEW, at: Date.now() });
+  if (proof === "still unclear") composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+  const answer = await wire(retry);
+  assert.match((await wire(retry)).error, /Check Sent/);
+  if (proof === "still unclear") {
+    assert.equal(answer.failed[0].maybe_sent, true);
+    assert.deepEqual([replies(), out()], [[NEW, NEW], []]);
+    const next = inside.feed.unsent(item);
+    assert.deepEqual([next.approvals.length, next.approvals[0]], [2, pending.approvals[0]]);
+    composio.fault = undefined;
+    for (const id of [first.id, retry.id]) assert.equal((await wire(await prepare(id, true))).failed[0].maybe_sent, true);
+    assert.deepEqual([replies(), out(), inside.feed.unsent(item)], [[NEW, NEW], [], next]);
+  } else {
+    assert.deepEqual(answer.sent, [item]);
+    assert.deepEqual([replies(), out(), inside.feed.unsent(item), mine.drafts.size], [proof === "late" ? [NEW] : [NEW, NEW], [NEW], undefined, 0]);
+  }
+});
+
+for (const change of ["remove B", "refusal B", "remove A", "draft A"]) test(`review of mailbox A after ${change}`, async (t) => {
+  const { compose, wire, replies, out, composio, inside, save, mailed } = await both(t);
+  const other = await connectionKey("gmail", "ca_other");
+  composio.connect("ca_other", new FakeMailbox("other@work.example"));
+  const desk = await inside.homeMailDesk();
+  await desk.forget();
+  const body = { compose: compose(NEW, { shown: ["a1"] }), hold: 0 };
+  const { permit } = await wire({ type: "mail.prepare", ...body });
+  assert.ok(permit);
+  if (change === "refusal B") {
+    composio.fault = (_tool, account) => account === "ca_other" ? { status: 403 } : undefined;
+    assert.equal((await wire({ type: "mail.body", account: other, message: "b1" })).type, "error");
+    assert.ok(composio.calls.some(({ account }) => account === "ca_other"));
+    composio.fault = undefined;
+  } else if (change === "draft A") await save(OLD);
+  else {
+    const id = change === "remove A" ? "ca_work" : "ca_other";
+    composio.mailboxes.delete(id);
+    await inside.connectionRemoved("gmail", id);
+  }
+  const commit = { type: "mail.commit", ...body, permit };
+  const result = await wire(commit);
+  if (change.endsWith("B")) {
+    assert.equal(result.type, "mail.outbox");
+    await mailed();
+    assert.deepEqual(composio.of("GMAIL_REPLY_TO_THREAD").map(({ account }) => account), ["ca_work"]);
+    assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+  } else {
+    assert.equal(result.type, "error");
+    assert.deepEqual([replies(), out(), (await wire({ type: "mail.outbox" })).items], [[], [], []]);
+  }
+  assert.equal((await wire(commit)).type, "error");
+});
