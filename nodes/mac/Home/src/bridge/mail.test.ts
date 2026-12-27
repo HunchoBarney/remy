@@ -103,6 +103,43 @@ describe("lists", () => {
     expect(joined.unread).toBe(true)
   })
 
+  it.each(["same", "changed", "shared"])("doesn't reuse an interrupted search continuation (%s)", async (mode) => {
+    const t = setup()
+    t.desk.search("Dinner", true)
+    const first = t.last("mail.list")
+    t.page(first.id, "work", [row("old", 1)], 1, "x")
+    t.page(first.id, "home", [row("home", 1)], 0, mode === "shared" ? "y" : undefined)
+    await flush()
+    t.desk.more()
+    const prior = t.last("mail.list")
+    expect(prior.cursors).toEqual(mode === "shared" ? { work: "x", home: "y" } : { work: "x" })
+    const paused = gmail("work", "home")
+    paused.accounts![0].status = "needs_auth"
+    t.sync({ apps: [paused] })
+    t.sync({ apps: [gmail("work", "home")] })
+    const cursor = mode === "changed" ? "z" : "x"
+    t.page(t.last("mail.list").id, "work", [row("new", 1)], 0, cursor)
+    await flush()
+    if (mode === "shared") {
+      t.page(prior.id, "work", [row("late", 2)], 1, "wrong")
+      t.page(prior.id, "home", [row("valid", 2)], 0)
+      await flush()
+      expect(t.desk.recipientRows.some((entry) => entry.id === "valid")).toBe(true)
+    }
+    expect(t.desk.snapshot().list.loadingMore).toBe(false)
+    t.desk.more()
+    const current = t.last("mail.list")
+    expect(current.id).not.toBe(prior.id)
+    expect(current.cursors).toEqual({ work: cursor })
+    if (mode !== "shared") t.page(prior.id, "work", [row("late", 2)], 0, "wrong")
+    t.page(current.id, "work", [row("fresh", 3)], 0)
+    await flush()
+    expect(t.ids()).toContain("fresh")
+    expect(t.ids()).toContain("home")
+    expect(t.desk.recipientRows.some((entry) => entry.id === "late")).toBe(false)
+    expect(t.desk.snapshot().list.more).toBe(false)
+  })
+
   it.each(["needs_auth", "error"] as const)("leaves a stopped mailbox (%s) for All and reads it again when it returns", async (status) => {
     const t = setup()
     const accounts = ["work", "home"].map((key) => ({ key, labels: [] }))

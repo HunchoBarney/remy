@@ -106,28 +106,28 @@ export class MailDesk extends MailReader {
 
   /** Where in Drafts a new message may be. */
   private async draftPlaces({ account, subject }: Composer) {
-    const places: string[] = []
-    await this.ask({ type: "mail.list", accounts: [account], view: DRAFTS }, "mail.page", ({ page, left }) => {
-      if (page?.error) throw new MailError(page.error, "answer")
-      for (const row of page?.rows ?? []) if (row.draft && row.subject.trim() === subject.trim()) places.push(row.id)
-      return left <= 0
-    })
-    return places.slice(0, 5)
+    if (!this.readable(account)) throw new MailError("Mailbox unavailable", "gone")
+    const at = this.interrupted.get(account)
+    const { page } = await this.ask({ type: "mail.list", accounts: [account], view: DRAFTS }, "mail.page")
+    if (page?.account !== account || page.error || at !== this.interrupted.get(account)) throw new MailError(page?.error ?? "Couldn't read drafts", "answer")
+    return page.rows.filter((row) => row.draft && row.subject.trim() === subject.trim()).slice(0, 5).map((row) => row.id)
   }
 
   /** Follows Home's own state: whether the brain offers Mail and can be reached, and which mailboxes are still connected. */
-  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { mail?: RemyState["mail"]; reading?: string[]; feed?: FeedItem[]; foundMail?: FeedItem[] }) {
+  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { stale?: RemyState["stale"]; mail?: RemyState["mail"]; reading?: string[]; feed?: FeedItem[]; foundMail?: FeedItem[] }) {
     if (this.held && (home.settings?.account_key || home.settings?.account?.home)) this.held = false
     const on = !this.held && home.features.includes(MAIL_CAPABILITY)
     const online = home.connection === "online"
     this.one = home.features.includes(ONE_DRAFT)
-    if (home.loaded.apps) this.follow(home.apps, this.unsent)
+    const wasFresh = this.appsFresh
+    this.appsFresh = home.loaded.apps && home.stale?.apps === undefined
+    if (this.appsFresh) this.follow(home.apps, this.unsent)
     if (online !== this.state.online || on !== this.state.on) {
       const dropped = this.state.online && !online
       this.set({ on, online })
       if (dropped) this.fail((entry) => entry.again, new MailError("Offline", "offline"))
       if (on && online) this.begin()
-    }
+    } else if (wasFresh !== this.appsFresh) this.set({})
     this.syncHome(home, on)
     this.writing.home([home.feed ?? [], home.mail ?? [], home.foundMail ?? []].flat())
   }

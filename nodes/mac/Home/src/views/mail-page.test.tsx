@@ -78,6 +78,29 @@ test.each([["Gmail didn't answer", "Retry"], ["Gmail signed Remy out", "Reconnec
   act(() => client.dispose())
 })
 
+test("retries one failed mailbox even when its Inbox loaded", async () => {
+  let fail = true
+  const { client, of } = await open((message) => message.type === "mail.accounts" && fail ? {
+    ...message, accounts: message.accounts.map(({ key }) => ({ key, labels: [], error: "Busy" })),
+  } : message, "one")
+  await see(() => {
+    expect(client.mail.desk?.snapshot().list.rows.length).toBeTruthy()
+    expect(page.textContent).toContain("Busy")
+    expect(named("Retry")).toBeTruthy()
+  })
+  const desk = client.mail.desk!
+  const [box] = desk.snapshot().accounts!
+  expect(desk.writable(box.key)).toBe(false)
+  const before = of("mail.accounts").length
+  fail = false
+  act(() => named("Retry")!.click())
+  await see(() => expect(desk.writable(box.key)).toBe(true))
+  expect(of("mail.accounts")).toHaveLength(before + 1)
+  expect(of("apps.connect")).toHaveLength(0)
+  expect(named("Retry")).toBeUndefined()
+  act(() => client.dispose())
+})
+
 test.each([0, 1])("retries a mailbox refresh without signing in again with %i accounts left", async (left) => {
   let fail = true
   const { client, of } = await open((message) => message.type === "mail.accounts" && fail
