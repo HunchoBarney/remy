@@ -225,7 +225,7 @@ export const SOURCES: Record<string, {
     },
     async sent(run, item, text, since, inspect) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
-      const data = inspect ? { messages: await threadMessages(run, item.ref.thread, undefined, true) }
+      const data = inspect ? { messages: await threadMessages(run, item.ref.thread, undefined, "receipt") }
         : await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as MessagePage;
       if (inspect && Array.isArray(data?.messages)) inspect(data.messages);
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");

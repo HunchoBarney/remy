@@ -425,15 +425,18 @@ class Unproven extends Error {
 const oldestFirst = (found: Map<string, Raw>) => [...found.values()].sort((a, b) => messageAt(a) - messageAt(b));
 
 /** Every message Gmail has for a conversation, oldest first. With `whole`, one too long to read to its end fails. */
-export async function threadMessages(run: MailRun, thread: string, signal?: AbortSignal, whole = false): Promise<Raw[]> {
+export async function threadMessages(run: MailRun, thread: string, signal?: AbortSignal, whole: boolean | "receipt" = false): Promise<Raw[]> {
   const found = new Map<string, Raw>();
   const seen = new Set<string>();
   let cursor = "";
   for (let page = 0; page < 5; page++) {
     const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: thread, ...(cursor ? { page_token: cursor } : {}) }, signal) as Raw | null;
     if (!Array.isArray(data?.messages)) throw new Unproven("Gmail did not return that conversation", oldestFirst(found));
-    for (const raw of list(data.messages)) {
+    const rows = list(data.messages);
+    if (whole === "receipt" && (rows.length !== data.messages.length || [data.nextPageToken, data.next_page_token].some((token) => token != null && typeof token !== "string"))) throw new Unproven("Gmail did not return the whole conversation", oldestFirst(found));
+    for (const raw of rows) {
       const id = messageId(raw);
+      if (whole === "receipt" && (!id || found.has(id) || (threadId(raw) && threadId(raw) !== thread))) throw new Unproven("Gmail did not identify every message", oldestFirst(found));
       if (whole && !id && gmailLabels(raw).has("DRAFT")) throw new Refusal("Check the draft in Gmail first");
       if (id && !found.has(id)) found.set(id, raw);
     }

@@ -1762,6 +1762,39 @@ describe("files", () => {
     return { ...t, key, attaches, writer: () => t.desk.snapshot().composers[key], names: () => t.desk.snapshot().composers[key]?.files?.map((one) => one.name) }
   }
 
+  for (const more of [true, false]) it(`keeps an acknowledged draft through Undo before a file and Cc edit (shortened: ${more})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    const key = t.key
+    const attach = async (key: string, name: string) => {
+      t.desk.attach(key, [file(name)])
+      await flush()
+      t.say({ type: "mail.attached", id: t.attaches().at(-1)!.id, key: name })
+      await flush()
+    }
+    t.desk.composer(key, { text: "Answer", touched: true })
+    await attach(key, "A.pdf")
+    await vi.advanceTimersByTimeAsync(1_500)
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", opened: "m2", version: 8 })
+    await flush()
+    t.desk.submit(key)
+    const press = t.last("mail.send")
+    expect(press.compose).toMatchObject({ draft: "d1", base: 8, files: [{ key: "A.pdf" }] })
+    expect(press.compose.opened).toBeUndefined()
+    t.say({ type: "mail.outbox", id: press.id, items: [{ key, account: "work", state: "held", at: NOW, subject: "Reply", to: press.compose.to, thread: "a", ...(more ? { more } : { compose: press.compose }) }] })
+    await flush()
+    const back = t.desk.takeBack(key)
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await back
+    const next = Object.values(t.desk.snapshot().composers)[0].key
+    expect(next).not.toBe(key)
+    await attach(next, "B.pdf")
+    t.desk.composer(next, { cc: ["bo@example.com"], touched: true })
+    t.desk.submit(next)
+    expect(t.last("mail.send").compose).toMatchObject({ key: next, draft: "d1", base: 8, opened: "m2", opened_files: 1, opened_cc: [], cc: ["bo@example.com"], files: [{ key: "A.pdf" }, { key: "B.pdf" }] })
+    expect(t.count("mail.send")).toBe(2)
+  })
+
   for (const secondary of [false, true]) for (const queued of [true, false]) it(`uses the saved uploads before each edit including Undo (secondary: ${secondary}, queued: ${queued})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

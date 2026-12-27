@@ -421,7 +421,8 @@ export class MailDesk extends MailReader {
     this.sentFrom.delete(compose.key)
     const composer: Composer = from ? { ...from, key, shown: compose.shown ?? from.shown, draft: compose.draft ?? from.draft, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
     if (compose.thread && !compose.forward && (compose.draft || (review && compose.base))) {
-      if (review || !from || from.draft !== compose.draft || (from.base ?? 0) <= (compose.base ?? 0)) {
+      const sameSave = !review && !compose.opened && compose.base !== undefined && from?.base === compose.base && from.draft === compose.draft && from.account === compose.account && from.thread === compose.thread
+      if (!sameSave && (review || !from || from.draft !== compose.draft || (from.base ?? 0) <= (compose.base ?? 0))) {
         composer.reviewed = undefined
         composer.opened = compose.opened
         if (composer.sourceFiles?.id !== compose.opened) composer.sourceFiles = compose.opened && compose.opened_files ? { id: compose.opened, count: compose.opened_files } : undefined
