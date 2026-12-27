@@ -25,7 +25,7 @@ export interface MailCourier {
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
   sent(mail: MailCompose, since: number, asked?: number): Promise<{ thread?: string } | "earlier" | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
-  gone(mail: MailCompose, tried: number | undefined): Promise<void>;
+  gone(mail: MailCompose): Promise<void>;
   /** Whether a send that failed may have gone through all the same. */
   unclear(error: unknown): boolean;
   reason(error: unknown): string;
@@ -162,9 +162,9 @@ export class MailOutbox {
   }
 
   /** Takes a message to send once Undo has passed. The same key again is the same message, unless he's trying one that failed again. */
-  hold(mail: MailCompose, hold: unknown = SEND_HOLD_MS): void {
+  hold(mail: MailCompose, hold: unknown = SEND_HOLD_MS): boolean {
     const before = this.row(mail.key);
-    if (before && (this.working.has(mail.key) || (before.state !== "failed" && before.state !== "unsure"))) return;
+    if (before && (this.working.has(mail.key) || (before.state !== "failed" && before.state !== "unsure"))) return false;
     const now = this.now();
     if (mail.thread && !mail.forward && this.fromHome.has(`${mail.account}:${mail.thread}`)) throw new Refusal("Your reply from Home is already on its way");
     const recheck = before?.state === "unsure";
@@ -175,6 +175,7 @@ export class MailOutbox {
     this.courier.changed();
     this.start(mail.key, due);
     this.courier.wake(due);
+    return !recheck;
   }
 
   /** Sends one he already said yes to and waits for the outcome; undefined when its mailbox was removed meanwhile. The same key never sends twice, not even after an unclear answer: that takes a new yes. */
@@ -305,7 +306,7 @@ export class MailOutbox {
   }
 
   private async sent(mail: MailCompose, thread?: string): Promise<void> {
-    await this.courier.gone(mail, this.row(mail.key)?.tried);
+    await this.courier.gone(mail);
     this.set(mail.key, "sent", undefined, thread);
   }
 

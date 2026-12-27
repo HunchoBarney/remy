@@ -516,10 +516,10 @@ export async function draftIds(run: MailRun, signal?: AbortSignal): Promise<Map<
   }));
 }
 
-export async function sameDraft(run: MailRun, draft: string, mail: MailCompose, revision: string): Promise<boolean> {
+export async function sameDraft(run: MailRun, draft: string, mail: MailCompose, approved: (revision: string) => Promise<boolean>): Promise<boolean> {
   if (mail.draft && draft !== mail.draft) return false;
   const ids = [...await draftIds(run)].filter(([, id]) => id === draft);
-  if (ids.length !== 1 || ids[0][0] !== revision) return false;
+  if (ids.length !== 1 || !await approved(ids[0][0])) return false;
   const [[id]] = ids;
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
   const current = raw && message(raw, true);
