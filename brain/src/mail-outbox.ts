@@ -334,21 +334,25 @@ export class MailOutbox {
     return this.courier.sent(mail, since, asked, (thread, at) => this.eligible(mail, since, thread, at));
   }
 
-  private async available(mail: MailCompose, { thread, id, at }: Receipt): Promise<boolean> {
+  private async acceptCopy(mail: MailCompose, { thread, id, at }: Receipt): Promise<boolean> {
     const row = this.row(mail.key);
-    if (row?.error === AMBIGUOUS) return false;
-    const home = row?.tried === undefined && this.homeSent(mail, row?.at ?? this.now());
-    if (home && thread) {
-      mail = homeReply(mail);
-      const markers = await this.markers(mail, thread);
-      const attempt = this.homeAttempt(mail, markers, undefined, home.at);
-      if (!attempt && !this.homeRows(mail, markers).some((one) => one.at === home.at && one.state == null)) return false;
-      if (attempt && (attempt.disputed(at && at % 1000 ? at : (at ?? 0) + 999) || (at ?? 0) < attempt.after)) return false;
-    } else if (row?.tried && at && !await this.eligible(mail, row.tried, thread, at)) return false;
+    if (!row || row.state === "gone" || row.error === AMBIGUOUS) return false;
+    const home = row.tried === undefined && this.homeSent(mail, row.at);
+    if (home) mail = homeReply(mail);
+    const markers = home && thread ? await this.markers(mail, thread) : undefined;
+    if (row.tried !== undefined && at && !await this.eligible(mail, row.tried, thread, at)) return false;
     const rivals = () => this.pending(mail).filter((other) => !home || other.tried !== undefined);
     const matches = id && rivals().length ? (await this.courier.evidence?.(mail.account, id).catch(() => undefined))?.matches : undefined;
-    if (this.row(mail.key)?.error === AMBIGUOUS) return false;
-    return !rivals().some(({ mail: other }) => other && (matches ? matches(other) : this.possible(mail, other)));
+    const current = this.row(mail.key);
+    if (current?.state !== row.state || current.error === AMBIGUOUS) return false;
+    if (rivals().some(({ mail: other }) => other && (matches ? matches(other) : this.possible(mail, other)))) return false;
+    if (home && markers) {
+      const attempt = this.homeAttempt({ ...mail, key: "" }, markers, undefined, home.at);
+      if (!attempt) return this.homeRows(mail, markers).some((one) => one.at === home.at && one.state == null);
+      if (attempt.disputed(at && at % 1000 ? at : (at ?? 0) + 999) || (at ?? 0) < attempt.after) return false;
+      attempt.confirm();
+    }
+    return true;
   }
 
   async check(key: string): Promise<boolean> {
@@ -362,7 +366,7 @@ export class MailOutbox {
       if (!read) return;
       const { copy } = read;
       checked = true;
-      if (copy && copy !== "earlier" && await this.available(mail, copy) && this.row(key)?.state === "unsure") await this.sent(mail, copy);
+      if (copy && copy !== "earlier" && await this.acceptCopy(mail, copy) && this.row(key)?.state === "unsure") await this.sent(mail, copy);
     });
     return checked;
   }
@@ -457,7 +461,7 @@ export class MailOutbox {
         this.sql.exec(`INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked)
           SELECT ?, ?, ?, '', '', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mail_from_home WHERE key = ?)`,
           crypto.randomUUID(), mail.account, mail.thread!, home.at, mail.key, home.asked, mail.key);
-        if (!copy || !await this.available(mail, copy).catch(() => false)) return this.set(mail.key, "unsure", NO_ANSWER);
+        if (!copy || !await this.acceptCopy(mail, copy).catch(() => false)) return this.set(mail.key, "unsure", NO_ANSWER);
         if (this.row(mail.key)?.state !== "held") return;
         this.sql.exec("UPDATE mail_outbox SET state = 'sending' WHERE key = ?", mail.key);
         return this.sent(mail, copy);
@@ -480,7 +484,7 @@ export class MailOutbox {
     for (let i = 0; i < 2; i++) {
       if (i) await new Promise((resolve) => setTimeout(resolve, this.recheckMs));
       const copy = await this.lookup(mail, since, asked).catch(() => undefined);
-      if (copy && copy !== "earlier" && await this.available(mail, copy).catch(() => false)) return this.sent(mail, copy);
+      if (copy && copy !== "earlier" && await this.acceptCopy(mail, copy).catch(() => false)) return this.sent(mail, copy);
     }
     this.set(mail.key, "unsure", this.row(mail.key)?.error === AMBIGUOUS ? AMBIGUOUS : NO_ANSWER);
   }
