@@ -1,4 +1,5 @@
 import type { MailRow } from "@/lib/mail"
+import { observedAt } from "@/lib/contacts"
 import { clock } from "@/lib/clock"
 import { FRESH_MS, type ContactDirectory, type Read } from "./contacts"
 import type { CalEvent, Inbound } from "./types"
@@ -78,8 +79,10 @@ export class ContactSources {
     const found = await Promise.race([Promise.resolve().then(() => find(query, limit)), late]).catch(() => undefined)
     clearTimeout(timer)
     if (epoch !== this.epoch) return
+    const at = Date.now()
+    if (found && query === "in:sent") for (const row of found.rows) observedAt.set(row, at)
     const partly = found?.errors.length ? prior?.rows.filter(row => !found.rows.some(other => other.account === row.account)) ?? [] : []
-    save(found ? { rows: [...found.rows, ...partly], state: found.errors.length ? "failed" : "ready", at: Date.now() } : { rows: prior?.rows ?? [], state: "failed", at: Date.now() })
+    save(found ? { rows: [...found.rows, ...partly], state: found.errors.length ? "failed" : "ready", at } : { rows: prior?.rows ?? [], state: "failed", at })
   }
 
   loadPhoto(contact: string) {
@@ -117,12 +120,23 @@ export class ContactSources {
     const rest = nextPage(message.events)
     if (rest !== undefined && rest > ask.from) this.askMeetings(rest, ask.to)
     const fresh = new Map(message.events.filter(event => event.attendees?.length).map(event => [event.id, event]))
+    const at = Date.now()
+    const checks = message.checks ?? []
+    const asOf = checks.length ? Math.min(at, Math.max(...checks.map(check => check.checked_at))) : at
+    const oldest = asOf - Math.max(0, message.age ?? 0)
+    const calendars = new Map(message.calendars.map(calendar => [calendar.id, calendar]))
+    for (const event of fresh.values()) {
+      const calendar = calendars.get(event.calendar)
+      const check = checks.find(c => c.slug === calendar?.source && (!c.key || c.key === calendar?.connection_key))
+      if (checks.length && (!check || check.status === "failed")) continue
+      observedAt.set(event, Math.min(oldest, check?.checked_at ?? at))
+    }
     const waiting = [...this.asks.values()].some(other => other.kind === "meetings")
     this.directory.set({
       calendars: message.calendars,
       meetings: {
         rows: [...meetings.rows.filter(event => !fresh.has(event.id) && (event.start < ask.from || event.start >= ask.to)), ...fresh.values()],
-        state: meetings.state === "failed" ? "failed" : waiting ? "loading" : "ready", at: Date.now(),
+        state: meetings.state === "failed" ? "failed" : waiting ? "loading" : "ready", at,
       },
     })
   }
