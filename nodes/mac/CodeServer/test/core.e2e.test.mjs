@@ -1305,6 +1305,8 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     });
     const partial = join(paths[0], "..", "..", files[0] + ".15.2");
     const note = join(paths[0], "..", "..", files[0] + ".notes");
+    const sidecar = join(paths[0], "..", ".DS_Store");
+    writeFileSync(sidecar, "keep");
     writeFileSync(partial, "part");
     writeFileSync(note, "keep");
 
@@ -1312,6 +1314,7 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     core.change({ op: "file.delete", file: files[0] });
     await core.wait("the first copy to go", () => !existsSync(paths[0]) && !existsSync(partial));
     assert.ok(!existsSync(pictures[0].link) && !existsSync(pictures[0].extra));
+    assert.equal(readFileSync(sidecar, "utf8"), "keep");
     assert.equal(readFileSync(note, "utf8"), "keep");
     assert.deepEqual(readFileSync(pictures[0].other), shots[0]);
     assert.deepEqual(readFileSync(pictures[1].link), shots[1]);
@@ -1326,10 +1329,54 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
       const reply = await core.wait("the Mac confirms removal", () => core.heard.find((frame) => frame.type === "runner.accept" && frame.command === command));
       assert.equal(reply.error, undefined);
     }
+    assert.equal(readFileSync(sidecar, "utf8"), "keep");
     for (const [i, { link, other, extra }] of pictures.entries()) {
       assert.ok(!existsSync(paths[i]) && !existsSync(link) && !existsSync(extra));
       assert.deepEqual(readFileSync(other), shots[i]);
     }
+  });
+
+  test("an explicit removal error keeps the same order for reconnect, without blocking an ordinary file", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const shot = picture();
+    const photo = mac.put("shot.png", shot);
+    const pdf = mac.put("plan.pdf", Buffer.from("%PDF-1.7"));
+    const thread = mac.thread(SIMPLE, { files: [photo, pdf] });
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    const [copy, plan] = pathsIn(mac.given()[0]);
+    const shown = join(mac.base, "userdata", "attachments");
+    const [link] = mac.copies()[1];
+    const sidecar = join(copy, "..", "keep.txt");
+    writeFileSync(sidecar, "keep");
+    const partial = join(copy, "..", "..", photo + ".15.2");
+    writeFileSync(partial, "part");
+
+    let key;
+    renameSync(shown, shown + ".away");
+    try {
+      writeFileSync(shown, "unavailable", { flag: "wx" });
+      core.change({ op: "file.delete", file: photo });
+      const order = core.orders().find(({ command }) => command.op === "forget" && command.files.includes(photo));
+      key = order.command.command;
+      await core.wait("a reported failure", () => core.heard.some((frame) => frame.type === "runner.accept" && frame.command === key && frame.error));
+      assert.ok(core.orders().some(({ n }) => n === order.n));
+      assert.deepEqual(readFileSync(copy), shot);
+      assert.ok(!existsSync(partial));
+      core.change({ op: "file.delete", file: pdf });
+      await core.wait("the PDF to go", () => !existsSync(plan));
+      assert.equal(mac.swift.down.filter((frame) => frame.type === "runner.command" && frame.command.command === key).length, 1);
+      await core.down();
+    } finally {
+      rmSync(shown, { force: true });
+      renameSync(shown + ".away", shown);
+    }
+    await core.listen();
+    await core.wait("the same removal to succeed", () => !core.orders().some(({ command }) => command.op === "forget"));
+    assert.ok(mac.swift.down.some((frame) => frame.type === "runner.ready" && frame.commands.some((order) => order.command === key)));
+    assert.ok(core.heard.some((frame) => frame.type === "runner.accept" && frame.command === key && !frame.error));
+    assert.ok(!existsSync(copy) && !existsSync(join(shown, link)));
+    assert.equal(readFileSync(sidecar, "utf8"), "keep");
   });
 
   test("a run waits for a file through a lost link and a killed helper, and his Stop doesn't wait for it", async () => {
