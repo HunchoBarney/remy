@@ -1785,7 +1785,7 @@ for (const second of ["lost", "refused"]) test(`replaying the first Home approva
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, replies().length], second === "lost" ? [[], true, 2] : [[item], undefined, 2], JSON.stringify({ counts, replay: [replay.type, replay.sent, replay.failed] }));
 });
 
-for (const lookup of ["hidden", "seconds", "offline", "both"]) test(`dismissing an uncertain Mail copy keeps Home's attempt unresolved: ${lookup}`, async (t) => {
+for (const lookup of ["hidden", "seconds", "offline", "both", "threadless", "later"]) test(`dismissing an uncertain Mail copy keeps Home's attempt unresolved: ${lookup}`, async (t) => {
   let now = Math.floor(Date.now() / 1000) * 1000;
   t.mock.method(Date, "now", () => now);
   const { mine, inside, item, say, compose, composio, restart } = await both(t, lookup === "both");
@@ -1799,13 +1799,14 @@ for (const lookup of ["hidden", "seconds", "offline", "both"]) test(`dismissing 
   mine.run = (tool, args) => {
     const data = run(tool, args) as any;
     if (tool === "GMAIL_SEND_EMAIL") mine.get(data.id)!.thread = data.threadId = "a";
+    if (lookup === "threadless" && tool === "GMAIL_SEND_EMAIL") return { id: data.id, labelIds: ["SENT"] };
     if (tool.startsWith("GMAIL_FETCH_")) {
       if (hidden && data.messages) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
       if (lookup === "seconds") for (const one of data.messages ?? [data]) if (one.labelIds?.includes("SENT")) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
     }
     return data;
   };
-  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : lookup === "offline" && tool.startsWith("GMAIL_FETCH_") ? { status: 503 } : undefined;
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" && lookup !== "threadless" ? "lost" : lookup === "offline" && tool.startsWith("GMAIL_FETCH_") ? { status: 503 } : undefined;
   const mail = compose("Noon?", { key: "compose-mail", thread: undefined });
   const send = async (host: any, key: string, thread?: string) => {
     await say({ type: "mail.send", compose: { ...mail, key, thread }, hold: 10_000 });
@@ -1815,7 +1816,7 @@ for (const lookup of ["hidden", "seconds", "offline", "both"]) test(`dismissing 
     await box.run();
     return box.item(key).state;
   };
-  assert.equal(await send(current, mail.key), "unsure");
+  assert.equal(await send(current, mail.key), lookup === "threadless" ? "sent" : "unsure");
   await say({ type: "mail.outbox.clear", key: mail.key });
   assert.deepEqual((await say({ type: "mail.outbox" })).items, []);
   const again = restart(true);
@@ -1824,6 +1825,15 @@ for (const lookup of ["hidden", "seconds", "offline", "both"]) test(`dismissing 
   composio.fault = undefined;
   const replay = await home();
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, composio.of("GMAIL_REPLY_TO_THREAD").length, composio.of("GMAIL_SEND_EMAIL").length], [[], true, 1, 1]);
+  if (lookup === "later") {
+    for (const [key, text] of [["compose-home", "Later"], ["compose-next", "Noon?"]]) {
+      const held = await say(fromHome(item, text, { key }));
+      assert.deepEqual([held.sent, held.failed?.[0].maybe_sent, composio.of("GMAIL_REPLY_TO_THREAD").length], [[], true, 1]);
+    }
+    const later = await say(fromHome(item, "Later", { key: "compose-next" }));
+    assert.deepEqual([later.sent, composio.of("GMAIL_REPLY_TO_THREAD").length, mine.messages.filter((one) => one.labels.includes("SENT")).map((one) => one.text)], [[item], 2, ["Noon?", "Later"]]);
+    return;
+  }
   if (lookup === "both") {
     assert.equal(await send(again, "compose-reply", "a"), "unsure");
     assert.equal(composio.of("GMAIL_REPLY_TO_THREAD").length, 1);

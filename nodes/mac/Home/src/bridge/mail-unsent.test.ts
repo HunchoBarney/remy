@@ -313,6 +313,46 @@ for (const primary of [true, false]) it(`waits for the submitted reply's own sav
   expect(of("mail.draft.discard")).toEqual([])
 })
 
+for (const restore of [true, false]) for (const undo of [true, false]) it(`an edit after a prior press keeps its own save across the new key, restore: ${restore}, undo: ${undo}`, async () => {
+  const draft = { ...words, draft: "d1", opened: "m2", saved: "saved" as const }
+  if (restore) {
+    const first = open()
+    first.desk.composer("k1", draft)
+    first.desk.submit("k1")
+    first.desk.dispose()
+  }
+  const t = open()
+  if (restore) {
+    await t.outbox([])
+    expect(t.composers().k1.opened).toBeUndefined()
+    expect(t.of("mail.list").some((one) => one.view.label === "DRAFT")).toBe(true)
+    await t.say("mail.list", { type: "mail.page", left: 0, page: { account: "work", rows: [{ account: "work", id: "t1", draft: true, subject: "Dinner" }] } })
+    await t.say("mail.thread", inGmail({ text: words.text }))
+    expect(t.composers().k1.other?.review?.opened).toBe("m2")
+    t.desk.writing.settle("k1", false)
+  } else t.desk.composer("k1", { ...draft, pressed: "same" })
+  t.desk.composer("k1", { text: "Saturday?", touched: true })
+  expect(t.composers().k1.pressed).toBe("changed")
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.of("mail.draft.save")[0].compose).toMatchObject({ key: "k1", opened: "m2", draft: "d1" })
+  t.desk.submit("k1")
+  const key = t.desk.snapshot().outbox[0].key
+  expect(key).not.toBe("k1")
+  const back = undo && t.desk.takeBack(key)
+  expect(t.of("mail.send")).toEqual([])
+  await t.say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m3" })
+  if (back) {
+    await back
+    expect(t.of("mail.send")).toEqual([])
+    const [writer] = Object.values(t.composers())
+    expect(writer).toMatchObject({ text: "Saturday?", draft: "d1", opened: "m3" })
+    t.desk.submit(writer.key)
+  }
+  expect(t.of("mail.send")).toMatchObject([{ compose: { draft: "d1", opened: "m3", text: "Saturday?" } }])
+  expect(t.of("mail.send")[0].compose.key).not.toBe("k1")
+  expect(t.of("mail.draft.discard")).toEqual([])
+})
+
 for (const action of ["undo", "again", "conflict", "stopped", "unverified"]) it(`submitting a standalone draft while its second save is pending: ${action}`, async () => {
   const { desk, say, of, composers, sync } = open("home-a", ["work"])
   desk.composer("k1", { ...words, touched: true })
