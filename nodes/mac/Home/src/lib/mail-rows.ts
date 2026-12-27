@@ -1,6 +1,13 @@
-import type { MailChange, MailMessage, MailRow, MailThread, MailView } from "./mail"
+import type { LabelEdit, MailAccount, MailChange, MailMessage, MailRow, MailThread, MailView } from "./mail"
 
 export const mailKey = (row: { account: string; id: string }) => row.account + ":" + row.id
+
+export function changeLabel(box: MailAccount, account: string, label: string, edit: LabelEdit): MailAccount {
+  if (box.key !== account || edit.kind === "apply" || edit.kind === "remove") return box
+  const labels = box.labels.filter((item) => item.id !== label)
+  if ("name" in edit) labels.push({ ...box.labels.find((item) => item.id === label), id: label, name: edit.name, kind: "user" })
+  return { ...box, labels }
+}
 
 /** What a change adds to a conversation's labels and takes off them. */
 function edit(change: MailChange): { add: string[]; drop: string[] } {
