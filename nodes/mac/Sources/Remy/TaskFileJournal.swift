@@ -109,10 +109,10 @@ extension TaskFileCopies {
         }
     }
 
-    func retryScope() throws -> Retry {
+    func retryScope(list: (Folder) throws -> [String]) throws -> Retry {
         var retry = Retry(harness: harness, files: files, marker: try pending())
         guard let runs = try harness.child("runs") else { return retry }
-        for run in try runs.names() {
+        for run in try list(runs) {
             guard let record = try Record(run, in: runs) else { continue }
             var proofs: [String: Proof] = [:]
             for input in record.journal.inputs { proofs[input.id] = record.proof(input.id) }

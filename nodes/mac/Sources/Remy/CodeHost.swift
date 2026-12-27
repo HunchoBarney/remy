@@ -14,6 +14,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
     var taskCleanupIncomplete: () -> Void = {}
+    var taskRunNames: (TaskFileCopies.Folder) throws -> [String] = { try $0.names() }
     var signedInOwner: () -> UUID? = { nil }
     private var warned = false
     private var cleanupRequests: [UUID: TaskFileCopies.Retry] = [:]
@@ -56,7 +57,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                     return !marked
                 }
             } else {
-                cleanupRequests[owner] = try copies.retryScope()
+                cleanupRequests[owner] = try copies.retryScope(list: taskRunNames)
             }
             guard account != owner || sessions == nil else {
                 if !marked { warnAboutTaskCleanup() }

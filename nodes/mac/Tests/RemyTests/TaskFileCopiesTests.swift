@@ -664,6 +664,90 @@ struct TaskFileCopiesTests {
         for (url, bytes) in later { #expect(try Data(contentsOf: url) == bytes) }
     }
 
+    @Test(arguments: ["released", "busy", "replaced"])
+    func rejoinDuringCapture(_ phase: String) async throws {
+        defer { try? fm.removeItem(at: root) }
+        let home = try self.home("two", account: "same")
+        let owner = try #require(home.codeAccount())
+        let old = try fixture(home)
+        let base = root.appending(path: "two")
+        let cache = try #require(try TaskFileCopies(in: base, account: owner))
+        try cache.mark()
+        let marker = old.helper.appending(path: "harness/files/.cleanup-pending")
+        let first = CodeHost()
+        first.directory = { base }
+        let second = home.window.codeHost
+        second.signedInOwner = { owner }
+        second.helperExecutable = { nil }
+        let next = "run_" + UUID().uuidString.lowercased()
+        let key = "fil_" + UUID().uuidString.lowercased()
+        let source = old.helper.appending(path: "harness/files/\(next)/\(key)/new.gif")
+        let image = old.helper.appending(path: "userdata/attachments/test-\(key.dropFirst(4)).gif")
+        let journal = old.helper.appending(path: "harness/runs/\(next)/run.json")
+        let helper = Process()
+        let input = Pipe(), ready = Pipe()
+        helper.standardInput = input
+        helper.standardOutput = ready
+        helper.executableURL = URL(filePath: "/usr/bin/env")
+        helper.currentDirectoryURL = URL(filePath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "CodeServer")
+        helper.arguments = ["node", "--input-type=module", "-e", """
+            import fs from "node:fs";
+            import { join } from "node:path";
+            import { own } from "./src/owner.ts";
+            import { Journal } from "./src/core/journal.ts";
+            import { SentFiles } from "./src/core/files.ts";
+            import assert from "node:assert/strict";
+            const [,base,runId,id,phase] = process.argv;
+            const lock = await own(base, assert.fail);
+            const files = [{id, name:"new.gif", type:"image/gif", size:6}];
+            const journal = Journal.create(join(base,"harness","runs"), runId, {runId,files});
+            const store = new SentFiles({root:join(base,"harness","files"), shown:join(base,"userdata","attachments"),
+                journal:() => journal, ask:part => queueMicrotask(() => store.got({...part,data:"R0lGODlh"}))});
+            const text = await store.bring({runId,work:runId,files,text:"",signal:new AbortController().signal});
+            assert.equal(store.attach("test",text).length, 1);
+            fs.writeSync(1, "!");
+            if (phase === "busy") assert.equal(fs.readSync(0, Buffer.alloc(1)), 1);
+            lock.close();
+            """, old.helper.path, next, key, phase]
+        defer { if helper.isRunning { helper.terminate() } }
+        var saved: Data?
+        var scans = 0
+        first.taskRunNames = { runs in
+            scans += 1
+            try #require(scans == 1)
+            try #require(try cache.pending() != nil)
+            second.resumeTaskCleanup()
+            try #require(try cache.pending() == nil)
+            try #require(!fm.fileExists(atPath: old.picture.path))
+            try second.attach(to: WKWebView(), account: owner)
+            try helper.run()
+            try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data([33]))
+            if phase != "busy" { helper.waitUntilExit() }
+            if phase == "replaced" { try cache.mark() }
+            saved = try Data(contentsOf: journal)
+            return try runs.names()
+        }
+        first.resumeTaskCleanup()
+        let original = try #require(saved)
+        if phase == "busy" {
+            try input.fileHandleForWriting.write(contentsOf: Data([1]))
+            helper.waitUntilExit()
+        }
+        try #require(helper.terminationStatus == 0)
+        if phase == "replaced" {
+            try #require(try cache.pending() != nil)
+            try fm.removeItem(at: marker)
+        }
+        #expect(await second.shutdown())
+        first.resumeTaskCleanup()
+        #expect(scans == 1)
+        #expect(try cache.pending() == nil)
+        #expect((try? Data(contentsOf: source)) == Data("GIF89a".utf8))
+        #expect((try? Data(contentsOf: image)) == Data("GIF89a".utf8))
+        #expect(try Data(contentsOf: journal) == original)
+    }
+
     @Test func aLookalikeFlagCannotAuthorizeRemoval() throws {
         defer { try? fm.removeItem(at: root) }
         let link = try home("two", account: "same")
