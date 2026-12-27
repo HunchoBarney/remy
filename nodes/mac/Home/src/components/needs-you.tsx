@@ -248,7 +248,7 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
           <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground aria-disabled:opacity-50" disabled={writing[target]} aria-disabled={stale.feed !== undefined} onClick={later}>Not now</Button>
           {(draft === undefined && !drafting) || item.maybe_sent ? (
             <Button data-live size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => openDetail({ kind: "feed", id: item.id })}>Reply</Button>
-          ) : behind ? (
+          ) : behind || item.app === "gmail" ? (
             <Button data-live size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => edit()}>Review</Button>
           ) : (
             <>

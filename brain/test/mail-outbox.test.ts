@@ -1,3 +1,4 @@
+import { reviewing } from "./reviewing.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ComposioApps, connectionKey } from "../src/apps.ts";
@@ -25,11 +26,14 @@ function setup() {
     sql, push: (items) => { pushed.push(items); }, wake: () => {}, timeZone: async () => "America/Los_Angeles", readMs: 60, recheckMs: 1,
   });
   let desk = wake();
-  const ask = async (message: Record<string, unknown>): Promise<any> => {
+  const socket = {};
+  const ask = reviewing(async (message) => {
     let last: unknown;
-    await desk.handle({ id: "1", ...message } as MailRequest, (answer) => { last = answer; });
+    const frame = { id: "1", ...message } as MailRequest;
+    desk.reviewSession(frame, { home: desk, socket, live: () => true });
+    await desk.handle(frame, (answer) => { last = answer; });
     return last;
-  };
+  });
   const send = (compose: Partial<MailCompose> = {}, hold = 0) => ask({ type: "mail.send", hold, compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", ...compose } });
   /** Waits for the outbox to come to rest and returns what it says. */
   const rest = async (): Promise<MailOut[]> => {
@@ -229,9 +233,9 @@ test("once its copy was found, a restart never sends it again, even if Gmail sho
 test("a send found in Sent, now or after a restart, leaves no draft behind", async () => {
   for (const restarts of [false, true]) {
     const { composio, mine, ask, send, restart, rest, desk } = setup();
-    const { draft } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
     composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? restarts ? "hang" : "lost" : undefined;
-    await send({ draft });
+    await send({ draft, opened });
     if (restarts) {
       while (!composio.of("GMAIL_SEND_EMAIL").length) await pause(1);
       mine.add({ from: "Kay <kay@work.example>", to: "priya@acme.example", subject: "Lunch", text: "Noon?", labels: ["SENT"], at: Date.now() });
@@ -266,6 +270,743 @@ test("no answer and nothing in Sent is unsure, never sent again on its own, and 
   await send();
   assert.equal((await rest())[0].state, "sent");
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
+});
+
+test("a repeated send after a restart only checks Sent while the accepted copy is delayed", async (t) => {
+  const { composio, mine, ask, send, rest, restart } = setup();
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
+  const run = mine.run.bind(mine);
+  const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  await send({ draft, opened });
+  assert.equal((await rest())[0].state, "unsure");
+  assert.equal(mine.messages.filter((one) => one.labels.includes("SENT")).length, 1);
+  restart();
+  composio.fault = undefined;
+  await send({ draft, opened });
+  const [out] = await rest();
+  assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, out.state, out.compose?.text, mine.drafts.has(draft)], [1, "unsure", "Noon?", true]);
+  hidden.mock.restore();
+  await send({ draft, opened });
+  assert.deepEqual([(await rest())[0].state, mine.drafts.size, composio.of("GMAIL_SEND_EMAIL").length], ["sent", 0, 1]);
+});
+
+test("finding a delayed send never deletes a new draft revision in Gmail", async (t) => {
+  for (const change of [{ body: "Later?" }, { subject: "Dinner" }, { bcc: ["sam@acme.example"] }, { attachment: [{ name: "new.pdf", mimetype: "application/pdf", s3key: "file" }] }]) {
+    const { composio, mine, ask, send, rest, restart } = setup();
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
+    const run = mine.run.bind(mine);
+    const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+    composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+    await send({ draft, opened });
+    assert.equal((await rest())[0].state, "unsure");
+    hidden.mock.restore();
+    mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, recipient_email: "priya@acme.example", body: "Noon?", subject: "Lunch", ...change });
+    const edited = mine.drafts.get(draft);
+    assert.ok(edited);
+    restart();
+    const answer = await ask({ type: "mail.outbox", check: "compose-1" });
+    assert.deepEqual([answer.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, composio.of("GMAIL_SEND_EMAIL").length], ["sent", edited, 0, 1]);
+  }
+});
+
+test("an uploaded file goes with a new message, but only its unchanged saved revision can be retired", async (t) => {
+  for (const scenario of ["immediate", "delayed", "removed", "replaced", "unknown"]) {
+    const { ask, send, mine, composio, restart, rest, sql } = setup();
+    const files = [{ key: "uploaded-1", name: "menu.pdf", mime: "application/pdf", size: 10 }];
+    const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", files };
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+    const original = mine.drafts.get(draft)!;
+    assert.equal(mine.get(original)?.files?.length, 1);
+    const run = mine.run.bind(mine);
+    const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+    if (scenario !== "immediate") composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+    await send({ ...compose, draft, opened });
+    const [out] = await rest();
+    hidden.mock.restore();
+    if (scenario !== "immediate") {
+      assert.deepEqual([out.state, mine.drafts.get(draft)], ["unsure", original]);
+      if (scenario === "removed" || scenario === "replaced") {
+        const edited = mine.add({ from: mine.address, to: compose.to[0], subject: compose.subject, text: compose.text, labels: ["DRAFT"],
+          files: scenario === "removed" ? [] : [{ id: "replacement", name: files[0].name, mime: files[0].mime, size: files[0].size }] });
+        mine.drafts.set(draft, edited.id);
+      }
+      if (scenario === "unknown") sql.exec("DELETE FROM feed_made WHERE draft = ?", draft);
+      restart();
+      assert.equal((await ask({ type: "mail.outbox", check: compose.key })).items[0].state, "sent");
+    } else assert.equal(out.state, "sent");
+    const unchanged = scenario === "immediate" || scenario === "delayed";
+    assert.deepEqual([mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [!unchanged, unchanged ? 1 : 0], scenario);
+    assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_SEND_DRAFT").length], [1, 0]);
+  }
+});
+
+for (const delayed of [false, true]) test(`a new message keeps a different Remy save with the same file metadata on ${delayed ? "Check Sent" : "delivery"}`, async (t) => {
+  for (const when of ["before", "same composer", "during Undo", "same upload during Undo"]) {
+    const { ask, send, mine, composio, desk, restart, rest, sql } = setup();
+    const file = { key: "upload-A", name: "menu.pdf", mime: "application/pdf", size: 10 };
+    const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", files: [file] };
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+    const original = mine.drafts.get(draft);
+    const during = when.includes("Undo"), same = when === "same upload during Undo";
+    const replacement = { ...compose, draft, opened, key: when === "same composer" || same ? compose.key : "compose-2", files: [{ ...file, key: same ? file.key : "upload-B" }] };
+    let release = () => {}, entered = () => {};
+    const updating = new Promise<void>((resolve) => { entered = resolve; });
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    composio.delay = (tool) => {
+      if (tool !== "GMAIL_UPDATE_DRAFT") return;
+      entered();
+      return during ? waiting : undefined;
+    };
+    const saving = ask({ type: "mail.draft.save", compose: replacement });
+    if (during) {
+      await updating;
+      const box = desk().outbox;
+      t.after(() => { for (const timer of (box as any).timers.values()) clearTimeout(timer); });
+      assert.equal((await send({ ...compose, draft, opened }, 30_000)).items[0].state, "held");
+      release();
+    }
+    assert.equal((await saving).draft, draft);
+    const edited = mine.drafts.get(draft);
+    assert.ok(edited && edited !== original);
+    const run = mine.run.bind(mine);
+    const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+    if (delayed) composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+    if (during) {
+      sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 1);
+      await desk().outbox.run();
+    } else await send({ ...compose, draft, opened });
+    const [out] = await rest();
+    hidden.mock.restore();
+    assert.deepEqual([out.state, composio.of("GMAIL_SEND_EMAIL").length], ["failed", 0], when);
+    if (delayed) {
+      restart();
+      assert.equal((await ask({ type: "mail.outbox", check: compose.key })).items[0].state, "failed");
+      assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
+    }
+    assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [edited, 0], when);
+  }
+});
+
+for (const mode of ["page", "last page", "unidentified", "preview", "unreadable", "truncated", "partial", "newline page", "clipped page", "different page", "subject page", "no subject page", "no recipient page", "no Cc page", "no size page", "no file ID page", "no filename page", "no type page", "other"]) {
+  test("Check Sent requires complete standalone results: " + mode, async (t) => {
+    const { ask, send, mine, composio, restart, rest } = setup();
+    const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", ...(mode === "no Cc page" && { cc: ["cc@acme.example"] }), ...(["no size page", "no file ID page", "no filename page", "no type page"].includes(mode) && { files: [{ key: "menu", name: "menu.pdf", mime: "application/pdf", size: 10 }] }) };
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose: original });
+    assert.ok(draft && opened);
+    const reopened = { ...original, draft, opened, key: "compose-2" };
+    const run = mine.run.bind(mine);
+    let hidden = true;
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_FETCH_EMAILS") {
+        if (hidden) return { messages: [] };
+        if (mode === "partial") data.next_page_token = "more";
+        if (mode === "unidentified") delete data.messages[0].messageId;
+        if (["preview", "truncated", "unreadable"].includes(mode)) {
+          delete data.messages[0].messageText;
+          if (mode === "truncated") data.messages[0].preview.body = "No";
+        }
+        if (args.page_token) {
+          const row = data.messages[0];
+          if (mode === "newline page") row.messageText += "\r\n";
+          if (mode === "clipped page") row.messageText = "No";
+          if (mode === "different page") row.messageText = row.preview.body = "Elsewhere";
+          if (mode === "subject page") row.subject = "Something else";
+        }
+      }
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && !hidden && args.message_id === copy.id) {
+        if (mode === "no size page") delete data.payload.parts[1].body.size;
+        if (mode === "no file ID page") delete data.payload.parts[1].body.attachmentId;
+        if (mode === "no filename page") delete data.payload.parts[1].filename;
+        if (mode === "no type page") delete data.payload.parts[1].mimeType;
+        const field = mode === "no recipient page" ? "To" : mode === "no subject page" ? "Subject" : mode === "no Cc page" ? "Cc" : undefined;
+        if (field) {
+          delete data[field.toLowerCase()];
+          data.payload.headers = data.payload.headers.filter((h: any) => h.name !== field);
+        }
+      }
+      return data;
+    });
+    composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+    await send(reopened);
+    assert.deepEqual([(await rest())[0].state, mine.drafts.get(draft)], ["unsure", opened]);
+    restart();
+    const copy = mine.messages.find((one) => one.labels.includes("SENT"))!;
+    hidden = false;
+    if (mode.endsWith("page")) for (let i = 1; i <= (mode === "last page" ? 20 : 19); i++) mine.add({ ...copy, id: "other" + i, text: "Elsewhere", at: copy.at + i });
+    if ((mode.endsWith("page") && mode !== "last page") || ["unidentified", "unreadable"].includes(mode)) mine.add({ ...copy, id: "second", at: copy.at + 25 });
+    if (mode === "other") mine.add({ ...copy, id: "unrelated", text: "Other", at: copy.at + 25 });
+    composio.fault = (tool, _account, args) => mode === "unreadable" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === "second" ? { status: 503 } : undefined;
+    const checked = await ask({ type: "mail.outbox", check: reopened.key });
+    if (mode.endsWith("page")) assert.ok(composio.of("GMAIL_FETCH_EMAILS").some(({ args }) => args.page_token === "20"));
+    const verified = mode === "preview" || mode === "truncated" || mode === "last page" || mode === "other";
+    assert.equal(checked.checked, verified ? reopened.key : undefined);
+    assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, composio.of("GMAIL_SEND_EMAIL").length],
+      [verified ? "sent" : "unsure", verified ? undefined : opened, verified ? 1 : 0, 1]);
+  });
+}
+
+for (const delayed of [false, true]) test(`a new message can change keys before ${delayed ? "Check Sent" : "delivery"} and retire only the approved save`, async (t) => {
+  for (const when of ["reopened", "edited", "undo", "undo with replacement"]) {
+    const { ask, send, mine, composio, restart, rest } = setup();
+    const file = { key: "upload-A", name: "menu.pdf", mime: "application/pdf", size: 10 };
+    const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", ...(when === "reopened" ? {} : { files: [file] }) };
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose: original });
+    const reopened = { ...original, draft, opened, key: "compose-2", text: when === "edited" ? "One?" : original.text };
+    if (when === "edited") {
+      const saved = await ask({ type: "mail.draft.save", compose: reopened });
+      assert.equal(saved.draft, draft);
+      assert.ok(saved.opened && saved.opened !== opened);
+      reopened.opened = saved.opened;
+    }
+    if (when.startsWith("undo")) {
+      assert.equal((await send({ ...original, draft, opened }, 30_000)).items[0].state, "held");
+      assert.equal((await ask({ type: "mail.unsend", key: original.key })).items.length, 0);
+      assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
+    }
+    const changed = when === "undo with replacement";
+    if (changed) {
+      const replacement = { ...original, draft, opened, key: "compose-3", files: [{ ...file, key: "upload-B" }] };
+      assert.equal((await ask({ type: "mail.draft.save", compose: replacement })).draft, draft);
+    }
+    const revision = mine.drafts.get(draft);
+    assert.ok(revision);
+    const run = mine.run.bind(mine);
+    const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+    if (delayed) composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+    await send(reopened);
+    const [out] = await rest();
+    hidden.mock.restore();
+    if (changed) assert.equal(out.state, "failed");
+    else if (delayed) {
+      assert.deepEqual([out.state, mine.drafts.get(draft)], ["unsure", revision]);
+      restart();
+      assert.equal((await ask({ type: "mail.outbox", check: reopened.key })).items[0].state, "sent");
+    } else assert.equal(out.state, "sent");
+    assert.deepEqual(composio.of("GMAIL_SEND_EMAIL").map(({ args }) => args.attachment?.[0].s3key), changed ? [] : [reopened.files?.[0].key]);
+    assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [changed ? revision : undefined, changed ? 0 : 1], when);
+  }
+});
+
+for (const delayed of [false, true]) test(`Undo cannot adopt an identical newer save on ${delayed ? "Check Sent" : "delivery"}`, async (t) => {
+  for (const attached of [false, true]) {
+    const { ask, send, mine, composio, rest, restart } = setup();
+    const files = attached ? [{ key: "upload", name: "menu.pdf", mime: "application/pdf", size: 10 }] : [];
+    const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", files };
+    const { draft } = await ask({ type: "mail.draft.save", compose });
+    const opened = mine.drafts.get(draft);
+    assert.ok(opened);
+    const first = { ...compose, draft, opened };
+    await send(first, 30_000);
+    await ask({ type: "mail.unsend", key: first.key });
+    assert.equal((await ask({ type: "mail.draft.save", compose: { ...first, key: "compose-2" } })).draft, draft);
+    const newer = mine.drafts.get(draft);
+    assert.notEqual(newer, opened);
+    const run = mine.run.bind(mine);
+    const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+    if (delayed) composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+    await send({ ...first, key: "compose-3" });
+    const [out] = await rest();
+    hidden.mock.restore();
+    assert.equal(out.state, "failed");
+    if (delayed) {
+      restart();
+      assert.equal((await ask({ type: "mail.outbox", check: "compose-3" })).items[0].state, "failed");
+    }
+    assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, composio.of("GMAIL_SEND_EMAIL").length], [newer, 0, 0]);
+  }
+});
+
+for (const mismatch of ["words", "filename", "upload", "missing", "subject", "both", "trimmed", "quoted"]) test(`Check Sent rejects a standalone near match: ${mismatch}`, async () => {
+  const { ask, send, mine, composio, rest, restart } = setup();
+  const file = { key: "upload", name: "menu.pdf", mime: "application/pdf", size: 10 };
+  const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: mismatch === "trimmed" ? "Noon?\n" : "Noon?", files: [file] };
+  const { draft } = await ask({ type: "mail.draft.save", compose });
+  const opened = mine.drafts.get(draft);
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
+  const reopened = { ...compose, key: "compose-2", draft, opened };
+  await send(reopened);
+  assert.equal((await rest())[0].state, "unsure");
+  mine.add({ from: mine.address, to: compose.to[0], subject: mismatch === "subject" ? "Re: Lunch" : "Lunch",
+    text: mismatch === "words" || mismatch === "both" ? "Not at noon?" : mismatch === "quoted" ? "Noon?\n\nOn Dec 27, Priya wrote:\n> Lunch?" : "Noon?", at: Date.now(), labels: ["SENT"],
+    files: mismatch === "missing" ? [] : [{ id: mismatch === "upload" ? "another" : file.key, name: mismatch === "filename" || mismatch === "both" ? "other.pdf" : file.name, mime: file.mime, size: file.size }] });
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: reopened.key });
+  assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, composio.of("GMAIL_SEND_EMAIL").length], ["unsure", opened, 0, 1]);
+});
+
+for (const change of ["replaced", "unknown"]) test(`a standalone Gmail attachment cannot go after its revision is ${change}`, async (t) => {
+  const { mine, composio, send, rest, sql, desk } = setup();
+  const saved = (id: string) => mine.add({ from: mine.address, to: "priya@acme.example", text: "Noon?", subject: "Lunch", labels: ["DRAFT"], files: [{ id, name: "menu.pdf", mime: "application/pdf" }] }).id;
+  const opened = saved("one");
+  mine.drafts.set("d1", opened);
+  const box = desk().outbox;
+  t.after(() => { for (const timer of (box as any).timers.values()) clearTimeout(timer); });
+  const compose = { draft: "d1", draft_files: true as const, ...(change === "replaced" && { opened }) };
+  await send(compose, 30_000);
+  const current = change === "replaced" ? saved("two") : opened;
+  mine.drafts.set("d1", current);
+  sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 1);
+  await box.run();
+  assert.deepEqual([(await rest())[0].state, mine.drafts.get("d1"), composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_SEND_DRAFT").length], ["failed", current, 0, 0]);
+});
+
+test("a standalone approval without a displayed revision cannot retire the latest draft", async () => {
+  const { ask, mine, composio, send, rest } = setup();
+  const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  assert.ok(opened);
+  await send({ ...compose, draft });
+  assert.deepEqual([(await rest())[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["sent", opened, 0]);
+});
+
+for (const clear of [false, true]) test(`a confirmed standalone delivery cannot settle another approval${clear ? " after clearing and restarting" : ""}`, async () => {
+  const { ask, send, mine, composio, rest, restart } = setup();
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
+  await send({ ...compose, draft, opened });
+  assert.equal((await rest())[0].state, "unsure");
+  composio.fault = undefined;
+  await send({ ...compose, key: "compose-B" });
+  assert.equal((await rest()).find((item) => item.key === "compose-B")?.state, "sent");
+  assert.equal(mine.messages.filter((one) => one.labels.includes("SENT")).length, 1);
+  if (clear) {
+    await ask({ type: "mail.outbox.clear", key: "compose-B" });
+    restart();
+  }
+  const reads = composio.of("GMAIL_FETCH_EMAILS").length;
+  const checked = await ask({ type: "mail.outbox", check: compose.key });
+  assert.equal(checked.checked, compose.key);
+  assert.equal(composio.of("GMAIL_FETCH_EMAILS").length, reads + 1);
+  assert.deepEqual([checked.items.find((item: MailOut) => item.key === compose.key).state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["unsure", opened, 0]);
+  await send({ ...compose, draft, opened });
+  assert.equal((await rest()).find((item) => item.key === compose.key)?.state, "unsure");
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 2);
+});
+
+for (const route of ["saved files", "reply"]) test("the same Sent evidence from another delivery stays disputed: " + route, async () => {
+  const { ask, mine, send, rest, composio, restart } = setup();
+  const files = [{ key: "upload", name: "menu.pdf", mime: "application/pdf", size: 10 }];
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: route === "reply" ? "Re: Lunch" : "Lunch", text: "Noon?", ...(route !== "reply" && { files }) };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
+  await send({ ...compose, draft, opened });
+  assert.equal((await rest())[0].state, "unsure");
+  composio.fault = undefined;
+  const other = { ...compose, key: "compose-B" };
+  if (route === "reply") {
+    const { thread } = mine.add({ from: compose.to[0], subject: "Lunch" });
+    await send({ ...other, thread });
+  } else {
+    const saved = await ask({ type: "mail.draft.save", compose: other });
+    assert.ok(saved.draft && saved.draft !== draft);
+    await send({ ...other, files: undefined, draft_files: true, draft: saved.draft, opened: saved.opened });
+  }
+  assert.equal((await rest()).find((item) => item.key === other.key)?.state, "sent");
+  assert.equal(mine.messages.filter((one) => one.labels.includes("SENT")).length, 1);
+  await ask({ type: "mail.outbox.clear", key: other.key });
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: compose.key });
+  assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["unsure", opened, 0]);
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
+});
+
+for (const delayed of [false, true]) test("an accepted send preserves a newer upload on " + (delayed ? "Check Sent" : "delivery"), async (t) => {
+  const { ask, composio, mine, rest, restart, send } = setup();
+  const file = { key: "upload-A", name: "menu.pdf", mime: "application/pdf", size: 10 };
+  const mail = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", files: [file] };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose: mail });
+  const run = mine.run.bind(mine);
+  const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+  if (delayed) composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  composio.delay = async (tool) => {
+    if (tool === "GMAIL_SEND_EMAIL") run("GMAIL_UPDATE_DRAFT", { draft_id: draft, recipient_email: mail.to[0], subject: mail.subject, body: mail.text, attachment: [{ s3key: "upload-B", name: file.name, mimetype: file.mime }] });
+  };
+  await send({ ...mail, draft, opened });
+  const [out] = await rest();
+  hidden.mock.restore();
+  const newer = mine.drafts.get(draft);
+  assert.ok(newer && newer !== opened);
+  if (delayed) {
+    assert.equal(out.state, "unsure");
+    restart();
+    assert.equal((await ask({ type: "mail.outbox", check: mail.key })).items[0].state, "sent");
+  } else assert.equal(out.state, "sent");
+  assert.deepEqual(composio.of("GMAIL_SEND_EMAIL").map(({ args }) => args.attachment[0].s3key), [file.key]);
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [newer, 0]);
+});
+
+for (const timing of ["visible", "delayed", "cleared", "later success", "same instant"]) test("a prior delivery in the same second is not proof of a later one: " + timing, async (t) => {
+  const { mine, composio, send, rest, ask, restart } = setup();
+  let clock = Math.floor(Date.now() / 1000) * 1000;
+  t.mock.method(Date, "now", () => clock);
+  const mail = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose: mail });
+  await send({ ...mail, key: "compose-B" });
+  assert.equal((await rest())[0].state, "sent");
+  if (timing === "cleared") await ask({ type: "mail.outbox.clear", key: "compose-B" });
+  if (timing !== "same instant") clock += 500;
+  const run = mine.run.bind(mine);
+  const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => timing !== "visible" && tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+  const delivered = timing === "later success";
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? delivered ? "lost" : { status: 503 } : undefined;
+  await send({ ...mail, draft, opened });
+  assert.equal((await rest()).find((row) => row.key === mail.key)?.state, "unsure");
+  hidden.mock.restore();
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: mail.key });
+  assert.deepEqual([checked.items.find((row: MailOut) => row.key === mail.key).state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length],
+    delivered ? ["sent", undefined, 1] : ["unsure", opened, 0]);
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 2);
+});
+
+test("reusing a key with no draft fields continues its successful save on the same Brain", async () => {
+  const { mine, ask, composio } = setup();
+  const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "One" };
+  const first = await ask({ type: "mail.draft.save", compose: original });
+  const saved = await ask({ type: "mail.draft.save", compose: { ...original, draft: first.draft, opened: first.opened, text: "In Gmail" } });
+  const continued = await ask({ type: "mail.draft.save", compose: { ...original, text: "Local edits" } });
+  assert.deepEqual([continued.draft, mine.drafts.size, mine.get(continued.opened)?.text, composio.of("GMAIL_UPDATE_DRAFT").length], [saved.draft, 1, "Local edits", 2]);
+});
+
+test("a detached local copy creates another draft even if the previous autosave finished on this Brain", async () => {
+  const { mine, ask, composio } = setup();
+  const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "One" };
+  const first = await ask({ type: "mail.draft.save", compose: original });
+  const saved = await ask({ type: "mail.draft.save", compose: { ...original, draft: first.draft, opened: first.opened, text: "In Gmail" } });
+  assert.ok(first.draft === saved.draft && first.opened !== saved.opened);
+  const local = await ask({ type: "mail.draft.save", compose: { ...original, key: "compose-2", text: "Local edits" } });
+  assert.ok(local.draft && local.draft !== saved.draft);
+  assert.deepEqual([...mine.drafts.values()].map((id) => mine.get(id)?.text).sort(), ["In Gmail", "Local edits"]);
+  assert.deepEqual([mine.drafts.get(saved.draft), composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [saved.opened, 1, 0]);
+});
+
+for (const timing of ["before", "during"]) test("a standalone draft changes " + timing + " dispatch", async () => {
+  const { ask, mine, send, rest, composio } = setup();
+  const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  const next = mine.add({ from: mine.address, subject: "Lunch", text: "One?", labels: ["DRAFT"] });
+  if (timing === "before") mine.drafts.set(draft, next.id);
+  else composio.delay = async (tool) => { if (tool === "GMAIL_SEND_EMAIL") mine.drafts.set(draft, next.id); };
+  await send({ ...compose, draft, opened });
+  const [out] = await rest();
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [next.id, 0]);
+  assert.deepEqual([out.state, composio.of("GMAIL_SEND_EMAIL").length], timing === "before" ? ["failed", 0] : ["sent", 1]);
+});
+
+for (const other of ["Do not approve", "Approve", "same prefix"]) test("a reply cannot reuse another approval's receipt: " + other, async () => {
+  const { ask, mine, send, rest, composio, restart } = setup();
+  const { thread } = mine.add({ from: "priya@acme.example", subject: "Lunch" });
+  const prefix = other === "same prefix" ? "x".repeat(300) : "";
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+  await send({ thread, text: prefix + "Approve" });
+  assert.equal((await rest())[0].state, "unsure");
+  composio.fault = undefined;
+  await send({ thread, text: prefix + other, key: "compose-2" });
+  assert.equal((await rest()).find((out) => out.key === "compose-2")?.state, "sent");
+  await ask({ type: "mail.outbox.clear", key: "compose-2" });
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: "compose-1" });
+  assert.deepEqual([checked.items[0].state, composio.of("GMAIL_REPLY_TO_THREAD").length], ["unsure", 2]);
+});
+
+for (const attachment of ["none", "different"]) test("complete attachment evidence distinguishes a delayed send from a later one: " + attachment, async (t) => {
+  const { ask, mine, send, rest, composio, restart } = setup();
+  const run = mine.run.bind(mine);
+  const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+  const file = { key: "first", name: "menu.pdf", mime: "application/pdf", size: 10 };
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  await send({ files: [file] });
+  assert.equal((await rest())[0].state, "unsure");
+  composio.fault = undefined;
+  await send({ key: "compose-2", files: attachment === "none" ? undefined : [{ ...file, key: "second" }] });
+  assert.equal((await rest()).find((out) => out.key === "compose-2")?.state, "sent");
+  await ask({ type: "mail.outbox.clear", key: "compose-2" });
+  hidden.mock.restore();
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: "compose-1" });
+  assert.deepEqual([checked.items[0].state, composio.of("GMAIL_SEND_EMAIL").length], ["sent", 2]);
+});
+
+test("a later reply in the same thread does not own an earlier standalone copy", async (t) => {
+  const { ask, send, mine, composio, rest, restart } = setup();
+  const run = mine.run.bind(mine);
+  const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  await send({ key: "compose-A" });
+  assert.equal((await rest())[0].state, "unsure");
+  hidden.mock.restore();
+  composio.fault = undefined;
+  const thread = mine.messages.find((one) => one.labels.includes("SENT"))!.thread;
+  await send({ key: "compose-B", thread, subject: "Re: Lunch", text: "One?" });
+  assert.equal((await rest()).find((item) => item.key === "compose-B")?.state, "sent");
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: "compose-A" });
+  assert.equal(checked.items.find((item: MailOut) => item.key === "compose-A").state, "sent");
+  assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_REPLY_TO_THREAD").length], [1, 1]);
+});
+
+test("reopening an old failure without a revision cannot autosave over a newer draft", async () => {
+  const { mine, ask, send, rest, restart, composio } = setup();
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft } = await ask({ type: "mail.draft.save", compose });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 400 } : undefined;
+  await send({ ...compose, draft });
+  const [failed] = await rest();
+  assert.equal(failed.state, "failed");
+  mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: "Elsewhere" });
+  const newer = mine.drafts.get(draft);
+  restart();
+  await ask({ type: "mail.outbox.clear", key: compose.key });
+  const saved = await ask({ type: "mail.draft.save", compose: { ...failed.compose, key: "compose-B" } });
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_UPDATE_DRAFT").length], [newer, 0]);
+  assert.ok(saved.type === "error" || (saved.draft && saved.draft !== draft));
+});
+
+for (const changed of ["before", "after"]) test("moving From preserves an external edit " + changed + " autosave", async () => {
+  const { ask, mine, other, composio } = setup();
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  const external = () => mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: "Elsewhere" });
+  if (changed === "before") external();
+  const result = await ask({ type: "mail.draft.save", compose: { ...compose, draft, opened, text: "One?" } });
+  if (changed === "after") {
+    assert.ok(result.opened && result.opened !== opened && result.draft === draft);
+    external();
+    const discard = await ask({ type: "mail.draft.discard", account: work, draft: { id: draft, opened: result.opened } });
+    assert.equal(discard.type, "error");
+  } else assert.equal(result.type, "error");
+  const moved = await ask({ type: "mail.draft.save", compose: { ...compose, account: home, text: "One?" } });
+  assert.deepEqual([mine.get(mine.drafts.get(draft)!)?.text, other.get(other.drafts.get(moved.draft)!)?.text], ["Elsewhere", "One?"]);
+  assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [changed === "after" ? 1 : 0, 0]);
+});
+
+for (const body of ["empty summary", "bad base64", "bad UTF-8", "missing part", "empty part"]) test("standalone mutation needs a readable body: " + body, async (t) => {
+  const { ask, mine, composio } = setup();
+  const draft = mine.add({ from: mine.address, labels: ["DRAFT"], cc: "priya@acme.example", to: "", text: "" });
+  mine.drafts.set("d1", draft.id);
+  const run = mine.run.bind(mine);
+  const data = body === "bad base64" ? "!" : body === "bad UTF-8" ? "_w" : body === "missing part" ? undefined : "";
+  const message = { messageId: draft.id, threadId: draft.thread, labelIds: draft.labels, sender: mine.address, cc: draft.cc, messageText: "",
+    ...(body !== "empty summary" && { payload: { mimeType: "text/plain", body: { data } } }) };
+  t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => {
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return { messages: [message] };
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === draft.id) return message;
+    return run(tool, args);
+  });
+  const { thread } = await ask({ type: "mail.thread", thread: draft.thread, account: work });
+  const apply = body === "empty part";
+  assert.deepEqual([thread.messages[0].more, thread.messages[0].text], apply ? [undefined, ""] : [true, undefined]);
+  const save = await ask({ type: "mail.draft.save", compose: { key: "compose-A", account: work, draft: "d1", opened: draft.id,
+    to: [], cc: [draft.cc], subject: "", text: "First line" } });
+  const discard = await ask({ type: "mail.draft.discard", account: work, draft: { id: "d1", opened: save.opened ?? draft.id } });
+  assert.deepEqual([save.type, discard.type, composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length],
+    apply ? ["mail.draft", "ok", 1, 1] : ["error", "error", 0, 0]);
+});
+
+for (const body of ["empty summary", "bad base64", "empty part"]) test("a subject-only send needs proof of the empty Sent body: " + body, async (t) => {
+  const { mine, send, rest, composio } = setup();
+  const run = mine.run.bind(mine);
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => {
+    const raw = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") {
+      if (body === "empty summary") raw.payload.parts = [{ mimeType: "multipart/alternative", parts: [] }];
+      if (body === "bad base64") raw.payload.parts[0].parts[0].body.data = "!";
+    }
+    return raw;
+  });
+  await send({ text: "" });
+  assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_SEND_EMAIL").length], [body === "empty part" ? "sent" : "unsure", 1]);
+});
+
+test("Gmail-owned files do not let corrupt draft text be overwritten and sent", async (t) => {
+  const { mine, send, rest, composio } = setup();
+  const opened = mine.add({ from: mine.address, labels: ["DRAFT"], text: "", files: [{ id: "a", name: "menu.pdf", mime: "application/pdf" }] }).id;
+  mine.drafts.set("d1", opened);
+  const run = mine.run.bind(mine);
+  t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => {
+    const raw = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") raw.payload.parts[0].parts[0].body.data = "!";
+    return raw;
+  });
+  await send({ opened, draft: "d1", draft_files: true });
+  assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_SEND_DRAFT").length], ["failed", 0, 0]);
+});
+
+test("a full read can supply the draft body as messageText without MIME parts", async (t) => {
+  const { ask, mine, composio } = setup();
+  const draft = mine.add({ from: mine.address, labels: ["DRAFT"], text: "Slide 7 is fixed." });
+  mine.drafts.set("d1", draft.id);
+  const run = mine.run.bind(mine);
+  mine.whole = false;
+  t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => {
+    if (tool !== "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return run(tool, args);
+    return { messageId: draft.id, threadId: draft.thread, labelIds: draft.labels, sender: mine.address, messageText: draft.text };
+  });
+  const { thread } = await ask({ type: "mail.thread", thread: draft.thread, account: work });
+  assert.deepEqual([thread.messages[0].text, thread.messages[0].more], [draft.text, undefined]);
+  const result = await ask({ type: "mail.draft.discard", account: work, draft: { id: "d1", opened: draft.id } });
+  assert.deepEqual([result.type, composio.of("GMAIL_DELETE_DRAFT").length], ["ok", 1]);
+});
+
+for (const failure of ["offline", "metadata"]) test("an unread draft stays incomplete and cannot be discarded: " + failure, async (t) => {
+  const { ask, mine, composio } = setup();
+  const draft = mine.add({ from: mine.address, labels: ["DRAFT"], text: "Not empty" });
+  mine.drafts.set("d1", draft.id);
+  const run = mine.run.bind(mine);
+  const metadata = { messageId: draft.id, threadId: draft.thread, labelIds: draft.labels, sender: mine.address };
+  t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => {
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return { messages: [metadata] };
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return metadata;
+    return run(tool, args);
+  });
+  if (failure === "offline") composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" ? { status: 503 } : undefined;
+  const { thread } = await ask({ type: "mail.thread", thread: draft.thread, account: work });
+  const result = await ask({ type: "mail.draft.discard", account: work, draft: { id: "d1", opened: draft.id } });
+  assert.deepEqual([thread.messages[0].more, result.type, mine.drafts.get("d1"), composio.of("GMAIL_DELETE_DRAFT").length], [true, "error", draft.id, 0]);
+});
+
+for (const outcome of ["missing", "different", "lost"]) test("dispatch recovery needs the sent Gmail draft with its files: " + outcome, async () => {
+  const { mine, send, rest, composio } = setup();
+  const files = [{ id: "a", name: "menu.pdf", mime: "application/pdf" }];
+  const message = { from: mine.address, to: "priya@acme.example", subject: "Lunch", text: "Noon?" };
+  const opened = mine.add({ ...message, labels: ["DRAFT"], files }).id;
+  mine.drafts.set("d1", opened);
+  composio.fault = (tool) => {
+    if (tool !== "GMAIL_SEND_DRAFT") return;
+    if (outcome === "lost") return "lost";
+    mine.add({ ...message, at: Date.now(), labels: ["SENT"], files: outcome === "missing" ? [] : [{ ...files[0], id: "b" }] });
+    return { status: 503 };
+  };
+  await send({ draft: "d1", opened, draft_files: true });
+  assert.deepEqual([(await rest())[0].state, mine.drafts.has("d1"), composio.of("GMAIL_SEND_DRAFT").length],
+    [outcome === "lost" ? "sent" : "unsure", outcome !== "lost", 1]);
+});
+
+test("manual discard only removes the revision open in the composer", async () => {
+  const { ask, mine, composio, restart } = setup();
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  const second = await ask({ type: "mail.draft.save", compose: { ...compose, key: "compose-B", draft, opened } });
+  assert.ok(second.opened && opened && second.opened !== opened && second.draft === draft);
+  restart();
+  const discard = (revision?: string) => ask({ type: "mail.draft.discard", account: work, draft: { id: draft, opened: revision } });
+  assert.equal((await discard()).type, "error");
+  assert.equal((await discard(opened)).type, "error");
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [second.opened, 0]);
+  assert.equal((await discard(second.opened)).type, "ok");
+  assert.deepEqual([mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [false, 1]);
+});
+
+test("a failed standalone outbox item keeps its opened revision after restart", async () => {
+  const { ask, send, rest, composio, restart } = setup();
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  assert.ok(opened);
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 400 } : undefined;
+  await send({ ...compose, draft, opened });
+  assert.equal((await rest())[0].state, "failed");
+  restart();
+  assert.equal((await ask({ type: "mail.outbox" })).items[0].compose.opened, opened);
+  assert.equal((await ask({ type: "mail.outbox.item", key: compose.key })).item.compose.opened, opened);
+});
+
+test("last-file autosave can retire only the exact draft the first window edited", async () => {
+  for (const changed of [false, true]) {
+    const { ask, mine, composio } = setup();
+    const first = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+    const files = [{ key: "upload", name: "menu.pdf", mime: "application/pdf", size: 10 }];
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose: { ...first, files } });
+    assert.ok(opened);
+    if (changed) {
+      const second = { ...first, key: "compose-B", draft, opened, draft_files: true };
+      const newer = await ask({ type: "mail.draft.save", compose: second });
+      assert.equal(newer.draft, draft);
+      assert.ok(newer.opened && newer.opened !== opened);
+    }
+    const current = mine.drafts.get(draft);
+    const result = await ask({ type: "mail.draft.save", compose: first, replaces: { draft, opened } });
+    assert.ok(result.draft && result.draft !== draft);
+    assert.equal(mine.get(mine.drafts.get(result.draft)!)?.files?.length ?? 0, 0);
+    assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [changed ? current : undefined, changed ? 0 : 1]);
+  }
+});
+
+test("a different standalone delivery cannot hide the only copy matching an earlier approval", async (t) => {
+  const { ask, send, rest, mine, composio, restart } = setup();
+  const run = mine.run.bind(mine);
+  const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  await send({ key: "compose-A" });
+  assert.equal((await rest())[0].state, "unsure");
+  hidden.mock.restore();
+  composio.fault = undefined;
+  await send({ key: "compose-B", text: "One?" });
+  assert.equal((await rest()).find((item) => item.key === "compose-B")?.state, "sent");
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: "compose-A" });
+  assert.deepEqual(checked.items.map((item: MailOut) => item.state), ["sent", "sent"]);
+  assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, mine.messages.filter((one) => one.labels.includes("SENT")).length], [2, 2]);
+});
+
+test("Check Sent looks up only an uncertain key, never delivering it or a refused message", async () => {
+  const { composio, mine, ask, send, rest } = setup();
+  const check = (key: string) => ask({ type: "mail.outbox", check: key });
+  assert.equal((await check("unknown")).checked, undefined);
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 400 } : undefined;
+  await send({ key: "rejected-1" });
+  assert.equal((await rest())[0].state, "failed");
+  assert.equal((await check("rejected-1")).checked, undefined);
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
+  await send();
+  await rest();
+  composio.fault = undefined;
+  const reads = composio.of("GMAIL_FETCH_EMAILS").length;
+  const missing = await check("compose-1");
+  assert.equal(missing.checked, "compose-1");
+  assert.equal(missing.items.find((item: MailOut) => item.key === "compose-1").state, "unsure");
+  assert.equal(composio.of("GMAIL_FETCH_EMAILS").length, reads + 1);
+  mine.add({ from: mine.address, to: "priya@acme.example", subject: "Lunch", text: "Noon?", labels: ["SENT"], at: Date.now() });
+  const confirmed = await check("compose-1");
+  assert.equal(confirmed.items.find((item: MailOut) => item.key === "compose-1").state, "sent");
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 2);
+});
+
+test("Mail distinguishes two questions answered with the same words, even if a Home receipt was lost", async () => {
+  for (const secondUnclear of [true, false]) {
+    const { composio, mine, desk, send, rest, restart, sql, ask } = setup();
+    const now = Date.now(), to = "priya@acme.example";
+    const answer = (at: number) => mine.add({ thread: "a", from: mine.address, to, text: "Yes", labels: ["SENT"], at });
+    mine.add({ thread: "a", from: to, text: "Lunch?", at: now - 90_000 });
+    answer(now - 60_000);
+    desk().outbox.sendingFromHome(work, "a", to, "Yes")(false, !secondUnclear);
+    sql.exec("UPDATE mail_from_home SET at = ?", now - 61_000);
+    mine.add({ thread: "a", from: to, text: "Noon?", at: now - 30_000 });
+    if (secondUnclear) desk().outbox.sendingFromHome(work, "a", to, "Yes")(false, true);
+    restart();
+    await send({ thread: "a", text: "Yes" });
+    assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_REPLY_TO_THREAD").length], secondUnclear ? ["unsure", 0] : ["sent", 1]);
+    if (secondUnclear) {
+      answer(Date.now());
+      assert.equal((await ask({ type: "mail.outbox", check: "compose-1" })).items[0].state, "sent");
+      assert.equal(composio.of("GMAIL_REPLY_TO_THREAD").length, 0);
+    }
+  }
+});
+
+test("Mail does not deliver a reply Home may already have sent while Sent is empty", async () => {
+  const { composio, mine, desk, send, rest, restart } = setup();
+  mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", subject: "Lunch" });
+  desk().outbox.sendingFromHome(work, "a", "priya@acme.example", "Noon?")(false, true);
+  restart();
+  await send({ thread: "a" });
+  assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_REPLY_TO_THREAD").length], ["unsure", 0]);
+  mine.add({ thread: "a", from: mine.address, to: "priya@acme.example", text: "Noon?", labels: ["SENT"], at: Date.now() });
+  await send({ thread: "a" });
+  assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_REPLY_TO_THREAD").length], ["sent", 0]);
 });
 
 test("an app that only says it wasn't successful is unsure, looked for before a second try; so is one whose Sent can't be read", async () => {
@@ -385,21 +1126,21 @@ test("a draft goes with the files it already has in Gmail and his latest words, 
   const files = [{ id: "f", name: "lease.pdf", mime: "application/pdf" }];
   const saved = (id: string) => mine.drafts.set(id, mine.add({ from: "Kay <kay@work.example>", to: "priya@acme.example", subject: "Lease", labels: ["DRAFT"], text: "so far", files }).id);
   saved("r-1");
-  await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lease", text: "nearly", draft: "r-1" } });
-  await send({ subject: "Lease", text: "Signed", draft: "r-1", draft_files: true });
+  await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lease", text: "nearly", draft: "r-1", opened: mine.drafts.get("r-1") } });
+  await send({ subject: "Lease", text: "Signed", draft: "r-1", opened: mine.drafts.get("r-1"), draft_files: true });
   assert.equal((await rest())[0].state, "sent");
   assert.deepEqual(mine.messages.map((one) => [one.labels, one.text, one.files]), [[["SENT"], "Signed", files]]);
   assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_SEND_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [0, 1, 0]);
 
   saved("r-2");
   composio.fault = (tool) => tool === "GMAIL_UPDATE_DRAFT" ? { status: 500 } : undefined;
-  await send({ key: "compose-2", text: "Changed", draft: "r-2", draft_files: true });
+  await send({ key: "compose-2", text: "Changed", draft: "r-2", opened: mine.drafts.get("r-2"), draft_files: true });
   assert.deepEqual((await rest())[0].error, "Gmail couldn't save what you changed");
   assert.equal((await rest())[0].state, "failed");
   assert.equal(composio.of("GMAIL_SEND_DRAFT").length, 1);
 
   composio.fault = (tool) => tool === "GMAIL_SEND_DRAFT" ? "lost" : undefined;
-  await send({ key: "compose-2", subject: "Lease", text: "Changed", draft: "r-2", draft_files: true });
+  await send({ key: "compose-2", subject: "Lease", text: "Changed", draft: "r-2", opened: mine.drafts.get("r-2"), draft_files: true });
   assert.equal((await rest())[0].state, "sent");
   for (const wrong of [{ draft: undefined }, { files: [{ key: "k", name: "a", mime: "a/b", size: 1 }] }, { forward: "a1" }]) assert.equal((await send({ key: "compose-3", draft: "r-2", draft_files: true, ...wrong })).type, "error");
 });

@@ -25,9 +25,12 @@ export class MailDesk extends MailReader {
   private held = false
   private heard = false
   private sends = new Set<string>()
+  private preparing = new Set<MailOut>()
+  private checkingSent = new Set<string>()
   private stopFallback?: () => void
   private unsent: UnsentMail
   private one = false
+  private get reviewable() { return this.state.reviewable }
   /** What he's writing, on its way to Gmail. */
   readonly writing = new MailDrafts({
     composers: () => this.state.composers,
@@ -36,7 +39,7 @@ export class MailDesk extends MailReader {
     one: () => this.one,
     checking: (key) => this.unsent.checking(key),
     sent: (key) => this.sends.has(key),
-    save: (compose, base) => this.ask({ type: "mail.draft.save", compose, ...(this.one && base !== undefined && { base }) }, "mail.draft"),
+    save: (compose, base, replaces) => this.ask({ type: "mail.draft.save", compose, ...(replaces && { replaces }), ...(this.one && base !== undefined && { base }) }, "mail.draft"),
     discard: (account, draft) => void this.discardDraft(account, draft),
     held: (account, id) => this.threads.get(mailKey({ account, id }))?.thread,
     reread: (account, id) => void this.thread(account, id, true),
@@ -61,7 +64,7 @@ export class MailDesk extends MailReader {
       session: () => this.session,
       saving: (key) => this.writing.saving(key) !== undefined,
       taken: (composer) => Boolean(composer.thread && !composer.card && this.replyIn({ account: composer.account, id: composer.thread }))
-        || Object.values(this.state.composers).some((one) => one.draft === composer.draft) || this.state.outbox.some((out) => out.compose?.draft === composer.draft),
+        || Object.values(this.state.composers).some((one) => one.account === composer.account && one.draft === composer.draft) || this.state.outbox.some((out) => out.account === composer.account && out.compose?.draft === composer.draft),
       show: (composers) => this.set({ composers }),
       thread: (account, id, fresh) => this.thread(account, id, fresh),
       body: (account, id) => this.body(account, id),
@@ -114,18 +117,20 @@ export class MailDesk extends MailReader {
   }
 
   /** Follows Home's own state: whether the brain offers Mail and can be reached, and which mailboxes are still connected. */
-  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { stale?: RemyState["stale"]; mail?: RemyState["mail"]; reading?: string[]; feed?: FeedItem[]; foundMail?: FeedItem[] }) {
+  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { featuresCurrent?: boolean; stale?: RemyState["stale"]; mail?: RemyState["mail"]; reading?: string[]; feed?: FeedItem[]; foundMail?: FeedItem[] }) {
     if (this.held && (home.settings?.account_key || home.settings?.account?.home)) this.held = false
     const on = !this.held && home.features.includes(MAIL_CAPABILITY)
     const online = home.connection === "online"
     this.one = home.features.includes(ONE_DRAFT)
+    const reviewable = online && home.featuresCurrent !== false && home.features.includes("gmail.review.v1")
     this.freshInventory = !!home.loaded.apps && home.stale?.apps === undefined
     if (this.freshInventory) this.follow(home.apps, this.unsent)
-    if (online !== this.state.online || on !== this.state.on) {
+    if (online !== this.state.online || on !== this.state.on || reviewable !== this.reviewable) {
       const dropped = this.state.online && !online
-      this.set({ on, online })
+      const start = on && online && (!this.state.online || !this.state.on)
+      this.set({ on, online, reviewable })
       if (dropped) this.fail((entry) => entry.again, new MailError("Offline", "offline"))
-      if (on && online) this.begin()
+      if (start) this.begin()
     }
     this.syncHome(home, on)
     this.writing.home([home.feed ?? [], home.mail ?? [], home.foundMail ?? []].flat())
@@ -155,7 +160,9 @@ export class MailDesk extends MailReader {
     this.clearReader()
     for (const map of [this.takingBack, this.unheard, this.unsent.told, this.sentFrom]) map.clear()
     this.writing.clear()
+    this.preparing.clear()
     this.sends.clear()
+    this.checkingSent.clear()
     this.started = this.heard = false
     this.untoast()
     for (const id of this.sendNotices.values()) toast.dismiss(id)
@@ -293,7 +300,8 @@ export class MailDesk extends MailReader {
       }
       toast("Sending", { id, description: to, duration: (out.due ?? Date.now()) - Date.now(), action: { label: "Undo", onClick: undo } })
     } else if (out.state === "sent") toast("Sent", { id, description: to, duration: 2_500, action: undefined })
-    else toast.error(out.state === "failed" ? "Not sent" : "Gmail didn’t say it was sent", { id, description: out.error ?? out.subject, duration: 12_000, action: { label: "Open", onClick: () => { if (this.sendNotices.get(out.key) === id) this.reopen(out.key) } } })
+    else if (out.state === "unsure") toast.error("Delivery unconfirmed", { id, description: "Check Sent without sending again.", duration: 12_000, action: { label: "Check Sent", onClick: (event) => { event.preventDefault(); if (this.sendNotices.get(out.key) === id) void this.checkSent(out.key) } } })
+    else if (out.state === "failed") toast.error("Not sent", { id, description: out.error ?? out.subject, duration: 12_000, action: { label: "Open", onClick: () => { if (this.sendNotices.get(out.key) === id) this.reopen(out.key) } } })
     if (out.state === "sent") this.sentFrom.delete(out.key)
   }
 
@@ -328,25 +336,68 @@ export class MailDesk extends MailReader {
    * brain's own list decides: there, it's going; not there, it never left. One the brain says is
    * spent already went; a brain that can't say has only dealt with it when he had pressed Send `before` the window closed.
    */
-  async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false): Promise<void> {
+  async reviewReply(compose: MailCompose) {
+    if (!this.reviewable) throw new Error("Update Remy to send Gmail replies.")
+    if (!this.state.online) throw new Error("Reconnect to review this reply.")
+    const { review } = await this.ask({ type: "mail.review", compose, ...(compose.draft_files && { draftHeaders: true as const }) }, "mail.review")
+    if (compose.draft_files && !review.checkOnly && (typeof review.subject !== "string" || !review.from || !review.files?.length)) {
+      this.cancelReply(review.ticket)
+      throw new Error("Update Remy to review this Gmail draft. Check Sent first.")
+    }
+    return review
+  }
+
+  cancelReply(ticket: string) {
+    if (this.reviewable) void this.ask({ type: "mail.review.cancel", ticket }, "ok").catch(() => {})
+  }
+
+  async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false, fromKey = compose.key, ticket?: string): Promise<void> {
+    if (compose.thread && !compose.forward && (!ticket || !this.reviewable || this.writing.saving(fromKey))) {
+      toast.error(this.reviewable ? "Review the reply before sending." : "Update Remy to send Gmail replies.")
+      return
+    }
     if (!this.writable(compose.account) || this.sends.has(compose.key)) return
     this.sends.add(compose.key)
     const lost = this.state.outbox.find((one) => one.key === compose.key)?.state === "unsure" ? "unsure" : "failed"
     const at = Date.now()
     const out: MailOut = { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []], subject: compose.subject, thread: compose.thread, at, due: at + hold, compose }
+    const saving = this.writing.saving(fromKey)
+    const waiting = saving && this.sentFrom.get(compose.key)?.kind === "new"
+    const session = this.session, lifetime = this.interrupted.get(compose.account)
+    if (saving) saving.next = undefined
+    if (waiting) this.preparing.add(out)
     this.hold(out)
-    const saving = this.writing.saving(compose.key)
-    if (saving) {
-      saving.next = undefined
-      void saving.running.then((draft) => { if (draft && draft !== compose.draft) void this.discardDraft(compose.account, draft) })
+    if (waiting) {
+      const draft = await saving.running
+      this.preparing.delete(out)
+      if (session !== this.session || this.local.get(compose.key) !== out) return
+      const old = saving.revision, opened = saving.opened
+      if (!draft || !opened || !old || old.saved !== draft || old.account !== compose.account || saving.key !== fromKey
+        || old.draft !== compose.draft || old.opened !== compose.opened || old.kept !== compose.draft_files
+        || lifetime !== this.interrupted.get(compose.account) || !this.writable(compose.account) || !this.state.online) {
+        this.cancelPreparation(out)
+        toast.error("Not sent", { description: "Check the draft before sending again." })
+        return
+      }
+      compose = { ...compose, draft, opened }
+      out.compose = compose
+      const from = this.sentFrom.get(compose.key)
+      if (from) this.sentFrom.set(compose.key, { ...from, draft, opened })
+      this.unsent.keep()
+      hold = Math.max(0, at + hold - Date.now())
+    } else if (saving) {
+      void saving.running.then((draft) => {
+        if (!draft || draft === compose.draft) return
+        if (compose.thread) void this.discardDraft(compose.account, draft)
+        else if (saving.opened) void this.discardDraft(compose.account, { id: draft, opened: saving.opened })
+      })
     }
-    const session = this.session
     try {
-      const { items, spent } = await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")
+      const { items, spent } = await this.ask(ticket ? { type: "mail.submit", ticket, compose, hold } : { type: "mail.send", compose, hold }, "mail.outbox")
       this.heard = true
       this.takeOutbox(items)
       if (!this.local.has(compose.key)) return
-      if (before && spent && !spent.includes(compose.key)) {
+      if (!ticket && before && spent && !spent.includes(compose.key)) {
         // He took it back before the window closed, which used up its key.
         const key = newKey(), from = this.sentFrom.get(compose.key)
         if (from) this.sentFrom.set(key, { ...from, key })
@@ -379,9 +430,10 @@ export class MailDesk extends MailReader {
   }
 
   /** His words, when the brain left them out of a long list. */
-  private async askWords(out: MailOut) {
+  private async askWords(out: MailOut, opening = false) {
     if (!out.more) return
     const { item } = await this.ask({ type: "mail.outbox.item", key: out.key }, "mail.outbox.item")
+    if (opening && (item.key !== out.key || item.state !== out.state || !this.state.outbox.includes(out))) return
     this.set({ outbox: this.state.outbox.map((one) => one.key === out.key ? { ...one, more: undefined, compose: item.compose } : one) })
     return item.compose
   }
@@ -411,18 +463,28 @@ export class MailDesk extends MailReader {
     }
   }
 
-  private restore(compose: MailCompose, key: string) {
-    const from = this.sentFrom.get(compose.key)
+  private restore(compose: MailCompose, key: string, copy = false) {
+    const from = copy ? undefined : this.sentFrom.get(compose.key)
+    if (copy) compose = { ...compose, draft: undefined, opened: undefined, draft_files: undefined, base: undefined }
     this.sentFrom.delete(compose.key)
-    const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
+    const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, opened: compose.opened ?? from.opened, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
     if (composer.thread && !composer.card) for (const other of Object.values(this.state.composers)) if (!other.card && other.thread === composer.thread && other.account === composer.account) this.close(other.key)
     this.composer(key, composer)
     if (composer.thread && !composer.card) openMail({ account: composer.account, thread: composer.thread })
     else showMail()
   }
 
+  private cancelPreparation(out: MailOut) {
+    this.sends.delete(out.key)
+    this.local.delete(out.key)
+    this.set({ outbox: this.state.outbox.filter((item) => item !== out) })
+    this.restore(out.compose!, out.key)
+  }
+
   /** Undo on a message still being held: it opens again as he wrote it. Sent once more, it's a new message to the brain. */
   async takeBack(key: string) {
+    const waiting = this.local.get(key)
+    if (waiting && this.preparing.has(waiting)) return this.cancelPreparation(waiting)
     this.takingBack.add(key)
     this.unsent.keep()
     const compose = await this.unsend(key)
@@ -435,14 +497,33 @@ export class MailDesk extends MailReader {
     return this.state.outbox.find((out) => out.key === key && (out.state === "failed" || out.state === "unsure"))
   }
 
-  /** Sends a message that didn't go once more, as it is and with its own key: the brain looks in Sent first for one that may have gone, so there's nothing to undo. */
+  async checkSent(key: string) {
+    if (this.stuck(key)?.state !== "unsure" || this.checkingSent.has(key)) return
+    const session = this.session
+    const id = this.nextSendNotice(key)
+    this.checkingSent.add(key)
+    toast("Checking Sent…", { id, action: undefined })
+    try {
+      const { items, checked } = await this.ask({ type: "mail.outbox", check: key }, "mail.outbox")
+      if (session !== this.session || this.sendNotices.get(key) !== id || this.stuck(key)?.state !== "unsure") return
+      if (items.some((one) => one.key === key && one.state === "sent")) return this.takeOutbox(items)
+      const description = checked === key ? "Remy couldn’t verify delivery. Nothing was resent." : "Check Sent in Gmail. Remy couldn’t verify delivery."
+      toast.error("Delivery unconfirmed", { id: this.nextSendNotice(key), description })
+    } catch (error) {
+      if (session === this.session && this.sendNotices.get(key) === id && this.stuck(key)?.state === "unsure" && (error as MailError).kind !== "gone") toast.error("Couldn’t check Sent", { id: this.nextSendNotice(key), description: "Nothing was resent. Check Sent in Gmail." })
+    } finally {
+      if (session === this.session) this.checkingSent.delete(key)
+    }
+  }
+
   sendAgain(key: string) {
     const out = this.stuck(key)
-    if (!out) return
+    if (out?.state !== "failed") return
     const compose = this.wordsOf(out)
     if (!compose) return void this.askWords(out).then((words) => { if (words) this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
+    if (compose.thread && !compose.forward) return this.reopen(key)
     const { thread, shown, account } = compose, { open } = this.state
-    const away = thread && shown && out.state === "failed" && !(open && !open.auto && mailKey(open) === mailKey({ account, id: thread }))
+    const away = thread && shown && !(open && !open.auto && mailKey(open) === mailKey({ account, id: thread }))
     if (!away) return this.sendStuck(key, compose)
     // Someone may have written since. He sees that first, and this message waits there for his next press.
     void this.thread(account, thread).then((read) => {
@@ -453,20 +534,31 @@ export class MailDesk extends MailReader {
   }
 
   private sendStuck(key: string, compose: MailCompose) {
-    const unsure = this.stuck(key)?.state === "unsure"
+    if (this.stuck(key)?.state !== "failed") return
     this.sends.delete(key)
-    void this.sendMail(this.withShown(compose), unsure ? 0 : undefined)
+    void this.sendMail(this.withShown(compose))
   }
 
   /** Opens a message that didn't go. The old one is dealt with then and its key is spent, so what he sends from here is a new one. */
-  reopen(key: string) {
+  reopen(key: string, textOnly?: MailCompose) {
     const out = this.stuck(key)
     if (!out) return
-    const compose = this.wordsOf(out)
-    if (!compose) return void this.askWords(out).then((words) => { if (words) this.reopen(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t open it", { description: error.message }) })
+    const compose = out.more && !out.compose ? undefined : this.wordsOf(out)
+    if (!compose) return void this.askWords(out, true).then((words) => {
+      const current = this.stuck(key)
+      if (words && current?.state === out.state && current.compose === words) this.reopen(key)
+    }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t open it", { description: error.message }) })
+    if (textOnly && textOnly !== out.compose) return
+    const copy = out.state === "unsure" || Boolean(compose.thread && !compose.forward && compose.draft)
+    if (copy && compose.draft_files && (!textOnly || !compose.text.trim())) {
+      return void toast("Files can’t be copied", { description: "Check Sent and Drafts in Gmail. Only the text can go in a new draft." })
+    }
+    if (copy && compose.thread && Object.values(this.state.composers).some((other) => !other.card && other.account === compose.account && other.thread === compose.thread)) {
+      return void toast("Finish the open reply first")
+    }
     const next = newKey()
     this.clearOut(key)
-    this.restore(compose, next)
+    this.restore(compose, next, copy)
     return next
   }
 
@@ -494,11 +586,11 @@ export class MailDesk extends MailReader {
   /** Writes it from another mailbox. The draft in the old one goes, also one still being saved there. */
   from(key: string, account: string) {
     const composer = this.state.composers[key]
-    if (!composer || composer.account === account || !this.writable(composer.account) || !this.writable(account)) return
+    if (!composer || composer.kept || composer.account === account || !this.writable(composer.account) || !this.writable(account)) return
     const saving = this.writing.saving(key)
     if (saving) Object.assign(saving, { account, next: undefined })
-    else if (composer.draft && !theirs(composer)) void this.discardDraft(composer.account, composer.draft)
-    this.composer(key, { account, draft: undefined, base: undefined, saved: undefined, touched: true, ...(theirs(composer) && { other: undefined }) })
+    else if (composer.draft && !theirs(composer)) void this.discardWritten(composer, composer.draft, composer.opened)
+    this.composer(key, { account, draft: undefined, opened: undefined, removedUploads: undefined, base: undefined, saved: undefined, touched: true, ...(theirs(composer) && { other: undefined }) })
   }
 
   // Writing
@@ -563,17 +655,35 @@ export class MailDesk extends MailReader {
 
   /** Opens a draft Gmail has: under its conversation, or by itself when nothing else is in it. */
   resume(thread: MailThread, message: MailMessage, text = message.text ?? "") {
-    const open = Object.values(this.state.composers).find((composer) => composer.draft === message.draft)
-    if (message.draft && open) return void (open.shut && this.composer(open.key, { shut: undefined }))
-    if (!message.draft || this.state.outbox.some((out) => out.compose?.draft === message.draft)) return
+    const open = Object.values(this.state.composers).find((composer) => composer.account === thread.account && composer.draft === message.draft)
+    if (message.draft && open) {
+      if (open.kind === "new" && open.opened !== message.id && !open.pressed && !this.writing.saving(open.key) && !message.more && !message.clipped) {
+        const session = this.session
+        toast("Gmail has another version", {
+          description: open.kept ? "Keep your words separately. The files stay with Gmail’s draft." : "Keep your changes separately and open Gmail’s draft.",
+          action: { label: "Keep both", onClick: () => {
+            if (session !== this.session || this.state.composers[open.key] !== open || this.writing.saving(open.key)) return
+            const key = newKey()
+            const { [open.key]: local, ...others } = this.state.composers
+            this.set({ composers: { ...others, [key]: { ...local, key, draft: undefined, opened: undefined, kept: undefined, thread: undefined, base: undefined, shown: undefined,
+              removedUploads: undefined, saved: undefined, touched: true, shut: undefined } } })
+            this.resume(thread, message, text)
+          } },
+        })
+      } else if (open.shut) this.composer(open.key, { shut: undefined })
+      return
+    }
+    if (!message.draft || this.state.outbox.some((out) => out.account === thread.account && out.compose?.draft === message.draft)) return
+    if (message.more || message.clipped) return void toast.error("Couldn’t open the full draft", { description: "Check Drafts in Gmail." })
     const key = newKey()
     const alone = thread.messages.every((one) => one.draft !== undefined)
     const his = alone ? undefined : this.writing.find(thread.account, thread.id)
     if (his) return this.composer(his.key, { shut: undefined })
-    const files = this.writing.files.get(message.draft)
+    const cached = this.writing.files.get(mailKey({ account: thread.account, id: message.draft }))
+    const files = !alone || cached?.opened === message.id ? cached?.files : undefined
     this.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
-      bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
+      bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, ...(alone && { opened: message.id }), saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
       ...(message.files.length && (files?.length === message.files.length ? { files: filesOf(files) } : { kept: message.files })),
     })
   }
@@ -627,7 +737,9 @@ export class MailDesk extends MailReader {
     const composer = this.state.composers[key]
     const file = composer?.files?.find((one) => one.id === id)
     if (!composer || !file) return
-    this.composer(key, { files: composer.files!.filter((one) => one !== file), touched: true, trouble: undefined })
+    const files = composer.files!.filter((one) => one !== file)
+    const removed = file.key && composer.kind === "new" && composer.draft && composer.opened && !files.some((one) => one.key)
+    this.composer(key, { files, ...(removed && { removedUploads: true }), touched: true, trouble: undefined })
     this.stop(file)
   }
 
@@ -675,7 +787,7 @@ export class MailDesk extends MailReader {
     if (composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
     if (!written(composer)) {
       this.composer(key, null)
-      return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.draft && this.discardDraft(composer.account, composer.draft))
+      return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.touched && composer.draft && this.discardWritten(composer, composer.draft, composer.opened))
     }
     if (uploading(composer)) return this.composer(key, { shut: true })
     const lost = composer.files?.filter((file) => !file.key) ?? []
@@ -702,15 +814,34 @@ export class MailDesk extends MailReader {
     const active = () => session === this.session && at === this.interrupted.get(account) && this.writable(account)
     if (saving) saving.next = undefined
     if (stays) void (thread && this.thread(account, thread, true))
-    else if (saving) void saving.running.then((draft) => { if (draft && active()) void this.discardDraft(account, draft) })
-    else if (draft && !composer.kept) void this.discardDraft(account, draft)
-    if (draft && thread && !stays) this.dropDraft(account, thread, draft)
+    else if (saving && !composer.kept) void saving.running.then((draft) => { if (draft && active()) void this.discardWritten(composer, draft, saving.opened) })
+    else if (draft && !composer.kept) void this.discardWritten(composer, draft, composer.opened)
+    if (draft && thread && !stays && composer.kind !== "new") this.dropDraft(account, thread, draft)
+    let saved = draft
     if (draft && composer.kept && !stays) {
-      this.discarding.set(draft, setTimeout(() => { this.discarding.delete(draft); if (active()) void this.discardDraft(account, draft) }, 7_000))
+      if (saving) void saving.running.then((id) => { saved = id })
+      this.discarding.set(key, setTimeout(async () => {
+        this.discarding.delete(key)
+        const id = saving ? await saving.running : draft
+        if (id && active()) void this.discardWritten(composer, id, saving ? saving.opened : composer.opened)
+      }, 7_000))
     }
     if (!written(composer)) return
     this.draftNotes.add("mail-draft-" + key)
-    toast("Draft discarded", { id: "mail-draft-" + key, action: { label: "Undo", onClick: () => { if (!active()) return; const next = newKey(); const waiting = composer.draft && this.discarding.get(composer.draft); if (composer.kept && !waiting && !stays) return; clearTimeout(waiting || undefined); this.discarding.delete(composer.draft ?? ""); this.composer(next, { ...composer, key: next, draft: composer.kept || stays ? composer.draft : undefined, saved: undefined, touched: true, pressed: undefined }); for (const file of composer.files ?? []) if (!file.key) void this.upload(file.id); composer.thread && !composer.card ? openMail({ account: composer.account, thread: composer.thread }) : showMail() } } })
+    toast("Draft discarded", { id: "mail-draft-" + key, action: { label: "Undo", onClick: () => {
+      if (!active()) return
+      const waiting = this.discarding.get(key)
+      if (composer.kept && !waiting && !stays) return
+      clearTimeout(waiting)
+      this.discarding.delete(key)
+      const resume = composer.kind === "new" && composer.kept && saving
+      const unchanged = composer.kept && !saving && !composer.touched && composer.saved === "saved"
+      const next = resume ? key : newKey()
+      this.composer(next, { ...composer, key: next, draft: composer.kept || stays ? saved ?? draft : undefined,
+        ...(resume && { opened: resume.opened ?? composer.opened }), saved: unchanged ? "saved" : undefined, touched: !unchanged, pressed: undefined })
+      for (const file of composer.files ?? []) if (!file.key) void this.upload(file.id)
+      composer.thread && !composer.card ? openMail({ account: composer.account, thread: composer.thread }) : showMail()
+    } } })
   }
 
   /** A reply says which messages he had on screen, so the brain holds it when someone has written since. */
@@ -721,21 +852,42 @@ export class MailDesk extends MailReader {
     return shown ? { ...compose, shown } : compose
   }
 
-  submit(at: string) {
+  forReview(composer: Composer, key: string) {
+    return this.withShown(composeOf({ ...composer, key }), composer.shown)
+  }
+
+  submit(at: string, approval?: { compose: MailCompose; ticket: string }) {
     const was = this.state.composers[at]
     if (!was || was.other || !this.writable(was.account)) return
-    const key = was.pressed === "changed" ? newKey() : at
+    const reply = was.kind !== "new" && !!was.thread && !was.forward
+    if (reply && (!approval?.ticket || !this.reviewable || this.writing.saving(at) || !this.state.online
+      || JSON.stringify(approval.compose) !== JSON.stringify(this.forReview(was, approval.compose.key)))) {
+      toast.error(this.reviewable ? "Check the saved reply again before sending." : "Update Remy to send Gmail replies.")
+      return
+    }
+    const key = reply ? approval!.compose.key : was.pressed === "changed" ? newKey() : at
     const composer = { ...was, key, pressed: undefined }
+    if (composer.kind === "new" && key !== at) this.writing.moveSave(at, composer)
     this.sentFrom.set(key, composer)
     this.composer(at, null)
     this.untoast()
     if (composer.draft && composer.thread) this.dropDraft(composer.account, composer.thread, composer.draft)
-    const compose = composeOf(composer)
-    if (composer.kind === "new" && composer.thread) delete compose.thread
-    void this.sendMail(this.withShown(compose, composer.shown), undefined, was.pressed === "same")
+    void this.sendMail(reply ? approval!.compose : this.forReview(composer, key), undefined, was.pressed === "same", composer.kind === "new" ? key : at, reply ? approval!.ticket : undefined)
   }
 
-  discardDraft(account: string, draft: string) {
+  private async discardWritten(composer: Composer, draft: string, opened?: string) {
+    const { account, thread } = composer
+    if (composer.kind !== "new") return this.discardDraft(account, draft)
+    const session = this.session
+    const removed = opened && await this.discardDraft(account, { id: draft, opened })
+    if (session !== this.session) return
+    if (!removed) {
+      toast.error("Couldn’t confirm draft removal", { description: "Check Drafts in Gmail." })
+      if (thread) void this.thread(account, thread, true)
+    } else if (thread && this.threadOf({ account, id: thread }).thread?.messages.some((one) => one.draft === draft && one.id === opened)) this.dropDraft(account, thread, draft)
+  }
+
+  discardDraft(account: string, draft: string | { id: string; opened: string }) {
     return this.writing.leave(this.ask({ type: "mail.draft.discard", account, draft }, "ok").then(() => true, () => false))
   }
 }

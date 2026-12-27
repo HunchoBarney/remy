@@ -7,6 +7,7 @@ import type { MailScope } from "../mail-actions.ts";
 import { countByType, type MailScanFrame } from "../mail-connect-scan.ts";
 import { calendarConnectOffers, readConnectedCalendar } from "../connect-calendar.ts";
 import { homeBriefing } from "../home-briefing.ts";
+import { closeReviews } from "../gmail-review.ts";
 import type { MailRequest } from "../mail-contract.ts";
 import { HELP_MS, MailDesk, mailLooks } from "../mail-desk.ts";
 import { MAIL_SCAN_MS, type MailSource } from "../mail-source.ts";
@@ -51,7 +52,10 @@ type ConnectionHost = Pick<MailServices,
 export async function appsConnected(host: ConnectionHost, key: string, app?: string, callback?: ConnectCallback): Promise<ConnectResult> {
   const revision = host.connectionRevision;
   if (host.wiped || !key || key !== (await host.homeCtx.storage.get<string>("appsKey"))) return;
-  if (app === undefined || app === "gmail") await (await host.homeMailDesk())?.forget();
+  if (app === undefined || app === "gmail") {
+    closeReviews(host);
+    await (await host.homeMailDesk())?.forget();
+  }
   if (app && googleConnectSource(app) && callback) {
     const settled = host.repeats.then(() => repeatedAccount(host, app, callback));
     host.repeats = settled.catch(() => {});
@@ -187,7 +191,9 @@ export function deskOf(host: ConnectionHost, home: string | undefined): MailDesk
   if (host.mailDesk?.home !== home) {
     let apps: Promise<ComposioApps | undefined> | undefined;
     host.mailDesk = { home, desk: new MailDesk({
-      storage: host.homeCtx.storage, sql: host.homeCtx.storage.sql, apps: () => apps ??= host.apps(home).catch((error) => { apps = undefined; throw error; }),
+      storage: host.homeCtx.storage, sql: host.homeCtx.storage.sql,
+      apps: (canDispatch) => canDispatch ? host.apps(home, true, canDispatch)
+        : apps ??= host.apps(home).catch((error) => { apps = undefined; throw error; }),
       push: (items, ended) => {
         if (ended) host.did(rows.mailed(ended));
         const frame = JSON.stringify({ type: "mail.outbox", items });
@@ -226,7 +232,13 @@ export async function mailRequest(host: ConnectionHost, ws: WebSocket, message: 
   if (!(await host.allow(helping ? "request" : "mail"))) return refuse(TOO_FAST);
   if (!mailLooks(message) && !host.mayApprove(ws)) return refuse("device_key_required");
   if (host.wiped) return;
-  const { home, install } = attached(ws);
+  const { home, install, conn } = attached(ws);
+  if (message.type === "mail.review" || message.type === "mail.submit" || message.type === "mail.review.cancel") {
+    desk.reviewSession(message, {
+      home: host, socket: ws,
+      live: () => !host.wiped && ws.readyState === 1 && attached(ws).home === home && attached(ws).conn === conn && host.mayApprove(ws),
+    });
+  }
   const mind = helping ? { model: host.homeEnv.MODEL,
     client: keysClient(host.homeEnv, install, undefined, undefined, host.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } }), undefined, { ...host.inLine(install, RANK.first), ms: HELP_MS,
       dispatch: () => { if (host.wiped || ws.readyState >= 2) throw new Error("The window closed"); } }) } : undefined;
@@ -239,7 +251,10 @@ export async function connectionRemoved(host: ConnectionHost, slug: string, acco
     host.recorded((record) => record.forgetAccount(slug, account));
     host.recorded((record) => record.account(rows.removed(slug, key)));
   }
-  if (slug === "gmail") await (await host.homeMailDesk())?.removed(key);
+  if (slug === "gmail") {
+    closeReviews(host);
+    await (await host.homeMailDesk())?.removed(key);
+  }
   host.feed.removeConnection(slug, hash);
   if (slug === "gmail" || slug === "outlook") host.followups.disconnect(slug, hash);
   host.calendar.invalidate(slug, hash);

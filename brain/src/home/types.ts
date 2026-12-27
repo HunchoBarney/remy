@@ -182,6 +182,8 @@ export type RequestContext = {
   admission?: { live(): boolean; left(): boolean; finish(): void }; started?: boolean;
 };
 
+type FeedReply = { item: string; text: string; /** The version of his own unsent reply this one is. */ saved?: number; /** He changed it on Home since. */ edited?: true; /** The one he saw and is sending something else over. */ over?: number; /** The emails of its conversation he has been shown. */ seen?: string[]; /** The message in Mail these words are, so it can't go from there too. */ key?: string };
+
 export type ReceiptMessage = { type: "request.reserve" | "request.status" | "request.stop" | "request.result_ack"; id?: unknown; request: unknown; run?: unknown };
 
 export type Inbound =
@@ -220,7 +222,10 @@ export type Inbound =
   | { type: "feed.detail"; id: string; item: string; /** Read it again: someone has written since. */ fresh?: true }
   | { type: "feed.find"; id: string; query: string }
   | MailRequest
-  | { type: "feed.send"; id: string; replies: { item: string; text: string; /** The version of his own unsent reply this one is. */ saved?: number; /** He changed it on Home since. */ edited?: true; /** The one he saw and is sending something else over. */ over?: number; /** The emails of its conversation he has been shown. */ seen?: string[]; /** The message in Mail these words are, so it can't go from there too. */ key?: string }[] }
+  | { type: "feed.send"; id: string; replies: FeedReply[] }
+  | { type: "feed.review"; id: string; reply: FeedReply }
+  | { type: "feed.review.cancel"; id: string; ticket: string }
+  | { type: "feed.submit"; id: string; replies: (FeedReply & { ticket?: string })[] }
   | { type: "feed.mutes"; id: string }
   | { type: "feed.unmute"; id: string; app: string; sender: string; /** The mailbox to forget what he taught about this sender in, instead of a mute. */ taught?: string }
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }

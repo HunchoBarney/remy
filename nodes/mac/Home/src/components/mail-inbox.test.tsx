@@ -31,10 +31,14 @@ afterEach(() => { clean(); openDetail(null); localStorage.clear() })
 function mount(items: FeedItem[], suggestions: Suggestion[] = [], full = false) {
   const sent: Outbound[] = []
   let receive!: (message: Inbound) => void
-  const client = new RemyClient({ send: (message) => sent.push(message), subscribe: (f) => { receive = f; return () => {} } })
+  const client = new RemyClient({ send: (message) => {
+    sent.push(message)
+    if (message.type === "feed.review") queueMicrotask(() => receive({ type: "feed.review", id: message.id, review: { ticket: crypto.randomUUID(), from: "me@example.test", to: ["dana@example.test"], messages: [{ id: "q1", from: "dana@example.test", at: 1, sent: false, text: "Lunch?" }] } }))
+  }, subscribe: (f) => { receive = f; return () => {} } })
   client.start()
   const push = (m: Inbound) => act(() => receive(m))
   push({ type: "connection", state: "online" })
+  push({ type: "features", types: ["gmail.review.v1"] })
   push({ type: "feed", items })
   push({ type: "suggestions", suggestions, used: suggestions.length })
   const el = document.createElement("div")
@@ -71,6 +75,9 @@ it("writes every reply in Review drafts when he opens it again with the first on
   push({ type: "feed", id: asks()[1].id, items: [...first.slice(0, 2), mail("gmail:c", "Done"), mail("gmail:d")] })
   expect(asks()).toHaveLength(2)
   push({ type: "feed", items: [...first.slice(0, 2), mail("gmail:c", "Done"), mail("gmail:d", "Noted")] })
+  expect(inCard("Send 4 replies").disabled).toBe(true)
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 440)) })
+  expect(sent.filter((m) => m.type === "feed.review").slice(-4).map((m) => m.reply.item)).toEqual(["gmail:a", "gmail:b", "gmail:c", "gmail:d"])
   expect(inCard("Send 4 replies").disabled).toBe(false)
 })
 

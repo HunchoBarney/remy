@@ -83,7 +83,13 @@ it("counts one less waiting as soon as he answers", async () => {
   await until(() => expect(reply()).toBe(before))
   const row = desk.waiting().find((one) => unansweredAt(one, Date.now(), desk.fallback()))!
   const thread = (await act(() => desk.thread(row.account, row.id)))!
-  await act(async () => { const key = desk.answer(thread, "reply")!; desk.composer(key, { text: "Yes." }); desk.submit(key) })
+  await act(async () => {
+    const key = desk.answer(thread, "reply")!
+    desk.composer(key, { text: "Yes." })
+    const compose = desk.forReview(desk.snapshot().composers[key], key)
+    const { ticket } = await desk.reviewReply(compose)
+    desk.submit(key, { compose, ticket })
+  })
   await until(() => { expect(count()).toBe(before - 1); expect(reply()).toBe(before - 1) })
 }, 15_000)
 
