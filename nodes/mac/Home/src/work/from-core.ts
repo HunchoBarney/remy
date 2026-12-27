@@ -8,7 +8,7 @@ import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
 import type { Copy } from "./copy"
 import { CONTACTS, DELETE, FILES, PLAN, TELL } from "./features"
-import type { Agent, Coder, Computer, Connection, Did, Entry, FileInfo, Invite, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Step, Thread, Told, Work } from "./model"
+import type { Agent, Attempt, Coder, Computer, Connection, Did, Entry, FileInfo, Invite, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Step, Thread, Told, Work } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -93,23 +93,37 @@ export function changesOf(t: CoreThread, results: Result[], from: Lookup): Resul
 }
 
 /** What one task's runs used. Those that went on in one conversation each report all of it so far, so its highest total counts once. */
-export function spent(runs: Run[]): Spent {
-  const totals = new Map<string, NonNullable<Run["usage"]>>()
-  let started = 0, reported = 0
-  for (const { id, usage, runner, started_at } of runs) {
+export function spent(runs: Run[], attempts?: Attempt[]): Spent {
+  const totals = new Map<string, NonNullable<Attempt["report"]>>()
+  let started = 0, reported = 0, conversations = 0
+  for (const { id, usage, runner, started_at, created_at, state, parent } of runs) {
     const session = usage?.session
     if (started_at == null && !session && !usage?.input && !usage?.output) continue
     started++
+    const attempt: Attempt = {
+      at: started_at ?? created_at, state, helper: !!parent,
+      source: runner === "brain" ? "Remy server" : runner ? "Computer" : undefined,
+      unscoped: !!usage && !session && runner !== "brain",
+    }
+    attempts?.push(attempt)
     // A computer that doesn't name the conversation may have counted earlier runs too.
-    if (!usage || (!session && runner !== "brain")) continue
+    if (!usage || attempt.unscoped) continue
     const tokens = usage.input + usage.output
     // The brain writes zeros when a model didn't say, and no run that worked used none.
     if (runner === "brain" && !tokens) continue
     reported++
     const key = session ? "session:" + session : "run:" + id
     const best = totals.get(key)
+    const { input, output, cached, cents } = usage
+    const conversation = session ? best?.conversation ?? ++conversations : undefined
+    const report: NonNullable<Attempt["report"]> = { input, output, cached, cents, conversation, counted: false }
+    attempt.report = report
     if (!best || tokens > best.input + best.output ||
-      (usage.input === best.input && usage.output === best.output && best.cached == null && usage.cached != null)) totals.set(key, usage)
+      (input === best.input && output === best.output && best.cached == null && cached != null)) {
+      if (best) best.counted = false
+      report.counted = true
+      totals.set(key, report)
+    }
   }
   let input = 0, output = 0, cached: number | undefined = 0
   for (const usage of totals.values()) {
@@ -138,6 +152,7 @@ export function thread(t: CoreThread, every: Run[], results: Result[], live: Rea
   // One that merges is no part of the work, but while it goes on or once it failed, that is what is to say.
   const runs = all.filter((r) => !r.merge)
   const latest = (rows: Run[]) => rows.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
+  const attempts: Attempt[] | undefined = whole && (t.project || t.parent) ? [] : undefined
   const last = latest(all), work = newest(runs.filter(active)) ?? latest(runs)
   /** What it is on for others or for him. Words he has wait behind it say nothing about that yet. */
   const whose = newest(runs.filter((r) => active(r) && (r.sent || r.state !== "queued"))) ?? runs.filter((r) => active(r)).sort((a, b) => a.created_at - b.created_at)[0] ?? latest(runs)
@@ -156,7 +171,8 @@ export function thread(t: CoreThread, every: Run[], results: Result[], live: Rea
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made, results), merge: mergeOf(t, made, all, last, from), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, title: diff.title, workspace: t.workspace?.id },
     detached: !!t.parent && !!whose && (!whose.parent || (from.get("run", whose.parent)?.thread ?? t.parent) !== t.parent),
-    ...(takes && { run: takes.id }), stopping: run?.stopping, ...(run?.cut && { cut: latest(every.filter((r) => !r.merge))!.id }), ...(run?.lost && { lost: true }), spent: whole ? spent(every.filter((r) => !r.merge)) : undefined,
+    ...(takes && { run: takes.id }), stopping: run?.stopping, ...(run?.cut && { cut: latest(every.filter((r) => !r.merge))!.id }), ...(run?.lost && { lost: true }),
+    spent: whole ? spent(every.filter((r) => !r.merge), attempts) : undefined, attempts,
     result: newest(results.filter((r) => r.kind !== "diff"))?.title,
     ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),
     ...(t.effort && { effort: t.effort }), ...(t.read_only && { looks: true as const }), ...(takes && { looking: takes.access === "read" }), ...(t.pinned && { pinned: true }), ...(held.length && { held: held.map((r) => ({ run: r.id, text: r.title })) }),

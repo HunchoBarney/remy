@@ -55,6 +55,14 @@ export interface Spent {
   reported: number
   breakdown?: { input: number; output: number; cached?: number }
 }
+export interface Attempt {
+  at: number
+  state: RunState
+  source?: "Remy server" | "Computer"
+  helper: boolean
+  unscoped: boolean
+  report?: { input: number; output: number; cached?: number; cents?: number; conversation?: number; counted: boolean }
+}
 export type Effort = "low" | "medium" | "high"
 export interface Thread {
   id: string
@@ -73,6 +81,7 @@ export interface Thread {
   run?: string
   /** Left out until every one of its runs is here. */
   spent?: Spent
+  attempts?: Attempt[]
   detached?: boolean
   stopping?: boolean
   /** The work that was cut off when its computer closed, and goes on only when he says so. */
