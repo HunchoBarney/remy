@@ -26,6 +26,7 @@ const STOP_FIRST_MS = 10_000;
 /** T3 takes 120,000 characters in one message. */
 const MESSAGE_CHARS = 115_000;
 const GO_ON = "Go on.";
+const HELD = "Messages are waiting. Check your ChatGPT plan and model, then retry or discard the messages on this Mac.";
 
 const nameOf = (id: string) => `core:${id}`;
 /** The name of the task that `work` has. */
@@ -466,7 +467,7 @@ export class CoreRuns {
       }
       if (at.held && !at.sent && (waiting(run) || saved.cut || at.outcome === undefined)) {
         if (at.active) return;
-        throw new ProtocolError("stale", "Messages are waiting. Check your ChatGPT plan and model, then retry or discard the messages on this Mac.", { reason: "heldQueue" });
+        throw new ProtocolError("stale", HELD, { reason: "heldQueue" });
       }
       if (this.closedOn(run, at)) return this.leave(run, at.threadId);
       if (!at.active) {
@@ -550,7 +551,8 @@ export class CoreRuns {
       }
       this.tell(run, found, true);
       if (at.outcome === "completed") return this.end(run, "done", undefined, true, false, checkout);
-      return this.end(run, "failed", failedOf(at.outcome, at.why, run.why), true);
+      const why = at.paused && saved.state === "queued" ? HELD : at.why;
+      return this.end(run, "failed", failedOf(at.outcome, why, run.why), true);
     }
   }
 

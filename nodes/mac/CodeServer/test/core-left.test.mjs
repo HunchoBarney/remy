@@ -1140,9 +1140,10 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
           const ended = await brain.ended(first.id);
           const { threadId } = mac.state.tasks[0];
           const prompt = mac.saved(first.id).spec.prompt;
-          t.diagnostic("First hold " + JSON.stringify({ action, base, workspace: !!brain.get("thread", thread).workspace, sent: probe.actual.length }));
+          t.diagnostic("First hold " + JSON.stringify({ action, base, reason: ended.reason, workspace: !!brain.get("thread", thread).workspace, sent: probe.actual.length }));
           assert.equal(ended.state, "failed");
           assert.ok(!ended.started_at);
+          assert.match(ended.reason, /retry or discard/i);
           assert.equal(brain.get("thread", thread).workspace.id, first.id);
           assert.equal(brain.get("thread", thread).workspace.runner, runner);
           assert.deepEqual(await mac.waits(), [prompt]);
@@ -1180,7 +1181,11 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
           if (action === "first restart") {
             now++;
             brain.change({ op: "thread.send", thread, text: "What happened?" });
-            const reply = await brain.ended(brain.runs(thread).at(-1).id);
+            const replies = brain.runs(thread).filter((one) => one.id !== first.id);
+            assert.equal(replies.length, 1);
+            const reply = await brain.ended(replies[0].id);
+            assert.match(reply.reason, /retry or discard/i);
+            assert.ok(!reply.started_at);
             const unchanged = reviewOn(helper, threadId) === review;
             t.diagnostic("First restart reply " + JSON.stringify({ state: reply.state, reason: reply.reason, sent: probe.actual, sameReview: unchanged, waiting: await helper.waits() }));
             assert.ok(unchanged);
