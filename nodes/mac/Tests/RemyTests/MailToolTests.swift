@@ -6,6 +6,78 @@ import Testing
 struct MailToolTests {
     private final class Sent: @unchecked Sendable { var arguments: [String]?; var approved: String? }
 
+    private func alex(_ emails: String...) -> ContactsLookup.Person {
+        ContactsLookup.Person(display: "Alex", names: ["Alex"], phones: ["555-0100"], emails: emails)
+    }
+
+    private func drafting(_ sent: Sent, _ people: [ContactsLookup.Person]) -> ChatTools {
+        let tools = ChatTools(consent: LocalConsent())
+        tools.contactsRefused = { false }
+        tools.mailContacts = { _ in people }
+        tools.mailAccess = { .notAsked }
+        let describe = MailTool.describeScript
+        tools.script = { source, arguments, _ in
+            sent.arguments = arguments
+            if source == AppIntegrations.mailDraftScript { return .done("7") }
+            if source == describe { return .done("alex@home.example\u{1F}Lunch\u{1F}Noon?") }
+            Issue.record("Unexpected script")
+            return .failed
+        }
+        return tools
+    }
+
+    @Test func sameNameAsksBeforeMailAccessAndTheAddressSurvivesReordering() async {
+        let work = alex("alex@work.example"), home = alex("alex@home.example")
+        let sent = Sent()
+        let tools = drafting(sent, [work, home])
+        let args: [String: JSONValue] = ["to": .string("Alex")]
+        let first = await tools.run("mail_draft", args, run: "first")
+        #expect(first.error == "I found Alex (home.example) or Alex (work.example). Which full email address should I use?")
+        tools.mailContacts = { _ in [home, work] }
+        let again = await tools.run("mail_draft", args, run: "again")
+        #expect(again.error == first.error)
+        #expect(sent.arguments == nil)
+
+        tools.contactsRefused = { true }
+        tools.mailContacts = { _ in Issue.record("An address needs no lookup"); return [] }
+        let chosen: [String: JSONValue] = ["to": .string("alex@home.example"), "subject": .string("Lunch"), "body": .string("Noon?")]
+        let draft = await tools.run("mail_draft", chosen, run: "chosen")
+        #expect(draft.ok)
+        #expect(sent.arguments == ["Lunch", "Noon?", "alex@home.example"])
+        let send = await tools.run("mail_send", ["draft_id": .number(7)], run: "send")
+        #expect(!send.ok && send.consent?.contains("alex@home.example") == true)
+        #expect(send.consentTier == LocalConsent.Tier.tap.rawValue)
+    }
+
+    @Test func onePersonWithTwoAddressesOnTheSameDomainNeedsAChoice() async {
+        let sent = Sent()
+        let tools = drafting(sent, [alex("alex.work@example.test", "alex.home@example.test")])
+        let result = await tools.run("mail_draft", ["to": .string("Alex")], run: "r")
+        #expect(result.error == "I found Alex (alex.h… at example.test) or Alex (alex.w… at example.test). Which full email address should I use?")
+        #expect(sent.arguments == nil)
+    }
+
+    @Test func onlyOneDistinctAddressDraftsWithoutAQuestion() async {
+        let sent = Sent()
+        let tools = drafting(sent, [alex(" ", " alex+tag@example.test ", "alex+tag@example.test")])
+        let result = await tools.run("mail_draft", ["to": .string("Alex")], run: "r")
+        #expect(result.ok)
+        #expect(sent.arguments == ["", "", "alex+tag@example.test"])
+    }
+
+    @Test func missingOrIndistinguishableAddressesNeverPickOne() async {
+        let sent = Sent()
+        let contacts = [alex(""), alex("alex@example.test,other@example.test"),
+                        alex("a@one.example", "b@two.example", "c@three.example", "d@four.example"),
+                        alex("alex.long.name.home+list@example.test", "alex.long.name.work+list@example.test")]
+        for person in contacts {
+            let result = await drafting(sent, [person]).run("mail_draft", ["to": .string("Alex")], run: "r")
+            #expect(!result.ok && result.error?.contains("address") == true)
+            #expect(result.error?.contains(" or ") == false)
+        }
+        #expect(sent.arguments == nil)
+    }
+
     /// JARA-116: the send script gets the draft as he approved it and sends only if it still reads the same. The draft
     /// goes in a private file, not argv, so a long body still fits, and the file is gone once the send answers.
     @Test func theSendScriptChecksTheApprovedDraftInTheSameRun() async throws {

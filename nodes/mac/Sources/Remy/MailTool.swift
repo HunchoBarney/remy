@@ -10,6 +10,7 @@ enum MailTool {
     private static let unit = "\u{1F}", record = "\u{1E}"
 
     static func run(_ tool: String, _ args: [String: JSONValue], _ integrations: AppIntegrations,
+                    localContacts: ((String) async -> [ContactsLookup.Person])? = nil,
                     confirm: (_ question: String, _ send: String) -> NodeResult?) async -> NodeResult {
         let count = min(max(args["count"]?.integer ?? 10, 1), 25)
         switch tool {
@@ -27,10 +28,10 @@ enum MailTool {
             let subject = args["subject"]?.string ?? "", body = args["body"]?.string ?? ""
             guard !to.isEmpty else { return .failed("Who's the email to?") }
             if !to.contains("@") {
-                let people = await ContactsLookup.people(named: to, reachable: { !$0.emails.isEmpty }) ?? []
-                if people.count > 1 { return .failed("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
-                guard let person = people.first else { return .failed("I can't find an email address for \(to) in Contacts. What's their address?") }
-                to = person.emails[0]
+                switch await recipient(to, localContacts: localContacts) {
+                case .address(let address): to = address
+                case .ask(let question): return .failed(question)
+                }
             }
             guard let id = await integrations.script(AppIntegrations.mailDraftScript, [subject, body, to]), Int(id) != nil else {
                 return .failed(automationHint("Mail didn't make the draft"))
@@ -63,6 +64,53 @@ enum MailTool {
             default: return .failed("Mail didn't send it; the draft is still open.")
             }
         }
+    }
+
+    static func emailContacts(_ name: String) async -> [ContactsLookup.Person] {
+        await ContactsLookup.people(named: name, reachable: { person in
+            person.emails.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }) ?? []
+    }
+
+    private enum Recipient { case address(String), ask(String) }
+
+    private static func recipient(_ name: String, localContacts: ((String) async -> [ContactsLookup.Person])?) async -> Recipient {
+        let people = await (localContacts ?? emailContacts)(name)
+        var matches: [String: (name: String, mailbox: String, domain: String)] = [:]
+        for person in people {
+            for email in person.emails {
+                let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !address.isEmpty else { continue }
+                let parts = address.split(separator: "@", omittingEmptySubsequences: false)
+                guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
+                      address.range(of: #"[\s\p{C}<>,;]"#, options: .regularExpression) == nil else {
+                    return .ask("What's the full email address to use?")
+                }
+                matches[address] = (person.display, String(parts[0]), String(parts[1]))
+            }
+        }
+        guard let address = matches.keys.first else {
+            return .ask("I can't find an email address for \(name) in Contacts. What's their address?")
+        }
+        if matches.count == 1 { return .address(address) }
+        let question = "I found more than one match. Which full email address should I use?"
+        guard localContacts != nil, matches.count <= 3 else { return .ask(question) }
+        let choices = matches.map { address, match in
+            let others = matches.filter { $0.key != address && $0.value.domain == match.domain }
+            let shared = others.values.map { $0.mailbox.commonPrefix(with: match.mailbox).count }.max()
+            var hint = String(match.domain.prefix(80))
+            if let shared, shared >= 12 {
+                hint = "…\(match.mailbox.suffix(4)) at \(hint)"
+            } else if let shared {
+                let prefix = match.mailbox.prefix(shared + 1)
+                let more = prefix.count < match.mailbox.count ? "…" : ""
+                hint = "\(prefix)\(more) at \(hint)"
+            }
+            let who = match.name.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(60)
+            return "\(who) (\(hint))"
+        }
+        guard Set(choices).count == choices.count else { return .ask(question) }
+        return .ask("I found \(ContactsLookup.choices(choices.sorted())). Which full email address should I use?")
     }
 
     private static func automationHint(_ what: String) -> String {
