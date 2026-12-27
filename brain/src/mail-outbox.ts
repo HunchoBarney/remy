@@ -237,17 +237,18 @@ export class MailOutbox {
   }
 
   /** The reply from Home a message he pressed Send on at `pressed` may be again: when it went, and by when an email it answers had come. That's when Home sent the same saved revision, or else when he first pressed this one. */
-  private homeSent(mail: MailCompose, pressed: number, markers?: HomeApproval[]): { at: number; asked: number; unsaved?: boolean } | undefined {
+  private homeSent(mail: MailCompose, pressed: number, markers?: HomeApproval[]): { at: number; asked: number; draft?: "saved" | "none" } | undefined {
     if (!mail.thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return undefined;
     const revision = savedRevision(mail.base);
     const rows = this.sql.exec(`SELECT at, draft, asked, key FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND replace(text, char(13) || char(10), char(10)) = ? AND (at > ? OR unsure IS NOT NULL))
       ORDER BY key IS NULL, (draft IS NOT NULL AND draft IS ?) DESC, at DESC, rowid DESC LIMIT 2`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), deliveryText(homeReplyText(mail.text)), pressed - SHOWN_MS, revision).toArray();
     const row = rows[0];
     const marker = markers?.find((one) => one.state != null || one.at > pressed - SHOWN_MS);
-    if (marker && (!row || (row.key == null && marker.at > Number(row.at)))) return { at: marker.at, asked: pressed };
+    const draft = rows.some((one) => one.draft != null) ? "saved" : rows.length === 1 && row.key == null && !marker ? "none" : undefined;
+    if (marker && (!row || (row.key == null && marker.at > Number(row.at)))) return { at: marker.at, asked: pressed, draft };
     if (!row) return undefined;
     const at = Number(row.at);
-    return { at, unsaved: row.draft == null && row.key == null && rows.length === 1 && !marker, asked: row.asked != null ? Number(row.asked) : revision && row.draft === revision ? at : pressed };
+    return { at, draft, asked: row.asked != null ? Number(row.asked) : revision && row.draft === revision ? at : pressed };
   }
 
   /** Whether another message he pressed Send on will take this draft with it. */
@@ -486,11 +487,11 @@ export class MailOutbox {
       }
       if (this.row(mail.key)?.state !== "held") return;
     }
-    const home = this.homeSent(mail, pressed, markers?.()) ?? (held && { at: held.at, asked: pressed, unsaved: false });
+    const home = this.homeSent(mail, pressed, markers?.()) ?? (held && { at: held.at, asked: pressed, draft: undefined });
     const retired = history === "retired";
     const original = unreviewed && home && (retired || (held?.same && held.at === home.at));
-    const saved = mail.draft || mail.base !== undefined || held || history || home?.unsaved === false;
-    if (unreviewed && saved && !original && !(home?.unsaved && !held)) {
+    const saved = mail.draft || mail.base !== undefined || held || history || home?.draft === "saved";
+    if (unreviewed && saved && !original && !(home?.draft === "none" && !held)) {
       const first = !home && !retired && await this.courier.firstReply?.(homeReply(mail)).catch(() => false);
       if (this.row(mail.key)?.state !== "held") return;
       if (!first) return this.set(mail.key, "failed", REVIEW);
