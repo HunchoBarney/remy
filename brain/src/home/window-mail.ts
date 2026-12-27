@@ -314,9 +314,11 @@ async function precheckFeedReply(
       return { stop: true, refused: false };
     }
     unsure?.settle(Boolean(found.proof));
-    if (used?.tried) host.feed.sure(used.tried);
+    const original = tried && tried.at === doubt.at && tried.text === doubt.text;
+    if (original && used?.tried) host.feed.sure(used.tried);
     if (found.proof) {
-      answered(found.proof, doubt.text, used?.triedHere && doubt === tried ? used : undefined, false, false);
+      const approved = original && used?.triedHere && (!unsure || unsure.matches(used));
+      answered(found.proof, doubt.text, approved ? used : undefined, false, false);
       failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
       return { stop: true, refused: true };
     }
@@ -380,7 +382,7 @@ async function sendSingleFeedReply(
     if (checked.stop) return checked.refused;
     const { mailbox, thread, used } = checked;
     const started = Date.now();
-    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft) : undefined;
+    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, used, started) : undefined;
     work = source.reply(run, item, reply.text);
     let proof: Proof | undefined;
     try {

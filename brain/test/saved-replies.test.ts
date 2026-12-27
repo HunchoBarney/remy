@@ -1021,6 +1021,33 @@ test("Home Send without a saved reply cannot retire one saved while Gmail answer
   assert.deepEqual(said("mail.replied"), [{ type: "mail.replied", account: work, thread: "a", key: "compose-1" }]);
 });
 
+for (const next of ["original", "saved again", "new inbound"]) test(`Mail checks which question Home answered after lost confirmation: ${next}`, async (t) => {
+  const { say, compose, item, asksAgain, composio, mine, replies, out, restart, settle, sent, inside } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose("Yes"), base: 0 });
+  const original = mine.drafts.get(first.draft);
+  composio.fault = unclear("lost");
+  assert.ok((await say(fromHome(item, "Yes", { over: first.version }))).failed[0].maybe_sent);
+  composio.fault = undefined;
+  if (next === "new inbound") {
+    const went = mine.messages.find((one) => one.labels.includes("SENT"))!;
+    if (!(went.at % 1000)) went.at++;
+    await new Promise((done) => setTimeout(done, 15));
+    await asksAgain(Date.now());
+  }
+  const now = next === "original" ? first : await say({ type: "mail.draft.save", compose: compose("Yes", { draft: first.draft }), base: first.version });
+  const revision = mine.drafts.get(now.draft);
+  assert.ok(revision && now.draft === first.draft && (revision === original) === (next === "original"));
+  restart();
+  await say({ type: "mail.send", compose: compose("Yes", { draft: now.draft, base: now.version }), hold: 0 });
+  const held = next === "saved again";
+  await until(() => sent.some((one) => one.type === "mail.outbox" && one.items?.some((it: any) => it.state === (held ? "failed" : "sent"))));
+  await settle();
+  const answers = next === "new inbound" ? ["Yes", "Yes"] : ["Yes"];
+  assert.deepEqual([replies(), out()], [answers, answers]);
+  assert.deepEqual([mine.drafts.get(now.draft), composio.of("GMAIL_DELETE_DRAFT").length], [held ? revision : undefined, held ? 0 : 1]);
+  assert.equal(inside.feed.sql.exec("SELECT version FROM feed_saved").toArray()[0]?.version, held ? now.version : undefined);
+});
+
 test("proof of an earlier send never retires a new save with the same words", async (t) => {
   for (const laterItem of [false, true]) {
     const { say, compose, item, asksAgain, composio, mine, replies } = await both(t);
@@ -1216,19 +1243,22 @@ test("Keep this one: neither a hidden body nor an unverified Gmail draft is over
 
 test("a reply that may have gone isn't sent again from her next email, also once he has changed it and changed it back", async (t) => {
   for (const between of [[], ["Something else", NEW]]) {
-    const { save, row, say, composio, asksAgain, replies, item } = await both(t);
-    await save(NEW);
+    const { save, row, say, composio, asksAgain, replies, item, mine, out } = await both(t);
+    const draft = await save(NEW);
     composio.fault = unclear("lost");
     const send = async (id: string, text: string) => say({ type: "feed.send", replies: [{ item: id, text, key: "compose-1", over: (await row())?.saved_reply?.version, seen: [] }] });
     assert.ok((await send(item, NEW)).failed[0].maybe_sent);
     composio.fault = undefined;
     for (const text of between) await save(text);
+    const revision = mine.drafts.get(draft);
+    assert.ok(revision);
     const next = await asksAgain(Date.now());
     composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 500 } : undefined;
     assert.deepEqual((await send(next.id, NEW)).sent, []);
     composio.fault = undefined;
     assert.match((await send(next.id, NEW)).failed[0].error, /did go/);
     assert.deepEqual(replies(), [NEW]);
+    assert.deepEqual([out(), mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], between.length ? revision : undefined, between.length ? 0 : 1]);
     assert.deepEqual((await send(next.id, "Yes, still sure.")).sent, [next.id]);
   }
 });

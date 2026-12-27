@@ -299,6 +299,12 @@ export class SavedReplies {
     return this.sql.exec("SELECT 1 FROM feed_over WHERE (draft = ? OR composer = ?) AND NOT EXISTS (SELECT 1 FROM feed_saved WHERE draft = ? OR composer = ?) LIMIT 1", id, id, id, id).toArray().length > 0;
   }
 
+  sentRevision(mailbox: string, thread: string, mail: MailCompose): string | undefined {
+    const row = this.sql.exec("SELECT message FROM feed_over WHERE mailbox = ? AND thread = ? AND draft = ? AND composer = ? AND refused = 0 ORDER BY id DESC LIMIT 1",
+      mailbox, thread, mail.draft ?? null, mail.key).toArray()[0];
+    return row?.message ? String(row.message) : undefined;
+  }
+
   /** Why a window that hasn't heard can't send or save this message: it is one that is over, word for word. */
   overAs(mailbox: string, mail: Pick<MailCompose, "key" | "text" | "thread" | "draft" | "forward">): Why | undefined {
     if (mail.forward || (mail.thread && this.find(mailbox, mail.thread)?.composer === mail.key)) return undefined;

@@ -273,7 +273,7 @@ export class MailDesk {
     try {
       const route = await this.route(mail.account);
       if (mail.thread && !mail.forward) {
-        if (!mail.opened || draft !== mail.draft || this.replies.messageIn(draft) !== mail.opened) return false;
+        if (mail.base === undefined || !mail.opened || draft !== mail.draft || this.replies.messageIn(draft) !== mail.opened) return false;
         const run = this.reader(route);
         const [messages, ids] = await Promise.all([threadMessages(run, mail.thread, undefined, true), draftIds(run)]);
         const raw = messages.find((one) => messageId(one) === mail.opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
@@ -687,6 +687,7 @@ export class MailDesk {
         const over = this.replies.overAs(mailbox, mail);
         if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);
         const row = mail.thread && !mail.forward ? this.replies.find(mailbox, mail.thread) : undefined;
+        if (over === "sent" && !row && mail.thread && mail.draft && mail.base === undefined && !mail.draft_files) mail.opened = this.replies.sentRevision(mailbox, mail.thread, mail);
         const revision = row?.revisions?.[0]?.id;
         if (row?.state === "saved" && row.draft && revision && (!mail.draft || mail.draft === row.draft)) {
           const own = row.composer === mail.key && this.drafts.get(mail.key)?.version === row.version;
