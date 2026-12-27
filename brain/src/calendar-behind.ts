@@ -18,7 +18,7 @@ const timeOf = (page: Kept | undefined) => (page && !Array.isArray(page) && page
 const within = <T>(rows: T[], from: number, to: number) => (rows as (T & { start: number; end: number })[]).filter((row) => row.end > from && row.start < to);
 
 const savedRowTimes = (saved: Kept, cut: Timed<unknown>) =>
-  !Array.isArray(saved) && cut.oldest_at === timeOf(saved) && cut.confirmed_at?.length === saved.rows.length ? cut.confirmed_at : undefined;
+  !Array.isArray(saved) && (cut.oldest_at === undefined || cut.oldest_at === timeOf(saved)) && cut.confirmed_at?.length === saved.rows.length ? cut.confirmed_at : undefined;
 
 /** A cut-short read with what the read before it had. */
 const together = <T extends { id: string }>(saved: Kept<T>, cut: Timed<T>) => {
@@ -28,8 +28,9 @@ const together = <T extends { id: string }>(saved: Kept<T>, cut: Timed<T>) => {
   const rows = [...both, ...cut.rows.filter((row) => !had.has(row.id))];
   const times = savedRowTimes(saved, cut);
   const borrowed = before.some((row) => !newer.has(row.id));
-  const rows_at = times ? Math.min(...times) : borrowed ? timeOf(saved) : cut.rows_at ?? cut.oldest_at;
-  return rows_at === undefined ? { ...cut, rows } : { ...cut, rows, rows_at, oldest_at: timeOf(saved) };
+  if (!borrowed && cut.oldest_at === undefined && cut.rows_at === undefined) return { ...cut, rows };
+  const rows_at = times?.length ? Math.min(...times) : borrowed ? timeOf(saved) : cut.rows_at ?? cut.oldest_at;
+  return { ...cut, rows, rows_at, oldest_at: timeOf(saved) };
 };
 
 function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cut: Timed<T>) {
@@ -48,7 +49,7 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
     if (!missed.has(row.id)) return timeOf(cut);
     return times?.[index] ?? (seen.has(row.id) ? readAt : timeOf(saved));
   });
-  return { ...cut, rows: [...cut.rows, ...keep], confirmed_at, oldest_at: timeOf(saved) };
+  return keep.length ? { ...cut, rows: [...cut.rows, ...keep], confirmed_at, oldest_at: timeOf(saved) } : { ...cut, confirmed_at };
 }
 
 /** Reads one range or the list, `key`, from what was saved or from the app. A read of the app marks the other saved ranges it proves out of date. */
@@ -112,7 +113,15 @@ function dropBehind(cache: PlanCache, prefix: string, days: { suffix: string; fr
     const gone = new Set(whole(fresh).incomplete ? [] : shared(saved).rows.filter((row) => !here.has(row.id)));
     const old = !Array.isArray(saved) && saved.outdated === true;
     if (old ? !gone.size : !differ(shared(saved), shared(fresh))) continue;
-    cache.rewrite(prefix + kept.suffix, { ...whole(saved), rows: whole(saved).rows.filter((row) => !gone.has(row)), outdated: true });
+    const key = prefix + kept.suffix, rows = whole(saved).rows;
+    if (gone.size && !kept.suffix.startsWith("today:")) {
+      const checked = cache.saved<Kept>(checkOf(key));
+      if (checked && !Array.isArray(checked) && !checked.outdated) {
+        const times = savedRowTimes(saved, checked);
+        if (times) cache.rewrite(checkOf(key), { ...checked, confirmed_at: times.filter((_, i) => !gone.has(rows[i])) });
+      }
+    }
+    cache.rewrite(key, { ...whole(saved), rows: rows.filter((row) => !gone.has(row)), outdated: true });
     dropped ||= !old;
   }
   return dropped;

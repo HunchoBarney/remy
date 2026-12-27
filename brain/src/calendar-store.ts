@@ -129,6 +129,8 @@ export class PlanCache {
   /** `scope`: the accounts an agent was given. What was read with them is kept apart from what every account shows. */
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, private readonly scope = "") {
     sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
+    sql.exec("UPDATE plan_cache SET at = json_extract(value, '$.oldest_at') WHERE key GLOB 'cal:*:events:*:today:*' AND json_extract(value, '$.oldest_at') < at");
+    sql.exec("DELETE FROM plan_cache WHERE key GLOB 'cal:*:events:*' AND at <= ?", this.now() - FEED_CACHE_MS);
   }
 
   guard(): () => void {
@@ -167,8 +169,12 @@ export class PlanCache {
     try { value = await work; }
     finally { if (this.refreshing.get(key) === work) this.refreshing.delete(key); }
     if (started !== this.generation) return value;
-    this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", this.now() - FEED_CACHE_MS);
-    this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(value));
+    const now = this.now(), cutoff = now - FEED_CACHE_MS;
+    const at = key.startsWith("cal:") && value && typeof value === "object" && "oldest_at" in value && typeof value.oldest_at === "number"
+      ? Math.min(value.oldest_at, now) : now;
+    this.sql.exec("DELETE FROM plan_cache WHERE (at < ? AND substr(key, 1, 3) != 'me:') OR (at = ? AND key GLOB 'cal:*:events:*')", cutoff, cutoff);
+    if (at <= cutoff) return value;
+    this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, at, JSON.stringify(value));
     onSaved?.();
     return value;
   }
