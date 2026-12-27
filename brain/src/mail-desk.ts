@@ -866,7 +866,9 @@ export class MailDesk {
         if (message.type === "mail.send" && session && reply) throw new Refusal(UPDATE_REPLY);
         if (message.type !== "mail.send" && (!reply || !session || !(mail.seen ?? mail.shown)?.length)) throw new Refusal(REVIEW_REPLY);
         if (mail.draft_files && message.compose.draft_evidence !== undefined) mail.draft_evidence = await draftEvidence(mail, message.compose.draft_evidence);
-        const mailbox = await sha256((await this.route(mail.account)).id);
+        let routes = this.revision;
+        const route = await this.route(mail.account);
+        const mailbox = await sha256(route.id);
         let replacement: string | undefined;
         if (message.type === "mail.prepare" && message.resume === true && this.outbox.undone(mail.key, mail.account)) {
           if (message.retry || this.replies.overAs(mailbox, mail)) throw new Refusal(REVIEW_REPLY);
@@ -877,7 +879,7 @@ export class MailDesk {
         let approved = this.approval(mail);
         const revision = () => {
           const row = mail.thread ? this.replies.find(mailbox, mail.thread) : undefined;
-          return [this.revision, row?.version, row?.tracked, row?.draft, row?.state, row?.tried, this.replies.messageIn(mail.draft)];
+          return [mailbox, row?.version, row?.tracked, row?.draft, row?.state, row?.tried, this.replies.messageIn(mail.draft)];
         };
         const checked = JSON.stringify(revision());
         const words = ["mail", replacement ? { ...message.compose, key: replacement } : message.compose, message.hold, message.type !== "mail.send" && message.retry === true, checked];
@@ -904,6 +906,10 @@ export class MailDesk {
         if (message.type === "mail.commit") {
           const check = await session!.take(message.permit, words);
           try {
+            while (routes !== this.revision) {
+              routes = this.revision;
+              if (!check.valid() || (await this.route(mail.account)).id !== route.id) throw new Refusal(REVIEW_REPLY);
+            }
             if (!check.valid() || checked !== JSON.stringify(revision())) throw new Refusal(REVIEW_REPLY);
             const waiting = this.outbox.replying(mail.account, mail.thread!, Date.now(), mail.key);
             if (waiting === "held" || waiting === "sending" || waiting === "home") throw new Refusal("A reply is already on its way. Check Sent first.");

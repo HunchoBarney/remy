@@ -2105,6 +2105,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   private async connectionRemoved(slug: string, account: string): Promise<void> {
     const [hash, key] = await Promise.all([sha256(account), connectionKey(slug, account)]);
+    if (slug === "gmail") this.replyChecks.disconnect(slug, key);
     if (account !== GITHUB_ACCOUNT) {
       this.recorded((record) => record.forgetAccount(slug, account));
       this.recorded((record) => record.account(rows.removed(slug, key)));

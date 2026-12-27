@@ -256,6 +256,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
               <PenLine /> Draft
             </Button>
           )}
+          {item.app === "gmail" && maybeSent && <p role="status" className="mt-2 text-small text-muted-foreground">They could get two copies if you send again.</p>}
           <SavedReply item={item} disabled={sending || stale.feed !== undefined} onLeave={() => closeDetail(detail)} />
         </div>
       )}

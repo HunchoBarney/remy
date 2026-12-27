@@ -205,6 +205,7 @@ test("a search-only reply with Mail open waits for Send anyway and keeps its com
   assert.equal(await dialog.getByRole("textbox").first().inputValue(), text)
   await dialog.getByRole("button", { name: "Check in Gmail" }).waitFor()
   assert.match(await dialog.innerText(), /May have sent/i)
+  assert.match(await dialog.innerText(), /two copies/i)
   assert.equal(commits().length, 1)
   await dialog.getByRole("button", { name: "Send anyway" }).click()
   await until(() => commits().length === 2 && frames("feed", "page").some(({ id }) => id === commits()[1].id))

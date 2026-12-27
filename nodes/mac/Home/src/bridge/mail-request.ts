@@ -53,7 +53,7 @@ export function checkedItem(out: MailOut, item: MailOut, current: MailOut | unde
 
 export function unchanged(check: Checking | undefined, item: MailOut) {
   if (!check?.previous || !matches(check.previous, item)) return false
-  if (item.more) check.abbreviated = true
+  check.abbreviated = !!item.more
   return true
 }
 

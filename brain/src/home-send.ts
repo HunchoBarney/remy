@@ -166,10 +166,14 @@ async function deliver(message: CardSend, host: Host, send: (frame: Record<strin
       const thread = item.ref?.thread, to = item.from?.handle ?? "";
       const unsent = host.feed.unsent(item.id), before = host.feed.savedFor(item);
       const competing = !!mailbox && !!unsent && sameReceipt(unsent.text, reply.text);
-      const approval = mailbox ? await sha256(JSON.stringify([item.id, reply.key ? "composer" : "press", reply.key ?? message.id])) : undefined;
+      const press = rows.homePressAt(message.id);
+      const composer = mailbox && reply.key ? await sha256(JSON.stringify([item.id, "composer", reply.key])) : undefined;
+      const click = mailbox && (!composer || (reply.shows && press !== undefined)) ? await sha256(JSON.stringify([item.id, "press", message.id])) : undefined;
+      const approval = composer && click ? composer.slice(0, 32) + click.slice(32) : composer ?? click;
+      const sameComposer = (old: string) => !!composer && old.startsWith(composer.slice(0, 32));
+      const spent = (old: string) => click ? old.endsWith(click.slice(32)) || old === composer : sameComposer(old);
       const approvals = competing ? unsent?.approvals : undefined;
       const mailRival = (text: string) => !!(mailbox && thread && desk?.outbox.rivals({ account: mailbox, thread, to: [to], text, subject: item.title }).length);
-      const press = rows.homePressAt(message.id);
       const guarded = !!mailbox && (!reply.key || reply.shows || press !== undefined);
       const remember = (text: string, proof: Proof) => !host.wiped() && host.record.confirmReply(message.id, item, text, proof.proof?.url, gone);
       const prior = guarded && (host.record.priorReply(message.id, item.id, reply.text)
@@ -181,10 +185,10 @@ async function deliver(message: CardSend, host: Host, send: (frame: Record<strin
         if (guarded && !unsent) receipt.replay = true;
         const found = await checkSentReply(source.sent!(run, item, earlier.text, earlier.at, receipt));
         if (checkOnly && (!liveReply?.() || !found?.proof || unsent?.text !== reply.text || host.feed.unsent(item.id)?.at !== unsent.at)) { uncertain(); continue; }
-        const replay = recheck || (competing && (!approvals || approvals.length >= 8 || !approval || approvals.includes(approval)));
+        const replay = recheck || (competing && (!approvals || approvals.length >= 8 || !approval || approvals.some(spent)));
         const pending = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, to, earlier.text) : undefined;
         const disputed = found?.conflict || unsent?.disputed || host.feed.unsent(item.id)?.disputed || mailRival(earlier.text) || pending?.disputed;
-        independent = !!(disputed && !competing && reply.key && approval && unsent?.approvals?.length && !unsent.approvals.includes(approval) && !before?.tried && !host.feed.hidden(item.id));
+        independent = !!(disputed && !competing && reply.key && approval && unsent?.approvals?.length && !unsent.approvals.some(sameComposer) && !before?.tried && !host.feed.hidden(item.id));
         if (!found || (prior && unsent) || (!found.proof && replay) || (found.proof && receipt.replay && prior !== "same")
           || ((found.proof || found.conflict) && disputed && !independent)) {
           uncertain();
