@@ -576,6 +576,53 @@ describe("writing", () => {
   }
   const out = (key: string, state: MailOut["state"], change: Partial<MailOut> = {}): MailOut => ({ key, account: "work", state, to: ["ana@example.com"], subject: "Re: Subject a", at: NOW, ...change })
 
+  it.each([true, false])("keeps the failed words and proof on retry until he chooses (separate: %s)", async (separate) => {
+    const t = await reply()
+    const copy = { text: "Local edit", draft: "d1", opened: "m1", base: 1 }
+    t.desk.composer(t.key, copy)
+    t.desk.submit(t.key)
+    const compose = t.last("mail.send").compose
+    expect(compose).toMatchObject(copy)
+    const failed = out(t.key, "failed", { thread: "a", compose, error: "You changed this draft somewhere else. Open it again to check it, then send" })
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [failed] })
+    await flush()
+    const conversation = thread("a")
+    const other = { ...conversation.messages[0], id: "m2", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Changed in Gmail" }
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...conversation, saved: 2, saved_draft: "d1", messages: [...conversation.messages, other] } })
+    await flush()
+    t.desk.sendAgain(t.key)
+    expect(t.last("mail.send").compose).toMatchObject(copy)
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [failed] })
+    await flush()
+    t.desk.reopen(t.key)
+    const { key } = t.writer()!
+    expect(t.writer()).toMatchObject({ ...copy, other: { version: 0 } })
+    t.desk.submit(key)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.count("mail.send")).toBe(2)
+    expect(t.count("mail.draft.save")).toBe(0)
+    expect(t.count("mail.draft.discard")).toBe(0)
+    const unavailable = t.desk.useGmailDraft(key)
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: conversation })
+    await unavailable
+    expect(t.writer()).toMatchObject({ ...copy, other: { version: 0 } })
+    if (!separate) {
+      const refresh = t.desk.useGmailDraft(key)
+      t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...conversation, saved: 2, saved_draft: "d1", messages: [...conversation.messages, other] } })
+      await refresh
+      expect(t.writer()).toMatchObject({ draft: "d1", opened: "m2", base: 2, text: other.text })
+      expect(t.count("mail.send")).toBe(2)
+      t.desk.submit(t.writer()!.key)
+      expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", opened: "m2", base: 2, text: other.text })
+      return
+    }
+    t.desk.writing.settle(key, true)
+    t.desk.submit(key)
+    expect(t.count("mail.send")).toBe(3)
+    expect(t.last("mail.send").compose).toMatchObject({ key, text: copy.text, base: 0 })
+    expect(t.last("mail.send").compose.draft).toBeUndefined()
+  })
+
   it("uses only the latest receipt to autosave another reply without changing what he opened for Send", async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

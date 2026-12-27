@@ -1,5 +1,5 @@
 import { toast } from "sonner"
-import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
+import { DRAFT_CHANGED, MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, shownRevision, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
@@ -378,10 +378,15 @@ export class MailDesk extends MailReader {
     }
   }
 
-  private restore(compose: MailCompose, key: string) {
+  private restore(compose: MailCompose, key: string, review = false) {
     const from = this.sentFrom.get(compose.key)
     this.sentFrom.delete(compose.key)
     const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
+    if (compose.thread && !compose.forward && (compose.draft || (review && compose.base))) {
+      composer.opened = compose.opened
+      composer.base = compose.base
+      if (review && !compose.draft_files) composer.other = { version: 0 }
+    }
     if (composer.thread && !composer.card) for (const other of Object.values(this.state.composers)) if (!other.card && other.thread === composer.thread && other.account === composer.account) this.close(other.key)
     this.composer(key, composer)
     if (composer.thread && !composer.card) openMail({ account: composer.account, thread: composer.thread })
@@ -433,7 +438,7 @@ export class MailDesk extends MailReader {
     if (!compose) return void this.askWords(out).then((words) => { if (words) this.reopen(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t open it", { description: error.message }) })
     const next = newKey()
     this.clearOut(key)
-    this.restore(compose, next)
+    this.restore(compose, next, out.error === DRAFT_CHANGED)
     return next
   }
 
@@ -523,6 +528,22 @@ export class MailDesk extends MailReader {
     if (!draft.more && (draft.text || !draft.html)) return open(draft)
     void Promise.all([this.body(thread.account, draft.id), import("@/lib/mail-html")])
       .then(([whole, { mailText }]) => open(whole, whole.text ?? (whole.html ? mailText(whole.html) : "")), (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t open your draft", { description: error.message }) })
+  }
+
+  async useGmailDraft(key: string) {
+    const local = this.state.composers[key]
+    if (!local?.thread || !local.draft || local.other?.version !== 0) return
+    const thread = await this.thread(local.account, local.thread, true)
+    const draft = thread?.messages.find((one) => one.draft && one.draft === local.draft)
+    const whole = draft?.more ? await this.body(local.account, draft.id).catch(() => undefined) : draft
+    const text = whole?.text ?? (whole?.html ? await import("@/lib/mail-html").then(({ mailText }) => mailText(whole.html!)).catch(() => undefined) : undefined)
+    if (this.state.composers[key] !== local) return
+    if (!thread || !draft || text === undefined || !whole || shownRevision(whole) !== draft.id || this.state.outbox.some((out) => out.compose?.draft === local.draft)) {
+      return void toast.error("Couldn’t open the Gmail draft", { description: "Your reply is still here. Check Gmail and try again." })
+    }
+    this.writing.files.delete(local.draft)
+    this.composer(key, null)
+    this.resume(thread, { ...whole, draft: local.draft }, text)
   }
 
   forward(thread: MailThread, message = lastWritten(thread)) {

@@ -311,6 +311,11 @@ export class SavedReplies {
     return this.sql.exec("SELECT 1 FROM feed_over WHERE (draft = ? OR composer = ?) AND NOT EXISTS (SELECT 1 FROM feed_saved WHERE draft = ? OR composer = ?) LIMIT 1", id, id, id, id).toArray().length > 0;
   }
 
+  discarded(mailbox: string, draft: string): boolean {
+    const row = this.sql.exec("SELECT refused FROM feed_over WHERE mailbox = ? AND draft = ? ORDER BY id DESC LIMIT 1", mailbox, draft).toArray()[0];
+    return row?.refused === WHY.indexOf("discarded") && this.ended(draft);
+  }
+
   sentRevision(mailbox: string, thread: string, mail: MailCompose): string | undefined {
     const row = this.sql.exec("SELECT message FROM feed_over WHERE mailbox = ? AND thread = ? AND draft = ? AND composer = ? AND refused = 0 ORDER BY id DESC LIMIT 1",
       mailbox, thread, mail.draft ?? null, mail.key).toArray()[0];

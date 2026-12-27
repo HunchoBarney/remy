@@ -3,7 +3,7 @@ import { type AccountRoute, ComposioError, connectionKey, unknownOutcome } from 
 import { Refusal } from "./calendar.ts";
 import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
-import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, OVER_ERROR } from "./mail-contract.ts";
+import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, DRAFT_CHANGED, OVER_ERROR } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
@@ -253,7 +253,7 @@ export class MailDesk {
       const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });
       if (unsent) throw new Refusal(unsent.why);
     }
-    if (mail.draft_files && await this.rewritten(route, mail)) throw new Refusal("You changed this draft somewhere else. Open it again to check it, then send");
+    if (thread && !mail.forward && (mail.draft || mail.base) && await this.rewritten(route, mail).catch(() => true)) throw new Refusal(DRAFT_CHANGED);
     return deliver(this.writer(route), mail, timeZone).finally(() => this.sent.delete(mail.account));
   }
 
@@ -300,10 +300,11 @@ export class MailDesk {
     const mailbox = await sha256(route.id);
     const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]);
     const raw = messages.find((one) => messageId(one) === opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
-    if (!raw || ids.get(opened) !== draft || !carries(raw)) return true;
+    if (!raw || ids.get(opened) !== draft || (mail.draft_files && !carries(raw))) return true;
+    const current = unsentDraft(raw);
     const row = this.replies.find(mailbox, thread);
-    if (row && row.draft === draft) return base !== row.version || row.state !== "saved" || !this.replies.tracked(row, unsentDraft(raw));
-    return !editingDraft(raw, unsentDraft(raw).text, mail);
+    if (row?.draft === draft) return base !== row.version || row.state !== "saved" || !this.replies.tracked(row, current) || (!!row.to && current.plainTo !== row.to);
+    return !!current.bodyIssue || !editingDraft(raw, current.text, mail);
   }
 
   private saveDraft(run: MailRun, mail: MailCompose, version?: number, key = mail.key): Promise<string> {
@@ -715,14 +716,15 @@ export class MailDesk {
         const over = this.replies.overAs(mailbox, mail);
         if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);
         const row = mail.thread && !mail.forward ? this.replies.find(mailbox, mail.thread) : undefined;
-        if (over === "sent" && !row && mail.thread && mail.draft && mail.base === undefined && !mail.draft_files) mail.opened = this.replies.sentRevision(mailbox, mail.thread, mail);
+        if (mail.thread && !mail.forward && mail.draft && !mail.opened && mail.base === undefined && !mail.draft_files && !over && this.replies.discarded(mailbox, mail.draft)) delete mail.draft;
+        if (over === "sent" && !row && mail.thread && mail.draft && !mail.opened && mail.base === undefined && !mail.draft_files) mail.opened = this.replies.sentRevision(mailbox, mail.thread, mail);
         const revision = row?.revisions?.[0]?.id;
         if (row?.state === "saved" && row.draft && revision && (!mail.draft || mail.draft === row.draft)) {
           const own = row.composer === mail.key && this.drafts.get(mail.key)?.version === row.version;
           const approved = mail.base === row.version && (mail.draft === row.draft || own);
-          const saved = mail.base === undefined && own && (mail.draft === row.draft || row.copies[0] === mail.text)
-            && row.to && mail.to.length === 1 && row.to === mail.to[0].toLowerCase();
-          if ((approved || saved) && this.replies.messageIn(row.draft) === revision) {
+          const saved = mail.base === undefined && own && (mail.draft === row.draft
+            || (!mail.draft && row.copies[0] === mail.text && row.to && mail.to.length === 1 && row.to === mail.to[0].toLowerCase()));
+          if ((approved || saved) && (!mail.opened || mail.opened === revision) && this.replies.messageIn(row.draft) === revision) {
             mail.base = row.version;
             mail.draft = row.draft;
             mail.opened = revision;

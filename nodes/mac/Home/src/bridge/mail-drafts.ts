@@ -159,7 +159,7 @@ export class MailDrafts {
         } else {
           if (draft) this.files.set(draft, next.files ?? [])
           this.failed.delete(key)
-          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened }) })
+          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, ...(!entry.next && { opened: answer.version === undefined ? answer.opened : undefined }) }) })
         }
       } catch (error) {
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft)
@@ -209,13 +209,13 @@ export class MailDrafts {
     const composer = this.find(account, thread)
     if (!composer) return this.reread(account, thread, version)
     if (composer.base === undefined || composer.base >= version || composer.pressed || composer.other?.version === version || this.saves.has(composer.key)) return
-    if (key === composer.key && saved.unconfirmed) return
-    if (key === composer.key || draft?.trim() === composer.text.trim()) return this.desk.composer(composer.key, { base: version })
+    if (composer.other?.version === 0 || (key === composer.key && saved.unconfirmed)) return
+    if (key === composer.key && !composer.opened) return this.desk.composer(composer.key, { base: version })
     const fits = draft && forItem(composer, item)
     // What he typed on the card waits for his pick. Saving the one he keeps asks about this one then.
     const card = composer.other && composer.other.version === undefined ? composer.other.text : undefined
     if (card !== undefined && composer.touched) return
-    if (composer.touched) return this.desk.composer(composer.key, { other: { version, ...(fits && { text: draft }) } })
+    if (composer.touched || composer.draft || composer.base) return this.desk.composer(composer.key, { other: { version, ...(fits && { text: draft }) } })
     if (fits) return this.desk.composer(composer.key, { text: draft, base: version })
     if (card !== undefined) return this.desk.composer(composer.key, { text: card, touched: true, other: { version } })
     this.desk.composer(composer.key, null)
@@ -265,9 +265,10 @@ export class MailDrafts {
     const composer = this.desk.composers()[key]
     if (!composer?.other) return
     const { version, text, draft } = composer.other
-    const base = version ?? composer.base
-    if (keep) return this.desk.composer(key, { other: undefined, base, touched: true })
-    if (text !== undefined) return this.desk.composer(key, { other: undefined, base, text, touched: version === undefined, saved: version === undefined ? undefined : "saved", ...(draft && { draft }) })
+    if (keep && version === 0) return this.desk.composer(key, { other: undefined, draft: undefined, opened: undefined, discardRevision: undefined, base: 0, touched: false })
+    const chosen = { other: undefined, base: version ?? composer.base, ...(version !== undefined && { opened: undefined, discardRevision: undefined }) }
+    if (keep) return this.desk.composer(key, { ...chosen, touched: true })
+    if (text !== undefined) return this.desk.composer(key, { ...chosen, text, touched: version === undefined, saved: version === undefined ? undefined : "saved", ...(draft && { draft }) })
     this.desk.composer(key, null)
     if (composer.thread) this.desk.reread(composer.account, composer.thread)
   }

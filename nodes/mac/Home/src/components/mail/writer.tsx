@@ -145,11 +145,11 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       {composer.other && (
         <div role="status" className="mt-3 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
           <div className="min-w-0 flex-1 basis-48">
-            <p className="text-muted-foreground">You have another reply here</p>
+            <p className="text-muted-foreground">{composer.other.version === 0 ? "Check the draft in Gmail before sending." : "You have another reply here"}</p>
             {composer.other.text !== undefined && <p dir="auto" className="mt-0.5 line-clamp-3 whitespace-pre-line">{composer.other.text}</p>}
           </div>
-          <Button size="xs" variant="ghost" className="rounded-full" onClick={() => desk.writing.settle(key, true)}>Keep this one</Button>
-          <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => desk.writing.settle(key, false)}>Use the other one</Button>
+          <Button size="xs" variant="ghost" className="rounded-full" onClick={() => desk.writing.settle(key, true)}>{composer.other.version === 0 ? "Keep separate" : "Keep this one"}</Button>
+          <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => composer.other?.version === 0 ? void desk.useGmailDraft(key) : desk.writing.settle(key, false)}>{composer.other.version === 0 ? "Use Gmail draft" : "Use the other one"}</Button>
         </div>
       )}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />

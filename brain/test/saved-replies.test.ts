@@ -1066,6 +1066,52 @@ test("proof of an earlier send never retires a new save with the same words", as
   }
 });
 
+function mutations(composio: Awaited<ReturnType<typeof both>>["composio"]) {
+  return ["GMAIL_REPLY_TO_THREAD", "GMAIL_UPDATE_DRAFT", "GMAIL_SEND_DRAFT", "GMAIL_DELETE_DRAFT"].map((tool) => composio.of(tool).length);
+}
+
+test("an explicit older Gmail revision cannot borrow a newer base or the primary draft's approval", async (t) => {
+  for (const secondary of [true, false]) {
+    const { say, compose, mine, composio, inside, mailed, out } = await both(t);
+    const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+    const other = { thread_id: "a", recipient_email: "dana@acme.example", body: OLD };
+    const draft = secondary ? (mine.run("GMAIL_CREATE_EMAIL_DRAFT", other) as { id: string }).id : first.draft;
+    const opened = mine.drafts.get(draft);
+    const next = secondary ? undefined : await say({ type: "mail.draft.save", compose: compose(OLD, { draft }), base: first.version });
+    if (secondary) mine.run("GMAIL_UPDATE_DRAFT", { ...other, draft_id: draft });
+    const revision = mine.drafts.get(draft);
+    assert.ok(opened && revision && opened !== revision);
+    const writes = mutations(composio);
+    await say({ type: "mail.send", compose: compose(NEW, { draft, base: next?.version, opened }), hold: 0 });
+    await until(() => inside.mailDesk.desk.outbox.item("compose-1").state === "failed");
+    assert.deepEqual([out(), mine.drafts.get(draft), mutations(composio)], [[], revision, writes]);
+    await say({ type: "mail.outbox.clear", key: "compose-1" });
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    const read = thread.messages.find((one: any) => one.draft === draft);
+    assert.equal(read.id, revision);
+    await say({ type: "mail.send", compose: compose(NEW, { key: "compose-2", draft, base: next?.version, opened: read.id }), hold: 0 });
+    await mailed("compose-2");
+    assert.deepEqual(out(), [NEW]);
+  }
+});
+
+test("an edit after Gmail accepts Mail's reply keeps the replacement and one delivery", async (t) => {
+  const { say, compose, mine, composio, mailed, out, settle } = await both(t);
+  const { draft, version, opened } = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const result = run(tool, args);
+    if (tool === "GMAIL_REPLY_TO_THREAD") run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
+    return result;
+  };
+  const action = { type: "mail.send", compose: compose(OLD, { draft, base: version, opened }), hold: 0 };
+  await say(action);
+  await mailed();
+  await settle();
+  await say(action);
+  assert.deepEqual([out(), draftsOf(mine), ...mutations(composio)], [[OLD], [NEW], 1, 0, 0, 0]);
+});
+
 for (const changed of [false, true]) test(`Mail sends a final edit against its own confirmed autosave (changed: ${changed})`, async (t) => {
   const { say, compose, save, mine, out, composio, mailed, settle, inside } = await both(t);
   const draft = await save(OLD);
@@ -1075,7 +1121,18 @@ for (const changed of [false, true]) test(`Mail sends a final edit against its o
   assert.ok(revision);
   inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
   await inside.mailDesk.desk.outbox.run();
-  await mailed();
+  if (changed) {
+    const held = inside.mailDesk.desk.outbox.item("compose-1");
+    assert.deepEqual([held.state, held.compose.text], ["failed", NEW]);
+    assert.match(held.error, /changed this draft somewhere else/);
+    assert.deepEqual([out(), mine.drafts.get(draft), ...mutations(composio)], [[], revision, 0, 0, 0, 0]);
+    await say({ type: "mail.outbox.clear", key: held.key });
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    const opened = thread.messages.find((one: any) => one.draft === draft).id;
+    assert.equal(opened, revision);
+    await say({ type: "mail.send", compose: compose(NEW, { key: "compose-2", draft, base: thread.saved, opened }), hold: 0 });
+  }
+  await mailed(changed ? "compose-2" : "compose-1");
   await settle();
   assert.deepEqual([out(), mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], changed ? revision : undefined, changed ? 0 : 1]);
 });
@@ -1252,9 +1309,10 @@ test("Mail Send without a reviewed draft does not adopt a later save or an older
     assert.ok(revision);
     inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
     await inside.mailDesk.desk.outbox.run();
-    await mailed();
+    if (stale) assert.equal(inside.mailDesk.desk.outbox.item("compose-1").state, "failed");
+    else await mailed();
     await settle();
-    assert.deepEqual([out(), mine.drafts.get(next.draft), composio.of("GMAIL_DELETE_DRAFT").length], [[OLD], revision, 0]);
+    assert.deepEqual([out(), mine.drafts.get(next.draft), composio.of("GMAIL_DELETE_DRAFT").length], [stale ? [] : [OLD], revision, 0]);
     assert.equal(inside.feed.sql.exec("SELECT version FROM feed_saved").toArray()[0]?.version, next.version);
   }
 });
@@ -1494,17 +1552,21 @@ test("a message on its way can be sent again although the draft it was saved in 
 });
 
 test("sending an older copy leaves the newer words another window saved in the same draft", async (t) => {
-  const { say, compose, mine, settle, mailed, said, out } = await both(t);
+  const { say, compose, mine, settle, mailed, said, out, inside, composio } = await both(t);
   const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
   const newer = await say({ type: "mail.draft.save", compose: compose(NEW, { key: "compose-2", draft: first.draft }), base: first.version });
   await say({ type: "mail.send", compose: compose(OLD, { draft: first.draft, base: first.version }), hold: 0 });
-  await mailed();
+  await until(() => inside.mailDesk.desk.outbox.item("compose-1").state === "failed");
+  assert.deepEqual(mutations(composio), [0, 1, 0, 0]);
   await settle();
-  assert.deepEqual([out(), draftsOf(mine), said("mail.replied")], [[OLD], [NEW], []]);
+  assert.deepEqual([out(), draftsOf(mine), said("mail.replied")], [[], [NEW], []]);
+  await say({ type: "mail.outbox.clear", key: "compose-1" });
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  assert.equal(thread.saved, newer.version);
   await say({ type: "mail.send", compose: compose("And one more thing", { key: "compose-3", draft: first.draft, base: newer.version }), hold: 0 });
   await mailed("compose-3");
   await settle();
-  assert.deepEqual(draftsOf(mine), []);
+  assert.deepEqual([out(), draftsOf(mine)], [["And one more thing"], []]);
 });
 
 test("a reply he turned down doesn't go from a Home that hasn't heard", async (t) => {
@@ -1708,13 +1770,25 @@ test("of several drafts in a conversation Mail hears which one Home shows, and s
 });
 
 test("sending an old copy leaves the words he has since put in its draft in Gmail", async (t) => {
-  const { say, compose, mine, settle, mailed, out } = await both(t);
+  const { say, compose, mine, settle, mailed, out, inside, composio } = await both(t);
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
   mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
   await say({ type: "mail.send", compose: compose(OLD, { draft, base: version }), hold: 0 });
-  await mailed();
+  const failed = () => inside.mailDesk.desk.outbox.item("compose-1");
+  await until(() => failed().state === "failed");
+  const revision = mine.drafts.get(draft);
+  assert.deepEqual([failed().compose.text, out(), draftsOf(mine), ...mutations(composio)], [OLD, [], [NEW], 0, 0, 0, 0]);
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const current = thread.messages.find((one: any) => one.draft === draft);
+  assert.deepEqual([current.id, current.text], [revision, NEW]);
+  await say({ type: "mail.send", compose: failed().compose, hold: 0 });
+  await until(() => failed().state === "failed");
+  assert.deepEqual([mine.drafts.get(draft), ...mutations(composio)], [revision, 0, 0, 0, 0]);
+  await say({ type: "mail.outbox.clear", key: "compose-1" });
+  await say({ type: "mail.send", compose: compose(current.text, { key: "compose-2", draft, base: thread.saved, opened: current.id }), hold: 0 });
+  await mailed("compose-2");
   await settle();
-  assert.deepEqual([out(), draftsOf(mine)], [[OLD], [NEW]]);
+  assert.deepEqual([out(), mine.drafts.get(draft), ...mutations(composio)], [[NEW], revision, 1, 0, 0, 0]);
 });
 
 for (const changed of [false, true]) test(`Mail sends kept files only from the reviewed Gmail revision (changed: ${changed})`, async (t) => {
