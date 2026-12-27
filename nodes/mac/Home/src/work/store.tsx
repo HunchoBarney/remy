@@ -164,7 +164,8 @@ function withEdits(work: Work, edits: Map<string, Edited>, dropped: Set<string>)
 
 export interface WorkNotices {
   (message: string): void
-  result?(command: Command, failure?: { message: string; cause: unknown }): void
+  result?(command: Command, failure?: { message: string; cause: unknown; fail: (message: string) => void }): void
+  reset?(): void
 }
 
 export class WorkStore {
@@ -181,7 +182,7 @@ export class WorkStore {
   private failed = new WeakMap<Command, "refused" | "unsent">()
   private own = new Words()
   /** `words` is where what he typed is kept, new for another home. */
-  constructor(readonly source: WorkSource, private onError: (message: string) => void = () => {}, private now = () => Date.now(), private words = () => this.own) { this.generation = source.generation }
+  constructor(readonly source: WorkSource, private onError: WorkNotices = () => {}, private now = () => Date.now(), private words = () => this.own) { this.generation = source.generation }
 
   subscribe = (listener: () => void) => {
     const first = !this.listeners.size
@@ -198,6 +199,7 @@ export class WorkStore {
   private followHome() {
     if (this.generation === this.source.generation) return
     this.generation = this.source.generation
+    this.onError.reset?.()
     this.pending = []
     this.starting.clear()
     this.dropped.clear()
@@ -230,6 +232,7 @@ export class WorkStore {
 
   /** How this failed: turned down by the brain, or never sent this time. Undefined without an answer, when it may have been done. */
   failure = (command: Command) => this.failed.get(command)
+  settled = (command: Command) => this.onError.result?.(command)
 
   /** A change to a bot carries what was on the screen when he pressed, so one made elsewhere while it waits its turn is seen. */
   private seen(command: Command): Command {
@@ -301,12 +304,13 @@ export class WorkStore {
     return answer
   }
 
-  private send(command: Command, fail: WorkNotices): Promise<Answer | undefined> {
+  private send(command: Command, fail: (message: string) => void): Promise<Answer | undefined> {
     const entry: Pending = { command, at: this.now(), ...(command.type === "issue.comment" && { last: this.source.read().issues.find((i) => i.id === command.issue)?.comments?.at(-1)?.id }) }
     const kept = command.type === "request.answer" && "yes" in command && command.yes ? "request:" + command.request : undefined
     // His sign-in may change before the answer; these words stay with the home they were for.
     const home = this.words(), words = kept && home.get<Edited>(kept)
     if (words) home.set(kept, words, { ...words, sent: true })
+    const generation = this.generation
     this.pending.push(entry)
     this.base = undefined
     this.tell()
@@ -321,7 +325,7 @@ export class WorkStore {
       // Not answered, it may have gone; turned down, the words are his again.
       if (words && this.failed.has(command)) home.set(kept, words)
       const message = error instanceof Error && error.message ? error.message : "That didn’t go through. Try again."
-      if (fail.result) fail.result(command, { message, cause: error })
+      if (generation === this.source.generation && this.onError.result) this.onError.result(command, { message, cause: error, fail })
       else fail(message)
       return undefined
     } finally {
@@ -330,7 +334,7 @@ export class WorkStore {
       this.tell()
     } })()
     entry.done = answered.then((answer) => {
-      if (answer) fail.result?.(command)
+      if (answer && generation === this.source.generation) this.settled(command)
       return Boolean(answer)
     })
     return answered

@@ -15,18 +15,24 @@ import { inDock } from "./talk"
 export const sayRefused = (route: () => Route, client: RemyClient): WorkNotices => {
   const say = (message: string) =>
     void toast.error(message, message === NO_CODER && client.state.features.includes("devices.link") ? { action: { label: "Add a device", onClick: () => route().go(addDevice) } } : undefined)
+  const scope = () => "unsent:" + client.state.homeGeneration + ":"
+  let prefix = scope()
+  const reset = () => {
+    for (const { id } of toast.getToasts()) if (typeof id === "string" && id.startsWith(prefix)) toast.dismiss(id)
+    prefix = scope()
+  }
   const result: WorkNotices["result"] = (command, failure) => {
-    const id = "key" in command && command.key ? "unsent:" + command.type + ":" + command.key : undefined
-    if (failure?.message === OFFLINE && failure.cause instanceof Refused && failure.cause.code === "unsent") {
+    const id = "key" in command && command.key ? prefix + command.type + ":" + command.key : undefined
+    if (failure?.fail === say && failure.message === OFFLINE && failure.cause instanceof Refused && failure.cause.code === "unsent") {
       toast.error("Remy wasn’t ready. This attempt wasn’t sent.", { id })
       return
     }
     if (id && toast.getToasts().some((notice) => notice.id === id)) toast.dismiss(id)
     if (!failure) return
-    const { message, cause } = failure
-    say(message === OFFLINE && cause instanceof Refused && !cause.code ? UNSURE : message)
+    const { message, cause, fail } = failure
+    fail(message === OFFLINE && cause instanceof Refused && !cause.code ? UNSURE : message)
   }
-  return Object.assign(say, { result })
+  return Object.assign(say, { result, reset })
 }
 
 export interface Alert { id: string; title: string; detail: string; place: Place }

@@ -34,6 +34,8 @@ it("keeps one notice for a to-do tried offline and again before Core catches up,
   }
   const client = new RemyClient(bridge)
   client.start()
+  const features = () => receive({ type: "features", types: [CORE] })
+  features()
   const source = new CoreSource(bridge, client, new WorkLocalCache({ storage: createIndexedDbStorage(null) }))
   const stop = source.start()
   const store = new WorkStore(source, sayRefused(() => new Route(), client))
@@ -43,19 +45,19 @@ it("keeps one notice for a to-do tried offline and again before Core catches up,
     keys.push(key)
     return store.run({ type: "issue.create", title, key, patch: { assignee: "me" } })
   })
-  const connect = (connection: "online" | "offline") => {
-    receive({ type: "connection", state: connection })
-    if (connection === "online") receive({ type: "features", types: [CORE] })
-  }
+  const offline = () => receive({ type: "connection", state: "offline" })
+  const online = () => receive({ type: "connection", state: "online" })
   const reply = (id: string) => receive({ type: "core", id, revision: 1, changes: [], events: [] } as unknown as Inbound)
   try {
-    connect("online")
+    online()
+    expect(reads).toHaveLength(1)
     reply(reads[0])
     await vi.waitFor(() => expect(source.read().loading).toBeFalsy())
-    connect("offline")
+    offline()
     line.write("Water the ferns")
     expect(await add()).toBe(false)
-    connect("online")
+    features()
+    online()
     expect(await add()).toBe(false)
     expect(line.read()).toBe("Water the ferns")
     expect(sent).toHaveLength(0)
@@ -69,9 +71,10 @@ it("keeps one notice for a to-do tried offline and again before Core catches up,
     expect(keys).toEqual([keys[0], keys[0], keys[0]])
     expect(sent[0].key).toBe(keys[0])
     expect(errors()).toEqual([held])
-    connect("offline")
+    offline()
     expect(errors()).toEqual([held])
-    connect("online")
+    features()
+    online()
     reply(reads[2])
     await vi.waitFor(() => expect(sent).toHaveLength(2))
     expect(sent[1].key).toBe(keys[0])
@@ -80,12 +83,41 @@ it("keeps one notice for a to-do tried offline and again before Core catches up,
     expect(line.read()).toBe("")
     expect(errors()).toEqual([])
 
-    connect("offline")
+    offline()
     line.write("Water the ferns")
     expect(await add()).toBe(false)
     expect(keys[3]).not.toBe(keys[0])
     expect(errors()).toEqual([held])
+
+    const task = toast("Finished", { id: "done:one" })
+    const previous = source.generation
+    receive({ type: "snapshot.clear" } as Inbound)
+    expect(source.generation).toBeGreaterThan(previous)
+    store.read()
+    expect(errors()).toEqual([])
+    expect(toast.getToasts().map(t => t.id)).toContain(task)
   } finally { stop(); client.dispose() }
+})
+
+it.each(["accepted", "refused"])("retires just the restored comment when Start saves it and it is %s", async (outcome) => {
+  const source = new MockWork("empty"), words = new Words()
+  vi.spyOn(source, "read").mockReturnValue({ ...source.read(), issues: [
+    { id: "one", key: "REM-1", title: "One", state: "todo", priority: 0, labels: [], threads: [], at: 0 },
+  ] })
+  const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
+  const store = new WorkStore(source, sayRefused(() => new Route(), client), undefined, () => words)
+  const run = vi.spyOn(source, "run").mockRejectedValueOnce(new Refused(OFFLINE, "unsent")).mockResolvedValue({})
+  const line = lineAt(words, "comment:one")
+  line.write("Ask first")
+  expect(await line.send((text, key) => store.run({ type: "issue.comment", issue: "one", text, key }))).toBe(false)
+  expect(errors()).toEqual([held])
+  if (outcome === "refused") run.mockRejectedValueOnce(new Refused("Not allowed", "refused"))
+  await store.run({ type: "issue.update", issue: "one", patch: { assignee: "patch", state: "doing" } })
+  expect(run.mock.calls[1]).toEqual(run.mock.calls[0])
+  expect(run).toHaveBeenCalledTimes(outcome === "accepted" ? 3 : 2)
+  expect(errors()).toEqual(outcome === "accepted" ? [] : ["Nothing started, because what you wrote isn’t saved yet. Not allowed"])
+  expect(line.read()).toBe(outcome === "accepted" ? "" : "Ask first")
+  client.dispose()
 })
 
 it("keeps distinct failures, task and approval alerts and Undo separate from a retry", async () => {
@@ -112,6 +144,25 @@ it("keeps distinct failures, task and approval alerts and Undo separate from a r
   expect(toast.getToasts().map(t => t.id)).toEqual(expect.arrayContaining([task, approval]))
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true }))
   expect(await undo).toBe(true)
+  client.dispose()
+})
+
+it("does not retire the next home's held retry when the previous home answers", async () => {
+  const source = Object.assign(new MockWork("empty"), { generation: 0 })
+  const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
+  const store = new WorkStore(source, sayRefused(() => new Route(), client))
+  let answer!: () => void
+  vi.spyOn(source, "run").mockImplementationOnce(() => new Promise(done => { answer = () => done({}) }))
+    .mockRejectedValueOnce(new Refused(OFFLINE, "unsent"))
+  const add = () => store.run({ type: "issue.create", title: "Read", key: "same" })
+  const previous = add()
+  source.generation++
+  client.state = { ...client.state, homeGeneration: client.state.homeGeneration + 1 }
+  await add()
+  expect(errors()).toEqual([held])
+  answer()
+  await previous
+  expect(errors()).toEqual([held])
   client.dispose()
 })
 

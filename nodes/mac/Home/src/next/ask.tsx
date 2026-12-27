@@ -271,6 +271,7 @@ function useAskComposer({
     if (personal && !chatReceipts.get(command)?.timedOut) chatReceipts.set(command, {
       retry: Boolean(current.sent), expires: command.at === undefined ? undefined : command.at + WORDS_MAX_AGE_MS,
       settle: (accepted) => {
+        store.settled(command)
         const now = kept.get(place)
         if (now.going?.sent === command) {
           const settled = accepted ? now : restore({ text: now.going.text }, now, true, command)
