@@ -196,9 +196,10 @@ final class Voice {
         }
         watchdog = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(150))
-                guard let self else { return }
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                guard let self, self.armLifetime.accepts(generation) else { return }
                 self.closeIfIdle()
+                guard self.armLifetime.accepts(generation) else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 if !self.wakes {
                     if self.armed, Self.deaf(self.health.withLock { $0 }, armedAt: armedAt, now: now) {
@@ -703,6 +704,7 @@ final class Voice {
     private func start(_ session: LiveSession) {
         starting = true
         Task { [weak self] in
+            guard self?.session === session else { return }
             do {
                 try await session.start()
                 let steps = session.startSteps.map { "\($0.step)=\((($0.seconds * 1000).rounded() / 1000))" }.joined(separator: " ")

@@ -71,6 +71,8 @@ final class AppVoice {
         return Permission.microphone.granted
     }
     var allowed: @MainActor () -> Bool = { Permission.microphone.granted }
+    var inputID = { AudioRoute.defaultInputID }
+    var watchInput = AudioRoute.watchDefaultInput
     /// How long after his last word, or Remy's, the window goes back to listening.
     var settleAfter: Duration = .milliseconds(1500)
 
@@ -84,6 +86,10 @@ final class AppVoice {
     /// When Live finishes saying what it has transcribed: the words can arrive ahead of the sound.
     private var speaksUntil = ContinuousClock.now
     private var starts = 0
+    private var capture = 0
+    private var input: UInt32?
+    private var stopWatching: (() -> Void)?
+    private static let changedInput = "The microphone changed. Press the microphone to try again."
     private let defaults: UserDefaults
     private(set) var waiting = Waiting.off
 
@@ -132,7 +138,7 @@ final class AppVoice {
         starts += 1
         guard let engine, engine.armed else { return }
         engine.disarm()
-        ended(problem)
+        ended(problem, interrupted: true)
     }
 
     /// Listen for "Hey Remy".
@@ -161,10 +167,13 @@ final class AppVoice {
     }
 
     private func arm(wakes: Bool) -> String? {
-        guard let engine = engine ?? wired() else { return "Talking to Remy isn't available yet." }
+        guard let engine = engine ?? makeEngine() else { return "Talking to Remy isn't available yet." }
+        self.engine = engine
         engine.wakes = wakes
+        guard wire(engine) else { return "Remy couldn't check the microphone. Check your input in System Settings → Sound, then try again." }
         engine.instructions = Self.instructions(wakes: wakes)
         do { try engine.arm(allowSpeechAuthorization: false) } catch {
+            retireCapture()
             Self.log.error("app_voice_arm_failed \(error.localizedDescription, privacy: .private)")
             return "Remy couldn't start the microphone. Check that an input device is available, then try again."
         }
@@ -199,36 +208,63 @@ final class AppVoice {
         return brain.takesVoice ? nil : "Remy isn't connected right now. Try again in a moment."
     }
 
-    private func wired() -> TalkEngine? {
-        guard let engine = makeEngine() else { return nil }
+    private func retireCapture() {
+        capture += 1
+        stopWatching?()
+        stopWatching = nil
+        input = nil
+    }
+
+    private func active(_ capture: Int) -> Bool {
+        guard self.capture == capture, engine?.armed == true, shown.phase != .standby else { return false }
+        if let input, inputID() != input {
+            close(Self.changedInput)
+            return false
+        }
+        return true
+    }
+
+    private func wire(_ engine: TalkEngine) -> Bool {
         engine.inApp = true
+        let capture = self.capture
+        if !engine.wakes {
+            stopWatching = watchInput { [weak self] in
+                guard let self, self.capture == capture else { return }
+                close(Self.changedInput)
+            }
+            input = inputID()
+            guard stopWatching != nil, input != nil else {
+                retireCapture()
+                return false
+            }
+        }
         engine.onRequest = { [weak self] id, text, _, trust in
-            guard let self else { return }
+            guard let self, active(capture) else { return }
             working.insert(id)
             onRequested?(id, text)
             brain.request(id: id, text: text, speech: trust)
         }
         engine.onHeard = { [weak self] delta, taken in
-            guard let self else { return }
+            guard let self, active(capture) else { return }
             if !taken { keep(exchange.heard(delta)) }
             speaksUntil = .now
             show(Shown(phase: .listening, partial: exchange.partial))
             settle()
         }
         engine.onSpoke = { [weak self] delta in
-            guard let self else { return }
+            guard let self, active(capture) else { return }
             exchange.spoke(delta)
             show(Shown(phase: .speaking))
             speaksUntil = max(speaksUntil, .now) + .milliseconds(max(0, delta.endMs - delta.startMs))
             settle()
         }
         engine.onDelegated = { [weak self] in
-            guard let self else { return }
+            guard let self, active(capture) else { return }
             exchange.delegated()
             show(Shown(phase: .thinking))
         }
         engine.onState = { [weak self] state in
-            guard let self, let engine = self.engine else { return }
+            guard let self, self.capture == capture, let engine = self.engine else { return }
             switch state {
             case .error(let message):
                 ended(message)
@@ -245,13 +281,17 @@ final class AppVoice {
         engine.onHearsWake = { [weak self] in self?.noteWaiting() }
         brain.onRequestSent = { [weak engine] id in engine?.timeSent(id) }
         brain.onBrainMarks = { [weak engine] id, marks in engine?.timeBrain(id, marks) }
-        self.engine = engine
-        return engine
+        return true
     }
 
-    private func ended(_ problem: String? = nil) {
+    private func ended(_ problem: String? = nil, interrupted: Bool = false) {
         settling?.cancel()
-        keep(exchange.end())
+        if engine?.wakes == true || (!interrupted && problem == nil && inputID() == input) {
+            keep(exchange.end())
+        }
+        if engine?.armed != true { retireCapture() }
+        exchange = SpokenExchange()
+        speaksUntil = .now
         working = []
         show(Shown(error: problem))
         noteWaiting()
@@ -260,10 +300,11 @@ final class AppVoice {
     /// Once nobody has spoken for a moment: an exchange Live answered itself joins the chat, and the window shows what's next.
     private func settle() {
         settling?.cancel()
+        let capture = self.capture
         let quiet = max(speaksUntil, .now) + settleAfter
         settling = Task { [weak self] in
             do { try await Task.sleep(until: quiet, clock: .continuous) } catch { return }
-            guard let self, engine?.armed == true, shown.phase != .standby else { return }
+            guard let self, !Task.isCancelled, active(capture) else { return }
             keep(exchange.settled())
             show(Shown(phase: working.isEmpty ? .listening : .thinking, partial: exchange.partial))
         }
