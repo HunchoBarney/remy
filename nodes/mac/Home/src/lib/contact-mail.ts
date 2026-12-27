@@ -8,5 +8,5 @@ export const hasMail = (state: Pick<RemyState, "features">) => state.features.in
 export function mailFinder(client: RemyClient) {
   const { state } = client
   if (!hasMail(state) || state.connection !== "online" || !state.apps.some(app => app.slug === "gmail" && app.status === "connected")) return undefined
-  return (query: string, limit?: number) => client.mail.find(query, limit)
+  return client.mail.find
 }
