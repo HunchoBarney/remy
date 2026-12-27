@@ -14,6 +14,7 @@ const issues = async () => (await get({ op: "list", kind: "issue" })).changes.ma
 before(async () => {
   rig = await startRig({ core: true, brainVars: { RUNNERS: "on" } })
   runner = new Runner(rig.mac)
+  runner.folders = []
   rig.mac.runner = runner
   runner.write = (message) => rig.mac.write(message)
   rig.mac.setOnline(false)

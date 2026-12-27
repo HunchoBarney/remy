@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
 import { codexFrames, makeScratch, removeScratch, startHelper } from "./harness.mjs";
-
 import { State } from "../src/harness/state.ts";
 
 for (const [catalog, block] of [["managed"], ["refused"], ["managed", "limited"], ["managed", "refused"]]) {
@@ -22,12 +21,14 @@ for (const [catalog, block] of [["managed"], ["refused"], ["managed", "limited"]
     assert.equal((await helper.ok("hello", { protocol: 1 }, 60_000)).auth.state, "connected");
     await helper.ok("runner.connect", { name: "Studio Mac", folders: [] });
     const { params } = await helper.event("runner.send", ({ text }) => JSON.parse(text).type === "runner.hello");
-    assert.equal(JSON.parse(params.text).codex, block ?? catalog);
+    if (block) assert.equal("codex" in JSON.parse(params.text), false);
+    else assert.equal(JSON.parse(params.text).codex, catalog);
     const reply = await helper.request("turn.start", { cwd: run.workspace, prompt: "Say it.", mode: "readOnly" });
     if (block) {
       assert.equal(reply.error?.code, block === "limited" ? "limitReached" : "authRequired");
       assert.equal((await helper.ok("auth.status")).disconnectRequired, true);
-      await helper.ok("auth.disconnect", {}, 60_000);
+      assert.deepEqual(await helper.ok("auth.disconnect", {}, 60_000), { state: "signedOut" });
+      assert.equal((await helper.request("turn.start", { cwd: run.workspace, prompt: "Wait.", mode: "readOnly" })).error?.code, "authRequired");
       assert.equal(new State(file).codexBlock, undefined);
     } else if (catalog === "managed") {
       assert.ok(reply.result?.turnId, reply.error?.code);

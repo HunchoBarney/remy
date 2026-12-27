@@ -90,8 +90,9 @@ export const Words = memo(function Words({ entry, open }: { entry: Entry; /** It
   if (entry.kind === "made") return (
     <div className="text-body">
       <p className="flex min-w-0 items-center gap-2">{entry.pull && <PullIcon pull={entry.pull} className="shrink-0" />}<span className="min-w-0 truncate font-medium" title={entry.title}>{entry.url ? <WebLink url={entry.url}>{entry.title}</WebLink> : entry.title}</span>
-        <span className="ml-auto flex shrink-0 gap-2 text-small text-muted-foreground tabular">
+        <span className="ml-auto flex max-w-[70%] shrink-0 flex-wrap justify-end gap-x-2 text-small text-muted-foreground tabular">
           {entry.pull && <span>{entry.pull.number > 0 && `#${entry.pull.number} `}{pullState[entry.pull.state]}</span>}
+          {entry.stats && <span>{entry.stats.files} {entry.stats.files === 1 ? "file" : "files"}</span>}
           {entry.stats && <span><span className="text-event-green">+{entry.stats.added}</span> <span className="text-event-red">−{entry.stats.removed}</span></span>}
         </span></p>
       {entry.text && <p className="mt-0.5 whitespace-pre-wrap text-pretty text-muted-foreground wrap-anywhere">{entry.text}</p>}

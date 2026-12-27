@@ -1,6 +1,5 @@
 import type { ServerConfig } from "@t3tools/contracts";
 import { fail, type TurnOutcome } from "./protocol.ts";
-
 import type { CodexBlock, State } from "./harness/state.ts";
 
 export type CodexRoute = "managed" | CodexBlock | undefined;
@@ -23,7 +22,7 @@ export class CodexPlan {
     this.state = state;
     this.denied = state.codexBlock;
     if (this.denied) this.generation++;
-    this.set(this.denied);
+    this.set(undefined);
   }
 
   get needsSignIn() {
@@ -55,7 +54,7 @@ export class CodexPlan {
   }
 
   observe(provider?: Provider) {
-    if (this.denied) return this.set(this.denied);
+    if (this.denied) return;
     if (this.awaitingSignIn) return this.set(undefined);
     if (!provider?.enabled || !provider.installed || provider.auth.status !== "authenticated") return this.set(undefined);
     if (provider.driver !== "codex" || provider.instanceId !== "codex" || provider.status !== "ready" ||
@@ -78,7 +77,7 @@ export class CodexPlan {
   }
 
   requireCurrent() {
-    if (this.current === "limited") return fail("limitReached", "Check Usage in ChatGPT. Disconnect in Create, then sign in again when usage is available.");
+    if (this.denied === "limited") return fail("limitReached", "Check Usage in ChatGPT. Disconnect in Create, then sign in again when usage is available.");
     if (this.denied) return fail("authRequired", "Disconnect ChatGPT in Create, then sign in again.");
     if (this.current !== "managed") return fail("authRequired", "Connect ChatGPT with Codex access in Create and enable token sharing.");
   }

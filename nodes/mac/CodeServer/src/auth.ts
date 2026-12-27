@@ -178,6 +178,7 @@ export class Auth {
   }
 
   async disconnect(): Promise<AuthState> {
+    this.releaseSignIn();
     this.signedIn = false;
     const plan = this.context.plan;
     const version = plan?.refusalVersion ?? 0;
