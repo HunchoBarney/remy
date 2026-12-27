@@ -299,16 +299,44 @@ it.each([false, true])("shows a saved move into unread days through a slow or fa
   expect(grid()).toMatchObject({ loading: false, unseen: false, events: [moved, kickoff], saved: [] })
 })
 
+const instance: CalEvent = { ...standup, id: "googlecalendar:studio:p:standup_20261222T230000Z",
+  repeats: true, answer: { status: "yes", series: "standup" } }
+
+it.each([
+  { first: THIS, start: 22, split: false }, { first: THIS, start: 22, split: true },
+  { first: NEXT, start: 27, split: false }, { first: NEXT, start: 27, split: true },
+])("follows the same Google instance from day $start without a local edit (split: $split)", ({ first, start, split }) => {
+  const { client, go, asked, push } = home()
+  const later = [at(34), at(41)] as const
+  const old = { ...instance, start: at(start, 15), end: at(start, 16) }
+  const sibling = { ...instance, id: "googlecalendar:studio:p:standup_20261223T230000Z", start: at(start + 1, 15), end: at(start + 1, 16) }
+  const moved = { ...instance, start: at(35, 15), end: at(35, 16) }
+  const read = (events: CalEvent[], checked_at: number, complete: boolean) => {
+    const days = asked().at(-1)!
+    push({ ...days, type: "calendar", part: "brain", calendars: [work], events, checks: [{ slug: work.source, status: "ok", checked_at }] })
+    if (complete) push({ ...days, type: "calendar", part: "mac", calendars: [], events: [] })
+  }
+  go(first)
+  read([old, sibling], Date.now() - MIN, true)
+  go(later)
+  read([moved], Date.now(), !split)
+  go(first)
+  push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+  expect(client.shown.calendarGrid!.events).toEqual([sibling])
+  go(later)
+  push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+  expect(client.shown.calendarGrid).toMatchObject({ events: [moved], unseen: split })
+})
+
 it.each(["newer", "first half", "omitted", "older", "failed", "calendar", "account", "provider", "repeats", "series"])(
   "only retires a confirmed move for a newer placement of that event (%s)", reply => {
     const { client, go, answer, asked, push } = home()
     const later = [at(34), at(41)] as const
-    const moved: CalEvent = { ...standup, start: at(27, 15), end: at(27, 16) }
-    if (reply === "repeats") moved.repeats = true
-    if (reply === "series") moved.answer = { status: "yes", series: "team" }
+    const original = reply === "repeats" || reply === "series" ? instance : standup
+    const moved = { ...original, start: at(27, 15), end: at(27, 16) }
     go(THIS)
-    answer([standup])
-    act(() => { client.edits.saved(standup, moved); client.refreshCalendar() })
+    answer([original])
+    act(() => { client.edits.saved(original, moved); client.refreshCalendar() })
     answer([])
     go(NEXT)
     const check = { slug: work.source, status: "ok" as const, checked_at: Date.now() - MIN }
@@ -319,6 +347,7 @@ it.each(["newer", "first half", "omitted", "older", "failed", "calendar", "accou
     const source = reply === "account" ? { ...work, connection_key: "other" } :
       reply === "provider" ? { ...work, source: "outlook" } : reply === "calendar" ? { ...work, id: "personal" } : work
     const next = { ...moved, calendar: source.id, start: at(35, 15), end: at(35, 16) }
+    if (reply === "series") next.id = "googlecalendar:studio:p:standup_20261229T230000Z"
     const days = asked().at(-1)!
     push({ ...days, type: "calendar", part: "brain", calendars: reply === "calendar" ? [work, source] : [source],
       events: reply === "omitted" ? [] : [next], checks: [{ slug: source.source, status: reply === "failed" ? "failed" : "ok",
@@ -330,7 +359,7 @@ it.each(["newer", "first half", "omitted", "older", "failed", "calendar", "accou
       return client.shown.calendarGrid!.events
     }
     const differentOwner = reply === "account" || reply === "provider"
-    const changed = reply === "newer" || reply === "first half"
+    const changed = reply === "newer" || reply === "first half" || reply === "repeats"
     expect(reopen(NEXT)).toEqual(changed || differentOwner ? [] : [moved])
     expect(reopen(later)).toEqual(["omitted", "older", "failed"].includes(reply) ? [] : [next])
     if (differentOwner) {

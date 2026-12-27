@@ -39,7 +39,7 @@ interface GridHome {
 }
 
 const occurrence = (e: CalEvent) => JSON.stringify([e.calendar, e.id, e.start, e.end])
-const eventKey = (e: CalEvent) => e.repeats || e.answer?.series ? occurrence(e) : JSON.stringify([e.calendar, e.id])
+const eventKey = (e: CalEvent) => JSON.stringify([e.calendar, e.id])
 type Access = { source: CalendarSource; checkedAt?: number }
 type Confirmation = { event: CalEvent; home: boolean; homeAt?: number }
 type Move = { calendar: string; provider: string; start: number; end: number; at: number; borrowed: boolean; account?: string; preview?: true; access?: Access; answer?: Confirmation | "missing"; checkedAt?: number }
@@ -85,6 +85,7 @@ export class GridRead {
   /** The days he has seen, kept while the app runs so they show at once, and stay readable offline. */
   private seen = { spans: [] as Span[], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
   private moves = new Map<string, Move>()
+  private observed = new WeakMap<CalEvent, Access & { at: number }>()
   /** How often he, Remy or another window changed an event since Home opened. */
   private changes = 0
   private readAt?: number
@@ -159,6 +160,7 @@ export class GridRead {
     this.close()
     this.seen = { spans: [], calendars: [], events: [] }
     this.moves.clear()
+    this.observed = new WeakMap()
   }
 
   /** An event is being or has been changed, so other days than the open ones are read before they show again. */
@@ -240,10 +242,38 @@ export class GridRead {
     }
   }
 
-  private reconcile({ from, to, calendars, events, checks, age, incomplete }: Reply, home = false) {
+  private observePlacements(placements: Map<string, CalEvent>, { from, to, calendars, checks, age, incomplete }: Reply) {
+    const at = clock()
+    const reads = new Map<string, Access & { at: number }>()
+    for (const source of calendars) {
+      if (source.source !== "googlecalendar") continue
+      const check = sourceCheck(source, checks)
+      if (check ? check.status === "failed" : incomplete?.length || checks?.some(c => c.slug === source.source)) continue
+      reads.set(source.id, { source, at, checkedAt: check?.checked_at ?? (age === undefined ? undefined : at - age) })
+    }
+    for (const event of placements.values()) {
+      const read = reads.get(event.calendar)
+      if (read) this.observed.set(event, read)
+    }
+    for (const event of this.seen.events) {
+      if (event.start < to && event.end > from) continue
+      const previous = this.observed.get(event)
+      if (!previous || !placements.has(eventKey(event))) continue
+      const { source, checkedAt, at } = previous
+      const key = occurrence(event)
+      if (this.moves.has(key)) continue
+      const move: Move = { calendar: event.calendar, provider: source.source, account: source.connection_key, start: event.start, end: event.end,
+        at, checkedAt, access: previous, borrowed: false, answer: { event, home: false } }
+      if (calendars.some(c => owns(c, move))) this.moves.set(key, move)
+    }
+  }
+
+  private reconcile(reply: Reply, home = false) {
+    const { from, to, calendars, events, checks, age, incomplete } = reply
+    const placements = new Map(events.filter(e => e.start < to && e.end > from).map(e => [eventKey(e), e]))
+    if (!home && placements.size) this.observePlacements(placements, reply)
     if (!this.moves.size) return
     const incoming = new Map(events.map(e => [occurrence(e), e]))
-    const placements = new Map(events.filter(e => e.start < to && e.end > from).map(e => [eventKey(e), e]))
     const retired = new Set<string>()
     for (const [key, move] of this.moves) {
       const source = calendars.find(c => owns(c, move))
