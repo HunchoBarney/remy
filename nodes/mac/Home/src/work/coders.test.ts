@@ -28,6 +28,12 @@ it("reserves literal names before numbering duplicates, regardless of incoming o
   expect(coders([...list].reverse())).toEqual(coders(list))
 })
 
+it("reserves names as rendered, including runs of whitespace", () => {
+  const list = ["Work", "Work", "1  · Work", "Home  office", "Home office"].map((nickname, i) => runner("rnr_" + i, i, { nickname }))
+  const shown = coders(list).map((c) => c.name.replace(/\s+/g, " "))
+  expect(shown).toEqual(["2 · Home office", "1 · Home office", "1 · Work", "3 · Work", "2 · Work"])
+})
+
 it("uses the linked PC's nickname while paired without giving it to a second matching runner", () => {
   const pc = { id: "linked", name: "Windows", kind: "windows" as const, computer: "study-pc", nickname: "Work" }
   const coding = runner("rnr_a", 1, { name: "STUDY-PC" })

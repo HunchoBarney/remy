@@ -33,7 +33,7 @@ export function computerLabels(devices: Device[], computers: { id: string; name:
 export function distinctNames(rows: { id: string; name: string }[]) {
   const same = new Map<string, string[]>()
   for (const { id, name } of rows) {
-    const key = name.normalize().toLowerCase()
+    const key = name.normalize().trim().replace(/\s+/g, " ").toLowerCase()
     const group = same.get(key)
     if (group) group.push(id)
     else same.set(key, [id])

@@ -358,6 +358,7 @@ export function isHeldForStale(
   const mac = (part: "tasks" | "calendar", id: string) =>
     Boolean(macFresh[part] && (part === "tasks" ? taskParts.mac?.tasks : calParts.mac?.events)?.some((item) => item.id === id))
   switch (message.type) {
+    case "device.nickname": return state.connection !== "online" || state.devices === null || stale.devices !== undefined || !!state.errors["load-devices"]
     case "feed.act": case "feed.send": return stale.feed !== undefined
     case "feed.draft": return Boolean(message.explicit) && stale.feed !== undefined
     case "suggestion.act": return stale.suggestions !== undefined

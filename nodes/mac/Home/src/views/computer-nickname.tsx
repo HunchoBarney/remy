@@ -9,14 +9,14 @@ export function ComputerNickname({ computer, runner, ready }: {
   runner: boolean
   ready: boolean
 }) {
-  const { connection, features, writing, errors } = useRemyState()
+  const { connection, features, writing, errors, devices, stale } = useRemyState()
   const client = useClient()
   const [draft, setDraft] = useState<{ text: string; was: string | null }>()
   if (!features.includes("device.nickname")) return null
   const target = runner ? "runner" : "device"
   const key = "nickname-" + computer.id
   const saving = writing[key]
-  const disabled = !ready || connection !== "online" || saving
+  const disabled = !ready || connection !== "online" || !devices || stale.devices !== undefined || !!errors["load-devices"] || saving
   const nickname = computer.nickname ?? null
   const open = (show: boolean) => {
     if (saving) return
@@ -26,7 +26,10 @@ export function ComputerNickname({ computer, runner, ready }: {
   const save = async (value: string | null) => {
     if (disabled || !draft || draft.was !== nickname || value === nickname) return
     const result = await client.write({ type: "device.nickname", target, device: computer.id, nickname: value, was: draft.was }, key, "ok")
-    if (result) setDraft(undefined)
+    if (!result) return
+    const state = client.state
+    if (!runner && state.connection === "online" && (state.devices?.find((d) => d.id === computer.id)?.nickname ?? null) !== value) client.loadDevices()
+    setDraft(undefined)
   }
   const text = draft?.text.trim()
   const changed = !!draft && !saving && nickname !== draft.was
