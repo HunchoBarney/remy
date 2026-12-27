@@ -39,19 +39,21 @@ struct TaskFileCopies {
     }
 
     func remove() throws {
+        let inputs = try recordedInputs()
         let shown = try helper.child("userdata")?.child("attachments")
         let links = Dictionary(grouping: try shown?.names() ?? []) { String(($0 as NSString).deletingPathExtension.suffix(37)) }
         for run in try files.names() where run.hasPrefix("run_") && UUID(uuidString: String(run.dropFirst(4))) != nil {
-            guard let work = try files.child(run, entry: true) else { continue }
+            guard let recorded = inputs[run], let work = try files.child(run, entry: true) else { continue }
             for entry in try work.names() {
                 let parts = entry.split(separator: ".", omittingEmptySubsequences: false)
-                guard let id = parts.first, id.hasPrefix("fil_"), UUID(uuidString: String(id.dropFirst(4))) != nil else { continue }
+                guard let id = parts.first, id.hasPrefix("fil_"), UUID(uuidString: String(id.dropFirst(4))) != nil,
+                      let input = recorded[String(id)] else { continue }
                 if parts.count == 3, UInt(parts[1]) != nil, UInt(parts[2]) != nil, try work.file(entry) != nil {
                     try work.unlink(entry)
                 } else if parts.count == 1, let copy = try work.child(entry, entry: true) {
-                    let names = try copy.names()
-                    guard names.count <= 1 else { throw CocoaError(.fileWriteUnknown) }
-                    if let name = names.first, let source = try copy.file(name) {
+                    let expected = input.diskName
+                    if let name = try copy.names().first(where: { $0 == expected }),
+                       let source = try copy.file(name), source.st_size == input.size {
                         for link in links["-" + id.dropFirst(4)] ?? [] {
                             guard let image = try shown?.file(link), image.st_dev == source.st_dev, image.st_ino == source.st_ino,
                                   ["png", "jpg", "gif", "webp"].contains((link as NSString).pathExtension) else { continue }

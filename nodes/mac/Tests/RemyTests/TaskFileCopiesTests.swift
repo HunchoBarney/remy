@@ -39,6 +39,31 @@ struct TaskFileCopiesTests {
         return (helper, picture, image, partial)
     }
 
+    @Test func copiesNeedAMatchingJournalEntryAndSize() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        try Data([4, 5]).write(to: copy.picture)
+        let work = copy.picture.deletingLastPathComponent().deletingLastPathComponent()
+        let unknown = "fil_" + UUID().uuidString.lowercased()
+        let output = work.appending(path: "\(unknown)/test.png")
+        let partial = work.appending(path: "\(unknown).15.2")
+        try fm.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for url in [output, partial] { try Data([6]).write(to: url) }
+        let owner = try #require(link.codeAccount())
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        for url in [copy.picture, copy.image, output, partial] { #expect(fm.fileExists(atPath: url.path)) }
+        #expect(!fm.fileExists(atPath: copy.partial.path))
+    }
+
+    @Test func attachmentNamesFollowTheHelperByteLimit() {
+        let long = String(repeating: "é", count: 110)
+        for (name, expected) in [(" .  ", "file"), ("a\u{2028}/b", "a__b"), ("e\u{301}", "é"),
+                                 (long + ".txt", String(repeating: "é", count: 98) + ".txt")] {
+            #expect(TaskFileCopies.Input(id: id, name: name, size: 1).diskName == expected)
+        }
+    }
+
     @Test func taskInputsAndOutputsCanShareAFolder() throws {
         defer { try? fm.removeItem(at: root) }
         let link = try home("two", account: "same")
