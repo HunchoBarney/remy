@@ -10,7 +10,10 @@ import type { Copy } from "./copy"
 import { CONTACTS, DELETE, FILES, PLAN, TELL } from "./features"
 import type { Agent, Attempt, Coder, Computer, Connection, Did, Entry, FileInfo, Invite, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Step, Thread, Told, Work } from "./model"
 
-export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
+export interface Lookup {
+  get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined
+  removing?: Copy["removing"]
+}
 /** What a run is doing this moment, which the brain sends and never stores. */
 export interface Live { log: string; step?: string; text?: string; at: number }
 
@@ -295,7 +298,7 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
       case "message":
         if (body.from === "me") {
           const files = (body.files ?? []).flatMap((id) => from.get("file", id) ?? []).map(file), removed = (body.files?.length ?? 0) - files.length
-          const words = { id, at, kind: "you" as const, text: body.text, ...(files.length && { files }), ...(removed && { removed }) }
+          const words = { id, at, kind: "you" as const, text: body.text, ...(files.length && { files }), ...(removed && { removed }), ...(removed && from.removing?.(log, seq) && { removing: true as const }) }
           out.push(words)
           if (!run) loose = words
         } else out.push(body.from === "other" ? { id, at, kind: "other", name: body.name ?? "Someone else", text: body.text } : { id, at, kind: "say", agent: body.agent ?? by, text: body.text })

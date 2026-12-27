@@ -13,7 +13,21 @@ export class Copy {
   /** Events that arrived while their log was being read. */
   private early = new Map<string, CoreEvent[]>()
 
-  clear() { this.held.clear() }
+  private pending = new Map<string, { revision: number; lines: number[] }>()
+  removals(revision: number, logs: Record<string, number[]>) {
+    let changed = false
+    for (const [log, lines] of Object.entries(logs)) {
+      if (!this.logs.has(log) && !this.early.has(log)) continue
+      const last = this.pending.get(log)
+      if (last && (last.revision > revision || (last.revision === revision && last.lines.length <= lines.length))) continue
+      this.pending.set(log, { revision, lines })
+      if (lines.length || last?.lines.length) changed = true
+    }
+    return changed
+  }
+  removing(log: string, seq: number) { return this.pending.get(log)?.lines.includes(seq) }
+
+  clear() { this.held.clear(); this.pending.clear() }
   get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined {
     return id === undefined ? undefined : this.held.get(kind)?.get(id)?.object as CoreObjects[K] | undefined
   }
@@ -59,7 +73,7 @@ export class Copy {
     this.logs.set(id, log)
     return this.append(late)
   }
-  leave(id: string) { this.logs.delete(id); this.early.delete(id) }
+  leave(id: string) { this.logs.delete(id); this.early.delete(id); this.pending.delete(id) }
 
   /** Adds events that follow what is held. Returns the logs that are missing some in between. */
   append(events: CoreEvent[] = []): string[] {
