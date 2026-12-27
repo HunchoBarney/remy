@@ -6307,7 +6307,9 @@ test("a non-default Calendar is read-only and its ids and cache cannot write thr
     assert.notEqual(alternate.id, "googlecalendar:shared-event");
     assert.equal(alternate.attendees, undefined);
     assert.deepEqual(alternate.guest_list.map((one: any) => one.email), ["calendar@example.test", "organizer@example.test"]);
-    assert.deepEqual(sql.exec("SELECT key FROM plan_cache WHERE key LIKE 'cal:googlecalendar:%'").toArray().map(({ key }) => String(key).split(":")[2]), ["view", "view"]);
+    const stored = sql.exec("SELECT key, value FROM plan_cache WHERE key GLOB 'cal:googlecalendar:*'").toArray();
+    assert.deepEqual(stored.map(({ key }) => String(key).split(":").slice(2).filter((_, i) => i !== 1)), [["view", "calendars"]]);
+    assert.doesNotMatch(JSON.stringify(stored), /shared-event|Fixture meeting/);
     await say({ type: "calendar.show", id: "hide", calendar: alternate.calendar, shown: false });
     assert.deepEqual(frame("hide")?.events, []);
     await say({ type: "calendar.show", id: "show", calendar: alternate.calendar, shown: true });
@@ -6447,6 +6449,35 @@ test("reconnecting only replays an RSVP while its original calendar read is curr
   assert.deepEqual(await reconnect(), [card]);
   t.mock.timers.tick(2000);
   assert.deepEqual(await reconnect(), []);
+});
+
+test("the same window can ask again at the original RSVP cutoff without reviving the old card", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+  const { instance, ws, say, sent, invite, writes } = await invited(t, { start: at(3), end: at(4) });
+  const ask = (id: string, answer: string) => say({ type: "feed.act", id, item: invite.id, action: "rsvp", answer });
+  await say({ type: "calendar.get", id: "first", from: now, to: now + DAY });
+  t.mock.timers.tick(HOUR - 1000);
+  await ask("decline", "no");
+  const first = sent.findLast((frame) => frame.type === "confirm");
+  assert.equal(first.expires_at, now + HOUR);
+  assert.equal(instance.waiting(ws as never), true);
+  await ask("blocked", "yes");
+  assert.match(sent.find((frame) => frame.id === "blocked").error, /Answer the open confirmation/);
+  t.mock.timers.tick(1000);
+  assert.equal(instance.waiting(ws as never), false);
+  await say({ type: "feed.get", id: "fresh" });
+  await ask("accept", "yes");
+  const next = sent.findLast((frame) => frame.type === "confirm");
+  assert.notEqual(next.id, first.id);
+  assert.match(next.prompt, /accept/);
+  await say({ type: "confirm.answer", id: first.id, yes: true, source: "tap" });
+  assert.equal(sent.findLast((frame) => frame.id === first.id).error, "confirmation_changed");
+  assert.equal(instance.waiting(ws as never), true);
+  assert.deepEqual(writes, []);
+  await say({ type: "confirm.answer", id: next.id, yes: true, source: "tap" });
+  assert.deepEqual(writes.map((row) => row.rsvp_response), ["accepted"]);
 });
 
 test("a legacy Outlook delete needs a current read to warn about guests", async () => {

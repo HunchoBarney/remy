@@ -730,6 +730,7 @@ export async function handleInboundMessage(home: IngressHost, ws: WebSocket, mes
     case "mail.thread":
     case "mail.body":
     case "mail.file":
+    case "mail.label":
     case "mail.change":
     case "mail.send":
     case "mail.unsend":

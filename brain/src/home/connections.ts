@@ -230,7 +230,7 @@ export async function mailRequest(host: ConnectionHost, ws: WebSocket, message: 
   const mind = helping ? { model: host.homeEnv.MODEL,
     client: keysClient(host.homeEnv, install, undefined, undefined, host.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } }), undefined, { ...host.inLine(install, RANK.first), ms: HELP_MS,
       dispatch: () => { if (host.wiped || ws.readyState >= 2) throw new Error("The window closed"); } }) } : undefined;
-  await desk.handle(message, (answer) => { if (!host.wiped) send({ ...answer }); }, mind);
+  await desk.handle(message, (answer) => { if (!host.wiped) send({ ...answer }); }, mind, () => !host.wiped && ws.readyState < 2 && attached(ws).home === home && host.mayApprove(ws));
 }
 
 export async function connectionRemoved(host: ConnectionHost, slug: string, account: string): Promise<void> {

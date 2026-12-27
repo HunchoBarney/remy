@@ -17,6 +17,7 @@ export async function deletePressed(calendar: Calendar, ask: Ask, { event, seen 
     return activity(receipt);
   }
   if (!event.id.startsWith("outlook:") || !run) return ask;
+  const current = calendar.cache.guard(), started = calendar.now();
   const now = (await CALENDAR_APPS.outlook.events(run, event.calendar.slice("outlook:".length), event.start, Math.max(event.end, event.start + 1), timeZone)).find(({ id }) => id === event.id);
   const people = (list: (string | undefined)[]) => JSON.stringify(list.flatMap((one) => one?.toLowerCase() ?? []).sort());
   if (!now || now.title !== event.title || now.start !== event.start || now.end !== event.end || Boolean(now.all_day) !== Boolean(event.all_day)
@@ -24,6 +25,8 @@ export async function deletePressed(calendar: Calendar, ask: Ask, { event, seen 
     calendar.invalidate("outlook");
     throw new Refusal(CHANGED);
   }
+  current();
+  if (calendar.now() - started >= calendar.cache.keeps) throw new Refusal(CHANGED);
   if (stopped()) throw new Refusal("Stopped before deleting the event.");
   try { await run(ask.action.tool, ask.action.arguments); } finally { calendar.invalidate("outlook"); }
   console.log(JSON.stringify({ event: "calendar_write", app: "outlook", op: "delete" }));

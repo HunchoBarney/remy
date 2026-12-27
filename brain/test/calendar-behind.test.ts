@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Calendar, Undos } from "../src/calendar.ts";
+import { Calendar, type GoogleCalendarRoute, Undos } from "../src/calendar.ts";
+import { deletePressed } from "../src/calendar-delete.ts";
 import type { Check } from "../src/calendar-behind.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -13,7 +14,7 @@ type Row = { id: string; summary: string; description?: string; location?: strin
 const event = (id: string, at: number, summary = id): Row => ({ id, summary, start: { dateTime: new Date(at).toISOString() }, end: { dateTime: new Date(at + HOUR).toISOString() } });
 
 function open(rows: Row[], extra: object = {}) {
-  const google = { rows, extra, reads: 0, lists: 0, cut: "" };
+  const google = { rows, extra, reads: 0, lists: 0, cut: "", down: false };
   const at = { now: NOW };
   const sql = memorySql(), calendar = new Calendar(sql, () => at.now);
   const patches: Record<string, unknown>[] = [];
@@ -25,6 +26,7 @@ function open(rows: Row[], extra: object = {}) {
     }
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return google.lists++, google.cut === "calendars" ? { items: [], nextPageToken: "more" } : { items: [{ id: "me@example.com", summary: "me", primary: true, accessRole: "owner" }] };
     google.reads++;
+    if (google.down) throw new Error("Unavailable");
     return { ...google.extra, ...(google.cut === "events" && { nextPageToken: "more" }), items: google.rows.filter((e) => Date.parse(e.start.dateTime) < Date.parse(args.timeMax) && Date.parse(e.end.dateTime) > Date.parse(args.timeMin)) };
   };
   const get = (from: number, to: number, checkToday: Check) => calendar.get(["googlecalendar"], run as never, from, to, PACIFIC, true, undefined, undefined, checkToday);
@@ -179,6 +181,73 @@ test("Outlook historical guests cannot be overridden by a fresh guestless copy",
   await assert.rejects(calendar.update(["outlook"], run, event, "UTC"), /has guests/);
   assert.throws(() => calendar.remove(event, "UTC"), /Refresh/);
   assert.deepEqual(writes, []);
+});
+
+test("a later confirmation does not extend a cut title's original review", async () => {
+  const { at, calendar, google, read, route, ask, row, id } = invitation();
+  const title = "A".repeat(199) + " B";
+  google.rows = [row(title)];
+  const slow: GoogleCalendarRoute = route;
+  const run = slow.run;
+  slow.run = async (...args) => {
+    const result = await run(...args);
+    if (args[0] === "GOOGLECALENDAR_EVENTS_LIST") at.now += 1000;
+    return result;
+  };
+  const [invite] = (await read(WEEK)).events;
+  const shown = { app: "googlecalendar", kind: "invite", title: title.slice(0, 200), id, at: NOW, due_at: invite.start, end_at: invite.end } as const;
+  const current = calendar.inviteCheck(id, route);
+  assert.equal(current(shown), true);
+  assert.equal(current({ ...shown, title: "Different" }), false);
+  const review = calendar.reviews.get((await ask()).action)!;
+  assert.equal(review.until, NOW + HOUR);
+  at.now = NOW + HOUR - 2000;
+  await read(WEEK, true);
+  assert.equal(review.current(), true);
+  at.now = NOW + HOUR;
+  assert.equal(review.current(), false);
+  assert.equal(calendar.cached(id, route), true);
+});
+
+test("a new read after sign-out cannot restore the previous invitation review", async () => {
+  const { calendar, read, ask } = invitation();
+  await read(WEEK);
+  const held = calendar.reviews.get((await ask()).action)!;
+  calendar.cache.clearCalendarEvents();
+  await read(WEEK);
+  assert.equal(held.current(), false);
+  assert.equal(calendar.reviews.get((await ask()).action)?.current(), true);
+});
+
+test("an unrelated Today change leaves an Outlook press to the live attendee check, never a legacy question", async () => {
+  const wall = (at: number) => ({ dateTime: new Date(at).toISOString().slice(0, 19) });
+  const item = (id: string, at: number) => ({ id, subject: "A".repeat(199) + " B", start: wall(at), end: wall(at + HOUR) });
+  const late = item("late", NOW + 3 * DAY + 5 * HOUR);
+  for (const changed of [false, true]) {
+    const calendar = new Calendar(memorySql(), () => NOW);
+    const writes: string[] = [];
+    let rows: object[] = [late], reads = 0;
+    const run = async (tool: string) => {
+      if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "main", name: "Work" }] };
+      if (tool === "OUTLOOK_GET_CALENDAR_VIEW") { reads++; return { value: rows }; }
+      writes.push(tool);
+      return {};
+    };
+    const [event] = (await calendar.get(["outlook"], run, ...WEEK, "UTC")).events;
+    assert.equal(event.title, "A".repeat(199) + " ");
+    rows = [item("early", NOW + HOUR)];
+    assert.equal((await calendar.get(["outlook"], run, NOW, NOW + 3 * DAY, "UTC", true, undefined, undefined, true)).behind, true);
+    assert.throws(() => calendar.remove(event, "UTC"), /Refresh/);
+    rows = [changed ? { ...late, attendees: [{ emailAddress: { address: "guest@example.test" } }] } : late];
+    const ask = calendar.remove(event, "UTC", undefined, true);
+    assert.ok("prompt" in ask);
+    assert.equal(calendar.reviews.has(ask.action), false);
+    const pressed = deletePressed(calendar, ask, { event, seen: [] }, run, "UTC", () => false);
+    if (changed) await assert.rejects(pressed, /changed/);
+    else await pressed;
+    assert.equal(reads, 3);
+    assert.deepEqual(writes, changed ? [] : ["OUTLOOK_DELETE_CALENDAR_EVENT"]);
+  }
 });
 
 test("a meeting the left column finds reaches the week on its next read", async () => {
@@ -411,11 +480,13 @@ for (const carried of [false, true]) test(`pruning an earlier event keeps the re
   assert.equal(page.age, (carried ? 22 : 1) * 60_000);
 });
 
-for (const cleanup of ["write", "restart", "fresh"]) test(`an empty check doesn't renew stored events (${cleanup})`, async () => {
+for (const cleanup of ["expiry", "restart", "fresh"]) test(`a partial Today check never persists or extends borrowed events (${cleanup})`, async () => {
   const a = (title: string) => event("a", NOW + HOUR, title);
   const { sql, calendar, at, google, week, get } = open([a("Old")]);
-  const stored = () => Array.from(sql.exec("SELECT at, value FROM plan_cache WHERE key GLOB 'cal:*:events:*' ORDER BY key").toArray(),
-    ({ at, value }) => [at, JSON.parse(String(value)).rows[0]?.title]);
+  const stored = () => sql.exec("SELECT key, at, value FROM plan_cache WHERE key GLOB 'cal:*:events:*'").toArray();
+  const prefix = "cal:googlecalendar:events:";
+  const kept = (cache = calendar.cache) => cache.entries<{ rows: { title: string }[]; oldest_at?: number }>(prefix)
+    .map(([, page]) => [page.rows[0]?.title, page.oldest_at]);
   await week();
   at.now += 10 * 60_000;
   google.rows = [a("New")];
@@ -426,18 +497,111 @@ for (const cleanup of ["write", "restart", "fresh"]) test(`an empty check doesn'
     at.now = NOW + minute * 60_000;
     await get(...WEEK, true);
   }
-  assert.deepEqual(stored(), [[NOW, "Old"], [NOW, "New"]]);
+  assert.deepEqual(stored(), []);
+  assert.deepEqual(kept(), [["Old", undefined], ["New", NOW]]);
+  at.now = NOW + HOUR - 1;
+  assert.deepEqual((await week()).events.map(({ title }) => title), ["New"]);
+  assert.equal(google.reads, 4);
   if (cleanup === "restart") {
-    sql.exec("UPDATE plan_cache SET at = ? WHERE key GLOB 'cal:*:events:*:today:*'", at.now);
+    assert.deepEqual(kept(new Calendar(sql, () => at.now).cache), []);
+    assert.equal(kept().length, 2);
   } else if (cleanup === "fresh") {
     google.cut = "";
     google.rows = [a("Fresh")];
     await get(...WEEK, true);
   }
-  at.now = NOW + HOUR;
-  if (cleanup === "restart") new Calendar(sql, () => at.now);
-  else await calendar.cache.read("unrelated", async () => []);
-  assert.deepEqual(stored(), cleanup === "fresh" ? [[NOW + 59 * 60_000, "Fresh"]] : []);
+  at.now++;
+  assert.deepEqual(kept(), cleanup === "fresh" ? [["Fresh", undefined]] : []);
+  if (cleanup === "expiry") {
+    google.down = true;
+    await assert.rejects(week, /Connected app read failed/);
+    assert.equal(google.reads, 5);
+    google.down = false;
+    google.cut = "";
+    google.rows = [a("Refetched")];
+    assert.deepEqual((await week()).events.map(({ title }) => title), ["Refetched"]);
+    assert.equal(google.reads, 6);
+  }
+  assert.deepEqual(stored(), []);
+});
+
+test("a cold Calendar retires only legacy provider pages without carrying their data forward", async () => {
+  const { calendar, sql, at, google, week } = open([event("provider", NOW + HOUR, "Synthetic source")]);
+  await week();
+  await calendar.create([], undefined, { calendar: "remy", title: "Local", start: NOW + HOUR, end: NOW + 2 * HOUR }, PACIFIC);
+  calendar.show("remy", false);
+  const [from, to] = WEEK, key = "cal:googlecalendar:events:me@example.com:";
+  const account = "a".repeat(64);
+  const disposable = [
+    key + `${from}:${to}`, key + `today:${from}-${to}`, `cal:googlecalendar:${account}:events:primary:${from}:${to}:year`,
+    `cal:googlecalendar:~googlecalendar=fixture~:view:${account}:events:primary:${from}:${to}`,
+    `cal:outlook:events:work:today:${from}-${to}`, `cal:outlook:~outlook=fixture~:events:work:${from}:${to}:year`,
+  ];
+  const other = ["cal:future:events:source", "cal:outlook:source:events:unknown", "cal:googlecalendar:source:events:uncertain:100:200", "tasks:outlook:lists", "cal:googlecalendar:calendars:today"];
+  for (const name of [...disposable, ...other]) sql.exec("INSERT OR REPLACE INTO plan_cache VALUES (?, ?, ?)", name, NOW, "{\"fixture\":true}");
+  const raw = () => sql.exec("SELECT * FROM plan_cache ORDER BY key").toArray();
+  const expected = raw().filter(({ key }) => !disposable.includes(String(key)));
+  const sourceRows = () => [sql.exec("SELECT * FROM remy_events").toArray(), sql.exec("SELECT * FROM calendar_shown").toArray()];
+  const sources = sourceRows();
+  const restarted = new Calendar(sql, () => at.now);
+  assert.deepEqual(raw(), expected);
+  assert.deepEqual(sourceRows(), sources);
+  for (const name of disposable) assert.equal(restarted.cache.saved(name), undefined);
+  assert.equal(restarted.own(...WEEK)[0].title, "Local");
+  assert.equal(google.lists, 1);
+});
+
+test("provider pages are separate per Home and account and drop across only the affected scopes", async () => {
+  const a = "a".repeat(64), b = "b".repeat(64);
+  const run = (title: string) => async (tool: string) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "same", summary: "Same", accessRole: "owner" }] };
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    return { items: [event("same", NOW + HOUR, title)] };
+  };
+  const sql = memorySql(), otherSql = memorySql();
+  const home = new Calendar(sql, () => NOW), other = new Calendar(otherSql, () => NOW);
+  const local = new Calendar(sql, () => NOW, "googlecalendar=fixture", home.cache);
+  const titles = async (calendar: Calendar, key: string, title: string) => {
+    const fetch = run(title);
+    return (await calendar.get(["googlecalendar"], fetch, ...WEEK, PACIFIC, true, {
+      account: { app: "googlecalendar", id: key }, key, run: fetch, writable: true,
+    })).events.map(({ title }) => title);
+  };
+  assert.deepEqual(await titles(home, a, "First"), ["First"]);
+  assert.deepEqual(await titles(home, b, "Second"), ["Second"]);
+  assert.deepEqual(await titles(local, a, "Scoped"), ["Scoped"]);
+  assert.deepEqual(await titles(other, a, "Other Home"), ["Other Home"]);
+  assert.deepEqual(await titles(home, a, "Ignored"), ["First"]);
+  home.invalidate("googlecalendar", a);
+  assert.deepEqual(await titles(local, a, "Scoped Again"), ["Scoped Again"]);
+  assert.deepEqual(await titles(home, a, "First Again"), ["First Again"]);
+  assert.deepEqual(await titles(home, b, "Ignored"), ["Second"]);
+  assert.deepEqual(await titles(other, a, "Ignored"), ["Other Home"]);
+  for (const db of [sql, otherSql]) assert.deepEqual(db.exec("SELECT * FROM plan_cache WHERE key GLOB 'cal:*:events:*'").toArray(), []);
+});
+
+test("an ambiguous Outlook connection has fresh reads but no reusable event pages", async () => {
+  const sql = memorySql(), calendar = new Calendar(sql, () => NOW);
+  let reads = 0, title = "First";
+  const run = async (tool: string) => {
+    if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "same", name: "Same" }] };
+    assert.equal(tool, "OUTLOOK_GET_CALENDAR_VIEW");
+    reads++;
+    return { value: [{ id: "same", subject: title, start: { dateTime: new Date(NOW + HOUR).toISOString() }, end: { dateTime: new Date(NOW + 2 * HOUR).toISOString() } }] };
+  };
+  const titles = async () => (await calendar.get(["outlook"], run, ...WEEK, "UTC", true)).events.map(({ title }) => title);
+  calendar.cache.outlookCalendarAccount("first");
+  assert.deepEqual(await titles(), ["First"]);
+  title = "Second";
+  assert.deepEqual(await titles(), ["First"]);
+  calendar.cache.outlookCalendarAccount("second");
+  assert.deepEqual(await titles(), ["Second"]);
+  calendar.cache.outlookCalendarAccount(false);
+  title = "Ambiguous";
+  assert.deepEqual(await titles(), ["Ambiguous"]);
+  assert.deepEqual(await titles(), ["Ambiguous"]);
+  assert.equal(reads, 4);
+  assert.deepEqual(sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map(({ key }) => key), ["cal:outlook:calendars"]);
 });
 
 test("Undo keeps the title already checked when the next check was cut short and another calendar failed", async () => {
@@ -517,12 +681,13 @@ test("a reminder with no length doesn't hide that another event of those days wa
 });
 
 test("today is taken from the days just read around it, and asked for when they don't hold it or were cut short", async () => {
-  const { google, get } = open([event("standup", NOW + 2 * HOUR), event("later", NOW + 3 * DAY + 5 * HOUR)]);
+  const { google, get, sql } = open([event("standup", NOW + 2 * HOUR), event("later", NOW + 3 * DAY + 5 * HOUR)]);
   const today = async () => (await get(NOW, NOW + 3 * DAY, "just_read")).events.map((e) => e.title);
   await get(...WEEK, true);
   assert.deepEqual([await today(), google.reads], [["standup"], 1]);
   await get(...NEXT, true);
   assert.deepEqual([await today(), google.reads], [["standup"], 2]);
+  assert.deepEqual(sql.exec("SELECT * FROM plan_cache WHERE key GLOB 'cal:*:events:*'").toArray(), []);
   const other = open([event("standup", NOW + 2 * HOUR)]);
   other.google.extra = { nextPageToken: "more" };
   await other.get(...WEEK, true);
@@ -586,3 +751,55 @@ test("an event found deleted doesn't come back when a later check is cut short",
   await get(...WEEK, true);
   assert.deepEqual(await titles(), ["a"]);
 });
+
+for (const order of ["Today finishes last", "range finishes last", "only the newer row is borrowed"]) test(
+  "overlapping partial Today reads keep the supplying row's deadline (" + order + ")", async () => {
+    const { calendar, at } = open([]);
+    const a = (title: string) => event("a", NOW + HOUR, title), b = (title: string) => event("b", NOW + 2 * HOUR, title);
+    const hold = <T>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((done) => { resolve = done; });
+      return { promise, resolve };
+    };
+    const today = hold<unknown>(), range = hold<unknown>();
+    const askedToday = hold<void>(), askedRange = hold<void>();
+    let reads = 0;
+    const run = async (tool: string) => {
+      if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "primary", summary: "me", primary: true, accessRole: "owner" }] };
+      if (++reads === 1) { askedToday.resolve(); return today.promise; }
+      if (reads === 2) { askedRange.resolve(); return range.promise; }
+      if (reads === 3) return { items: [b("B1")], nextPageToken: "more" };
+      if (reads === 4 && order === "only the newer row is borrowed") return { items: [a("A2")], nextPageToken: "more" };
+      return { items: [a("Fresh A"), b("Fresh B")] };
+    };
+    const get = (check: Check) => calendar.get(["googlecalendar"], run as never, ...WEEK, PACIFIC, true, undefined, undefined, check);
+    const first = get(true);
+    await askedToday.promise;
+    at.now = NOW + 10_000;
+    const saved = get(false);
+    await askedRange.promise;
+    const finishRange = async () => { range.resolve({ items: [a("A0"), b("B0")] }); await saved; };
+    const finishToday = async () => { today.resolve({ items: [a("A1")], nextPageToken: "more" }); await first; };
+    if (order !== "range finishes last") await finishRange();
+    at.now = NOW + 20_000;
+    await finishToday();
+    if (order === "range finishes last") { at.now = NOW + 25_000; await finishRange(); }
+    at.now = NOW + 30_000;
+    await get(true);
+    if (order === "only the newer row is borrowed") { at.now = NOW + 40_000; await get(true); }
+
+    const deadline = NOW + HOUR + (order === "Today finishes last" ? 0 : 10_000);
+    const titles = order === "only the newer row is borrowed" ? ["A2", "B1"] : [order === "Today finishes last" ? "A1" : "A0", "B1"];
+    const count = reads;
+    at.now = deadline - 1;
+    const warm = await get(false);
+    assert.deepEqual(warm.events.map(({ title }) => title), titles);
+    assert.equal(reads, count);
+    if (order === "only the newer row is borrowed") assert.equal(warm.age, at.now - (NOW + 30_000));
+    at.now = deadline;
+    const fresh = await get(false);
+    assert.deepEqual(fresh.events.map(({ title }) => title), ["Fresh A", "Fresh B"]);
+    assert.equal(reads, count + 1);
+    assert.equal(fresh.age, 0);
+  },
+);

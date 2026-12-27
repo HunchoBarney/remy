@@ -13,7 +13,7 @@ registerHooks({
     : next(specifier, context),
 });
 const { default: worker, Home } = await import("../src/index.ts");
-test("an existing Home alarm removes only due Calendar event cache rows, including after a delayed delivery", async (t) => {
+test("an existing Home alarm prunes only due Calendar pages in memory, including after a delayed delivery", async (t) => {
   const minute = 60_000, hour = 60 * minute, start = Date.UTC(2026, 11, 21);
   t.mock.timers.enable({ apis: ["Date"], now: start });
   for (const delay of [0, 11 * minute]) {
@@ -43,16 +43,51 @@ test("an existing Home alarm removes only due Calendar event cache rows, includi
     await fill(carried, { checked_at: Date.now(), oldest_at: start });
     await fill(fresh);
     assert.deepEqual(alarms, [start + hour], "filling the cache doesn't arm an alarm");
-    assert.deepEqual(rows(), [original, carried, fresh, ...unrelated].sort());
+    const pages = () => [original, carried, fresh].filter((key) => home.calendar.cache.saved(key));
+    assert.deepEqual(rows(), unrelated.sort());
+    assert.deepEqual(pages(), [original, carried, fresh]);
 
     t.mock.timers.setTime(start + hour + delay);
     for (let delivery = 0; delivery < 2; delivery++) {
       await home.alarm();
-      assert.deepEqual(rows(), [fresh, ...unrelated].sort());
+      assert.deepEqual(rows(), unrelated);
+      assert.deepEqual(pages(), [fresh]);
       assert.deepEqual(alarms, [start + hour], "cleanup and replay don't rearm the alarm");
       assert.equal(kept.has("history"), false, "the existing alarm still expires history");
     }
   }
+});
+
+test("sign-out clears warm and pending Calendar pages across scopes without touching storage", async () => {
+  const sql = memorySql(), writes: string[] = [];
+  const ctx = {
+    storage: { sql, get: async () => undefined, setAlarm: async () => { writes.push("alarm"); } },
+    getWebSockets: () => [], waitUntil() {},
+  };
+  const home = new Home(ctx as never, {} as never);
+  const { cache } = home.calendar;
+  const scoped = new (home.calendar.constructor as typeof import("../src/calendar.ts").Calendar)(sql, Date.now, "outlook=fixture", cache).cache;
+  const full = "cal:googlecalendar:events:primary:100:200", year = "cal:outlook:events:work:100:200:year";
+  const list = "cal:outlook:calendars", value = { rows: [{ id: "fixture" }] };
+  const raw = () => sql.exec("SELECT * FROM plan_cache ORDER BY key").toArray();
+  await cache.read(list, async () => value);
+  const before = raw();
+  await cache.read(full, async () => value);
+  await scoped.read(year, async () => value);
+  assert.deepEqual(cache.saved(full), value);
+  assert.deepEqual(scoped.saved(year), value);
+  assert.deepEqual(raw(), before);
+  let finish!: (value: unknown) => void;
+  const late = scoped.read(year + ":pending", () => new Promise((resolve) => { finish = resolve; }));
+  const cancelled = assert.rejects(late, /Your apps changed/);
+  assert.equal(await home.signOut(), true);
+  finish(value);
+  await cancelled;
+  assert.equal(cache.saved(full), undefined);
+  assert.equal(scoped.saved(year), undefined);
+  assert.equal(scoped.saved(year + ":pending"), undefined);
+  assert.deepEqual(raw(), before);
+  assert.deepEqual(writes, []);
 });
 
 test("a device push drops stale sockets without skipping a healthy device", async (t) => {

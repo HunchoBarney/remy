@@ -294,7 +294,8 @@ async function handleConfirmAnswer(host: WindowCoreHost, ctx: WindowContext, mes
   if (ws.readyState >= 2) return;
   const pending = host.pendingConfirm;
   const cloud = pending?.cloud;
-  if (!pending || pending.id !== message.id || host.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS || (cloud && cloud.requester !== ws)) {
+  if (!pending || pending.id !== message.id || host.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS
+    || (host.pendingAction && Date.now() >= (host.calendar.reviews.get(host.pendingAction)?.until ?? Infinity)) || (cloud && cloud.requester !== ws)) {
     return expired();
   }
   if (message.yes !== true) {
