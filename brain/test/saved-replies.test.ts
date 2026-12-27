@@ -1960,7 +1960,8 @@ for (const change of ["question", "saved and question", "draft", "removed", "mai
     };
     const result = await say(fromHome(next.id, NEW, { over }));
     assert.ok(reads >= 2 && result.failed?.length);
-    assert.deepEqual([result.sent, out(), mutations(composio)], [[], [], before]);
+    const existing = change === "unrelated Sent without id" ? [OLD] : [];
+    assert.deepEqual([result.sent, out(), mutations(composio)], [[], existing, before]);
     if (change.endsWith(" id")) assert.equal(result.failed[0].maybe_sent, true);
     if (!change.endsWith("question")) return;
     assert.ok(result.failed[0].newer.seen.includes("a3"));
