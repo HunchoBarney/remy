@@ -176,7 +176,7 @@ export function Talk({ goal, beside, route }: { goal: Goal; beside: Beside; rout
       <div className="mx-auto flex max-h-[70%] w-full max-w-[760px] shrink-0 flex-col px-4 pb-4">
         <Asks goal={goal} route={route} />
         {lead && !plan && <Held thread={lead} entries={said} place={boxOf(goal)} toIt={() => tell.choose("lead")} />}
-        <div className="shrink-0"><Say goal={goal} tell={tell} alone={solo} stop={() => lead && void stop(lead.id)} /></div>
+        <div className="flex min-h-0 flex-col"><Say goal={goal} tell={tell} alone={solo} stop={() => lead && void stop(lead.id)} /></div>
       </div>
     </section>
   )
