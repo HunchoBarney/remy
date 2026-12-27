@@ -669,7 +669,7 @@ function agreesWithDraft(raw: Raw, kept: KeptReply) {
 
 export function reviewedDraftRow(raw: Raw, kept: KeptReply, mail: MailCompose) {
   if (!agreesWithDraft(raw, kept)) return false;
-  if (hasParts(raw)) return matchingRecipients(raw.payload, mail) === true
+  if (hasParts(raw)) return !!raw.payload && matchingRecipients(raw.payload, mail) === true
     && matchesMessage(raw, kept.opened, { ...mail, opened: kept.opened, subject: kept.subject }) === true;
   return matchingRecipients(raw, mail, true) === true;
 }
