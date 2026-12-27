@@ -983,7 +983,7 @@ for (const via of ["Brain", "Code"]) for (const why of ["denied", "other limit"]
     }));
 }
 
-for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "lost miss", "before launch", "missing model", "Stop"]) {
+for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "lost miss", "before launch", "missing model", "fresh refused", "fresh allowed", "Stop"]) {
   test(via + " steering over the Brain link during route loss: " + order, () =>
     trial({ task: undefined }, async (mac, again) => {
       const brain = await coreBrain(brainPath, "mac", true);
@@ -1027,8 +1027,31 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
         await connect(mac);
         const runner = "dev_test";
         const project = brain.change({ op: "project.create", project: { name: "App", repos: [], folders: [{ runner, folder: brain.get("runner", runner).folders[0].folder, name: "app" }] } }).made;
+        let create;
+        if (order.startsWith("fresh")) gate.config = () => new Promise((done) => { create = done; });
         const thread = brain.thread(project, "Begin.");
         let run = brain.runs(thread)[0].id;
+        if (order.startsWith("fresh")) {
+          await until(() => create);
+          const text = "Before the task exists.";
+          const group = via === "Group" && brain.change({ op: "run.tell", project, runs: [run], text }).made;
+          if (!group) brain.change({ op: "thread.send", thread, text });
+          await until(() => message);
+          assert.equal(mac.saved(run).said.length, 0);
+          assert.ok(brain.orders().some((one) => one.command.command === key));
+          const allowed = order === "fresh allowed";
+          gate.hold = false;
+          gate.config = undefined;
+          create({ providers: allowed ? [PROVIDER] : [] });
+          assert.equal((await brain.ended(run)).state, allowed ? "done" : "failed");
+          assert.equal(brain.runs(thread).length, 1);
+          assert.equal(brain.orders().length, 0);
+          if (group) assert.equal(brain.get("instruction", group).targets[0].state, allowed ? "taken" : "missed");
+          assert.equal(mac.saved(run).said.length, Number(allowed));
+          assert.equal(actual.length, allowed ? 2 : 0);
+          if (allowed) assert.deepEqual(actual[1], [message.command.text, "m", base]);
+          return;
+        }
         if (order === "before launch" || order === "missing model") {
           await until(() => gate.active);
           const { threadId } = gate.active;
@@ -1105,7 +1128,7 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
         if (offline) {
           await until(() => dropped);
           assert.equal(dropped.command, key);
-          assert.equal(brain.orders()[0].command.command, key);
+          assert.deepEqual(brain.orders()[0].command, { op: "receipt", run, command: key, ...(group && { instruction: group }) });
           assert.equal(brain.get("run", run).state, "running");
           if (group) assert.equal(target().state, "waiting");
           mac.core.disconnect();
@@ -1200,6 +1223,43 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
       }
     }));
 }
+
+for (const moved of [true, false]) test("an unstarted follow-up keeps its accepted words behind the unread pin; moved: " + moved, () =>
+  trial({}, async (mac, again) => {
+    const { h, base, plan, projectId } = await makePinned(mac);
+    h.sending("task", word("Words.", "swift-1", "remy-one"), true);
+    mac.ready();
+    await until(() => mac.saved().state === "stopped");
+    const { actual, gate, reconnect } = checkedMac(mac);
+    mac.adapter.offered.add(projectId);
+    let release;
+    gate.config = () => new Promise((done) => { release = done; });
+    mac.next("First.");
+    await until(() => release);
+    const send = () => mac.core.perform({ method: "run.say", key: "next", params: { runId: "run_y", text: "Next." } });
+    assert.ok(send().accepted);
+    gate.config = undefined;
+    release({ providers: [] });
+    await until(() => mac.saved("run_y").state === "failed");
+    assert.ok(send().accepted);
+    assert.deepEqual(await mac.waits(), ["Words.", "First.", "Next."]);
+    assert.deepEqual(actual, []);
+    await reconnect();
+    mac.core.shut();
+    if (moved) git(plan.path, "commit", "-qm", "Different revision", "--allow-empty");
+    const later = await again();
+    const replay = checkedMac(later);
+    later.adapter.offered.add(projectId);
+    later.ready();
+    await later.rests();
+    assert.deepEqual(replay.actual, []);
+    assert.deepEqual(await later.waits(), ["Words.", "First.", "Next."]);
+    await later.say("Retry.", "retry");
+    await later.rests();
+    const words = ["Words.\n\nRetry.", "First.", "Next."];
+    assert.deepEqual(replay.actual, moved ? [] : words.map((text) => [text, "m", base]));
+    assert.deepEqual(await later.waits(), moved ? ["Words.", "Retry.", "First.", "Next."] : undefined);
+  }));
 
 for (const withdraw of [false, true]) test("a refused local steer waits as its own turn; withdrawn: " + withdraw, () =>
   trial({}, async (mac) => {

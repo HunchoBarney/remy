@@ -158,7 +158,6 @@ export class Runners {
 
   private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs, codex, receipts }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
-    const checks = new Set<string>();
     const rechecking = this.checking.delete(runner);
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
@@ -181,12 +180,13 @@ export class Runners {
         }
         if (!run.merge && !run.stopping && work.blocked(run)) {
           const check = receipts && kind === "mac" && held.has(run.id);
-          if (store.ordersFor(run.id).some((order) =>
+          const orders = store.ordersFor(run.id);
+          if (orders.some((order) =>
             order.op === "start" || order.op === "message" && !check || order.op === "answer" && ("answers" in order || order.yes))) {
             work.stopRuns([run.id]);
             continue;
           }
-          if (check) checks.add(run.id);
+          if (check) for (const order of orders) if (order.op === "message") store.receiptOnly(order);
         }
         if (held.has(run.id)) {
           if (run.lost) store.set("run", run, { lost: undefined });
@@ -212,8 +212,8 @@ export class Runners {
     this.sent.set(runner, orders.at(-1)?.n ?? 0);
     const questions: { run: string; command: string }[] = [];
     const commands = orders.flatMap(({ command }) => {
-      if (command.op !== "message" || !checks.has(command.run)) return [command];
-      questions.push({ run: command.run, command: command.command });
+      if (command.op !== "receipt") return [command];
+      if (receipts && kind === "mac") questions.push({ run: command.run, command: command.command });
       return [];
     });
     devices.send(runner, { type: "runner.ready", runner, commands, ...(questions.length && { receipts: questions }), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])), live: true });
@@ -276,12 +276,13 @@ export class Runners {
       const command = store.accepted(runner, id);
       const run = command && store.get("run", command.run);
       if (!run) return;
+      const told = (command.op === "message" || command.op === "receipt") && command.instruction;
       if (error === undefined) {
         if (command.op === "start" && waiting && run.state === "queued") store.set("run", run, { reason: waiting });
-        if (command.op === "message" && command.instruction) work.told(run, command.instruction);
+        if (told) work.told(run, told);
         return;
       }
-      if (command.op === "message" && command.instruction) work.missed(run, command.instruction, error);
+      if (told) work.missed(run, told, error);
       else if (command.op === "start" || command.op === "merge") work.moveRun(run.id, "failed", { reason: error });
       else if (command.op === "stop") store.set("run", run, { reason: error });
       else if (command.op === "message" && !missed && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { agent: run.agent, text: command.text, runner, owed: [id] });
@@ -494,7 +495,7 @@ export class Runners {
     for (const [runner, last] of this.sent) {
       for (const { n, command } of store.orders(runner, last)) {
         // Its next connection starts with a hello, which says again what it needs.
-        if (!devices.send(runner, { type: "runner.command", command })) { this.sent.delete(runner); break; }
+        if (!devices.send(runner, command.op === "receipt" ? { type: "runner.ask" } : { type: "runner.command", command })) { this.sent.delete(runner); break; }
         this.sent.set(runner, n);
       }
     }

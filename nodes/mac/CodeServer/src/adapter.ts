@@ -367,19 +367,16 @@ export class Adapter extends TurnEngine {
         if (task) this.emit("thread.started", this.named(harness.listed(task, this.liveStatus, this.childWorks)[0]!));
         return begun(started);
       },
-      next: async (threadId, { commandId, text, accepted, ...asked }) => {
+      parked: (commandId) => harness.parked(commandId),
+      park: (threadId, words, error) => this.parkMessages(harness, threadId, words, error),
+      next: async (threadId, { commandId, text, ...asked }) => {
         await harness.recover();
         return this.ask(threadId, async (task, still) => {
           if (this.activeByThread.has(threadId)) fail("busy", "A turn is already running on this thread.");
           if (!commandId && task.queue?.length && !nextQueued(task)) fail("stale", "Send a new message to continue.", { reason: "heldQueue" });
           // Swift shows nothing of a project he removed, so he couldn't see or stop it here.
           if (!this.offered.has(task.projectId)) fail("stale", "This task's project isn't open in Remy on this computer any more.");
-          try {
-            return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true }));
-          } catch (error) {
-            if (!accepted || !still() || !planRefusal(error)) throw error;
-            return begun({ result: this.parkMessage(harness, threadId, text, commandId, error) });
-          }
+          return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true }));
         });
       },
       steer: (threadId, commandId, text) =>
@@ -728,14 +725,14 @@ export class Adapter extends TurnEngine {
     });
   }
 
-  private parkMessage(harness: Harness, threadId: string, text: string, commandId: string | undefined, error: unknown, messageId?: string) {
+  private parkMessages(harness: Harness, threadId: string, words: readonly { text: string; commandId: string | undefined }[], error: unknown, messageId?: string) {
     if (error instanceof ProtocolError && error.code === "authRequired" && !this.plan.needsSignOut && !this.plan.needsSignIn) {
       this.note(() => this.plan.ended("authenticationRequired"));
       this.auth.blocked();
     }
-    const result = harness.park(threadId, text, commandId, messageId);
-    this.waits(harness, threadId, [result.turnId]);
-    return result;
+    const turns = harness.park(threadId, words, messageId);
+    this.waits(harness, threadId, turns);
+    return { threadId, turnId: turns[0]! };
   }
 
   /** Adds a message to a running turn. One the turn no longer took runs as a turn of its own. */
@@ -791,7 +788,7 @@ export class Adapter extends TurnEngine {
     } catch (error) {
       if (planRefusal(error) && !this.given.has(messageId) && !turn.stopRequested && still()) {
         try {
-          return { result: this.parkMessage(harness, threadId, text, commandId, error, messageId) };
+          return { result: this.parkMessages(harness, threadId, [{ text, commandId }], error, messageId) };
         } catch (failure) {
           if (failure instanceof ProtocolError) throw failure;
           return failUnsettled();

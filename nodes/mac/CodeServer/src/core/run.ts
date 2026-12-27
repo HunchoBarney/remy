@@ -38,6 +38,7 @@ export class Run {
   /** What goes on now, one step after another. */
   going?: Promise<void> | undefined;
   again?: boolean;
+  refusal?: unknown;
   halting?: Promise<boolean> | undefined;
   /** It takes no more words. */
   ending?: boolean;

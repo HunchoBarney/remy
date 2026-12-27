@@ -885,13 +885,20 @@ export class Harness {
     this.state.saveTask({ ...task, ...queue, ...launched, sent: [...others, { ...message, ...(first && { checkPin: true as const }), ...(queued?.messageEnds && { messageEnds: queued.messageEnds }), ...(from === undefined ? {} : { from }) }] }, { commandId: undefined, turnId: message.turnId });
   }
 
-  park(threadId: string, text: string, commandId: string | undefined, messageId?: string) {
+  parked(commandId: string) {
+    const known = this.state.command(commandId);
+    const task = typeof known?.threadId === "string" && this.state.task(known.threadId);
+    return !!task && task.turnId === undefined && !!task.queue?.some((one) => one.turnId === known?.turnId);
+  }
+
+  park(threadId: string, words: readonly { text: string; commandId: string | undefined }[], messageId?: string) {
     const task = this.state.task(threadId);
     if (!task || (messageId && !task.sent?.some((one) => one.messageId === messageId && !one.over))) return fail("stale", "This task was stopped.");
-    const turnId = newTurnId();
     const held = paused(without(task, (one) => one.messageId === messageId));
-    this.state.saveTask({ ...held, queue: [...(held.queue ?? []), { turnId, text }] }, { commandId, turnId });
-    return { turnId, threadId };
+    const queued = words.map(({ text }) => ({ turnId: newTurnId(), text }));
+    const receipts = queued.map(({ turnId }, i) => ({ turnId, commandId: words[i]!.commandId }));
+    this.state.saveTask({ ...held, queue: [...(held.queue ?? []), ...queued] }, ...receipts);
+    return queued.map(({ turnId }) => turnId);
   }
 
   unsent(threadId: string, messageId: string): string[] {

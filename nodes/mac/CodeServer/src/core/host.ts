@@ -41,7 +41,6 @@ export interface Standing {
 }
 
 export interface Message {
-  readonly accepted?: true;
   /** Names it once, also after a restart. */
   readonly commandId?: string;
   readonly text: string;
@@ -64,6 +63,8 @@ export interface Host {
   look(work: string): Standing | undefined;
   /** Whether this message is with its task already. */
   had(commandId: string): boolean;
+  parked(commandId: string): boolean;
+  park(threadId: string, words: readonly { commandId: string; text: string }[], error: unknown): void;
   /** `listed` is the repository that the Brain was told its folder has. */
   begin(message: Message & { readonly commandId: string }, place: Pick<FolderSpec, "folder" | "title" | "repo" | "base" | "pinned" | "includeUncommitted">, listed: string | undefined): Promise<Begun>;
   /** A turn of its own in a task that has none now. */

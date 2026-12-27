@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { RunnerOutbound } from "../../../../../brain/src/core-contract.ts";
+import type { RunnerCommand, RunnerOutbound } from "../../../../../brain/src/core-contract.ts";
 import { CoreWire } from "../../../../../runner/src/core-wire.ts";
 import { PROTOCOL, RunnerError, type Command, type Down, type Folder } from "../../../../../runner/src/protocol.ts";
 import { SentFiles } from "./files.ts";
@@ -47,6 +47,7 @@ export class RunLink {
   /** Runs that took words since the Brain last said which of its orders nobody has answered. */
   readonly unsure = new Set<string>();
   private readonly missed = new Set<string>();
+  readonly unmade = new Set<string>();
   private parts = "";
 
   constructor(context: Context) {
@@ -73,6 +74,7 @@ export class RunLink {
   disconnect() {
     this.linked = false;
     this.missed.clear();
+    this.unmade.clear();
     this.welcomed = false;
     clearTimeout(this.timer);
   }
@@ -102,16 +104,27 @@ export class RunLink {
     }
     const frame = message as RunnerOutbound;
     const receipts = frame.type === "runner.ready" ? frame.receipts ?? [] : [];
-    if (this.missed.size) {
-      if (frame.type === "runner.command" && frame.command.op === "message" && this.missed.has(frame.command.command)) {
-        this.receipt(frame.command.run, frame.command.command);
-        return true;
-      }
-      if (frame.type === "runner.ready") frame.commands = frame.commands.filter((order) => {
-        if (order.op !== "message" || !this.missed.has(order.command)) return true;
-        receipts.push({ run: order.run, command: order.command });
+    const deliver = (order: RunnerCommand) => {
+      if (order.op !== "message") return true;
+      const { run, command } = order;
+      const journal = this.context.runs.get(run)?.journal;
+      if (this.missed.has(command) || (journal?.saved.state === "failed" && !journal.saved.started)) {
+        receipts.push({ run, command });
         return false;
-      });
+      }
+      const fresh = journal ? journal.saved.spec && !journal.saved.spec.workspace && !journal.saved.started && !journal.ended
+        : frame.type === "runner.ready" && frame.commands.some((one) => one.op === "start" && one.run === run && !one.workspace);
+      if (!fresh) return true;
+      this.unmade.add(run);
+      return false;
+    };
+    if (frame.type === "runner.command" && !deliver(frame.command)) {
+      for (const { run, command } of receipts) this.receipt(run, command);
+      return true;
+    }
+    if (frame.type === "runner.ready") {
+      this.unmade.clear();
+      frame.commands = frame.commands.filter(deliver);
     }
     const { down, up } = this.wire.down(message);
     for (const said of up) this.send(said);
@@ -203,6 +216,7 @@ export class RunLink {
   /** Sends what the Brain hasn't been sent of a run, each report on disk already. */
   report(run: Run) {
     if (!this.welcomed) return;
+    if ((run.journal.saved.started || run.journal.ended) && this.unmade.has(run.journal.runId)) return this.hello();
     if (this.holds(run)) return this.arm();
     const { journal } = run;
     const { runId } = journal;
@@ -229,8 +243,8 @@ export class RunLink {
 
   private receipt(run: string, command: string) {
     const taken = this.context.runs.get(run)?.journal.saved.said.some(({ key }) => key === command);
-    if (taken) this.unsure.add(run);
-    else this.missed.add(command);
+    this.unsure.add(run);
+    if (!taken) this.missed.add(command);
     this.send({ type: "runner.accept", command, ...(!taken && { missed: true, error: "This didn't reach the task. Reconnect ChatGPT in Create and send it again." }) });
   }
 

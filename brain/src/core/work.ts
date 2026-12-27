@@ -1,7 +1,7 @@
 import type {
   Agent, AgentDraft, Assignee, Contact, ContactDraft, CoreEvent, CoreFile, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
-import { CoreError, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
+import { CoreError, UNKNOWN_TAKER, type CoreStore, type StoredOrder } from "./store.ts";
 import { issueBrief, issueOutcome } from "./issue-text.ts";
 import { placesOf } from "./places.ts";
 import { Files } from "./files.ts";
@@ -42,8 +42,8 @@ const backOf = (run: string) => `${run}:back`;
 /** What `run` was writing when its device went offline, in case that never comes back. */
 export const wordsOf = (run: string) => `${run}:words`;
 const AGAIN = "Remy checks this again before it runs, so it was queued again.";
-type TellOrder = Extract<RunnerCommand, { op: "message" }> & { instruction: string };
-const isTell = (command: RunnerCommand): command is TellOrder => command.op === "message" && command.instruction !== undefined;
+type TellOrder = Extract<StoredOrder, { op: "message" | "receipt" }> & { instruction: string };
+const isTell = (command: StoredOrder): command is TellOrder => (command.op === "message" || command.op === "receipt") && command.instruction !== undefined;
 export const START = "start:";
 /** The open questions whether a bot may run at all, which no run waits behind. */
 export const asksToRun = (store: CoreStore, agent: string) => store.all("request", { state: ["open"], agent }).filter((request) => request.id.startsWith(START) && !request.run);

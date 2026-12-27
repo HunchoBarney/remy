@@ -324,6 +324,10 @@ export class CoreRuns {
       // `drive` is awaited at least once, so this is never over before it is assigned.
       while (run.again && this.mayGo(run)) {
         run.again = false;
+        if (run.refusal) {
+          await this.park(run, run.refusal).catch((error) => this.host.log(`core: ${messageOf(error)}`));
+          continue;
+        }
         try {
           await this.drive(run);
         } catch (error) {
@@ -335,12 +339,39 @@ export class CoreRuns {
               this.end(run, "failed", messageOf(error));
             });
           } else if (planRefusal(error) && !this.look(run)?.active) {
-            this.end(run, "failed", messageOf(error));
+            run.refusal = error;
+            run.again = true;
           } else await this.fail(run, messageOf(error) || "Remy couldn't go on with this.").catch((failure) => this.host.log(`core: ${messageOf(failure)}`));
         }
       }
       run.going = undefined;
     })();
+  }
+
+  private async park(run: Run, error: unknown) {
+    const { journal } = run;
+    const { spec, started } = journal.saved;
+    const at = this.look(run);
+    if (at && spec) {
+      const words: { commandId: string; text: string }[] = [];
+      const { said } = journal.saved;
+      const first: Said[] = !started && spec.workspace ? [{ key: journal.runId, text: spec.prompt, ...(spec.files && { files: spec.files }) }] : [];
+      for (const word of [...first, ...said]) {
+        const commandId = nameOf(word.queue ? word.key + ":own" : word.key);
+        if (word.given || this.host.had(commandId)) continue;
+        const text = await run.brought.whole(word.key, word);
+        if (!this.mayGo(run)) return;
+        if (text === undefined || said !== journal.saved.said) {
+          run.again = true;
+          return;
+        }
+        words.push({ commandId, text });
+      }
+      if (!this.mayGo(run)) return;
+      if (words.length) this.host.park(at.threadId, words, error);
+      if (waiting(run)) journal.save({ said: journal.saved.said.map((one) => ({ ...one, given: true })) });
+    }
+    this.end(run, "failed", messageOf(error));
   }
 
   /** Goes as far as it can without waiting for the agent. */
@@ -372,8 +403,12 @@ export class CoreRuns {
           const interrupted = last && at?.carries !== last.runId && (last.saved.left !== undefined || last.saved.pinnedLeft !== undefined);
           journal.save({ started: true, ...(interrupted && { cut: true }) });
           if (interrupted) last.save({ left: undefined, pinnedLeft: undefined });
+          if (this.link.unmade.has(journal.runId)) this.link.report(run);
         };
-        if (this.host.had(commandId)) started();
+        if (this.host.had(commandId)) {
+          if (this.host.parked(commandId)) throw new ProtocolError("invalid", "This message is waiting. Send a new message to continue.", { reason: "heldQueue" });
+          started();
+        }
         else if (at?.active) return;
         else if (at && (at.queued || at.sent)) stuck = await this.advance(run, at.threadId, stuck);
         else if (!spec.workspace || at) {
@@ -417,6 +452,7 @@ export class CoreRuns {
         }
         if (at.outcome === "stopped") return this.end(run, "stopped");
       }
+      if (this.link.unmade.has(journal.runId)) return;
       const word = saved.said.find(({ given }) => !given);
       if (word) {
         this.withdraw(run);
@@ -430,7 +466,7 @@ export class CoreRuns {
         if (at.active && word.queue) return;
         const text = await run.brought.whole(word.key, word);
         if (text === undefined) continue;
-        if (!at.active) begin(given, await this.host.next(at.threadId, { commandId, text, accepted: true, ...choice }));
+        if (!at.active) begin(given, await this.host.next(at.threadId, { commandId, text, ...choice }));
         else {
           try {
             await this.host.steer(at.threadId, commandId, text);
