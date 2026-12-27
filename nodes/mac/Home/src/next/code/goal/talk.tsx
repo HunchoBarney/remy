@@ -133,7 +133,7 @@ export function Talk({ goal, beside, route }: { goal: Goal; beside: Beside; rout
   const { plan, lead, team } = goal
   const said = useEntries(lead?.id)
   const first: Entry = { kind: "you", id: "goal", at: plan?.at ?? goal.at, text: plan?.goal ?? goal.title, files: plan?.files }
-  const lines = conversation(lead ? spoken(said ?? [], lead.held) : [first], goal, work.told)
+  const lines = conversation(lead ? spoken(said ?? [], lead.held) : [first], goal, work.tells ? work.told : undefined)
   const done = plan?.pieces.filter((p) => p.state === "done").length ?? 0, all = plan?.pieces.length ?? 0
   const started = plan?.state === "started" || plan?.state === "done"
   const drafting = plan?.state === "drafting"

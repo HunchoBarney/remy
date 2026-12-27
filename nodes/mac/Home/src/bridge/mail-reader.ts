@@ -7,6 +7,7 @@ import { verdicts } from "@/lib/mail-needs"
 import { kinds, needsOf, onTop, type Part, partsOf } from "@/lib/mail-order"
 import { doing, said } from "@/lib/mail-words"
 import { mailMatcher } from "@/lib/mail-search"
+import { firstPage, mergeFound, type MailDeadline } from "./mail-find"
 import type { RemyState } from "./client"
 import type { MailRow as HomeRow } from "./types"
 
@@ -41,6 +42,7 @@ export abstract class MailReader {
   protected threads = new Map<string, OpenThread & { asked?: Promise<MailThread | undefined> }>()
   private files = new Map<string, Promise<Answer<"mail.file">>>()
   private connected: Set<string> | null = null
+  protected freshInventory = false
   private inventory?: RemyState["apps"][number]["accounts"]
   private accountsRequest = 0
   protected interrupted = new Map<string, number>()
@@ -294,10 +296,8 @@ export abstract class MailReader {
     try {
       const receipt = await this.ask({ type: "mail.label", account, address, edit }, "mail.labelled")
       if (!live() || !this.labelEdits.has(op)) throw new MailError("Mailbox changed", "gone")
-      if (!current()) {
-        op.receipt = receipt
-        this.noteLabelReceipt(op, receipt)
-      } else {
+      if (!current()) op.defer(receipt, this.labelEdits)
+      else {
         this.labelEdits.delete(op)
         this.set({ accounts: this.state.accounts?.map((box) => changeLabel(box, account, receipt.label, edit)) })
         if (edit.kind === "delete") this.deletedLabel(account, receipt.label)
@@ -312,11 +312,6 @@ export abstract class MailReader {
         if (current()) this.refresh()
       }
     }
-  }
-
-  private noteLabelReceipt(op: PendingLabel, receipt: Answer<"mail.labelled">) {
-    const keys = new Set(op.keys(receipt))
-    for (const pending of this.labelEdits) pending.note(op.seq, receipt.label, keys)
   }
 
   private labelRows(op: PendingLabel, receipt: Answer<"mail.labelled">) {
@@ -731,7 +726,7 @@ export abstract class MailReader {
   }
 
   /** Mail for another page, such as a contact's, without touching the list on screen. Its errors name mailboxes that couldn't be read. */
-  async find(query: string, limit = 20): Promise<{ rows: MailRow[]; errors: string[] }> {
+  async find(query: string, limit = 20, deadline?: MailDeadline): Promise<{ rows: MailRow[]; errors: string[] }> {
     const session = this.session
     const since = this.seq
     const current = (account: string) => this.readable(account) && (this.interrupted.get(account) ?? 0) <= since
@@ -742,39 +737,46 @@ export abstract class MailReader {
       const at = ++this.seq
       const next: Record<string, string> = {}
       const waiting = cursors && new Set(Object.keys(cursors))
+      const first = deadline && !waiting ? firstPage(
+        () => this.freshInventory && this.inventory ? this.expected() : undefined,
+        key => (this.interrupted.get(key) ?? 0) > since,
+      ) : undefined
+      const id = `mail-${session}-${at}`
+      const timeout = () => new MailError("Gmail didn't answer", "timeout")
       try {
+        if (deadline?.expired) throw timeout()
+        if (deadline) deadline.stop = () => {
+          const entry = this.pending.get(id)
+          if (first?.onlyStopped()) entry?.done()
+          else entry?.fail(timeout())
+        }
         await this.ask({ type: "mail.list", view: { query }, ...(waiting && { accounts: [...waiting], cursors }) }, "mail.page", ({ page: part, left }) => {
+          if (part) first?.note(part.account, left)
           if (part && (!waiting || waiting.delete(part.account)) && current(part.account)) {
-            rows.push(...this.catchUp(part.rows, at, { query }))
+            rows.push(...this.catchUp(part.rows.filter(row => row.account === part.account), at, { query }))
             if (part.next) next[part.account] = part.next
             if (part.error) errors.push({ account: part.account, message: [(this.state.accounts?.length ?? 0) > 1 && this.address(part.account), part.error].filter(Boolean).join(": ") })
           }
           return left <= 0 || waiting?.size === 0
-        }, undefined, waiting)
+        }, id, waiting)
       } catch (error) {
         if ((error as MailError).kind !== "gone" && (!waiting || [...waiting].some(current))) errors.push({ message: (error as MailError).message })
         break
       }
       if (session !== this.session) return { rows: [], errors: [] }
       for (const key of Object.keys(next)) if (!current(key)) delete next[key]
-      if (this.merge(rows.filter((row) => current(row.account))).length >= limit || !Object.keys(next).length) break
+      if (mergeFound(rows.filter((row) => current(row.account))).length >= limit || !Object.keys(next).length) break
       cursors = next
     }
     if (session !== this.session) return { rows: [], errors: [] }
     const size = this.known.size
-    const found = this.merge(rows).filter((row) => current(row.account)).map((row) => {
+    const found = mergeFound(rows).filter((row) => current(row.account)).map((row) => {
       if (!this.known.has(mailKey(row))) this.known.set(mailKey(row), row)
       return this.project(row)
     })
     if (this.known.size !== size) this.set({})
     const messages = errors.filter(({ account }) => !account || current(account)).map(({ message }) => message)
     return { rows: found.slice(0, limit), errors: [...new Set(messages)] }
-  }
-
-  private merge(rows: MailRow[]) {
-    const byKey = new Map<string, MailRow>()
-    for (const row of rows) byKey.set(mailKey(row), byKey.has(mailKey(row)) ? joinRows(byKey.get(mailKey(row))!, row, true) : row)
-    return [...byKey.values()].sort(newestFirst)
   }
 
   // Conversations

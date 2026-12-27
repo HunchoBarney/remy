@@ -70,6 +70,12 @@ export class PendingLabel {
 
   constructor(readonly account: string, readonly address: string, readonly edit: LabelEdit, readonly seq: number) {}
 
+  defer(receipt: Answer<"mail.labelled">, pending: Set<PendingLabel>) {
+    this.receipt = receipt
+    const keys = new Set(this.keys(receipt))
+    for (const op of pending) op.note(this.seq, receipt.label, keys)
+  }
+
   note(seq: number, label: string, keys: Set<string>) {
     if (seq <= this.seq || !("threads" in this.edit)) return
     const target = this.receipt?.label ?? ("label" in this.edit ? this.edit.label : undefined)

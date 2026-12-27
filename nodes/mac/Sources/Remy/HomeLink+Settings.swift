@@ -94,6 +94,7 @@ extension HomeLink {
         }
         let app = talk?.wake() ?? (on: false, listening: false)
         let listens = brain.appOnly ? ["on": app.on, "listening": app.listening] : ["on": wake?() ?? true]
+        let contacts = HomeContacts.access()
         var settings: [String: Any] = [
             "appOnly": brain.appOnly,
             "hotkey": brain.appOnly ? "" : "⌃⌥Space",
@@ -101,7 +102,8 @@ extension HomeLink {
             "wake": listens,
             "epoch": homeEpoch,
             "account_key": accountKey ?? "",
-            "contacts": HomeContacts.allowed,
+            "contacts": contacts == .ready,
+            "contacts_access": contacts.rawValue,
         ]
         if defaults.bool(forKey: Onboarding.connectEmailKey) { settings["connect_email"] = true }
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }

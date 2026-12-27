@@ -66,7 +66,7 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
   const range = (top: number, height: number) => [Math.max(0, indexAt(top) - OVERSCAN), Math.min(items.length, indexAt(top + height) + OVERSCAN + 1)] as const
   const [view, setView] = useState({ top: scroll ?? 0, height: 900 })
   const [from, to] = range(view.top, view.height)
-  const selected = useMemo(() => items.findIndex(item => item.person === chosen), [items, chosen])
+  const selected = useMemo(() => chosen ? items.findIndex(item => item.person === chosen) : -1, [items, chosen])
 
   const initial = useRef({ scroll, selectedTop: tops[Math.max(0, selected)] })
   useLayoutEffect(() => {
