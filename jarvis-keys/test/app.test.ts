@@ -609,6 +609,69 @@ describe("owner monthly admission", () => {
     expect(h.local.usage(h.now()).globalCents).toBe(100);
   });
 
+  it.each([
+    { rollover: false, unresolved: false },
+    { rollover: false, unresolved: true },
+    { rollover: true, unresolved: false },
+    { rollover: true, unresolved: true },
+  ])("keeps shared Live exposure on the affected UTC days (rollover: $rollover, unresolved: $unresolved)", async ({ rollover, unresolved }) => {
+    const h = harness(strict);
+    const midnight = rollover ? Date.UTC(2026, 11, 1) : Date.UTC(2026, 10, 11);
+    h.setClock(midnight - 60_000);
+    const shared = await owner(h);
+    const other = await owner(h);
+    const { token, installID } = shared;
+    h.local.charge({ installID, cents: 97, now: h.now() });
+    h.local.setTier({ installID, tier: "member", account: "member" });
+    const sessionID = "shared";
+    const admitted = h.local.admit({
+      tokenHash: hashed(token), route: "live", reserveCents: 4, live: true, limits: h.config.limits, now: h.now(),
+      slot: { id: "voice", perInstall: 1, global: 1 },
+    });
+    if ("status" in admitted) throw new Error(admitted.code);
+    const { budget } = admitted;
+    h.local.openLiveSession({ slot: "voice", sessionID });
+    const report = (cents: number, now: number) => h.local.addLiveUsage({
+      installID, sessionID, budget, weightedSeconds: cents * 10, cents, now,
+    });
+    report(2, midnight - 30_000);
+    expect(h.local.usage(h.now()).ownerMonths).toEqual([{ month: "2026-11", cents: 99 }]);
+    const observedAt = midnight - 1;
+    h.setClock(midnight);
+    if (unresolved) h.local.endLiveSession({
+      sessionID, unresolved: { installID, budget, observedAt, recordedAt: h.now(), cents: 2, seconds: 20 },
+    });
+    expect((await call(h, other.token)).status).toBe(rollover ? 200 : 403);
+    expect(h.calls).toHaveLength(rollover ? 1 : 0);
+    report(4, observedAt);
+    report(4, observedAt);
+    h.local.endLiveSession({ sessionID });
+    expect(h.local.usage(h.now()).ownerMonths).toEqual([
+      ...(rollover ? [{ month: "2026-12", cents: 1 }] : []), { month: "2026-11", cents: 101 },
+    ]);
+    expect((await call(h, other.token)).status).toBe(rollover ? 200 : 429);
+  });
+
+  it("does not block an owner for unrelated member Live or a device-day before that Live session", async () => {
+    const h = harness(strict);
+    const a = await owner(h);
+    const b = await owner(h);
+    const c = await h.register();
+    h.local.charge({ installID: a.installID, cents: 99, now: h.now() });
+    h.advance(86_400_000);
+    for (const { installID, token } of [a, c]) {
+      h.local.setTier({ installID, tier: "member" });
+      expect(h.local.admit({
+        tokenHash: hashed(token), route: "live", reserveCents: 4, live: true, limits: h.config.limits, now: h.now(),
+        slot: { id: installID, perInstall: 1, global: 2 },
+      })).toMatchObject({ installID });
+      h.local.openLiveSession({ slot: installID, sessionID: installID });
+    }
+    expect((await call(h, b.token)).status).toBe(200);
+    expect(h.calls).toHaveLength(1);
+    expect(h.local.usage(h.now()).ownerMonths).toEqual([{ month: "2026-11", cents: 100 }]);
+  });
+
   it("checks the whole day that a first owner charge would bring into the total", async () => {
     const h = harness(strict);
     const { installID, token } = await h.register();
