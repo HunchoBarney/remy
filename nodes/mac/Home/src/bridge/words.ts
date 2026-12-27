@@ -7,6 +7,16 @@ export const WORDS_MAX_AGE_MS = 90 * 86_400_000
 
 interface Kept { at: number; value: unknown }
 
+function current(place: string, kept: Kept, old: number): Kept | undefined {
+  if (!place.startsWith("ask:thread:") || !kept.value) return kept
+  const draft = kept.value as { text: string; sent?: { at?: number }; earlier?: { at?: number } }
+  if (draft.sent?.at !== undefined && draft.sent.at <= old) return
+  if (draft.earlier?.at !== undefined && draft.earlier.at <= old) {
+    return draft.text ? { ...kept, value: { ...draft, earlier: undefined } } : undefined
+  }
+  return kept
+}
+
 /**
  * What he typed and hasn't sent, by where he typed it. Every change is written down at once, so it is there again
  * after the window closes, the page loads again, or the Mac quits. It is read back only under the key it was
@@ -62,12 +72,24 @@ export class Words {
       const saved = JSON.parse(localStorage.getItem(WORDS_KEY) ?? "null")
       if (saved?.key !== this.key) return new Map()
       const old = Date.now() - WORDS_MAX_AGE_MS
-      return new Map(Object.entries(saved.places as Record<string, Kept>).filter(([, kept]) => kept?.at > old && kept.value != null))
+      const entries = new Map<string, Kept>()
+      for (const [place, item] of Object.entries(saved.places as Record<string, Kept>)) {
+        if (!(item?.at > old) || item.value == null) continue
+        const kept = current(place, item, old)
+        if (kept) entries.set(place, kept)
+      }
+      return entries
     } catch { return new Map() }
   }
 
   private write() {
     if (!this.key) return
+    const old = Date.now() - WORDS_MAX_AGE_MS
+    for (const [place, item] of this.next) if (place.startsWith("ask:thread:")) {
+      const kept = current(place, item, old)
+      if (kept) this.next.set(place, kept)
+      else this.next.delete(place)
+    }
     const store = () => this.next.size ? localStorage.setItem(WORDS_KEY, JSON.stringify({ key: this.key, places: Object.fromEntries(this.next) })) : localStorage.removeItem(WORDS_KEY)
     try { store() } catch {
       // No room left: his words matter more than a faster start.

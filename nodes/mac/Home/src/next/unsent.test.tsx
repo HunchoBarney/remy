@@ -24,6 +24,8 @@ import { task, store } from "@/views/code/harness-fixture"
 import { Memory } from "@/views/memory"
 import { NoteDocument } from "@/views/note-document"
 import { PhoneSettings } from "@/views/phone-settings"
+import { CORE, CoreSource } from "@/work/core"
+import { createIndexedDbStorage, WorkLocalCache } from "@/work/local-cache"
 import { MockWork } from "@/work/mock"
 import { emptyWork, type Request, type Work } from "@/work/model"
 import { useWork, WorkProvider, WorkStore, type WorkSource } from "@/work/store"
@@ -47,6 +49,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   shut()
+  vi.useRealTimers()
   act(() => openDetail(null))
   document.body.innerHTML = ""
   projectChoice.set("")
@@ -191,6 +194,139 @@ it("keeps an unanswered reply's key through a local hold but releases it after a
   await next.press("Send")
   expect(next.run.mock.calls[2][0]).not.toEqual(page.run.mock.calls[0][0])
   expect(next.text()).toBe("")
+})
+
+async function connectedReply() {
+  const page = await reply()
+  let receive!: (message: Inbound) => void
+  const frames: { id: string; key: string; command: { text: string } }[] = []
+  const deliver = (id: string, code?: string) => receive((code
+    ? { type: "error", id, error: "Try later", code }
+    : { type: "core", id, revision: 1, changes: [], events: [] }) as unknown as Inbound)
+  page.client.state = { ...page.client.state, features: [CORE], connection: "online" }
+  const source = new CoreSource({
+    subscribe: (listener) => { receive = listener; return () => {} },
+    send: (message) => {
+      const frame = message as unknown as { type: string } & typeof frames[number]
+      if (frame.type === "core.change") frames.push(frame)
+      else if (frame.type === "core.get") queueMicrotask(() => deliver(frame.id))
+    },
+  }, page.client, new WorkLocalCache({ storage: createIndexedDbStorage(null) }))
+  const stop = source.start()
+  const close = shut
+  shut = () => { stop(); close() }
+  page.run.mockImplementation(source.run)
+  await page.type("Reply", "Which train?")
+  vi.useFakeTimers()
+  const press = (button: string) => act(async () => { page.button(button)!.click() })
+  await press("Send")
+  expect(frames).toHaveLength(1)
+  await page.type("Reply", "And the fare?")
+  const timeout = () => act(async () => { await vi.advanceTimersByTimeAsync(20_001) })
+  const answer = (index: number, code?: string) => act(async () => { deliver(frames[index].id, code) })
+  return { ...page, frames, deliver, answer, press, timeout }
+}
+
+it.each(["limit", "refused", "invalid"])("a retry rejected before lookup (%s) is not a refusal of the first press", async (code) => {
+  const page = await connectedReply()
+  await page.timeout()
+  await page.press("Try again")
+  await page.answer(1, code)
+  expect(page.text()).toBe("And the fare?")
+  expect(document.body.textContent).toContain("didn’t confirm")
+  expect(page.button("Send")!.disabled).toBe(true)
+  await page.press("Try again")
+  expect(page.frames.map((frame) => [frame.key, frame.command.text])).toEqual(Array(3).fill([page.frames[0].key, "Which train?"]))
+  await page.answer(2)
+  expect(page.text()).toBe("And the fare?")
+  expect(page.button("Send")!.disabled).toBe(false)
+})
+
+it("settles only the matching timed-out press while another chat is open", async () => {
+  const page = await connectedReply()
+  await page.timeout()
+  await act(async () => page.deliver("unrelated"))
+  expect(page.button("Try again")).toBeTruthy()
+  await page.visit("two")
+  await page.type("Reply", "Different trip")
+  await page.answer(0)
+  expect(page.text()).toBe("Different trip")
+  await page.visit("one")
+  expect(page.text()).toBe("And the fare?")
+  expect(page.button("Try again")).toBeUndefined()
+  expect(page.button("Send")!.disabled).toBe(false)
+  expect(page.frames).toHaveLength(1)
+})
+
+it.each([false, true])("keeps a refused first reply separate from the next draft (late: %s)", async (late) => {
+  const page = await connectedReply()
+  if (late) await page.timeout()
+  await page.answer(0, "refused")
+  expect(page.text()).toBe("And the fare?")
+  expect(document.body.textContent).toContain("wasn’t sent")
+  expect(page.frames).toHaveLength(1)
+  await page.press("Try again")
+  expect(page.frames[1].key).not.toBe(page.frames[0].key)
+  expect(page.frames[1].command.text).toBe("Which train?")
+  await page.answer(1)
+  expect(page.text()).toBe("And the fare?")
+})
+
+it("does not let a stale profile resolve the current draft", async () => {
+  const page = await connectedReply()
+  await page.timeout()
+  page.client.state = { ...page.client.state, homeGeneration: page.client.state.homeGeneration + 1 }
+  await page.answer(0)
+  expect(page.button("Try again")).toBeTruthy()
+  expect(page.text()).toBe("And the fare?")
+})
+
+it("accepts the original success even while a retry is waiting, without reinstating it on timeout", async () => {
+  const page = await connectedReply()
+  await page.timeout()
+  await page.press("Try again")
+  await page.answer(0)
+  expect(page.button("Send")!.disabled).toBe(false)
+  await page.timeout()
+  expect(page.text()).toBe("And the fare?")
+  expect(page.button("Discard copy")).toBeUndefined()
+  expect(page.button("Send")!.disabled).toBe(false)
+})
+
+it("does not apply a late success to a replacement with identical words", async () => {
+  const page = await connectedReply()
+  await page.timeout()
+  await page.press("Discard copy")
+  await page.type("Reply", "Which train?")
+  await page.press("Send")
+  await page.timeout()
+  await page.answer(0)
+  expect(page.text()).toBe("Which train?")
+  expect(page.button("Discard copy")).toBeTruthy()
+  await page.answer(1)
+  expect(page.text()).toBe("")
+})
+
+it("editing the next draft does not extend a prior reply beyond its own lifetime", async () => {
+  const now = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(now)
+  try {
+    const page = await reply()
+    page.run.mockImplementationOnce(() => new Promise(() => {}))
+    await page.type("Reply", "Which train?")
+    await page.press("Send")
+    await page.type("Reply", "And the fare?")
+    const next = await reply()
+    clock.mockReturnValue(now + 60 * 86_400_000)
+    await next.type("Reply", "And the weekend fare?")
+    expect(next.button("Try again")).toBeTruthy()
+    clock.mockReturnValue(now + 101 * 86_400_000)
+    const later = await reply()
+    expect(later.text()).toBe("And the weekend fare?")
+    expect(later.button("Try again")).toBeUndefined()
+    expect(later.button("Send")!.disabled).toBe(false)
+    await later.press("Send")
+    expect(later.run.mock.calls).toEqual([[expect.objectContaining({ text: "And the weekend fare?" })]])
+  } finally { clock.mockRestore() }
 })
 
 const mail: FeedItem = { id: "gmail:a", connection_key: "work", app: "gmail", kind: "reply", from: { name: "Dana Wu" }, title: "Contract", at: Date.now(), reply_expected: true }
