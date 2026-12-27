@@ -370,7 +370,7 @@ export class MailDrafts {
     this.desk.reread(account, thread)
   }
 
-  private itemOf(thread: MailThread) {
+  private itemOf(thread: Pick<MailThread, "account" | "id">) {
     return this.items.filter((item) => item.app === "gmail" && item.connection_key === thread.account && item.conversation === thread.id && item.draft)
   }
 
@@ -456,6 +456,14 @@ export class MailDrafts {
   went(key: string) {
     const composer = this.desk.composers()[key]
     if (composer) this.end(composer, composer.pressed === "changed")
+  }
+
+  replied(account: string, thread: string, draft?: string, key?: string) {
+    const local = this.find(account, thread)
+    const fromHome = key && local?.base && !local.draft && !local.other && !local.pressed
+      && this.itemOf({ account, id: thread }).some(({ saved_reply: saved }) => saved?.key === key && saved.thread === thread && saved.version === local.base)
+    this.over((composer) => composer.account === account && ((composer.key === key && composer.pressed !== "changed")
+      || Boolean(draft && composer.draft === draft) || Boolean(fromHome && composer === local)))
   }
 
   /** These were sent, or another reply was in their place. What he has written since stays, as a new message. */

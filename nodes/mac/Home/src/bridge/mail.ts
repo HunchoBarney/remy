@@ -241,7 +241,7 @@ export class MailDesk extends MailReader {
     if (!this.allows(account)) return
     if (draft || key) {
       this.unsent.replied(account, draft, key)
-      this.writing.over((composer) => composer.account === account && ((composer.key === key && composer.pressed !== "changed") || Boolean(draft && composer.draft === draft)))
+      this.writing.replied(account, thread, draft, key)
     }
     if (draft) this.dropDraft(account, thread, draft)
     const held = this.threads.get(mailKey({ account, id: thread }))

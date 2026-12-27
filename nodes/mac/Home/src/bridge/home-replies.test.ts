@@ -1299,6 +1299,27 @@ it("keeps what he added when the connection drops during its own Send from Home"
   expect(t.composers()).toMatchObject([{ text: "Bring the contract and the annex" }])
 })
 
+for (const edit of [false, true]) it(`matches the Home writer, not the previous draft, when another window sends (edited: ${edit})`, async () => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  desk.composer(mailReply.key, { ...mailReply, draft: "old", base: 2, saved: "saved" })
+  t.push(elsewhere(3))
+  await flush()
+  const replied = (thread: string, key: string, draft: string) => t.push({ type: "mail.replied", account: "work", thread, key, draft } as never)
+  replied("t1", "older", "old")
+  replied("t2", "other-key", "target")
+  expect(t.composers()).toMatchObject([{ base: 3, text: "Rewritten elsewhere" }])
+  if (edit) desk.composer(mailReply.key, { text: "One more thing", touched: true })
+  replied("t1", "other-key", "target")
+  await flush()
+  if (edit) {
+    expect(t.composers()).toMatchObject([{ base: 0, text: "One more thing", touched: true }])
+    expect(t.composers()[0].key).not.toBe(mailReply.key)
+  } else expect(t.composers()).toEqual([])
+  expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
+})
+
 it("lets what he added go once he has rewritten and sent it in another window", async () => {
   const t = await addsWhileSending()
   await t.goes()
