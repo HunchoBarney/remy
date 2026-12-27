@@ -205,6 +205,15 @@ export class SavedReplies {
       draft ? "saved" : "failed", draft ?? null, draft && text !== undefined ? JSON.stringify([text]) : null, draft ?? null, id ? JSON.stringify([{ id, draft, beside, updated }]) : null, mailbox, thread, version);
   }
 
+  updated(mailbox: string, thread: string, mail: MailCompose, receipt: { draft: string; message: string }): number | undefined {
+    const prior = this.find(mailbox, thread);
+    if (!mail.opened || prior?.state !== "saved" || prior.version !== mail.base || prior.revisions?.[0]?.id !== mail.opened
+      || !mail.draft || mail.draft !== prior.draft || receipt.draft !== mail.draft || this.messageIn(mail.draft) !== receipt.message) return;
+    const version = this.saving(mailbox, thread, mail);
+    this.saved(mailbox, thread, version, mail.draft, mail.text, prior.revisions?.[0]?.beside, true, receipt);
+    return version;
+  }
+
   /** What a fresh read of the conversation says of his drafts in it: one he wrote or changed in Gmail is only pointed to, and one that's gone is forgotten. */
   seen(mailbox: string, thread: string, all: UnsentDraft[], since: number): void {
     const over = this.over(mailbox, thread);

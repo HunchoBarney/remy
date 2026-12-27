@@ -5,7 +5,7 @@ import { same } from "./feed-core.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT } from "./saved-replies.ts";
 import { DRAFT_CHANGED, type MailChange, type MailCompose, type MailUpload } from "./mail-contract.ts";
-import { addresses, draftMade, gmailId, jsonBytes, savedContent, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, ccProof, draftMade, gmailId, peopleProof, jsonBytes, savedContent, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -101,6 +101,14 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
   const [recipient_email, ...extra_recipients] = to;
   return { ...(recipient_email ? { recipient_email } : {}), ...(extra_recipients.length ? { extra_recipients } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}) };
 };
+
+export async function afterRefusal(mail: MailCompose, opened: string, tracked: boolean): Promise<MailCompose> {
+  if (!mail.opened || !mail.shown) throw new Refusal(DRAFT_CHANGED);
+  const next: MailCompose = { ...mail, opened, updated_from: mail.updated_from ?? { opened: mail.opened, base: mail.base, tracked } };
+  next.opened_cc = await ccProof(next, next.cc ?? []);
+  next.opened_people = await peopleProof(next, { to: next.to, bcc: next.bcc ?? [] });
+  return next;
+}
 
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
 export async function deliver(run: MailRun, mail: MailCompose, timezone?: string, accepted?: (id: string) => void): Promise<string | undefined> {

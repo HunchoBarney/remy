@@ -9,7 +9,7 @@ import { editLabel } from "./mail-labels.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
 import { carries, ccProof, peopleProof, draftMade, type Drafts, draftIds, editingDraft, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadId, threadMessages, unseen, unseenIn, type UnsentDraft, unsentDraft } from "./mail-read.ts";
-import { changeOf, changeThread, composeOf, deliver, DraftSaves, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
+import { afterRefusal, changeOf, changeThread, composeOf, deliver, DraftSaves, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
@@ -267,14 +267,13 @@ export class MailDesk {
     }
     const kept = thread && !mail.forward && mail.draft_files && mail.draft ? { mailbox: await sha256(route.id), thread, draft: mail.draft } : undefined;
     const prior = kept && this.replies.find(kept.mailbox, kept.thread);
-    const version = prior?.version;
     if (mail.updated_from && (!kept || this.replies.messageIn(kept.draft) !== mail.opened
       || (mail.updated_from.tracked && prior?.draft !== kept.draft))) throw new Refusal(DRAFT_CHANGED);
     let receipt: ReturnType<typeof draftMade>;
     if (thread && !mail.forward && (mail.draft || mail.base) && await this.rewritten(route, mail)) throw new Refusal(DRAFT_CHANGED);
     const approved = () => {
       if (revision !== this.revision || this.outbox.item(mail.key).state !== "sending") throw new Refusal("Check your mailbox before sending");
-      if (kept && (this.free(mail) !== kept.draft || this.replies.find(kept.mailbox, kept.thread)?.version !== version
+      if (kept && (this.free(mail) !== kept.draft || this.replies.find(kept.mailbox, kept.thread)?.version !== prior?.version
         || (receipt && this.replies.messageIn(kept.draft) !== receipt.message))) throw new Refusal(DRAFT_CHANGED);
     };
     const write = this.writer(route, false, (made) => { receipt = made; }, approved);
@@ -287,15 +286,11 @@ export class MailDesk {
         } catch (error) {
           if (error instanceof ComposioError && !unknownOutcome(error) && mail.opened && mail.shown) {
             const tracked = prior?.draft === kept.draft;
-            const next: MailCompose = { ...mail, opened: receipt.message,
-              updated_from: mail.updated_from ?? { opened: mail.opened, base: mail.base, tracked } };
-            next.opened_cc = await ccProof(next, next.cc ?? []);
-            next.opened_people = await peopleProof(next, { to: next.to, bcc: next.bcc ?? [] });
+            const next = await afterRefusal(mail, receipt.message, tracked);
             approved();
             if (tracked) {
-              if (!prior || prior.state !== "saved" || prior.version !== mail.base || prior.revisions?.[0]?.id !== mail.opened) throw new Refusal(DRAFT_CHANGED);
-              next.base = this.replies.saving(kept.mailbox, kept.thread, next);
-              this.replies.saved(kept.mailbox, kept.thread, next.base, kept.draft, next.text, prior.revisions?.[0]?.beside, true, receipt);
+              next.base = this.replies.updated(kept.mailbox, kept.thread, mail, receipt);
+              if (next.base === undefined) throw new Refusal(DRAFT_CHANGED);
             }
             this.outbox.updated(next);
             if (tracked) this.host.saved?.();
