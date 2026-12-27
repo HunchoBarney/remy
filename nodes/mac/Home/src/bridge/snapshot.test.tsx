@@ -292,8 +292,9 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
       checks: [{ slug: "googlecalendar", status: "partial", checked_at: latest }] })
     for (const m of sent.slice(start)) if (m.type === "calendar.get") push({ type: "error", id: m.id, error: "Unavailable" })
     vi.advanceTimersByTime((kept ? 15 : 60) * 60_000 - 1)
-    expect(client.state.calendar?.events.map(e => e.title)).toEqual(kept ? ["rechecked", "b"] : ["rechecked"])
-    expect(client.state.calendarGrid?.events.map(e => e.title)).toEqual(kept ? ["rechecked", "b"] : ["rechecked"])
+    const titles = kind === "legacy push" ? ["a", "b"] : kept ? ["rechecked", "b"] : ["rechecked"]
+    expect(client.state.calendar?.events.map(e => e.title)).toEqual(titles)
+    expect(client.state.calendarGrid?.events.map(e => e.title)).toEqual(titles)
     expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!).calendar.at).toBe(kept ? first : latest)
     vi.advanceTimersByTime(1)
     expect(client.state.calendar?.events ?? []).toEqual([])
@@ -345,6 +346,69 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     offline.client.browseCalendar(from, to)
     vi.advanceTimersByTime(45 * 60_000 - 1)
     onlyA(offline.client)
+    vi.advanceTimersByTime(1)
+    expect(offline.client.state.calendar?.events ?? []).toEqual([])
+    expect(offline.client.state.calendarGrid?.events).toEqual([])
+  })
+
+  it.each(["older version", "missing ID"])("applies local Undo but not an unproven provider %s, even after restore", kind => {
+    const from = today(), to = new Date(from).setHours(72), first = from + 10 * 3_600_000
+    vi.setSystemTime(first)
+    const { client, sent, push } = open()
+    push({ type: "connection", state: "online" })
+    const old = { id: "a", calendar: "c", title: "Old", start: from, end: to }
+    const current = { ...old, title: "New" }
+    const other = { ...old, id: "b", title: "B" }
+    const local = { ...old, id: "r", calendar: "remy", title: "Undo me" }
+    const version = kind === "older version"
+    const page = {
+      type: "calendar", part: "brain", from, to, age: 0,
+      calendars: ["c", "second", "remy"].map(id => ({ id, name: id, source: id === "remy" ? id : "googlecalendar", shown: true })),
+    }
+    const checks = (status: string) => [{ slug: "googlecalendar", status, checked_at: Date.now() }]
+    push({ ...page, checks: checks("ok"), events: version ? [old] : [old, other] })
+    client.browseCalendar(from, to)
+    vi.advanceTimersByTime(45 * 60_000)
+    const read = () => {
+      client.loadCalendar(from, to, true)
+      return sent.filter(m => m.type === "calendar.get").at(-1)!.id
+    }
+    const at = Date.now()
+    push({ ...page, id: read(), checks: checks(version ? "ok" : "partial"), events: version ? [current] : [current, local] })
+    const titles = (home: RemyClient, ...expected: string[]) => {
+      expect(home.state.calendar?.events.map(e => e.title)).toEqual(expected)
+      expect(home.state.calendarGrid?.events.map(e => e.title)).toEqual(expected)
+    }
+    titles(client, "New", ...(version ? [] : ["Undo me"]))
+    vi.advanceTimersByTime(60_000)
+    if (version) push({ type: "error", id: read(), checks: checks("partial"), error: "Unavailable" })
+    vi.advanceTimersByTime(60_000)
+    const undo = { ...page, age: 120_000, checks: [{ slug: "googlecalendar", status: "partial", checked_at: at + 60_000 }],
+      events: version ? [old] : [current, other] }
+    const start = sent.length
+    push(undo)
+    titles(client, "New")
+    const refresh = sent.slice(start).filter(m => m.type === "calendar.get")
+    expect(refresh).toHaveLength(2)
+    for (const { id } of refresh) push({ type: "error", id, error: "Unavailable" })
+    vi.advanceTimersByTime(13 * 60_000)
+    titles(client, "New")
+    client.dispose()
+    const saved = JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!).calendar
+    expect(saved.at).toBe(at)
+    expect(saved.parts.brain.events.map((e: { title: string }) => e.title)).toEqual(["New"])
+    const offline = open()
+    offline.push({ type: "connection", state: "offline" })
+    offline.client.browseCalendar(from, to)
+    titles(offline.client, "New")
+    offline.push({ ...undo, events: [...undo.events, { ...local, id: "new", title: "Updated" }, { ...local, id: "late", start: to, end: to + 1 }] })
+    titles(offline.client, "New", "Updated")
+    expect(offline.client.state.stale.calendar).toBe(at)
+    expect(offline.client.state.calendarGrid?.saved).toContain("brain")
+    offline.client.send({ type: "calendar.update", event: current }, "calendar-edit")
+    expect(offline.sent.some(m => m.type === "calendar.update")).toBe(false)
+    vi.advanceTimersByTime(45 * 60_000 - 1)
+    titles(offline.client, "New", "Updated")
     vi.advanceTimersByTime(1)
     expect(offline.client.state.calendar?.events ?? []).toEqual([])
     expect(offline.client.state.calendarGrid?.events).toEqual([])

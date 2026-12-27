@@ -4,10 +4,38 @@ import { watchCalendar } from "./client-lifecycle"
 import { applyInboundFrame } from "./client-apply"
 import { applyInventory, handleRemoveFailed, retireDisconnectedMail, verifyAccountRemoval } from "./client-connections"
 import { LOST_MAIL, homeChanged, listed, wholeMacPart, type ClientHost, type AppList } from "./client-state"
+import type { Said } from "./event-edits"
 import type { CalEvent, Inbound } from "./types"
 
 function legacyPartial(message: Extract<Inbound, { type: "calendar" }>) {
   return message.part !== "mac" && message.oldest_at === undefined && message.checks?.some(check => check.status === "partial")
+}
+
+function applyRemyRows(host: ClientHost, { from, to, events, calendars, incomplete }: Extract<Inbound, { type: "calendar" }>) {
+  if (!Array.isArray(events) || !Array.isArray(calendars) || !(from < to) || incomplete?.includes("Remy")) return
+  const own = calendars.find(c => c.id === "remy" && c.source === "remy")
+  if (!own) return
+  const { client, session } = host
+  const { calendar, calendarGrid } = client.state
+  const within = (e: CalEvent) => e.start < to && e.end > from
+  const local = own.shown ? events.filter(e => e.calendar === "remy" && within(e)) : []
+  const current = new Set(local.map(e => e.id))
+  const correct: Said = (rows, days) => {
+    const kept = rows.filter(e => e.calendar !== "remy" || (!within(e) && !current.has(e.id)))
+    if (!days) {
+      const seen = new Set(rows.filter(e => e.calendar === "remy").map(e => e.id))
+      return kept.concat(local.filter(e => seen.has(e.id)) as typeof rows)
+    }
+    if (!days.calendars.some(c => c.id === "remy" && c.shown)) return kept
+    return kept.concat(local.filter(e => e.start < days.to && e.end > days.from) as typeof rows)
+  }
+  const brain = session.calParts.brain
+  if (calendar && brain) brain.events = correct(brain.events, calendar)
+  client.grid.keep(correct)
+  host.set({
+    calendar: calendar && { ...calendar, events: correct(calendar.events, calendar) },
+    calendarGrid: calendarGrid && { ...calendarGrid, events: correct(calendarGrid.events, calendarGrid) },
+  })
 }
 
 function handleCalendarRouting(host: ClientHost, message: Extract<Inbound, { type: "calendar" }>, id: string | undefined, target: string | undefined): boolean {
@@ -32,16 +60,6 @@ function handleCalendarRouting(host: ClientHost, message: Extract<Inbound, { typ
     if (newerLocalRead && !client.state.calendarGrid && !client.state.calendarYear) return true
     client.refreshCalendar()
     return true
-  }
-  if (!id && legacyPartial(message)) {
-    const before = session.calParts.brain
-    const key = (e: CalEvent) => JSON.stringify([e.calendar, e.id])
-    const known = new Set(before?.events.map(key))
-    if (!before || message.events?.some(e => !known.has(key(e))) ||
-        message.calendars?.some(c => !before.calendars.some(was => was.id === c.id && was.connection_key === c.connection_key))) {
-      if (client.state.connection === "online") client.refreshCalendar()
-      return true
-    }
   }
   if (!id && message.part === "mac") client.grid.fromMac(message)
   return false
@@ -215,6 +233,11 @@ export function routeInboundFrame(host: ClientHost, raw: Inbound) {
   if (!replay && generation && Number(generation) !== client.state.homeGeneration) return
   const target = id ? session.pending.get(id) : undefined
   client.edits.answered(message)
+  if (message.type === "calendar" && !id && legacyPartial(message)) {
+    applyRemyRows(host, message)
+    if (client.state.connection === "online") client.refreshCalendar()
+    return
+  }
   if (message.type === "calendar" && !id?.startsWith("year-") && (!/^(?:grid|calendar-load)-/.test(id ?? "") || message.part === "mac" || session.pending.has(id!))) host.year.fold(message)
   if (id?.startsWith("grid-") || id?.startsWith("year-")) {
     if (id.startsWith("grid-")) client.grid.receive(message, id)
