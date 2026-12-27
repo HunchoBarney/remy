@@ -96,8 +96,8 @@ export class CoreSource implements WorkSource {
   /** Where the conversations that aren't here yet go on from. */
   private past?: { cursor?: string }
   /** Where the lists of runs and results go on from. `since`: every run made after it is here. `whole`: threads with all their runs here. */
-  private history: Partial<Record<"run" | "result", string>> & { since: number; whole: Set<string> } = { since: Infinity, whole: new Set() }
-  private counting?: { retry?: number }
+  private history: Partial<Record<"run" | "result", string>> & { since: number; whole: Set<string>; retry?: number } = { since: Infinity, whole: new Set() }
+  private counting = false
   /** All his saved contacts are here, and changes keep them so. */
   private people = false
   private card = new WeakMap<Contact, SavedContact>()
@@ -571,7 +571,7 @@ export class CoreSource implements WorkSource {
         // His latest chat with Remy may be older than everything opened.
         ...(reply.more ? [this.list({ op: "list", kind: "thread", agent: "remy", project: "", limit: 20 })] : [])])
       if (turn !== this.starting) return
-      if (this.counting) this.counting.retry = turn
+      if (this.counting) this.history.retry = turn
       else void this.count()
     } catch {
       if (turn === this.starting && this.ready && !this.synced) this.timers.set("retry", setTimeout(() => void this.begin(), RETRY_MS))
@@ -614,7 +614,7 @@ export class CoreSource implements WorkSource {
   /** Gets the runs still missing from the projects' tasks: the newest of all first, then the rest of each task that has older ones. Also those of any other task whose changes can't be placed without. */
   private async count() {
     if (this.counting || !this.synced) return
-    this.counting = {}
+    this.counting = true
     let retry = false
     const { copy, history } = this
     let pending: ReturnType<typeof setTimeout> | undefined
@@ -646,10 +646,11 @@ export class CoreSource implements WorkSource {
         else pending ??= setTimeout(publish, 200)
       }
     } catch {
-      retry = history.since === Infinity && this.counting.retry === this.starting
+      retry = history.since === Infinity && history.retry === this.starting
     } finally {
       if (pending !== undefined) publish()
-      this.counting = undefined
+      history.retry = undefined
+      this.counting = false
       if (history !== this.history || retry) void this.count()
     }
   }

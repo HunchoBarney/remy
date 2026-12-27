@@ -1819,6 +1819,45 @@ it.each([1, 2])("retries the first run list just once without another change (%i
   expect(h.read().threads.find((t) => t.id === id)?.spent?.tokens).toBe(failures === 1 ? 10 : undefined)
 })
 
+it.each([1, 2])("keeps the replacement history's retry when a stale run list finishes (%i failures)", async (failures) => {
+  const h = await open()
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const id = h.elsewhere({ op: "thread.create", text: "Check", project }).made!
+  h.core.change((work) => {
+    const run = h.runOf(id)
+    work.moveRun(run.id, "running")
+    h.core.store.set("run", h.core.store.need("run", run.id), { usage: { input: 8, output: 2 } })
+    work.moveRun(run.id, "done")
+  })
+  await settle()
+
+  let first: string | undefined
+  let opens = 0, attempts = 0
+  h.before((message) => {
+    if (message.type !== "core.get") return
+    const query = message.query
+    if (query.op === "sync") h.push({ type: "core", id: message.id, reset: true })
+    if (query.op === "open") opens++
+    if (query.op !== "list" || query.kind !== "run" || query.thread) return
+    if (!first) {
+      first = message.id
+      h.mac.deaf = true
+    } else if (++attempts <= failures) h.push({ type: "error", id: message.id, error: "offline" })
+  })
+  await h.connect()
+  expect(first).toBeDefined()
+  h.mac.deaf = false
+  h.source.reload()
+  await settle()
+  expect(opens).toBe(2)
+  expect(attempts).toBe(0)
+  h.push({ type: "core", id: first, changes: [] })
+  await vi.waitFor(() => expect(attempts).toBe(2))
+  await settle()
+  expect(attempts).toBe(2)
+  expect(h.read().threads.find((t) => t.id === id)?.spent?.tokens).toBe(failures === 1 ? 10 : undefined)
+})
+
 it("counts a project task's tokens only once every run of it is here", async () => {
   const h = await open()
   const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
