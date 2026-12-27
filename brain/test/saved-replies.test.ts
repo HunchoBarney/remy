@@ -1330,6 +1330,66 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
   });
 }
 
+for (const enabled of [false, true]) for (const mode of ["immediate", "checked", "both checked", "unverified", "competing"]) {
+  test("two questions after Mail observes Home without a Home replay: " + JSON.stringify({ enabled, mode }), async (t) => {
+    let now = Math.floor(Date.now() / 1000) * 1000 + 100;
+    t.mock.method(Date, "now", () => now);
+    const { item, say, mine, composio, restart, replies, out, open, compose, desk } = await both(t, enabled);
+    await open();
+    let hide = true, second = false;
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_REPLY_TO_THREAD" && second) mine.get(data.id)!.at = now + 1000;
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && hide) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT") || (second && Date.parse(one.messageTimestamp) < now));
+      return data;
+    });
+    const first = "compose-1", last = "compose-2";
+    const lost = () => { composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined; };
+    lost();
+    assert.equal((await say(fromHome(item, "Yes"))).failed[0].maybe_sent, true);
+    if (mode === "competing") {
+      composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+      assert.equal((await say(fromHome(item, "Yes", { key: "compose-rival" }))).failed[0].maybe_sent, true);
+    }
+    restart(true);
+    const submit = async (key: string, shown: string[]) => {
+      const box = desk().outbox;
+      box.recheckMs = 0;
+      await say({ type: "mail.send", compose: compose("Yes", { key, shown }), hold: 0 });
+      await box.run();
+    };
+    const states = async (check?: string) => {
+      const { items } = await say({ type: "mail.outbox", check });
+      return [first, last].map((key) => items.find((one: any) => one.key === key)?.state);
+    };
+    hide = mode !== "immediate";
+    await submit(first, ["a1"]);
+    if (hide) assert.deepEqual(await states(), ["unsure", undefined]);
+    restart(true);
+    hide = mode === "unverified";
+    const held = hide || mode === "competing";
+    const one = held ? "unsure" : "sent";
+    assert.deepEqual([await states(first), replies().length, out()], [[one, undefined], mode === "competing" ? 2 : 1, ["Yes"]]);
+    restart(true);
+    now += 300_000;
+    mine.add({ id: "a2", thread: "a", from: "Dana <dana@acme.example>", text: "And tomorrow?", at: now - 1000 });
+    second = true;
+    hide = mode === "both checked";
+    lost();
+    await submit(last, ["a1", "a2"]);
+    const before = await states();
+    restart(true);
+    hide = false;
+    composio.fault = undefined;
+    const after = await states(last);
+    restart(true);
+    const expected = [one, held ? "unsure" : "sent"];
+    assert.deepEqual([before, after, await states(), replies().length, out(), composio.of("GMAIL_DELETE_DRAFT").length],
+      [[one, mode === "both checked" ? "unsure" : expected[1]], expected, expected, mode === "competing" ? 3 : 2, ["Yes", "Yes"], 0]);
+  });
+}
+
 for (const mode of ["competing", "new question", "same second", "other mailbox", "missing proof"]) {
   test("the first Mail approval still needs the right Home evidence: " + mode, async (t) => {
     const newer = mode === "new question" || mode === "same second";
