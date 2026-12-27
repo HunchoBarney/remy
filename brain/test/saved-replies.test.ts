@@ -3735,3 +3735,77 @@ for (const mail of [false, true]) test(`old Home keeps the original attempt when
   assert.deepEqual((await say(first)).sent, [item]);
   assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
 });
+
+const homeFrame = (item: string, seq: number, keyed: boolean, text = NEW) => ({
+  ...oldPress(item, seq), replies: [{ item, text, ...(keyed && { key: crypto.randomUUID(), seen: [] }) }],
+});
+
+for (const keyed of [true, false]) for (const recoverKeyed of [true, false]) for (const edited of [true, false]) {
+  for (const write of [true, false]) test(`Home recovery: keyed first ${keyed}, keyed check ${recoverKeyed}, edited ${edited}, record available ${write}`, async (t) => {
+    let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+    t.mock.method(Date, "now", () => now);
+    const { inside, item, open, composio, say, restart, replies, out } = await both(t);
+    await open();
+    const first = homeFrame(item, 1, keyed);
+    composio.fault = unclear("lost");
+    assert.equal((await say(first)).failed[0].maybe_sent, true);
+    const original = inside.feed.unsent(item);
+    assert.equal(original.approvals.length, 1);
+    composio.fault = undefined;
+    if (!write) t.mock.method(inside.record, "record", () => { throw new Error("write failed"); });
+    now += 1000;
+    const check = homeFrame(item, 2, recoverKeyed, edited ? OLD : NEW);
+    const result = await say(check);
+    const remaining = inside.feed.unsent(item);
+    if (write) {
+      if (edited) assert.match(result.failed[0].error, /before this one did go/);
+      else assert.deepEqual(result.sent, [item]);
+      assert.equal(inside.feed.unsent(item), undefined);
+      await say(first);
+      assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+    }
+    assert.equal((await say({ type: "feed.act", item, action: "snooze", until: now + 2 * HOUR })).type, "feed");
+    now += 63 * 60_000;
+    restart();
+    const late = await say(first);
+    assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+    if (write) {
+      assert.deepEqual([late.sent, late.failed?.[0]?.maybe_sent], [[], true]);
+      if (keyed) {
+        const again = await say({ ...first, id: oldPress(item, 3).id });
+        assert.deepEqual([again.sent, again.failed?.[0]?.maybe_sent], [[], true]);
+      }
+      if (edited) assert.deepEqual((await say(homeFrame(item, 4, recoverKeyed, OLD))).sent, [item]);
+      const expected = edited ? [NEW, OLD] : [NEW];
+      assert.deepEqual([replies(), out()], [expected, expected]);
+    } else {
+      assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent], [[], true]);
+      assert.deepEqual(remaining, original);
+      assert.deepEqual(late.sent, [item]);
+    }
+  });
+}
+
+test("a snoozed later question checks the first Home attempt in its own interval", async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+  t.mock.method(Date, "now", () => now);
+  const { item, open, composio, say, asksAgain, restart, replies, out } = await both(t);
+  await open();
+  const first = oldPress(item, 1);
+  composio.fault = unclear("lost");
+  assert.equal((await say(first)).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  now += 63 * 60_000;
+  const next = await asksAgain(now);
+  assert.notEqual(next.id, item);
+  now += 5000;
+  assert.equal((await say({ type: "feed.act", item: next.id, action: "snooze", until: now + 2 * HOUR })).type, "feed");
+  assert.equal((await say({ type: "feed.detail", item: next.id })).item.id, next.id);
+  const check = await say(oldPress(next.id, 2));
+  assert.deepEqual([check.sent, replies(), out()], [[], [NEW], [NEW]]);
+  assert.match(check.failed[0].error, /before this one did go/);
+  restart();
+  assert.deepEqual((await say(oldPress(next.id, 3))).sent, [next.id]);
+  await say(first);
+  assert.deepEqual([replies(), out()], [[NEW, NEW], [NEW, NEW]]);
+});
