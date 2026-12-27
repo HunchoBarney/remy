@@ -131,7 +131,10 @@ export class MailDesk {
       deliver: (mail, written, approved) => this.deliver(mail, written, approved),
       sent: async (mail, since, pressed, written) => {
         const route = await this.route(mail.account);
-        const found = await sentCopy(this.reader(route), mail, since, pressed, written);
+        const found = await sentCopy(this.reader(route), mail, since, pressed, written).catch(async (error) => {
+          await this.overlapsHome(route, mail);
+          throw error;
+        });
         if (await this.overlapsHome(route, mail, found?.thread)) throw new Refusal("Gmail didn't say which message went");
         return found;
       },
@@ -269,11 +272,17 @@ export class MailDesk {
     const draft = mail.draft ?? approved?.draft;
     if (draft && !mail.draft_files && (mail.opened || mail.base !== undefined || !this.replies.ended(draft))) {
       await checkDraft(this.reader(route), draft, mail.opened ?? approved?.revision);
-      if (thread && mail.base !== undefined) {
-        const row = this.replies.find(await sha256(route.id), thread);
-        if (row?.version !== mail.base || (row.draft !== draft && row.state !== "native")) {
-          throw new Refusal("You changed this draft somewhere else. Open it again before sending");
-        }
+    }
+    const revision = mail.opened ?? approved?.revision;
+    if (thread && draft && revision && (shown || seen)) {
+      const his = seen ? undefined : { after: "you opened this", replacing: true };
+      const held = await unseen(this.reader(route), thread, seen ?? shown, undefined, his, undefined, revision);
+      if (held) throw new Refusal(held.why);
+    }
+    if (thread && draft && !mail.draft_files && mail.base !== undefined) {
+      const row = this.replies.find(await sha256(route.id), thread);
+      if (row?.version !== mail.base || (row.draft !== draft && row.state !== "native")) {
+        throw new Refusal("You changed this draft somewhere else. Open it again before sending");
       }
     }
     if (mail.draft_files && thread && mail.draft) {
@@ -466,9 +475,22 @@ export class MailDesk {
     const over = this.replies.overAs(mailbox, given);
     if (over) throw new Refusal(OVER_ERROR[over]);
     const his = this.replies.find(mailbox, thread);
+    const previous = this.drafts.get(given.key);
+    if (base === undefined && !given.draft && !given.files?.length && his?.draft && previous?.files && previous.account === route.key &&
+        previous.thread === thread && previous.saved && previous.saved.draft !== his.draft) {
+      return this.saveDraft(this.writer(route), given, true);
+    }
     // Another of the drafts he has in this conversation, not the one kept here.
-    if (base === undefined && given.draft && his?.draft && his.draft !== given.draft && his.composer !== given.key && !this.replies.ended(given.draft)) {
-      await checkDraft(this.reader(route), given.draft, opened);
+    const multiple = his?.state === "native" && his.copies.length > 1;
+    if (base === undefined && given.draft && (multiple || (his?.draft && his.draft !== given.draft && his.composer !== given.key)) && !this.replies.ended(given.draft)) {
+      const run = this.reader(route);
+      await checkDraft(run, given.draft, opened);
+      if (multiple) {
+        const messages = await threadMessages(run, thread, undefined, true);
+        if (!messages.some((one) => messageId(one) === opened && readableDraft(one)) || this.replies.find(mailbox, thread)?.version !== his.version) {
+          throw new Refusal("Open this draft again before changing it");
+        }
+      }
       return this.saveDraft(this.writer(route), given, true);
     }
     const before = base === undefined ? undefined : his;

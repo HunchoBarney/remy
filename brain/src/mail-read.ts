@@ -524,7 +524,7 @@ const held = (why: string, seen: string[] = [], newer: Raw[] = []): Held => ({ w
  * His own reply isn't held for mail he sent himself, nor because Gmail's answer can't be proven to be all of it, or he could never answer a very long one.
  * With `written`, it also waits for a draft he began there himself, and goes only when Gmail listed something to look for one in.
  */
-export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply, written?: HisDrafts): Promise<Held | undefined> {
+export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply, written?: HisDrafts, revision?: string): Promise<Held | undefined> {
   const limit = AbortSignal.timeout(UNSEEN_MS);
   const all = (his || seen.length) && await threadMessages(run, thread, signal ? AbortSignal.any([signal, limit]) : limit, true).catch((error) => {
     if (!his || his.replacing || !(error instanceof Unproven) || (written && !error.found.length)) return undefined;
@@ -532,6 +532,7 @@ export async function unseen(run: MailRun, thread: string, seen: string[] = [], 
     return error.found;
   });
   if (!all || ((!his || written) && !all.length) || (his?.replacing && all.some((raw) => !Array.isArray(raw.labelIds)))) return held("That conversation couldn't be read");
+  if (revision && !all.some((one) => messageId(one) === revision && readableDraft(one))) return held("You changed this draft somewhere else");
   const there = delivered(all);
   const from = (raw: Raw) => sender(raw).email.toLowerCase();
   const me = new Set(there.filter((raw) => gmailLabels(raw).has("SENT")).map(from).filter(Boolean));

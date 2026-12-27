@@ -292,7 +292,8 @@ for (const files of [false, true]) it(`submits the reviewed phone revision from 
 for (const primary of [true, false]) it(`waits for the submitted reply's own save, primary: ${primary}`, async () => {
   const { desk, say, of, composers } = open("home-a", ["work"], false, true)
   const files = [{ id: "local", key: "upload", name: "terms.pdf", mime: "application/pdf", size: 5 }]
-  desk.composer("k1", { ...saved, opened: "m2", shown: ["m1"], files, ...(primary && { base: 1 }) })
+  const shown = ["m1"]
+  desk.composer("k1", { ...saved, opened: "m2", shown, files, ...(primary && { base: 1 }) })
   desk.composer("k1", { text: "First", touched: true })
   await vi.advanceTimersByTimeAsync(2_000)
   await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m3", ...(primary && { version: 2 }) })
@@ -303,12 +304,38 @@ for (const primary of [true, false]) it(`waits for the submitted reply's own sav
   desk.submit("k1")
   expect(of("mail.send")).toEqual([])
   expect(composers()).toEqual({})
+  shown.push("m5")
   await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m4", ...(primary && { version: 3 }) })
   expect(of("mail.send")).toHaveLength(1)
   const { compose } = of("mail.send")[0]
   expect(compose).toMatchObject({ draft: "d1", opened: "m4", shown: ["m1"], text: "Approved", cc: ["lee@example.com"], files: [{ key: "upload" }] })
   expect(compose.base).toBe(primary ? 3 : undefined)
   expect(of("mail.draft.discard")).toEqual([])
+})
+
+for (const action of ["undo", "again", "conflict", "stopped"]) it(`submitting a standalone draft while its second save is pending: ${action}`, async () => {
+  const { desk, say, of, composers, sync } = open("home-a", ["work"])
+  desk.composer("k1", { ...words, touched: true })
+  await vi.advanceTimersByTimeAsync(2_000)
+  await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "v1" })
+  desk.composer("k1", { text: "Saturday", touched: true })
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(of("mail.draft.save")[1].compose).toMatchObject({ draft: "d1", opened: "v1" })
+  desk.submit("k1")
+  const back = action === "undo" && desk.takeBack("k1")
+  if (action === "stopped") sync(["work"], true)
+  expect(of("mail.send")).toEqual([])
+  await say("mail.draft.save", action === "conflict" ? { type: "error", error: "Changed" } : { type: "mail.draft", draft: "d1", revision: "v2" })
+  if (back) {
+    await back
+    expect(Object.values(composers())).toMatchObject([{ text: "Saturday", draft: "d1", opened: "v2" }])
+    expect(desk.snapshot().outbox).toEqual([])
+  }
+  if (action === "again") {
+    await say("mail.send", { type: "error", error: "Not sent" })
+    desk.sendAgain("k1")
+    expect(of("mail.send").map((one) => one.compose.opened)).toEqual(["v2", "v2"])
+  } else expect(of("mail.send")).toEqual([])
 })
 
 it("removing the final upload from a secondary discards only the revision he saved", async () => {

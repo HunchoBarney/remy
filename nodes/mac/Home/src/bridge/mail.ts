@@ -1272,6 +1272,19 @@ export class MailDesk {
     if (saving) saving.next = undefined
     const session = this.session
     try {
+      if (saving) {
+        const draft = await saving.running, saved = saving.saved
+        if (session !== this.session || this.local.get(compose.key) !== out) return
+        const current = !!draft && !!saved && saved.draft === draft && !!saved.revision && saving.account === compose.account
+        if (current) {
+          const pin = { draft, opened: saved.revision, base: saved.version }
+          compose = out.compose = { ...compose, ...pin }
+          const from = this.sentFrom.get(compose.key)
+          if (from) this.sentFrom.set(compose.key, { ...from, ...pin })
+        }
+        if (this.takingBack.has(compose.key)) return
+        if (!current || this.writing.stopped(compose.account)) return this.hold({ ...out, state: lost, due: undefined, error: "Check the draft before sending" })
+      }
       const { items, spent } = await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")
       this.heard = true
       this.takeOutbox(items)
@@ -1321,6 +1334,15 @@ export class MailDesk {
   async unsend(key: string): Promise<MailCompose | undefined> {
     const out = this.state.outbox.find((one) => one.key === key)
     if (!out) return
+    const saving = this.writing.saving(key)
+    if (saving && this.local.get(key) === out && out.state === "held") {
+      this.takingBack.add(key)
+      await saving.running
+      this.takingBack.delete(key)
+      if (!this.local.delete(key)) return
+      this.set({ outbox: this.state.outbox.filter((one) => one.key !== key) })
+      return this.wordsOf(out)
+    }
     let compose = this.wordsOf(out)
     try {
       compose ??= await this.askWords(out)
@@ -1662,7 +1684,7 @@ export class MailDesk {
     if (!compose.thread) return compose
     const { open } = this.state
     const shown = (open && !open.auto && mailKey(open) === mailKey({ account: compose.account, id: compose.thread }) ? this.threadOf(open).thread?.seen : undefined) ?? before
-    return shown ? { ...compose, shown } : compose
+    return shown ? { ...compose, shown: [...shown] } : compose
   }
 
   submit(at: string) {

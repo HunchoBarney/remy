@@ -5,7 +5,7 @@ import type { ConnectionAccount, FeedItem, KeptBase } from "./types"
 import type { RemyState } from "./client"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { key: string; account: string; next?: MailCompose; saved?: Pick<Saved, "draft" | "revision">; running: Promise<string | undefined> }
+interface Saving { key: string; account: string; next?: MailCompose; saved?: Pick<Saved, "draft" | "revision" | "version">; running: Promise<string | undefined> }
 
 /** What this needs of the rest of Mail. */
 interface Desk {
