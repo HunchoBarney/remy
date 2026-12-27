@@ -442,6 +442,177 @@ describe("Live sessions", () => {
   });
 });
 
+describe("owner monthly admission", () => {
+  const strict = { OWNER_MONTHLY_ADMISSION_CENTS: "100", JEV_CALL_CENTS: "1" };
+  const owner = async (h: ReturnType<typeof harness>) => {
+    const install = await h.register();
+    expect(h.local.setTier({ installID: install.installID, tier: "developer" })).toBe(true);
+    return install;
+  };
+  const call = (h: ReturnType<typeof harness>, token: string) =>
+    h.request("/v1/jev", { token, body: { ...jev, reserveCents: 0, spentCents: 0 } });
+
+  it("refuses a crossing before send, but leaves the original new-work threshold in place", async () => {
+    for (const mode of ["strict", "legacy", "both"] as const) {
+      const h = harness({
+        ...(mode === "legacy" ? {} : strict), OWNER_MONTHLY_CENTS: mode === "both" ? "99" : "100",
+        JEV_CALL_CENTS: mode === "both" ? "1" : "2",
+      });
+      const { token, installID } = await owner(h);
+      h.local.charge({ installID, cents: 99, now: h.now() });
+      const answer = await call(h, token);
+      if (mode === "legacy") {
+        expect(answer.status).toBe(200);
+        expect(h.calls).toHaveLength(1);
+      } else {
+        expect(answer.status).toBe(429);
+        expect((await body(answer)).error.code).toBe(mode === "both" ? "owner_monthly_limit" : "owner_admission_limit");
+        expect(h.calls).toHaveLength(0);
+        expect(h.local.usage(h.now()).globalCents).toBe(99);
+      }
+    }
+  });
+
+  it("gives two installs just one last cent and starts a fresh month at midnight UTC", async () => {
+    const h = harness(strict);
+    const a = await owner(h);
+    const b = await owner(h);
+    h.setClock(Date.UTC(2026, 11, 1) - 1);
+    h.local.charge({ installID: a.installID, cents: 99, now: h.now() });
+    const replies = await Promise.all([call(h, a.token), call(h, b.token)]);
+    expect(replies.map((r) => r.status).sort()).toEqual([200, 429]);
+    expect(h.calls).toHaveLength(1);
+    h.advance(1);
+    expect((await call(h, a.token)).status).toBe(200);
+    expect(h.local.usage(h.now()).ownerMonths).toEqual([{ month: "2026-12", cents: 1 }, { month: "2026-11", cents: 100 }]);
+  });
+
+  it("counts a hold once, refunds a failed call once, and keeps an expired reservation's debit", async () => {
+    const h = harness({ ...strict, JEV_CALL_CENTS: "0.5", OWNER_MONTHLY_ADMISSION_CENTS: "1" });
+    const { token } = await owner(h);
+    const reserve = (reservationID: string) => h.local.admit({
+      tokenHash: hashed(token), route: "jev", reserveCents: 0.5, reservationID, limits: h.config.limits, now: h.now(),
+    });
+    expect(reserve("held")).toMatchObject({ owner: true });
+    h.setReply(() => new Response(null, { status: 422 }));
+    expect((await call(h, token)).status).toBe(422);
+    expect(h.local.usage(h.now()).globalCents).toBe(0.5);
+    expect(reserve("failed")).toMatchObject({ owner: true });
+    expect((await call(h, token)).status).toBe(429);
+    for (let i = 0; i < 2; i++) h.local.settle({ reservationID: "failed", spentCents: 0 });
+    expect(h.local.usage(h.now()).globalCents).toBe(0.5);
+    h.advance(8 * 86_400_000);
+    h.local.pruneReservations(h.now());
+    expect(reserve("last")).toMatchObject({ owner: true });
+    expect((await call(h, token)).status).toBe(429);
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("does not grandfather retries, search, voice or even a priced call under zero", async () => {
+    const h = harness({ LIVE_METERING: "1", JEV_CALL_CENTS: "1" });
+    const { token } = await owner(h);
+    const headers = { "x-remy-work": "w1" };
+    const ask = () => h.request("/v1/responses", { token, headers, body: terra });
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 1, output_tokens: 1 } }));
+    expect((await ask()).status).toBe(200);
+    h.calls.length = 0;
+    h.config.limits.owner = harness({ ...strict, OWNER_MONTHLY_ADMISSION_CENTS: "0" }).config.limits.owner;
+    expect((await ask()).ok).toBe(false);
+    expect((await ask()).ok).toBe(false);
+    expect((await call(h, token)).status).toBe(429);
+    h.config.limits.owner = harness(strict).config.limits.owner;
+    expect((await ask()).status).toBe(403);
+    expect((await h.request("/v1/responses", {
+      token, body: { ...terra, tools: [{ type: "web_search" }] }, headers: { "x-remy-work": "w2" },
+    })).status).toBe(403);
+    expect((await h.request("/v1/live/sessions", { token, body: live, headers })).status).toBe(403);
+    expect(h.calls).toHaveLength(0);
+    expect(h.meters).toHaveLength(0);
+    for (const table of ["in_flight", "live_open", "reservations"]) expect(h.db.prepare("SELECT * FROM " + table).all()).toEqual([]);
+    expect(h.db.prepare("SELECT id FROM owner_work").all()).toEqual([{ id: "w1" }]);
+  });
+
+  it("keeps an earlier response outstanding past slot expiry and permits its settlement exactly once", async () => {
+    const h = harness();
+    const a = await owner(h);
+    const b = await owner(h);
+    expect(h.local.admit({
+      tokenHash: hashed(a.token), route: "responses", reserveCents: 5, limits: h.config.limits, now: h.now(),
+      reservationID: "answer", inFlight: "answer", renews: true,
+    })).toMatchObject({ owner: true });
+    h.advance(90_000);
+    h.config.limits.owner = harness({ ...strict, JEV_CALL_CENTS: "0.5" }).config.limits.owner;
+    expect((await call(h, b.token)).status).toBe(403);
+    expect(h.calls).toHaveLength(0);
+    h.local.noteUnresolvedSettlement({ reservationID: "answer", spentCents: 99.5, now: h.now() });
+    expect((await call(h, b.token)).status).toBe(200);
+    expect((await call(h, b.token)).status).toBe(429);
+    h.local.settle({ reservationID: "answer", spentCents: 99.5 });
+    h.local.settle({ reservationID: "answer", spentCents: 0 });
+    expect(h.local.usage(h.now()).globalCents).toBe(100);
+  });
+
+  it("keeps metering an earlier Live call, without authorizing new work against a reporting gap", async () => {
+    const h = harness({ JEV_CALL_CENTS: "1" });
+    const { token, installID } = await owner(h);
+    expect(h.local.admit({
+      tokenHash: hashed(token), route: "live", reserveCents: 4, live: true, limits: h.config.limits, now: h.now(),
+      slot: { id: "voice", perInstall: 1, global: 1 },
+    })).toMatchObject({ owner: true });
+    h.local.openLiveSession({ slot: "voice", sessionID: "session" });
+    h.config.limits.owner = harness(strict).config.limits.owner;
+    for (const cents of [10, 99, 99]) {
+      expect(h.local.addLiveUsage({ installID, sessionID: "session", weightedSeconds: 30, cents, now: h.now() }).capped).toBe(false);
+      expect((await call(h, token)).status).toBe(403);
+    }
+    expect(h.calls).toHaveLength(0);
+    h.local.endLiveSession({ sessionID: "session" });
+    expect((await call(h, token)).status).toBe(200);
+    expect(h.local.usage(h.now()).globalCents).toBe(100);
+  });
+
+  it("requires a server price, matching hold and reservation, and never infers a free attempt", async () => {
+    for (const price of [undefined, "", "0"]) {
+      const h = harness({ OWNER_MONTHLY_ADMISSION_CENTS: "10", ...(price === undefined ? {} : { JEV_CALL_CENTS: price }) });
+      expect((await call(h, (await owner(h)).token)).status).toBe(403);
+      expect(h.calls).toHaveLength(0);
+    }
+    const h = harness(strict);
+    const { token } = await owner(h);
+    const attempt = { tokenHash: hashed(token), route: "jev" as const, limits: h.config.limits, now: h.now() };
+    expect(h.local.admit({ ...attempt, reserveCents: 1 })).toMatchObject({ status: 403 });
+    for (const reserveCents of [0, -1, 0.5, NaN, Infinity]) {
+      expect(h.local.admit({ ...attempt, reserveCents, reservationID: "incomplete" })).toMatchObject({ status: 403 });
+    }
+    expect(h.local.usage(h.now()).globalCents).toBe(0);
+    for (const bad of ["", "-1", "NaN", "1.5", "1e25"]) {
+      expect(() => harness({ OWNER_MONTHLY_ADMISSION_CENTS: bad })).toThrow(/OWNER_MONTHLY_ADMISSION_CENTS/);
+    }
+  });
+
+  it("checks the whole day that a first owner charge would bring into the total", async () => {
+    const h = harness(strict);
+    const { installID, token } = await h.register();
+    h.local.setTier({ installID, tier: "member" });
+    h.local.charge({ installID, cents: 100, now: h.now() });
+    h.local.setTier({ installID, tier: "developer" });
+    expect((await call(h, token)).status).toBe(429);
+    expect(h.calls).toHaveLength(0);
+    expect(h.local.usage(h.now()).ownerMonths).toEqual([]);
+  });
+
+  it("does not apply the owner rule to members or account-linked developers", async () => {
+    const h = harness({ OWNER_MONTHLY_ADMISSION_CENTS: "0" });
+    for (const tier of ["member", "developer"]) {
+      const { installID, token } = await h.register();
+      expect(h.local.setTier({ installID, tier, account: "account-" + tier })).toBe(true);
+      expect((await call(h, token)).status).toBe(200);
+    }
+    expect(h.calls).toHaveLength(2);
+    expect(h.local.usage(h.now()).ownerMonths).toEqual([]);
+  });
+});
+
 describe("limits", () => {
   it("refuses unknown and malformed tokens without calling upstream", async () => {
     const h = harness();
