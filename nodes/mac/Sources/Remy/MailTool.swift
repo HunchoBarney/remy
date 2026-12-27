@@ -9,7 +9,10 @@ enum MailTool {
     static let names: Set<String> = ["mail_inbox", "mail_search", "mail_read", "mail_draft", "mail_reply", "mail_send"]
     private static let unit = "\u{1F}", record = "\u{1E}"
 
+    typealias ContactSearch = (@escaping @Sendable ([ContactsLookup.Person]) -> [ContactsLookup.Person]) async -> [ContactsLookup.Person]?
+
     static func run(_ tool: String, _ args: [String: JSONValue], _ integrations: AppIntegrations,
+                    contacts: ContactSearch = ContactsLookup.search,
                     confirm: (_ question: String, _ send: String) -> NodeResult?) async -> NodeResult {
         let count = min(max(args["count"]?.integer ?? 10, 1), 25)
         switch tool {
@@ -27,10 +30,10 @@ enum MailTool {
             let subject = args["subject"]?.string ?? "", body = args["body"]?.string ?? ""
             guard !to.isEmpty else { return .failed("Who's the email to?") }
             if !to.contains("@") {
-                let people = await ContactsLookup.people(named: to, reachable: { !$0.emails.isEmpty }) ?? []
-                if people.count > 1 { return .failed("Which one: \(ContactsLookup.choices(people.map(\.display)))?") }
-                guard let person = people.first else { return .failed("I can't find an email address for \(to) in Contacts. What's their address?") }
-                to = person.emails[0]
+                let name = to
+                let people = await contacts { ContactsLookup.match(name, among: $0, recent: [], shortlist: false) } ?? []
+                guard let address = uniqueAddress(people) else { return .failed("Which full email address should I use?") }
+                to = address
             }
             guard let id = await integrations.script(AppIntegrations.mailDraftScript, [subject, body, to]), Int(id) != nil else {
                 return .failed(automationHint("Mail didn't make the draft"))
@@ -63,6 +66,19 @@ enum MailTool {
             default: return .failed("Mail didn't send it; the draft is still open.")
             }
         }
+    }
+
+    private static func uniqueAddress(_ people: [ContactsLookup.Person]) -> String? {
+        var addresses = Set<String>()
+        for person in people {
+            let emails = person.emails.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            guard !emails.isEmpty else { return nil }
+            for email in emails {
+                guard email.range(of: #"^[^\s\p{C}<>@,;]+@[^\s\p{C}<>@,;]+$"#, options: .regularExpression) != nil else { return nil }
+                addresses.insert(email)
+            }
+        }
+        return addresses.count == 1 ? addresses.first : nil
     }
 
     private static func automationHint(_ what: String) -> String {

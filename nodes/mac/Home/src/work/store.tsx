@@ -169,6 +169,12 @@ function withEdits(work: Work, edits: Map<string, Edited>, dropped: Set<string>)
   return { ...work, requests: [...open, ...left, ...unsent.filter((r) => !work.requests.some((next) => same(next) === r)).map((r) => ({ ...r, edited: wordsOf(r) }))] }
 }
 
+export interface WorkNotices {
+  (message: string): void
+  result?(command: Command, failure?: { message: string; cause: unknown; fail: (message: string) => void }): void
+  reset?(): void
+}
+
 export class WorkStore {
   private generation?: number
   private pending: Pending[] = []
@@ -182,8 +188,12 @@ export class WorkStore {
   private starting = new Map<string, { command: Command; answer: Promise<Answer | undefined>; callOff: () => void }>()
   private failed = new WeakMap<Command, "refused" | "unsent">()
   private own = new Words()
+  private readonly onError: WorkNotices
   /** `words` is where what he typed is kept, new for another home. */
-  constructor(readonly source: WorkSource, private onError: (message: string) => void = () => {}, private now = () => Date.now(), private words = () => this.own) { this.generation = source.generation }
+  constructor(readonly source: WorkSource, onError: (message: string) => void = () => {}, private now = () => Date.now(), private words = () => this.own) {
+    this.onError = onError
+    this.generation = source.generation
+  }
 
   subscribe = (listener: () => void) => {
     const first = !this.listeners.size
@@ -200,6 +210,7 @@ export class WorkStore {
   private followHome() {
     if (this.generation === this.source.generation) return
     this.generation = this.source.generation
+    this.onError.reset?.()
     this.pending = []
     this.starting.clear()
     this.dropped.clear()
@@ -241,6 +252,7 @@ export class WorkStore {
 
   /** How this failed: turned down by the brain, or never sent this time. Undefined without an answer, when it may have been done. */
   failure = (command: Command) => this.failed.get(command)
+  settled = (command: Command) => this.onError.result?.(command)
 
   /** A change to a bot carries what was on the screen when he pressed, so one made elsewhere while it waits its turn is seen. */
   private seen(command: Command): Command {
@@ -322,6 +334,7 @@ export class WorkStore {
     // His sign-in may change before the answer; these words stay with the home they were for.
     const home = this.words(), words = kept && home.get<Edited>(kept)
     if (words) home.set(kept, words, { ...words, sent: true })
+    const generation = this.generation
     this.pending.push(entry)
     this.base = undefined
     this.tell()
@@ -340,7 +353,9 @@ export class WorkStore {
       if (error instanceof Error && "code" in error && error.code) this.failed.set(command, error.code === "unsent" ? "unsent" : "refused")
       // Not answered, it may have gone; turned down, the words are his again.
       if (words && this.failed.has(command)) home.set(kept, words)
-      fail(error instanceof Error && error.message ? error.message : "That didn’t go through. Try again.")
+      const message = error instanceof Error && error.message ? error.message : "That didn’t go through. Try again."
+      if (generation === this.source.generation && this.onError.result) this.onError.result(command, { message, cause: error, fail })
+      else fail(message)
       return undefined
     } finally {
       entry.post?.live?.stop()
@@ -348,7 +363,10 @@ export class WorkStore {
       this.base = undefined
       this.tell()
     } })()
-    entry.done = answered.then(Boolean)
+    entry.done = answered.then((answer) => {
+      if (answer && generation === this.source.generation) this.settled(command)
+      return Boolean(answer)
+    })
     return answered
   }
 }
