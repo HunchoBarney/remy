@@ -50,23 +50,53 @@ extension TaskFileCopies {
         return marker
     }
 
-    func finish(retry: Retry? = nil) throws -> Bool {
-        let lockFolder = try pending() == nil ? harness : (files ?? harness)
-        guard flock(lockFolder.fd, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { flock(lockFolder.fd, LOCK_UN) }
-        var database: OpaquePointer?
-        defer { if let database { sqlite3_close(database) } }
-        let lock = "helper-owner.sqlite"
-        if let info = try harness.attributes(lock) {
+    private final class HelperLock {
+        private static let name = "helper-owner.sqlite"
+        private var database: OpaquePointer?
+        private let original: stat?
+
+        init(_ harness: Folder) throws {
+            original = try harness.attributes(Self.name)
+            guard let info = original else { return }
             var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
             guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), info.st_nlink == 1, info.st_size == 0,
                   fcntl(harness.fd, F_GETPATH, &path) == 0,
                   let folder = path.withUnsafeBufferPointer({ $0.baseAddress.flatMap { String(validatingCString: $0) } }),
-                  sqlite3_open_v2(folder + "/" + lock, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
+                  sqlite3_open_v2(folder + "/" + Self.name, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
                   sqlite3_exec(database, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK else {
                 throw CocoaError(.fileWriteUnknown)
             }
+            try validate(harness)
         }
+
+        func validate(_ harness: Folder) throws {
+            let current = try harness.attributes(Self.name)
+            guard current?.st_dev == original?.st_dev, current?.st_ino == original?.st_ino else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+
+        deinit { if let database { sqlite3_close(database) } }
+    }
+
+    func confirmedScope(list: (Folder) throws -> [String]) throws -> Retry {
+        var lock = try? HelperLock(harness)
+        if files != nil, let marker = try mark() {
+            lock = nil
+            return try retryScope(marker: marker, list: list)
+        }
+        guard let lock else { throw CocoaError(.fileWriteUnknown) }
+        let scope = try retryScope(marker: nil, list: list)
+        try lock.validate(harness)
+        return scope
+    }
+
+    func finish(retry: Retry? = nil) throws -> Bool {
+        let lockFolder = try pending() == nil ? harness : (files ?? harness)
+        guard flock(lockFolder.fd, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { flock(lockFolder.fd, LOCK_UN) }
+        let lock = try HelperLock(harness)
+        defer { withExtendedLifetime(lock) {} }
         let before = try pending()
         guard before != nil || retry != nil else { throw CocoaError(.fileWriteUnknown) }
         if let before, let retry {

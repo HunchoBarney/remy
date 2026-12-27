@@ -751,20 +751,13 @@ struct TaskFileCopiesTests {
         #expect(try Data(contentsOf: journal) == original)
     }
 
-    @Test(arguments: [true, false])
-    func anotherRemovalWhileRetrying(_ confirmed: Bool) async throws {
-        defer { try? fm.removeItem(at: root) }
-        let link = try home("two", account: "same")
-        let owner = try #require(link.codeAccount())
-        let old = try fixture(link)
-        let first = link.window.codeHost
-        let cache = try #require(try TaskFileCopies(in: first.directory(), account: owner))
+    private func holdHelper(in harness: URL) throws -> () throws -> Void {
         let lock = Process()
         let input = Pipe(), ready = Pipe()
         lock.standardInput = input
         lock.standardOutput = ready
         lock.executableURL = URL(filePath: "/usr/bin/env")
-        lock.currentDirectoryURL = old.helper.appending(path: "harness")
+        lock.currentDirectoryURL = harness
         lock.arguments = ["node", "--input-type=module", "-e", """
             import fs from "node:fs";
             import { DatabaseSync } from "node:sqlite";
@@ -775,16 +768,78 @@ struct TaskFileCopiesTests {
             db.close();
             """]
         try lock.run()
-        defer { if lock.isRunning { lock.terminate() } }
         try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data([33]))
+        return {
+            if lock.isRunning {
+                try input.fileHandleForWriting.close()
+                lock.waitUntilExit()
+            }
+            try #require(lock.terminationStatus == 0)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func unmarkedCaptureNeedsAnIdleHelper(_ active: Bool) throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let copy = try fixture(link)
+        let host = link.window.codeHost
+        let harness = copy.helper.appending(path: "harness")
+        let files = harness.appending(path: "files")
+        let journal = harness.appending(path: "runs/\(run)/run.json")
+        let original = try Data(contentsOf: journal)
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: files.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: files.path) }
+        let release = try holdHelper(in: harness)
+        defer { try? release() }
+        if !active { try release() }
+        var scans = 0, warnings = 0
+        host.taskCleanupIncomplete = { warnings += 1 }
+        host.taskRunNames = { runs in
+            scans += 1
+            let contender = Process()
+            contender.currentDirectoryURL = harness
+            contender.executableURL = URL(filePath: "/usr/bin/env")
+            contender.arguments = ["node", "--input-type=module", "-e", """
+                import { DatabaseSync } from "node:sqlite";
+                import assert from "node:assert/strict";
+                const db = new DatabaseSync("helper-owner.sqlite", {timeout:0});
+                assert.throws(() => db.exec("BEGIN EXCLUSIVE"), {errcode:5});
+                db.close();
+                """]
+            try contender.run()
+            contender.waitUntilExit()
+            try #require(contender.terminationStatus == 0)
+            return try runs.names()
+        }
+        host.forgetTaskFiles(of: owner)
+        #expect(warnings == 1)
+        #expect(scans == (active ? 0 : 1))
+        if active { try release() }
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: files.path)
+        host.resumeTaskCleanup()
+        #expect(scans == (active ? 0 : 1))
+        for url in [copy.picture, copy.image, copy.partial] { #expect(fm.fileExists(atPath: url.path) == active) }
+        if active { #expect(try Data(contentsOf: journal) == original) }
+    }
+
+    @Test(arguments: [true, false])
+    func anotherRemovalWhileRetrying(_ confirmed: Bool) async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let old = try fixture(link)
+        let first = link.window.codeHost
+        let cache = try #require(try TaskFileCopies(in: first.directory(), account: owner))
+        let release = try holdHelper(in: old.helper.appending(path: "harness"))
+        defer { try? release() }
         var scans = 0
         first.taskRunNames = { runs in scans += 1; return try runs.names() }
         first.forgetTaskFiles(of: owner)
         let original = try #require(try cache.pending())
         try #require(scans == 1)
-        try input.fileHandleForWriting.close()
-        lock.waitUntilExit()
-        try #require(lock.terminationStatus == 0)
+        try release()
         let second = try home("two", account: "same")
         let host = second.window.codeHost
         host.resumeTaskCleanup()

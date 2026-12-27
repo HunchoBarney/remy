@@ -44,7 +44,14 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 return true
             }
             let creating = confirmed && copies.files != nil
-            let marker = try creating ? copies.mark() : copies.pending()
+            let marker: TaskFileCopies.Marker?
+            if confirmed {
+                let request = try copies.confirmedScope(list: taskRunNames)
+                cleanupRequests[owner] = request
+                marker = request.marker
+            } else {
+                marker = try copies.pending()
+            }
             let marked = marker != nil
             if creating && !marked { warnAboutTaskCleanup() }
             guard confirmed || marked || cleanupRequests[owner] != nil else { return true }
@@ -56,7 +63,9 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                     if marked { retryTaskCleanup() }
                     return !marked
                 }
-            } else {
+            }
+            if let marker, cleanupRequests[owner]?.marker != marker {
+                cleanupRequests[owner] = nil
                 cleanupRequests[owner] = try copies.retryScope(marker: marker, list: taskRunNames)
             }
             guard account != owner || sessions == nil else {
