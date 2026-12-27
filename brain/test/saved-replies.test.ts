@@ -2767,7 +2767,7 @@ for (const primary of [true, false]) for (const change of ["same", "first", "kee
   assert.deepEqual([composio.of("GMAIL_DELETE_DRAFT"), out()], [[], []]);
 });
 
-for (const mode of ["same", "phone", "after", "cold", "files", "mixed"]) test(`standalone first upload uses the plain revision it resumed: ${mode}`, async (t) => {
+for (const mode of ["same", "phone", "after", "cold", "files", "mixed", "held", "undone"]) test(`standalone first upload uses the plain revision it resumed: ${mode}`, async (t) => {
   const { say, compose, mine, restart, out, composio } = await both(t);
   const files = [{ name: "A.pdf", mime: "application/pdf", size: 10, key: "local-a" }];
   const draft = "r-solo";
@@ -2781,6 +2781,11 @@ for (const mode of ["same", "phone", "after", "cold", "files", "mixed"]) test(`s
   if (mode === "phone") phone();
   if (mode === "cold") restart();
   if (mode === "mixed") mine.add({ thread, from: "lee@example.com" });
+  if (mode === "held" || mode === "undone") {
+    const held = await say({ type: "mail.send", compose: { ...mail, opened: saved.revision }, hold: 10_000 });
+    assert.equal(held.items[0].state, "held");
+    if (mode === "undone") assert.deepEqual((await say({ type: "mail.unsend", key: mail.key })).items, []);
+  }
   const read = await say({ type: "mail.thread", account: work, thread });
   const message = read.thread.messages.find((one: any) => one.draft === draft);
   assert.deepEqual([message.standalone_key, message.upload_key, message.plain_key],
