@@ -566,13 +566,17 @@ describe("owner monthly admission", () => {
       expect((await call(h, token)).status).toBe(403);
     }
     expect(h.calls).toHaveLength(0);
+    h.local.endLiveSession({
+      sessionID: "session", unresolved: { installID, observedAt: h.now(), recordedAt: h.now() },
+    });
+    expect((await call(h, token)).status).toBe(403);
     h.local.endLiveSession({ sessionID: "session" });
     expect((await call(h, token)).status).toBe(200);
     expect(h.local.usage(h.now()).globalCents).toBe(100);
   });
 
   it("requires a server price, matching hold and reservation, and never infers a free attempt", async () => {
-    for (const price of [undefined, "", "0"]) {
+    for (const price of [undefined, "", "0", "0.25"]) {
       const h = harness({ OWNER_MONTHLY_ADMISSION_CENTS: "10", ...(price === undefined ? {} : { JEV_CALL_CENTS: price }) });
       expect((await call(h, (await owner(h)).token)).status).toBe(403);
       expect(h.calls).toHaveLength(0);
@@ -588,6 +592,21 @@ describe("owner monthly admission", () => {
     for (const bad of ["", "-1", "NaN", "1.5", "1e25"]) {
       expect(() => harness({ OWNER_MONTHLY_ADMISSION_CENTS: bad })).toThrow(/OWNER_MONTHLY_ADMISSION_CENTS/);
     }
+  });
+
+  it("refuses unmetered voice and does not lose track of a legacy response without a reservation", async () => {
+    const h = harness({ JEV_CALL_CENTS: "1" });
+    const { token, installID } = await owner(h);
+    expect(h.local.admit({
+      tokenHash: hashed(token), route: "responses", reserveCents: 1, limits: h.config.limits, now: h.now(), inFlight: "older",
+    })).toMatchObject({ owner: true });
+    h.config.limits.owner = harness(strict).config.limits.owner;
+    expect((await h.request("/v1/live/sessions", { token, body: live })).status).toBe(403);
+    expect((await call(h, token)).status).toBe(403);
+    expect(h.calls).toHaveLength(0);
+    h.local.settleLegacy({ installID, inFlight: "older", cents: 98, now: h.now() });
+    expect((await call(h, token)).status).toBe(200);
+    expect(h.local.usage(h.now()).globalCents).toBe(100);
   });
 
   it("checks the whole day that a first owner charge would bring into the total", async () => {

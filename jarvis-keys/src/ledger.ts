@@ -28,7 +28,10 @@ export interface Limits {
    * no cap without one. One left out is everyone's. A Worker on a version
    * before this sends none.
    */
-  owner?: { responsesPerMinute?: number; inFlight?: number; monthlyCents?: number };
+  owner?: {
+    responsesPerMinute?: number; inFlight?: number; monthlyCents?: number;
+    admission?: { monthlyCents: number; jevCallCents?: number };
+  };
   /** Estimated spend per install per UTC day, except `member` and `developer` installs. */
   installDailyCents: number;
   /**
@@ -573,6 +576,23 @@ export class Ledger {
     const { installID, googleAccount, subject } = access;
     const { tier, plan, trial, holder, account: accountScope } = subject;
     const owner = isOwner(subject);
+    const admission = owner ? limits.owner?.admission : undefined;
+    if (admission !== undefined) {
+      const { monthlyCents, jevCallCents } = admission;
+      const unbounded = { status: 403, code: "owner_cost_unbounded", message: "This call has no confirmed cost within the monthly limit." };
+      if (route !== "jev" || live || slot || inFlight !== undefined || !input.reservationID?.trim()
+        || jevCallCents === undefined || !(jevCallCents > 0) || !Number.isSafeInteger(jevCallCents * 2)
+        || reserveCents !== jevCallCents || !Number.isSafeInteger(monthlyCents) || monthlyCents < 0
+        || !Number.isSafeInteger(monthlyCents * 2)) return unbounded;
+      const committed = this.ownerCommitted(now, this.spendScope(installID));
+      if (committed === undefined) return unbounded;
+      if (committed > monthlyCents - jevCallCents) {
+        return {
+          status: 429, code: "owner_admission_limit", message: "This call would exceed the monthly admission limit.",
+          retryAfter: untilNextMonth(now),
+        };
+      }
+    }
     const whose = owner ? { owner } : {};
     if (input.comparisonHash !== undefined && !this.sql.all(
       "SELECT 1 FROM response_comparisons WHERE install_id = ? AND id_hash = ? AND returned_at > ?",
@@ -1168,6 +1188,41 @@ export class Ledger {
       `SELECT substr(s.day, 1, 7) AS month, SUM(s.cents) AS cents FROM owner_days o
        JOIN spend s ON s.day = o.day AND s.scope IN (o.scope, 'live:' || o.scope)
        WHERE o.day >= ? GROUP BY month ORDER BY month DESC LIMIT 6`, since);
+  }
+
+  private ownerCommitted(now: number, scope: string): number | undefined {
+    const start = Date.parse(`${utcPeriod(now)}-01T00:00:00Z`);
+    const end = Date.parse(periodEnds(now));
+    const row = this.sql.all<{ cents: number; unknown: number }>(
+      `WITH days AS (
+         SELECT scope, day FROM owner_days WHERE day >= ? AND day < ?
+         UNION SELECT ?, ?
+       ), pending AS (
+         SELECT r.generation, r.cents, c.spent_cents
+         FROM reservations r LEFT JOIN reservation_reconciliation c ON c.id = r.id
+         WHERE r.admitted_at >= ? AND r.admitted_at < ?
+           AND ((json_extract(r.budget, '$.tier') = 'developer' AND json_extract(r.budget, '$.account') IS NULL)
+             OR EXISTS (SELECT 1 FROM days d WHERE d.scope = json_extract(r.budget, '$.own')
+               AND d.day = date(r.admitted_at / 1000, 'unixepoch')))
+       ), untracked AS (
+         SELECT 1 FROM in_flight f LEFT JOIN install_devices i ON i.install_id = f.install_id
+         JOIN days d ON d.scope = COALESCE('device:' || i.device, f.install_id)
+           AND d.day = date(f.started_at / 1000, 'unixepoch')
+         WHERE NOT EXISTS (SELECT 1 FROM reservations r WHERE r.id = f.id)
+       ), voice AS (
+         SELECT budget FROM live_open UNION ALL SELECT budget FROM unresolved_live
+       )
+       SELECT
+         COALESCE((SELECT SUM(s.cents) FROM days d JOIN spend s ON s.day = d.day
+           AND s.scope IN (d.scope, 'live:' || d.scope)), 0)
+         + COALESCE((SELECT SUM(spent_cents - cents) FROM pending WHERE spent_cents > cents), 0) AS cents,
+         EXISTS (SELECT 1 FROM pending WHERE generation IS NOT NULL AND spent_cents IS NULL)
+         OR EXISTS (SELECT 1 FROM untracked)
+         OR EXISTS (SELECT 1 FROM voice WHERE budget IS NULL
+           OR (json_extract(budget, '$.tier') = 'developer' AND json_extract(budget, '$.account') IS NULL)
+           OR EXISTS (SELECT 1 FROM days WHERE day = ? AND scope = json_extract(budget, '$.own'))) AS unknown`,
+      utcDay(start), utcDay(end), scope, utcDay(now), start, end, utcDay(now))[0];
+    return row && !row.unknown && Number.isFinite(row.cents) && row.cents >= 0 ? row.cents : undefined;
   }
 
   private ownerSpend(now: number): number {
