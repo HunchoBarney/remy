@@ -71,11 +71,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function open(db: ReturnType<typeof database>, keyOf: () => string | null = () => "a") {
+function open(db: ReturnType<typeof database> | null, keyOf: () => string | null = () => "a", beforeWork: Inbound[] = []) {
   const listeners = new Set<(message: Inbound) => void>()
   const push = (message: unknown) => listeners.forEach(listener => listener(message as Inbound))
   const changes: Change[] = []
   const owners: (string | null | undefined)[] = []
+  const openOwners: (string | null | undefined)[] = []
   const queries: string[] = []
   let issue: Issue = {
     id: "REM-1", revision: 1, title: "Original", state: "todo", priority: "none", ready: true,
@@ -98,6 +99,7 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
         mac.send(message)
       }
       if (message.type !== "core.get") return
+      if (message.query.op === "open") openOwners.push(owner)
       queries.push(message.query.op)
       const rows = message.query.op === "open" || message.query.op === "read" ? [{ kind: "issue", object: issue }] : []
       queueMicrotask(() => mac.reply({ type: "core", id: message.id, revision: issue.revision, changes: rows }))
@@ -105,7 +107,8 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
   }
   const client = new RemyClient(bridge)
   client.start()
-  const cache = new WorkLocalCache({ storage: createIndexedDbStorage(db.factory), keyOf, debounceMs: 60_000 })
+  beforeWork.forEach(push)
+  const cache = new WorkLocalCache({ storage: createIndexedDbStorage(db?.factory ?? null), keyOf, debounceMs: 60_000 })
   const source = new CoreSource(bridge, client, cache)
   const stop = source.start()
   const error = vi.fn()
@@ -130,8 +133,123 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
       { kind: "project", object: { ...row, id: "p", name: "Shop", prefix: "SHOP", folders: [], repos: [] } },
     ] })
   }
-  return { cache, mac, source, store, words, online, connect, drop, change, close, accept, push, error, changes, queries, shop, owners }
+  return { cache, mac, source, store, words, online, connect, drop, change, close, accept, push, error, changes, queries, shop, owners, openOwners }
 }
+
+describe("Work connection", () => {
+  const offer: Inbound = { type: "features", types: [CORE] }
+  const online: Inbound = { type: "connection", state: "online" }
+  const connecting: Inbound = { type: "connection", state: "connecting" }
+
+  it.each([0, 1, 2])("opens once when Work starts %i frames into the Mac handshake", async count => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const frames = [offer, online]
+    const h = open(database(), undefined, frames.slice(0, count))
+    if (count < frames.length) {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.queries).toEqual([])
+    }
+    frames.slice(count).forEach(h.push)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.store.read().loading).toBeFalsy()
+    h.push(offer)
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries.filter(op => op === "open")).toHaveLength(1)
+  })
+
+  it.each([
+    { name: "a drop", frames: [offer, connecting] },
+    { name: "online without a new offer", frames: [offer, connecting, online] },
+    { name: "a home change", frames: [offer, { type: "snapshot.clear" }, { type: "home.key", key: "b" }] },
+    { name: "an empty offer", frames: [offer, { type: "features", types: [] }] },
+  ] satisfies { name: string; frames: Inbound[] }[])("does not reuse an offer after $name", async ({ frames }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const h = open(database(), undefined, frames)
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries).toEqual([])
+    h.push(offer)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries.filter(op => op === "open")).toHaveLength(1)
+  })
+
+  async function openedHome(cache: boolean) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    vi.stubGlobal("window", { remyHomeKey: "a", webkit: { messageHandlers: { remy: {} } } })
+    vi.stubGlobal("localStorage", { getItem: () => null, removeItem: vi.fn(), setItem: vi.fn() })
+    const h = open(cache ? database() : null, homeKey)
+    h.push(offer)
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    h.shop()
+    expect(h.store.read().threads).toMatchObject([{ title: "Shelves" }])
+    return h
+  }
+
+  it.each([
+    { name: "a live replacement", cache: true, key: "b", types: [CORE] },
+    { name: "a live replacement without storage", cache: false, key: "b", types: [CORE] },
+    { name: "an empty offer", cache: true, key: "b", types: [] },
+    { name: "a revoked Core offer", cache: true, key: "b", types: ["other"] },
+    { name: "sign-out followed by the same key", cache: true, key: "a", types: null },
+  ])("retires the old owner across a native purge with $name", async ({ cache, key, types }) => {
+    const h = await openedHome(cache)
+    h.push({ type: "snapshot.clear" })
+    h.push({ type: "home.key", key })
+    if (types) h.push({ type: "features", types })
+    h.push(online)
+    h.push({ type: "settings", settings: { hotkey: "", apps: [], epoch: "same", account_key: "account" } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.store.read().threads).toEqual([])
+    if (types?.includes(CORE)) {
+      expect(h.openOwners).toEqual(["a", "b"])
+      expect(h.store.read().loading).toBeFalsy()
+      expect(h.store.read().issues).toHaveLength(1)
+    } else {
+      expect(h.openOwners).toEqual(["a"])
+    }
+  })
+
+  it.each([
+    { name: "a direct key rotation", cache: true, reset: null },
+    { name: "a rotation without storage", cache: false, reset: null },
+    { name: "a disconnect", cache: true, reset: { type: "connection", state: "offline" } },
+    { name: "sign-out", cache: true, reset: { type: "snapshot.clear" } },
+  ] satisfies { name: string; cache: boolean; reset: Inbound | null }[])("requires a current socket offer across $name", async ({ cache, reset }) => {
+    const h = await openedHome(cache)
+    if (reset) h.push(reset)
+    h.push({ type: "home.key", key: "b" })
+    h.push({ type: "settings", settings: { hotkey: "", apps: [], epoch: "same", account_key: "account" } })
+    if (reset) {
+      h.push(online)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.openOwners).toEqual(["a"])
+      h.push(offer)
+    }
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.openOwners).toEqual(["a", "b"])
+    expect(h.store.read().threads).toEqual([])
+    expect(h.store.read().issues).toHaveLength(1)
+    expect(h.store.read().loading).toBeFalsy()
+  })
+
+  it("waits for fresh features after a drop and catches up just once", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const h = open(database(), undefined, [offer])
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    h.drop()
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries).not.toContain("sync")
+    h.push(connecting)
+    h.push(offer)
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries.filter(op => op === "open" || op === "sync")).toEqual(["open", "sync"])
+  })
+})
 
 describe("Home mutation outbox", () => {
   async function savedEdit() {
