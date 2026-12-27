@@ -49,7 +49,12 @@ export interface Pull {
   comments?: { by: string; text: string; file?: string }[]
 }
 /** The input and output `tokens` its runs reported, of the `runs` that started and the ones of those that `reported`. */
-export interface Spent { tokens: number; runs: number; reported: number }
+export interface Spent {
+  tokens: number
+  runs: number
+  reported: number
+  breakdown?: { input: number; output: number; cached?: number }
+}
 export type Effort = "low" | "medium" | "high"
 export interface Thread {
   id: string

@@ -14,7 +14,8 @@ import { Since } from "../../bits"
 import { Steps, Works } from "../../steps"
 import { PullIcon, pullState } from "../../pane"
 import { ShortlistCard } from "../../shortlist"
-import { NOTE, short, spentOn, type Look } from "./goals"
+import type { Look } from "./goals"
+import { Usage } from "./usage"
 import "./flat.css"
 
 export function Mark({ state }: { state: Look }) {
@@ -175,11 +176,10 @@ export const plain = buttonVariants({ variant: "pill", size: "sm", className: "r
 
 /** Where one of them works, and what it used. */
 export function Where({ thread, tokens: counts = true }: { thread: Thread; tokens?: boolean }) {
-  const { tokens, more } = spentOn([thread])
   return <>
-    {thread.runner && <span className="flex shrink-0 items-center gap-1"><Monitor className="size-3" />{thread.runner}</span>}
+    {thread.runner && <span title={thread.runner} className="flex min-w-0 items-center gap-1 @max-[90px]/facts:hidden"><Monitor className="size-3 shrink-0" /><span className="truncate">{thread.runner}</span></span>}
     {thread.branch && <span className="flex min-w-0 items-center gap-1 @max-[190px]/facts:hidden" title={thread.branch}><GitBranch className="size-3 shrink-0" /><span className="truncate">{thread.branch}</span></span>}
-    {counts && tokens > 0 && <span className="ml-auto shrink-0 tabular @max-[260px]/facts:hidden" title={NOTE}>{short(tokens)}{more && "+"} tokens</span>}
+    {counts && <Usage threads={[thread]} />}
   </>
 }
 

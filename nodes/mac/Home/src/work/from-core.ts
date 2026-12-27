@@ -80,20 +80,30 @@ export function changesOf(t: CoreThread, results: Result[], from: Lookup): Resul
 
 /** What one task's runs used. Those that went on in one conversation each report all of it so far, so its highest total counts once. */
 export function spent(runs: Run[]): Spent {
-  const totals = new Map<string, number>()
+  const totals = new Map<string, NonNullable<Run["usage"]>>()
   let started = 0, reported = 0
   for (const { id, usage, runner, started_at } of runs) {
-    // The brain writes zeros when a model didn't say, and no run that worked used none.
-    const all = usage ? usage.input + usage.output : 0
-    if (all || started_at) started++
+    const session = usage?.session
+    if (started_at == null && !session && !usage?.input && !usage?.output) continue
+    started++
     // A computer that doesn't name the conversation may have counted earlier runs too.
-    const tokens = usage?.session || runner === "brain" ? all : 0
-    if (!tokens) continue
+    if (!usage || (!session && runner !== "brain")) continue
+    const tokens = usage.input + usage.output
+    // The brain writes zeros when a model didn't say, and no run that worked used none.
+    if (runner === "brain" && !tokens) continue
     reported++
-    const of = usage!.session ?? id
-    totals.set(of, Math.max(totals.get(of) ?? 0, tokens))
+    const key = session ? "session:" + session : "run:" + id
+    const best = totals.get(key)
+    if (!best || tokens > best.input + best.output ||
+      (usage.input === best.input && usage.output === best.output && best.cached == null && usage.cached != null)) totals.set(key, usage)
   }
-  return { tokens: [...totals.values()].reduce((sum, n) => sum + n, 0), runs: started, reported }
+  let input = 0, output = 0, cached: number | undefined = 0
+  for (const usage of totals.values()) {
+    input += usage.input
+    output += usage.output
+    cached = cached != null && usage.cached != null && usage.cached <= usage.input ? cached + usage.cached : undefined
+  }
+  return { tokens: input + output, runs: started, reported, ...(reported && { breakdown: { input, output, cached } }) }
 }
 
 /** Whether he can ask to merge this thread's pull request, which its computer does when it `merges`. */

@@ -1728,8 +1728,8 @@ it("counts a project task's tokens only once every run of it is here", async () 
 
   await h.connect()
   const spent = (id: string) => h.read().threads.find((t) => t.id === id)?.spent
-  await vi.waitFor(() => expect(spent(old)).toEqual({ tokens: 480, runs: 232, reported: 232 }))
-  expect(spent(recent)).toEqual({ tokens: 40, runs: 1, reported: 1 })
+  await vi.waitFor(() => expect(spent(old)).toEqual({ tokens: 480, runs: 232, reported: 232, breakdown: { input: 480, output: 0 } }))
+  expect(spent(recent)).toEqual({ tokens: 40, runs: 1, reported: 1, breakdown: { input: 40, output: 0 } })
   const lists = h.mac.sent.filter((m) => m.type === "core.get" && m.query.op === "list" && m.query.kind === "run")
   expect(lists.map((m) => m.type === "core.get" && "thread" in m.query && m.query.thread)).toEqual([false, old, old])
 
@@ -1738,7 +1738,7 @@ it("counts a project task's tokens only once every run of it is here", async () 
   h.elsewhere({ op: "thread.send", thread: recent, text: "Again" })
   report(recent, 60)
   await h.connect()
-  await vi.waitFor(() => expect(spent(recent)).toEqual({ tokens: 100, runs: 2, reported: 2 }))
+  await vi.waitFor(() => expect(spent(recent)).toEqual({ tokens: 100, runs: 2, reported: 2, breakdown: { input: 100, output: 0 } }))
 })
 
 it("brings his latest chat with Remy from behind everything opened, and still counts a task's every run", async () => {
@@ -1762,7 +1762,7 @@ it("brings his latest chat with Remy from behind everything opened, and still co
   await vi.waitFor(() => expect(h.read().threads.map((t) => t.id)).toContain(chat))
   await vi.waitFor(() => expect(h.source.older()).toBeTypeOf("function"))
   await h.source.older()!()
-  await vi.waitFor(() => expect(h.read().threads.find((t) => t.id === task)?.spent).toEqual({ tokens: 211, runs: 211, reported: 211 }))
+  await vi.waitFor(() => expect(h.read().threads.find((t) => t.id === task)?.spent).toEqual({ tokens: 211, runs: 211, reported: 211, breakdown: { input: 211, output: 0 } }))
 })
 
 it("counts nothing yet while a task's older runs are still missing, and goes on once connected again", async () => {
@@ -1779,7 +1779,7 @@ it("counts nothing yet while a task's older runs are still missing, and goes on 
   h.drop()
   h.before(() => {})
   await h.connect()
-  await vi.waitFor(() => expect(h.read().threads[0].spent).toEqual({ tokens: 211, runs: 211, reported: 211 }))
+  await vi.waitFor(() => expect(h.read().threads[0].spent).toEqual({ tokens: 211, runs: 211, reported: 211, breakdown: { input: 211, output: 0 } }))
 })
 
 it("shows every command a task ran on another computer, also those from before the lines that are here", async () => {
@@ -1921,10 +1921,10 @@ it("counts a task that search brings in, and an imported one whatever time its o
   await settle()
   await h.connect()
   const spent = (id: string) => h.read().threads.find((t) => t.id === id)?.spent
-  await vi.waitFor(() => expect(spent(imported)).toEqual({ tokens: 30, runs: 2, reported: 2 }))
+  await vi.waitFor(() => expect(spent(imported)).toEqual({ tokens: 30, runs: 2, reported: 2, breakdown: { input: 30, output: 0 } }))
   expect(h.read().threads.map((t) => t.id)).not.toContain(found)
   await h.source.find("old checklist")
-  await vi.waitFor(() => expect(spent(found)).toEqual({ tokens: 5, runs: 1, reported: 1 }))
+  await vi.waitFor(() => expect(spent(found)).toEqual({ tokens: 5, runs: 1, reported: 1, breakdown: { input: 5, output: 0 } }))
 })
 
 it("shows a pull request and how much changed from what the run made", async () => {
