@@ -54,8 +54,8 @@ export function cardTargets(card: TypedCard, chosen: Set<string>, where: { calen
   const calendar = needsCalendar ? pickCalendar(where.calendars) : undefined
   const list = needsList ? pickList(where.lists) : undefined
   const waitingFor = [
-    needsCalendar && (!calendar || state?.stale.calendar !== undefined) && "a calendar",
-    needsList && (!list || state?.stale.tasks !== undefined) && "a reminders list",
+    needsCalendar && (!calendar || state?.stale?.calendar !== undefined) && "a calendar",
+    needsList && (!list || state?.stale?.tasks !== undefined) && "a reminders list",
   ].filter(Boolean).join(" and ")
   const offline = state && state.connection !== "online" && [calendar, list].some((target) => target && (target.source !== "mac" || !target.id.startsWith("mac:")))
   const hold = waitingFor ? "Waiting for " + waitingFor + " Remy can add to"
