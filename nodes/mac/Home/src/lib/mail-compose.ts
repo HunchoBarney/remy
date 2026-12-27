@@ -101,13 +101,16 @@ export const composeOf = (composer: Composer): MailCompose => ({
   ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.draft && (composer.opened || composer.reviewed) && { opened: composer.opened ?? composer.reviewed ?? undefined }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),
   ...(composer.draft && composer.thread && recipientEdit(composer.sourceRecipients, composer)),
   ...(composer.draft && composer.thread && fileEdit(composer.sourceFiles, composer.files?.every((file) => file.key) ? uploaded(composer) : undefined)),
-  ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
+  ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const,
+    ...(composer.thread && composer.kind !== "new" && { opened_kept: composer.kept.length ? composer.kept : composer.keptProof ?? [],
+      opened: composer.opened ?? composer.reviewed ?? composer.sourceRecipients?.id }),
+  }),
 })
 
 /** His words back on screen from what the brain still holds of them. */
 export const composerOf = (compose: MailCompose, key: string): Composer => ({
   key, account: compose.account, kind: compose.forward ? "forward" : compose.thread ? "reply" : "new", to: compose.to, cc: compose.cc ?? [], bcc: compose.bcc ?? [],
-  subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, card: !compose.thread, touched: true, files: filesOf(compose.files), ...(compose.draft_files && { kept: [] }),
+  subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, card: !compose.thread, touched: true, files: filesOf(compose.files), ...(compose.draft_files && { kept: Array.isArray(compose.opened_kept) ? compose.opened_kept : [], ...(typeof compose.opened_kept === "string" && { keptProof: compose.opened_kept }) }),
 })
 
 /** Whether there's anything in it worth keeping. */

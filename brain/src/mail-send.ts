@@ -5,7 +5,7 @@ import { same } from "./feed-core.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT } from "./saved-replies.ts";
 import { DRAFT_CHANGED, type MailChange, type MailCompose, type MailUpload } from "./mail-contract.ts";
-import { addresses, ccProof, draftMade, gmailId, peopleProof, jsonBytes, savedContent, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, ccProof, keptProof, draftMade, gmailId, peopleProof, jsonBytes, savedContent, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -84,6 +84,11 @@ export function composeOf(value: unknown, draft = false): MailCompose {
     opened_cc = typeof from.opened_cc === "string" && /^[a-f0-9]{64}$/.test(from.opened_cc) ? from.opened_cc : emails(from.opened_cc, "Cc");
     if (Array.isArray(opened_cc) && opened_cc.length > RECIPIENTS_MAX) throw new Refusal("Check the Cc addresses");
   }
+  const kept = from.opened_kept;
+  if (kept !== undefined && (!from.draft_files || !from.thread || !gmailId(from.opened)
+    || (typeof kept === "string" ? !/^[a-f0-9]{64}$/.test(kept) : !Array.isArray(kept) || !kept.length || kept.length > FILES_MAX
+      || kept.some((file) => typeof file?.id !== "string" || !file.id || file.id.length > 4096 || typeof file.name !== "string"
+        || typeof file.mime !== "string" || (file.size !== undefined && (!Number.isSafeInteger(file.size) || file.size < 0)))))) throw new Refusal("Check the files on this draft");
   if (from.draft_files && (from.draft_files !== true || !from.draft || files.length || from.forward)) throw new Refusal("Those files can't be sent together");
   const subject = from.subject.replace(/[\p{Cc}]+/gu, " ").trim().slice(0, 900);
   if (!draft) {
@@ -93,7 +98,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
     if (from.forward && files.length) throw new Refusal("A forward can't take more files yet");
   }
   return { key: from.key, account: from.account, to, subject, text: from.text, ...(from.signed === true ? { signed: true } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
-    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length || count !== undefined ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...((draft || from.draft_files || (from.thread && !from.forward)) && from.draft && gmailId(from.opened) ? { opened: from.opened } : {}), ...(opened_cc !== undefined ? { opened_cc } : {}), ...(opened_people !== undefined ? { opened_people } : {}), ...(count !== undefined ? { opened_files: count, ...(opened_uploads && { opened_uploads }) } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
+    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length || count !== undefined ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...((draft || from.draft_files || (from.thread && !from.forward)) && from.draft && gmailId(from.opened) ? { opened: from.opened } : {}), ...(opened_cc !== undefined ? { opened_cc } : {}), ...(opened_people !== undefined ? { opened_people } : {}), ...(count !== undefined ? { opened_files: count, ...(opened_uploads && { opened_uploads }) } : {}), ...(from.draft_files ? { draft_files: true, ...(kept && { opened_kept: kept }) } : {}) };
 }
 
 const attachment = (files: MailUpload[] = []) => files.length ? { attachment: files.map(({ key, name, mime }) => ({ s3key: key, name, mimetype: mime })) } : {};
@@ -197,6 +202,20 @@ export class DraftSaves extends Map<string, { id: Promise<string>; files: boolea
 
   original(mail: MailCompose, files: MailUpload[], draft: string, revision: string) {
     return sha256(JSON.stringify([mail.account, mail.thread, draft, revision, files]));
+  }
+
+  async forOutbox(mail: MailCompose) {
+    if (Array.isArray(mail.opened_kept)) mail.opened_kept = await keptProof(mail, mail.opened_kept);
+    if (mail.draft && mail.opened && Array.isArray(mail.opened_uploads)) mail.opened_uploads = await this.original(mail, mail.opened_uploads, mail.draft, mail.opened);
+    if (mail.thread && !mail.forward && mail.draft && mail.opened && mail.files?.length && mail.opened_files === undefined) {
+      const saved = await this.uploaded(mail, mail.opened);
+      if (saved?.files.length) {
+        mail.opened_files = saved.files.length;
+        mail.opened_uploads = saved.original;
+      }
+    }
+    if (Array.isArray(mail.opened_cc)) mail.opened_cc = await ccProof(mail, mail.opened_cc);
+    if (typeof mail.opened_people === "object") mail.opened_people = await peopleProof(mail, mail.opened_people);
   }
 
   async uploaded(mail: MailCompose, revision: string) {

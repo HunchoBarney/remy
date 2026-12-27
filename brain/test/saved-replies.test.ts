@@ -2452,7 +2452,7 @@ for (const role of ["primary", "secondary", "native"]) for (const after of ["ret
     const fresh = await say({ type: "mail.thread", account: work, thread: "a" });
     if (role === "primary") assert.equal(fresh.thread.saved, retry.base);
     if (after === "approval") {
-      for (const edit of [{ shown: ["a1", "a2"] }, { opened }, { text: OLD }, { bcc: [] }, { draft_files: undefined }]) {
+      for (const edit of [{ shown: ["a1", "a2"] }, { opened }, { text: OLD }, { bcc: [] }, { draft_files: undefined }, { opened_kept: undefined }, { opened_kept: "0".repeat(64) }]) {
         assert.ok((await send({ ...retry, ...edit })).error);
         assert.equal(box.item(mail.key).state, "failed");
       }
@@ -2938,6 +2938,64 @@ test("sending an old copy leaves the words he has since put in its draft in Gmai
   await settle();
   assert.deepEqual([out(), mine.drafts.get(draft), ...mutations(composio)], [[NEW], revision, 1, 0, 0, 0]);
 });
+
+for (const role of ["primary", "secondary", "native"]) for (const save of [false, true]) {
+  for (const mode of ["same", "none", "before", "after", "reordered", "replaced", "renamed", "type", "size", "extra", "unread"]) {
+    test(`kept reply verifies every original file (${role}, save: ${save}, ${mode})`, async (t) => {
+      const { say, compose, mine, composio, inside, settle, out } = await both(t);
+      const files = (mode === "none" ? ["a"] : ["a", "b"]).map((key) => ({ key, name: key + ".pdf", mime: "application/pdf", size: 10 }));
+      const primary = role !== "native" && await say({ type: "mail.draft.save", compose: compose(OLD, { key: "compose-2", files }), base: 0 });
+      const other = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD,
+        attachment: files.map(({ key, name, mime }) => ({ s3key: key, name, mimetype: mime })) });
+      const draft = role === "primary" ? primary.draft : other.id, untouched = role === "primary" ? other.id : primary?.draft;
+      const before = mine.drafts.get(untouched);
+      const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+      const message = thread.messages.find((one: any) => one.draft === draft);
+      const base = role === "secondary" ? undefined : thread.saved;
+      const mail = compose(NEW, { draft, opened: message.id, draft_files: true, opened_kept: message.files, shown: thread.seen,
+        opened_people: { to: ["dana@acme.example"], bcc: [] }, bcc: ["pat@acme.example"], base });
+      const target = () => mine.get(mine.drafts.get(draft)!)!;
+      const early = mode === "none" || mode === "before";
+      if (early) target().files!.pop();
+      const run = mine.run.bind(mine);
+      mine.run = (tool, args) => {
+        const result = run(tool, args);
+        if (tool === "GMAIL_UPDATE_DRAFT") {
+          const list = target().files!;
+          if (mode === "after") list.pop();
+          if (mode === "reordered") list.reverse();
+          if (mode === "replaced") list[0].id = "different";
+          if (mode === "renamed") list[0].name = "new.pdf";
+          if (mode === "type") list[0].mime = "text/plain";
+          if (mode === "size") list[0].size = 99;
+          if (mode === "extra") list.push({ ...list[0], id: "third" });
+          if (mode === "unread") composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 404 } : undefined;
+        }
+        return result;
+      };
+      const valid = mode === "same", sent = valid && !save;
+      if (save) {
+        const answer = await say({ type: "mail.draft.save", compose: mail, base });
+        if (valid) assert.deepEqual([answer.draft, answer.opened], [draft, mine.drafts.get(draft)]);
+        else assert.ok(answer.error);
+      } else {
+        const box = inside.mailDesk.desk.outbox;
+        await say({ type: "mail.send", compose: mail, hold: 30_000 });
+        assert.match(box.item(mail.key).compose.opened_kept, /^[a-f0-9]{64}$/);
+        inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
+        await box.run();
+        await settle();
+        assert.equal(box.item(mail.key).state, sent ? "sent" : "failed");
+      }
+      assert.deepEqual([out(), mine.drafts.has(draft), mine.drafts.get(untouched)], [sent ? [NEW] : [], !sent, before]);
+      assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_SEND_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [early ? 0 : 1, Number(sent), 0]);
+      if (valid) {
+        const final = sent ? mine.messages.find((one) => one.labels.includes("SENT"))! : target();
+        assert.deepEqual([final.text, final.to, final.bcc, final.files?.map(({ id, name }) => [id, name])], [NEW, "dana@acme.example", "pat@acme.example", [["a", "a.pdf"], ["b", "b.pdf"]]]);
+      }
+    });
+  }
+}
 
 for (const secondary of [false, true]) for (const during of ["nothing", "incoming", "edited", "missing", "receipt", "approval"]) test(`kept reply checks the saved revision after updating it (${secondary}, ${during})`, async (t) => {
   const { say, compose, mine, composio, inside, mailed, sent, out, settle } = await both(t);

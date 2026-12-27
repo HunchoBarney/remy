@@ -48,6 +48,7 @@ export interface Composer {
   files?: ComposerFile[]
   /** The files its Gmail draft already has, which go with it as they are. Nothing can be added to them. */
   kept?: MailFile[]
+  keptProof?: string
   /** What he had written before Remy's words took its place. */
   before?: string
   /** Addresses he is part way through typing. */
@@ -81,7 +82,7 @@ export function withoutKept({ kept, files }: Composer) {
 }
 
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ reviewed, sourceRecipients: _source, sourceFiles: _files, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
+function unsentOf({ reviewed, sourceRecipients: _source, sourceFiles: _files, keptProof: _kept, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {

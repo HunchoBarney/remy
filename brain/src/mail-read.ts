@@ -271,6 +271,25 @@ export function onlyTo(raw: Raw, email: string): boolean {
     && shown(raw, "to").every((one) => one.toLowerCase() === email) && !shown(raw, "cc").length && !shown(raw, "bcc").length;
 }
 
+export function keptProof(mail: MailCompose, files: MailFile[]) {
+  return sha256(JSON.stringify([mail.account, mail.thread, mail.draft, files.map(({ id, name, mime, size }) => [id, name, mime, size])]));
+}
+
+async function keptFiles(raw: Raw, files: MailFile[], mail: MailCompose) {
+  if (!files.length || files.some(({ id }) => !id || id.startsWith("part:")) || new Set(files.map(({ id }) => id)).size !== files.length) return false;
+  const listed = attached(raw);
+  if (listed.length && (listed.length !== files.length || listed.some(({ id, name, mime, size }, i) => {
+    const file = files[i];
+    return id !== file.id || name !== file.name || mime !== file.mime || (size !== undefined && size !== file.size);
+  }))) return false;
+  const proof = await keptProof(mail, files);
+  const expected = Array.isArray(mail.opened_kept) ? await keptProof(mail, mail.opened_kept) : mail.opened_kept;
+  if (expected === undefined && (mail.updated_from || !mail.opened || mail.opened !== messageId(raw))) return false;
+  if (expected !== undefined && proof !== expected) return false;
+  mail.opened_kept = proof;
+  return true;
+}
+
 export function peopleProof(mail: MailCompose, { to, bcc }: { to: string[]; bcc: string[] }) {
   return sha256(JSON.stringify([mail.account, mail.thread, mail.draft, mail.opened, ...[to, bcc].map((list) => list.map((one) => one.toLowerCase()))]));
 }
@@ -288,6 +307,7 @@ export async function editingDraft(raw: Raw, copy: string, mail: MailCompose, up
   if (mail.opened_files !== undefined && mail.opened_files !== uploaded?.files.length) return false;
   if (uploaded && carries(raw) !== !!uploaded.files.length) return false;
   if (!body || body.text !== copy || body.html || body.clipped || body.inline || (carries(raw) && !mail.draft_files && !uploaded)) return false;
+  if (mail.draft_files && !await keptFiles(raw, body.files, mail)) return false;
   const emails = (list: MailAddress[] = []) => list.map(({ email }) => email);
   const people = { to: emails(body.to), bcc: emails(body.bcc) };
   if (mail.opened_people !== undefined) {

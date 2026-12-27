@@ -2741,6 +2741,19 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
   })
 
+  for (const pause of [false, true]) it(`keeps both reviewed Gmail files in order (pause: ${pause})`, async () => {
+    const t = await reply()
+    t.desk.close(t.key)
+    const files = ["a", "b"].map((id) => ({ id, name: id + ".pdf", mime: "application/pdf", size: 10 }))
+    const draft = { ...thread("a").messages[0], id: "a-2", draft: "d9", to: [{ name: "", email: "ana@example.com" }], text: "Original", files }
+    t.desk.resume({ ...thread("a"), seen: ["a-1"], messages: [...thread("a").messages, draft] }, draft)
+    const key = t.desk.replyIn({ account: "work", id: "a" })!.key
+    t.desk.composer(key, { text: "Edited", touched: true })
+    if (pause) await vi.advanceTimersByTimeAsync(1_500)
+    else t.desk.submit(key)
+    expect(t.last(pause ? "mail.draft.save" : "mail.send").compose).toMatchObject({ opened: "a-2", draft: "d9", draft_files: true, opened_kept: files })
+  })
+
   it("sends a Gmail draft with the files it already has, adding none, and lets him take a discard back", async () => {
     const t = await reply()
     t.desk.close(t.key)

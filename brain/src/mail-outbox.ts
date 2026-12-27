@@ -193,7 +193,7 @@ export class MailOutbox {
     if (mail.thread && !mail.forward && this.fromHome.has(`${mail.account}:${mail.thread}`)) throw new Refusal("Your reply from Home is already on its way");
     const previous = before?.mail;
     if (previous?.updated_from) {
-      const approval = (one: MailCompose) => JSON.stringify([one.account, one.thread, one.draft, one.base, one.opened, one.draft_files,
+      const approval = (one: MailCompose) => JSON.stringify([one.account, one.thread, one.draft, one.base, one.opened, one.draft_files, one.opened_kept,
         one.shown, one.seen, one.subject, one.text, one.signed, one.to, one.cc, one.bcc, one.opened_people, one.opened_cc]);
       if (approval(previous) !== approval(mail)) throw new Refusal("Open this draft again before sending.");
       mail = previous;
