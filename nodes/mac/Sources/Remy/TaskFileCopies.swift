@@ -2,15 +2,21 @@ import Darwin
 import Foundation
 
 extension HomeLink {
+    @discardableResult
     func checkAccount(status: (String?) async -> Account.Status = { await Account.status(token: $0) },
-                      revoked: (String) async -> Bool = { await Account.revoked($0) }) async -> Account.Status {
+                      revoked: (String) async -> Bool = { await Account.revoked($0) },
+                      deny: (Account.Status) async -> Bool = { _ in true }) async -> Account.Status {
         let token = localSignIn()
         let owner = codeAccount()
         let result = await status(token)
-        guard let token, let owner, result == .signedOut || result == .invalidated else { return result }
-        guard token == localSignIn(), owner == codeAccount() else { return result }
+        let removed = result == .signedOut || result == .invalidated
+        let matched = removed && owner != nil && token == localSignIn() && owner == taskFileOwner(for: token)
+        guard await deny(result), matched, let token, let owner, token == localSignIn() else { return result }
+        let epoch = homeEpoch
         if result == .invalidated, !(await revoked(token)) { return result }
-        if token == localSignIn(), owner == codeAccount() {
+        guard epoch == homeEpoch, token == localSignIn() else { return result }
+        let current = taskFileOwner()
+        if owner == current || (current == nil && held?() == true) {
             window.codeHost.forgetTaskFiles(of: owner)
         }
         return result

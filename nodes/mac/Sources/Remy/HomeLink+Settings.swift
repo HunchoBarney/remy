@@ -62,8 +62,8 @@ extension HomeLink {
         return taskFileOwner()
     }
 
-    func taskFileOwner() -> UUID? {
-        guard let account = boundAccount() else { return nil }
+    func taskFileOwner(for token: String? = nil) -> UUID? {
+        guard let account = boundAccount(token) else { return nil }
         let digest = Array(SHA256.hash(data: Data(("remy-code-" + account).utf8)))
         return UUID(uuid: (digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
                            digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]))
@@ -74,9 +74,9 @@ extension HomeLink {
         return .init(account: key, session: homeEpoch + ":" + key)
     }
 
-    private func boundAccount() -> String? {
+    private func boundAccount(_ attempt: String? = nil) -> String? {
         guard let account = defaults.string(forKey: Self.savedHomeAccountName), !account.isEmpty,
-              let token = localSignIn(), !token.isEmpty,
+              let token = attempt ?? localSignIn(), !token.isEmpty,
               defaults.string(forKey: Self.savedHomeSignInName) == SHA256.hash(data: Data(token.utf8)).map({ String(format: "%02x", $0) }).joined()
         else { return nil }
         return Self.accountKey(account)

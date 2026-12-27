@@ -100,6 +100,75 @@ struct TaskFileCopiesTests {
         #expect(link.taskFileOwner() == nil)
     }
 
+    @Test func aPendingSignOutUsesTheAttemptThatCouldReadTheSignIn() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let original = try home("two", account: "same")
+        let copy = try fixture(original)
+        let store = try #require(defaults)
+        let initial = SignOutIntent(defaults: store) { _ in .unconfirmed }
+        #expect(await initial.begin() == .unconfirmed)
+
+        let launch = HomeLink(brain: BrainLink(), defaults: store)
+        launch.held = { true }
+        launch.window.codeHost.directory = { root.appending(path: "two") }
+        var reads = 0
+        launch.localSignIn = { reads < 2 ? nil : "twosame" }
+        #expect(launch.taskFileOwner() == nil)
+        let retry = SignOutIntent(defaults: store, retryAfter: .milliseconds(1)) { retrying in
+            await Account.signOut(retrying: retrying, home: launch, install: {
+                reads += 1
+                guard let token = launch.localSignIn() else { throw CocoaError(.fileReadNoPermission) }
+                return token
+            }, request: { token in
+                #expect(token == "twosame")
+                #expect(fm.fileExists(atPath: copy.picture.path))
+                return (200, ["signed_out": true])
+            })
+        }
+        #expect(await retry.finish() == .signedOut)
+        #expect(reads == 2)
+        #expect(!fm.fileExists(atPath: copy.picture.path))
+        #expect(!fm.fileExists(atPath: copy.image.path))
+    }
+
+    @Test func aReceiptNeedsTheSuccessfulAttemptsOwnBinding() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        _ = await Account.signOut(home: link, install: { "twosame" }, request: { _ in (200, ["signed_out": false]) })
+        _ = await Account.signOut(home: link, install: { "twosame" }, request: { _ in
+            (401, ["error": "unknown_install"])
+        }, checkRevocation: { _ in false })
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        let response = await Account.signOut(home: link, install: { "other" }, request: { _ in (200, ["signed_out": true]) })
+        #expect(response == .signedOut)
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        _ = await Account.signOut(home: link, install: { "twosame" }, request: { _ in
+            link.localSignIn = { "later" }
+            link.savedHome(account: "same")
+            return (200, ["signed_out": true])
+        })
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        #expect(fm.fileExists(atPath: copy.image.path))
+    }
+
+    @Test func denialPrecedesTheRevocationCheck() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        await link.checkAccount(status: { _ in .invalidated }, revoked: { _ in
+            #expect(link.held?() == true)
+            #expect(link.taskFileOwner() == nil)
+            #expect(fm.fileExists(atPath: copy.picture.path))
+            return true
+        }, deny: { _ in
+            link.held = { true }
+            link.forgetSavedHome()
+            return true
+        })
+        #expect(!fm.fileExists(atPath: copy.picture.path))
+    }
+
     @Test func aConfirmedSignOutWaitsForTheHelperAndKeepsCodeHistory() async throws {
         defer { try? fm.removeItem(at: root) }
         let link = try home("two", account: "same")

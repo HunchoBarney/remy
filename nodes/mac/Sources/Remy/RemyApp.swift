@@ -132,7 +132,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get { UserDefaults.standard.bool(forKey: Self.signedOutKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.signedOutKey) }
     }
-    let signOutIntent = SignOutIntent()
+    private(set) lazy var signOutIntent = SignOutIntent { [weak self] in
+        await Account.signOut(retrying: $0, home: self?.home)
+    }
     static let signingOutMessage = "Finishing sign-out. Remy will ask you to sign in once it reaches its home."
     /// Signed out or signing out: the microphone, the brain link and new work on this Mac stay closed.
     var held: Bool { signInProblem != nil || signOutIntent.pending }
@@ -448,7 +450,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             if self.signOutIntent.pending {
                 self.holdForSignOut()
-                await self.finishSignOut(self.home.taskFileOwner())
+                await self.finishSignOut()
             } else {
                 await self.setUp()
             }
@@ -456,7 +458,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setUp() async {
-        var account = await home.checkAccount()
+        await home.checkAccount(deny: { status in
+            await self.setUpAccount(status)
+            return self.signInProblem == status
+        })
+    }
+
+    private func setUpAccount(_ status: Account.Status) async {
+        var account = status
         guard signInProblem == nil, !signOutIntent.pending else { return }
         if account == .signedIn { signedOutHere = false } else if signedOutHere { account = .signedOut }
         if account.needsReplacement {
@@ -560,9 +569,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .retry: return
             case .none: break
             }
-            let status = await home.checkAccount()
-            guard !held, status.signInMessage != nil else { return }
-            requireSignIn(status)
+            await home.checkAccount(deny: { status in
+                guard !self.held, status.signInMessage != nil else { return false }
+                self.requireSignIn(status)
+                return true
+            })
         }
     }
 
@@ -604,13 +615,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func signOut() async -> Account.SignOut {
         guard !signOutIntent.pending else { return .unconfirmed }
         holdForSignOut()
-        let owner = home.taskFileOwner()
         let result = await signOutIntent.begin()
         switch result {
-        case .signedOut: signedOut(owner)
+        case .signedOut: signedOut()
         case .unconfirmed:
             if appOnly { home.window.present(.waiting(Self.signingOutMessage)) }
-            Task { await finishSignOut(owner) }
+            Task { await finishSignOut() }
         case .ownerHome, .failed: await resumeAfterRefusedSignOut()
         }
         return result
@@ -632,9 +642,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         show(.error(Self.signingOutMessage))
     }
 
-    private func finishSignOut(_ owner: UUID?) async {
+    private func finishSignOut() async {
         switch await signOutIntent.finish() {
-        case .signedOut: signedOut(owner)
+        case .signedOut: signedOut()
         case .ownerHome, .failed:
             Self.log.error("sign-out refused after an unconfirmed try")
             await resumeAfterRefusedSignOut()
@@ -651,8 +661,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// The signed-out hold is on disk before the intent goes, so no relaunch in between starts this Mac as signed in.
-    private func signedOut(_ owner: UUID?) {
-        if let owner, owner == home.taskFileOwner() { home.window.codeHost.forgetTaskFiles(of: owner) }
+    private func signedOut() {
         Services.forgetInstallToken()
         signedOutHere = true
         signOutIntent.end()
