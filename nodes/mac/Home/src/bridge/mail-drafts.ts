@@ -1,5 +1,5 @@
 import { written, recipientEdit, fileEdit, composeOf, newKey, replySubject, sameAddress, savedDraft, uploading } from "@/lib/mail-compose"
-import { OVER_ERROR, type MailAnswer, type MailCompose, type MailThread, type MailUpload } from "@/lib/mail"
+import { DRAFT_INCOMING, OVER_ERROR, type MailAnswer, type MailCompose, type MailThread, type MailUpload } from "@/lib/mail"
 import { missingFile, withoutKept, type Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
@@ -61,7 +61,7 @@ export class MailDrafts {
   private asked = new Map<string, number>()
   private items: FeedItem[] = []
   /** What each draft saved from here carries, so more can be added to it. */
-  readonly files = new Map<string, { account: string; thread?: string; opened?: string; files: MailUpload[] }>()
+  readonly files = new Map<string, { account: string; thread?: string; opened?: string; files: MailUpload[]; reply?: { key: string; version: number; closed?: boolean } }>()
 
   constructor(private desk: Desk) {}
 
@@ -78,8 +78,16 @@ export class MailDrafts {
   }
 
   retire(account: string) {
+    for (const entry of this.files.values()) if (entry.account === account) entry.reply = undefined
     for (const [key, entry] of this.saves) if (entry.account === account) this.saves.delete(key)
     for (const [key, entry] of this.failed) if (entry.account === account) this.failed.delete(key)
+  }
+
+  closeSaved(composer: Composer) {
+    const saved = composer.draft && this.files.get(composer.draft)
+    if (saved && saved.reply?.key === composer.key && saved.reply.version === composer.base && saved.opened === composer.sourceFiles?.id
+      && saved.files === composer.sourceFiles?.original && !composer.pressed && !this.desk.sent(composer.key)) saved.reply.closed = true
+    this.desk.composer(composer.key, null)
   }
 
   saving(key: string) { return this.saves.get(key) }
@@ -115,7 +123,7 @@ export class MailDrafts {
   needsReview(composer: Composer, seen?: string[]) {
     const { thread, draft, shown, saved } = composer
     if (!thread || !draft) return false
-    if (shown && (saved !== "failed" || !(seen ?? this.desk.held(composer.account, thread)?.seen)?.some((id) => !shown.includes(id)))) return false
+    if (shown) return saved === "failed" && !!(seen ?? this.desk.held(composer.account, thread)?.seen)?.some((id) => !shown.includes(id))
     return reviewEdit(composeOf(composer))
   }
 
@@ -231,7 +239,10 @@ export class MailDrafts {
           if (cleanup && draft && (!reply || answer.opened)) this.desk.discard(next.account, draft, answer.opened)
           draft = undefined
         } else {
-          if (draft) this.files.set(draft, { account: next.account, thread: next.thread, opened: answer.opened, files: next.files ?? [] })
+          if (draft) {
+            const owner = cleanup && reply && key === request.key && entry.sourceFiles && answer.version !== undefined ? { key, version: answer.version } : undefined
+            this.files.set(draft, { account: next.account, thread: next.thread, opened: answer.opened, files: next.files ?? [], reply: owner })
+          }
           this.failed.delete(key)
           this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, sourceRecipients: entry.sourceRecipients, sourceFiles: entry.sourceFiles, ...((entry.pending || !request.draft || !entry.next) && { opened: answer.version === undefined ? answer.opened : undefined }) }) })
         }
@@ -270,7 +281,7 @@ export class MailDrafts {
     const was = this.failed.get(key)
     const { times, refused } = was?.text === text ? was : { times: 0, refused: 0 }
     this.failed.set(key, { account, times: times + 1, text, refused: refused + Number(kind === "answer") })
-    const blocked = kind === "answer" && refused + 1 >= REFUSED && typeof composer?.sourceFiles?.original === "string"
+    const blocked = kind === "answer" && message !== DRAFT_INCOMING && refused + 1 >= REFUSED && typeof composer?.sourceFiles?.original === "string"
     this.desk.composer(key, { saved: "failed", touched: true, ...(blocked && { other: { version: 0 }, shut: undefined }) })
     const now = this.desk.composers()[key]
     if (now?.shut && !times) this.desk.lost(now)
@@ -404,7 +415,8 @@ export class MailDrafts {
   }
 
   /** These were sent, or another reply was in their place. What he has written since stays, as a new message. */
-  over(which: (composer: Composer) => boolean) {
+  over(which: (composer: Pick<Composer, "account" | "key" | "draft" | "pressed">) => boolean) {
+    for (const [draft, saved] of this.files) if (saved.reply && which({ account: saved.account, key: saved.reply.key, draft })) saved.reply = undefined
     for (const composer of Object.values(this.desk.composers())) {
       const { key, touched, pressed } = composer
       if (which(composer)) this.end(composer, pressed === "changed" || (touched === true && pressed !== "same") || this.saves.has(key))

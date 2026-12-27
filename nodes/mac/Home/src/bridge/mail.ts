@@ -41,11 +41,12 @@ export class MailDesk extends MailReader {
     discard: (account, draft, opened) => void this.discardDraft(account, draft, opened),
     held: (account, id) => this.threads.get(mailKey({ account, id }))?.thread,
     reread: (account, id) => void this.thread(account, id, true),
-    closed: ({ key, account, thread }) => {
+    closed: (composer) => {
+      const { key, account, thread } = composer
       if (thread) void this.thread(account, thread, true)
       this.readDrafts(true)
       if (this.draftNotes.delete("mail-draft-" + key)) toast.dismiss("mail-draft-" + key)
-      this.composer(key, null)
+      this.writing.closeSaved(composer)
     },
     lost: ({ key, account, thread, card }) => {
       this.draftNotes.add("mail-draft-" + key)
@@ -258,6 +259,10 @@ export class MailDesk extends MailReader {
       if (item.state === "held" || item.state === "sending") this.pressed.set(item.key, Math.min(this.pressed.get(item.key) ?? item.at, item.at))
       if (was) this.tell(was, item)
       if ((item.state === "sent" || item.state === "failed") && was?.state !== item.state && item.thread && this.threads.has(mailKey({ account: item.account, id: item.thread }))) void this.thread(item.account, item.thread, true)
+    }
+    if (spent.length || mine.length) {
+      const used = new Set([...spent, ...mine.map((item) => item.key)])
+      for (const saved of this.writing.files.values()) if (saved.reply && used.has(saved.reply.key)) saved.reply = undefined
     }
     for (const key of spent) {
       this.local.delete(key)
@@ -684,12 +689,18 @@ export class MailDesk extends MailReader {
     const open = Object.values(this.state.composers).find((composer) => composer.draft === message.draft)
     if (message.draft && open) return void (open.shut && this.composer(open.key, { shut: undefined }))
     if (!message.draft || this.state.outbox.some((out) => out.compose?.draft === message.draft)) return
-    const key = newKey()
     const alone = thread.messages.every((one) => one.draft !== undefined)
     const his = alone ? undefined : this.writing.find(thread.account, thread.id)
     if (his) return this.composer(his.key, { shut: undefined })
     const prior = this.writing.files.get(message.draft)
     const files = prior?.account === thread.account && (alone || (prior.thread === thread.id && prior.opened === message.id)) ? prior.files : undefined
+    const reply = prior?.reply
+    const resume = reply?.closed && !alone && !message.html && shownRevision(message) && files?.length === message.files.length
+      && thread.messages.some((one) => one.id === message.id && one.draft === message.draft && !one.labels.includes("TRASH"))
+      && thread.saved_draft === message.draft && thread.saved === reply.version && !this.state.composers[reply.key] && !this.writing.saving(reply.key)
+      && !this.sends.has(reply.key) && !this.sentFrom.has(reply.key) && !this.state.outbox.some((out) => out.key === reply.key)
+    const key = resume ? reply.key : newKey()
+    if (resume) reply.closed = false
     this.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
       bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, opened: alone ? message.id : shownRevision(message), ...(!alone && !message.html && shownRevision(message) && { sourceRecipients: sourceRecipients(message) }), ...(!alone && !shownRevision(message) && { other: { version: 0 } }), discardRevision: shownRevision(message), saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
@@ -801,7 +812,7 @@ export class MailDesk extends MailReader {
     if (this.unsent.checking(key) || uploading(composer) || composer.files?.some((file) => file.error === missingFile)) return this.composer(key, { shut: true })
     const lost = composer.files?.filter((file) => !file.key) ?? []
     if (lost.length) toast.error(`${lost[0].name} isn’t in the draft`, { description: lost[0].error })
-    if (!composer.touched && composer.saved === "saved") return this.composer(key, null)
+    if (!composer.touched && composer.saved === "saved") return this.writing.closeSaved(composer)
     this.composer(key, { shut: true, touched: false })
     void this.writing.save(composeOf(composer))
   }

@@ -6,7 +6,7 @@ import { Writer } from "@/components/mail/writer"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { MAIL_CAPABILITY, ONE_DRAFT, OVER_ERROR } from "@/lib/mail"
+import { DRAFT_INCOMING, MAIL_CAPABILITY, ONE_DRAFT, OVER_ERROR } from "@/lib/mail"
 import { RemyClient } from "./client"
 import { MailDesk } from "./mail"
 import type { FeedItem, Inbound, Outbound } from "./types"
@@ -573,6 +573,51 @@ it.each([
   if (when === "close") expect(t.composers()).toEqual([])
   else expect(t.composers()).toMatchObject([{ ...edit, draft: "d2", base: 3 }])
   expect(t.count("mail.draft.discard")).toBe(0)
+})
+
+it.each(["body", "cc", "pdf"])("reviews a refused %s edit even after retries stop", async (field) => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  const key = desk.answer(thread(), "reply")!
+  const file = { key: "a", name: "A.pdf", mime: "application/pdf", size: 10 }
+  desk.composer(key, { shown: ["previous"], touched: true, text: "Noon", ...(field === "pdf" && { files: [{ ...file, id: "a" }] }) })
+  await t.saved({ draft: "d1", version: 1, opened: "r1" })
+  const clean = mountWriter(t)
+  expect(clean.el.textContent).not.toContain("Save changes")
+  clean.unmount()
+  const proposal = field === "cc" ? { cc: ["pat@example.com"] } : { text: "Later" }
+  desk.composer(key, { ...proposal, touched: true })
+  for (const wait of [1_500, 5_000, 30_000]) {
+    await vi.advanceTimersByTimeAsync(wait)
+    const save = t.last("mail.draft.save")
+    expect(save.compose).toMatchObject({ draft: "d1", shown: ["previous"], ...proposal })
+    t.push({ type: "error", id: save.id, error: DRAFT_INCOMING } as never)
+    await flush()
+  }
+  expect(t.count("mail.draft.save")).toBe(4)
+  const draft = { ...draftIn("d1", "Noon"), id: "r1", files: field === "pdf" ? [{ ...file, id: "a" }] : [] }
+  const fresh = desk.thread("work", "t1", true)
+  t.push({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread(draft) } as never)
+  await fresh
+  expect(desk.writing.needsReview(t.composers()[0])).toBe(true)
+  desk.close(key)
+  desk.resume(thread(draft), draft as never)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(4)
+  const { el, unmount } = mountWriter(t)
+  try {
+    expect(t.composers()[0]).toMatchObject({ shown: ["previous"], saved: "failed", ...proposal })
+    act(() => Array.from(el.querySelectorAll("button")).find((one) => one.textContent === "Save changes")!.click())
+  } finally {
+    unmount()
+  }
+  await t.saved({ draft: "d1", version: 2, opened: "r2" })
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 1, compose: { ...proposal, draft: "d1", shown: ["m1"], ...(field === "cc" && { opened_cc: [] }), ...(field === "pdf" && { files: [file] }) } })
+  desk.composer(key, { touched: true, text: "Tomorrow" })
+  await t.saved({ draft: "d1", version: 3, opened: "r3" })
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 2, compose: { draft: "d1", shown: ["m1"], text: "Tomorrow" } })
+  expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
 })
 
 for (const stale of [false, true]) it.each(["to", "cc", "bcc"])("reviews %s without changing the PDF (older review: " + stale + ")", async (field) => {

@@ -11,6 +11,7 @@ export type MailKind =
 export const MAIL_CAPABILITY = "mail.v1";
 /** A conversation has one reply he hasn't sent, wherever he writes it: drafts take a `base`, Home's replies a `key`, and `over` and `changed` are answered. */
 export const ONE_DRAFT = "mail.one_draft";
+export const DRAFT_INCOMING = "Check the latest message in this conversation before saving.";
 export const DRAFT_CHANGED = "You changed this draft somewhere else. Open it again to check it, then send";
 /** Why a reply that is over can't be sent or saved. */
 export const OVER_ERROR: Record<"refused" | "sent" | "discarded", string> = { refused: "You sent another reply instead of this one", sent: "You already sent this", discarded: "You discarded this draft" };

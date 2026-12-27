@@ -4,7 +4,7 @@ import { sha256 } from "./homes.ts";
 import { same } from "./feed-core.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT } from "./saved-replies.ts";
-import { DRAFT_CHANGED, type MailChange, type MailCompose, type MailRequest, type MailThread, type MailUpload } from "./mail-contract.ts";
+import { DRAFT_CHANGED, DRAFT_INCOMING, type MailChange, type MailCompose, type MailRequest, type MailThread, type MailUpload } from "./mail-contract.ts";
 import { addresses, ccProof, keptProof, draftMade, gmailId, peopleProof, jsonBytes, savedContent, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
@@ -283,7 +283,7 @@ export class DraftSaves extends Map<string, { id: Promise<string>; files: boolea
       } catch (error) {
         if (tool === "GMAIL_UPDATE_DRAFT") {
           if (unknownOutcome(error)) await uncertain();
-          else if (key !== mail.key && kept && this.get(key)?.id === saving && (error instanceof DraftNotStarted || (error instanceof ComposioError && error.status !== 404))) this.set(key, kept);
+          else if (key !== mail.key && kept && this.get(key)?.id === saving && (error instanceof DraftNotStarted || (error instanceof Refusal && error.message === DRAFT_INCOMING) || (error instanceof ComposioError && error.status !== 404))) this.set(key, kept);
         }
         throw error;
       }

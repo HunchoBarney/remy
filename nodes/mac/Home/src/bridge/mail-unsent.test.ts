@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toast } from "sonner"
-import type { MailAnswer, MailOut, MailRequest } from "@/lib/mail"
+import { DRAFT_INCOMING, type MailAnswer, type MailOut, type MailRequest } from "@/lib/mail"
 import { type Composer, MailDesk } from "./mail"
 import type { ConnectedApp, Inbound } from "./types"
 import { forgetWords, Words } from "./words"
@@ -308,6 +308,53 @@ it.each(["changed", "version", "hidden", "clipped", "html", "empty", "unread"])(
 })
 
 const phoneFile = { id: "f2", name: "phone.pdf", mime: "application/pdf", size: 5 }
+
+it.each(["add", "swap", "remove", "later", "spent", "unnamed", "close early"])("keeps the original upload receipt through Close and restart: %s", async (mode) => {
+  const a = { key: "a", name: "A.pdf", mime: "application/pdf", size: 5 }
+  const b = { ...a, key: "b", name: "B.pdf" }
+  const start = () => {
+    const page = open()
+    page.desk.sync({ connection: "online", features: ["mail.v1", "mail.one_draft"], apps: [gmail("work", "home")], loaded: { apps: true } as never, settings: null as never })
+    return page
+  }
+  const first = start()
+  first.desk.composer("k1", { ...saved, draft: undefined, saved: undefined, base: 0, touched: true, shown: ["m1"], files: [{ ...a, id: "a" }] })
+  if (mode === "close early") first.desk.close("k1")
+  else await vi.advanceTimersByTimeAsync(1_500)
+  await first.say("mail.draft.save", { type: "mail.draft", draft: "d1", version: 1, opened: "m2" })
+  if (mode !== "close early") first.desk.close("k1")
+  expect(first.composers()).toEqual({})
+  if (mode === "spent") await first.outbox(["k1"])
+  const read = inGmail({ text: "Friday", files: [phoneFile] })
+  const thread = { ...read.thread, seen: ["m1"], saved: mode === "later" ? 2 : 1, saved_draft: mode === "unnamed" ? undefined : "d1" }
+  first.desk.resume(thread as never, thread.messages[1] as never)
+  const [back] = Object.values(first.composers())
+  if (["later", "spent", "unnamed"].includes(mode)) return void expect(back.key).not.toBe("k1")
+  expect(back).toMatchObject({ key: "k1", base: 1, opened: "m2", files: [a] })
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(first.of("mail.draft.save")).toHaveLength(1)
+  const files = mode === "remove" ? [] : mode === "add" ? [a, b] : [b]
+  first.desk.composer(back.key, { files: files.map((file) => ({ ...file, id: file.key })), touched: true })
+  first.desk.dispose()
+  const next = start()
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(next.of("mail.thread").at(-1)!.resume).toEqual({ key: "k1", draft: "d1", opened: "m2", base: 1 })
+  const original = "a".repeat(64)
+  await next.say("mail.thread", { ...read, thread: { ...thread, seen: ["m1", "m3"] }, uploads: { id: "m2", count: 1, original } })
+  for (const wait of [1_500, 5_000, 30_000]) {
+    await vi.advanceTimersByTimeAsync(wait)
+    expect(next.of("mail.draft.save").at(-1)!.compose).toMatchObject({ key: "k1", draft: "d1", opened: "m2", opened_files: 1, opened_uploads: original, shown: ["m1"], files })
+    await next.say("mail.draft.save", { type: "error", error: DRAFT_INCOMING })
+  }
+  expect(next.of("mail.draft.save")[2].base).toBe(1)
+  expect(next.composers().k1.other).toBeUndefined()
+  next.desk.writing.review("k1", { ...thread, seen: ["m1", "m3"] } as never)
+  await vi.advanceTimersByTimeAsync(1_500)
+  expect(next.of("mail.draft.save")[3].compose).toMatchObject({ key: "k1", draft: "d1", opened_uploads: original, shown: ["m1", "m3"], files })
+  await next.say("mail.draft.save", { type: "mail.draft", draft: files.length ? "d1" : "d2", version: 2, opened: "m4" })
+  expect(next.composers().k1).toMatchObject({ base: 2, saved: "saved", files })
+  expect(next.of("mail.send").length + next.of("mail.draft.discard").length).toBe(0)
+})
 
 for (const primary of [false, true]) it.each(["add", "swap", "remove", "missing", "version", "revision", "count", "malformed", "lost"])("rejoins a dirty upload: %s (primary: " + primary + ")", async (mode) => {
   const a = { key: "up-a", name: "A.pdf", mime: "application/pdf", size: 5 }

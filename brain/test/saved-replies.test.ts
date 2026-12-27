@@ -1755,6 +1755,38 @@ for (const later of ["unchanged", "same words", "evicted", "unknown", "different
   });
 }
 
+for (const secondary of [false, true]) for (const mode of ["body", "cc", "pdf", "remove"]) {
+  test(`a new message holds the correction until reviewed: ${mode} (secondary: ${secondary})`, async (t) => {
+    const { say, compose, mine, composio, asksAgain } = await both(t);
+    const primary = secondary && await say({ type: "mail.draft.save", compose: compose("Primary", { key: "compose-2" }), base: 0 });
+    const { id: draft, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+    const read = (resume?: object) => say({ type: "mail.thread", account: work, thread: "a", resume });
+    const { thread } = await read();
+    const file = { key: "a", name: "a.pdf", mime: "application/pdf", size: 10 };
+    const files = mode === "pdf" || mode === "remove" ? [file] : undefined;
+    const { opened, version: base } = await say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened: message.id, files }), base: secondary ? undefined : thread.saved });
+    assert.ok(opened && mine.drafts.get(draft) === opened);
+    const resume = { draft, opened, base, key: "compose-1" };
+    const { uploads } = await read(resume);
+    if (!secondary) assert.equal((await read({ ...resume, key: "compose-other" })).uploads, undefined);
+    const proposal = mode === "remove" ? { files: [], opened_files: 1, opened_uploads: uploads.original }
+      : mode === "cc" ? { cc: ["pat@acme.example"], opened_cc: [] } : { files };
+    const save = (shown: string[]) => say({ type: "mail.draft.save", compose: compose(mode === "cc" ? NEW : "Edited", {
+      ...resume, ...proposal, shown, ...(mode === "pdf" && !secondary && { opened: undefined }),
+    }), base });
+    await asksAgain(Date.now());
+    const before = mutations(composio);
+    assert.match((await save(["a1"])).error, /latest message/i);
+    assert.deepEqual([mutations(composio), mine.drafts.get(draft)], [before, opened]);
+    const fresh = await read(resume);
+    if (files) assert.deepEqual(fresh.uploads, uploads);
+    const result = await save(fresh.thread.seen);
+    assert.ok(result.opened && result.opened !== opened && mine.drafts.get(result.draft) === result.opened, JSON.stringify(result));
+    assert.equal(result.draft === draft, mode !== "remove");
+    if (primary) assert.equal(mine.drafts.get(primary.draft), primary.opened);
+  });
+}
+
 for (const secondary of [false, true]) for (const mode of ["add", "swap", "remove", "to", "cc", "bcc", "lost", "tampered"]) {
   test(`review the same uploaded draft after reopening: ${mode} (secondary: ${secondary})`, async (t) => {
     const { say, compose, mine, inside, composio, asksAgain } = await both(t);

@@ -3,7 +3,7 @@ import { type AccountRoute, ComposioError, DraftNotStarted, connectionKey, unkno
 import { Refusal } from "./calendar.ts";
 import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
-import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, DRAFT_CHANGED, OVER_ERROR } from "./mail-contract.ts";
+import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, DRAFT_CHANGED, DRAFT_INCOMING, OVER_ERROR } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { editLabel } from "./mail-labels.ts";
 import { MailOutbox } from "./mail-outbox.ts";
@@ -501,8 +501,9 @@ export class MailDesk {
       const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]);
       const find = (id: string) => messages.find((one) => messageId(one) === id && threadId(one) === thread && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
       const old = find(opened);
-      if (!old || ids.get(opened) !== draft || (primary && !this.replies.tracked(his, unsentDraft(old))) || await unseenIn(messages, shown, { after: "you opened this" })
+      if (!old || ids.get(opened) !== draft || (primary && !this.replies.tracked(his, unsentDraft(old)))
         || !await editingDraft(old, unsentDraft(old).text, mail, source)) throw check;
+      if (await unseenIn(messages, shown, { after: "you opened this" })) throw new Refusal(DRAFT_INCOMING);
       if (made) {
         const next = find(made.message);
         if (!next || ids.get(made.message) !== made.draft || unsentDraft(next).bodyIssue
@@ -578,7 +579,7 @@ export class MailDesk {
       const saved = await this.drafts.save(async (tool, args) => {
         if (tool !== "GMAIL_UPDATE_DRAFT" || args.draft_id !== draft) throw check;
         const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw check; });
-        if (given.shown && await unseenIn(messages, given.shown, { after: "you opened this" })) throw check;
+        if (given.shown && await unseenIn(messages, given.shown, { after: "you opened this" })) throw new Refusal(DRAFT_INCOMING);
         const raw = messages.find((one) => messageId(one) === opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
         if (!raw || ids.get(opened) !== draft || !await editingDraft(raw, unsentDraft(raw).text, given, await this.drafts.uploaded(given, opened))) throw check;
         return write(tool, args);
@@ -661,7 +662,7 @@ export class MailDesk {
     const check = new Refusal(given.draft_files ? "Open this draft again and check its files before saving." : "Check your draft in Gmail, then open the conversation again before saving.");
     const run = this.reader(route);
     const messages = await threadMessages(run, thread, undefined, true).catch(() => { throw check; });
-    if (given.shown && await unseenIn(messages, given.shown, { after: "you opened this" })) throw check;
+    if (given.shown && await unseenIn(messages, given.shown, { after: "you opened this" })) throw new Refusal(DRAFT_INCOMING);
     const drafts = messages.filter((one) => gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
     const current = this.replies.active(mailbox, thread, drafts.map(unsentDraft));
     const first = other.revisions?.[0];
