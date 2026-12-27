@@ -1760,6 +1760,59 @@ it("replaces an open issue's history before showing an import under the same key
   expect(new Set(displayed)).toEqual(new Set(["New"]))
 })
 
+it("recovers a native discussion after both reads time out and a new post succeeds", async () => {
+  const h = await open()
+  await h.connect()
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Review" } }).made!
+  h.elsewhere({ op: "issue.comment", issue, text: "Earlier" })
+  await settle()
+  let reads = 0
+  h.before(message => {
+    if (message.type === "core.get" && message.query.op === "read" && message.query.id === issue) reads++
+  })
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  h.mac.deaf = true
+  h.source.open(issue)
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(reads).toBe(2)
+  expect(h.read().issues[0].comments).toBeUndefined()
+  vi.useRealTimers()
+  h.mac.deaf = false
+  expect(await h.store.run({ type: "issue.comment", issue, text: "Later" })).toBeDefined()
+  await settle()
+  expect(reads).toBe(3)
+  expect(h.read().issues[0].comments?.map(c => c.text)).toEqual(["Earlier", "Later"])
+})
+
+it("does not show or replay an unanswered post on a replacement with the same source", async () => {
+  const h = await open()
+  await h.connect()
+  const draft = { key: "BUG-15", source: { app: "tracker", id: "15" }, created_at: 1000 }
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ ...draft, title: "Original" }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  h.hold()
+  const sent = h.store.run({ type: "issue.comment", issue, text: "For the original" })
+  expect(h.read().issues[0].comments?.map(c => c.text)).toEqual(["For the original"])
+  h.take()
+  h.release()
+  h.drop()
+  h.elsewhere({ op: "issue.delete", issue })
+  h.elsewhere({ op: "issue.import", issues: [{ ...draft, title: "Replacement" }] })
+  await settle()
+  const mixed: string[] = []
+  const off = h.store.subscribe(() => {
+    const shown = h.read().issues[0]
+    if (shown?.title === "Replacement") for (const c of shown.comments ?? []) mixed.push(c.text)
+  })
+  await h.connect()
+  expect(await sent).toBeUndefined()
+  off()
+  expect(mixed).toEqual([])
+  expect(h.read().issues[0]).toMatchObject({ title: "Replacement", comments: [] })
+  expect(h.mac.sent.filter(m => m.type === "core.change" && m.command.op === "issue.comment")).toHaveLength(1)
+})
+
 it("retries a missing discussion once, then restores the loaded pages on the next online change", async () => {
   const h = await open()
   await h.connect()

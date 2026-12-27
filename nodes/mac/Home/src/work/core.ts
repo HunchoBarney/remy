@@ -27,7 +27,7 @@ type Invited = { type: "runners.invite"; id: string } & ({ code: string; command
 type Asked = CoreInbound | RunnersInbound
 type Sent<M = Asked> = M extends Asked ? Omit<M, "id"> : never
 type Answered<S> = S extends { type: "runners.invite" } ? Invited : Reply
-interface Waiting { message: Asked; durable: boolean; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+interface Waiting { message: Asked; target?: number; durable: boolean; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 
 const ANSWER_MS = 20_000
 const RETRY_MS = 2_000
@@ -94,6 +94,11 @@ export class CoreSource implements WorkSource {
   private revision?: number
   private syncedAt = 0
   private issueStarts = new Map<string, number>()
+  private discussions = new WeakMap<Issue, number>()
+  commentTarget = (id: string) => {
+    const issue = this.copy.get("issue", id)
+    return issue?.source ? this.discussions.get(issue) ?? issue.revision : issue && 0
+  }
   private hydrating?: Promise<void>
   /** Where the conversations that aren't here yet go on from. */
   private past?: { cursor?: string }
@@ -565,7 +570,10 @@ export class CoreSource implements WorkSource {
       void this.listContacts(turn)
       // A brain without it would turn down what the last one may have done.
       const { features } = this.client.state
-      this.drop(({ message }) => {
+      this.drop(({ message, target }) => {
+        if (message.type === "core.change" && message.command.op === "issue.comment") {
+          return target === undefined || this.commentTarget(message.command.issue) !== target
+        }
         const needed = message.type === "core.change" && neededBy(message.command)
         return Boolean(needed && !features.includes(needed))
       }, UNSURE)
@@ -681,8 +689,11 @@ export class CoreSource implements WorkSource {
     this.copy.apply(changes)
     for (const [log, issue] of previous) {
       const next = this.copy.get("issue", log)
+      if (issue?.source && next?.source && (next.revision === issue.revision || (this.synced && next.revision === issue.revision + 1))) {
+        this.discussions.set(next, this.discussions.get(issue) ?? issue.revision)
+      }
       if (next?.revision === issue?.revision) continue
-      if (next && (!next.source || (this.synced && issue?.source && next.revision === issue.revision + 1 && this.copy.logs.has(log)))) continue
+      if (next && this.copy.logs.has(log) && (!next.source || (this.synced && issue?.source && next.revision === issue.revision + 1))) continue
       const first = this.copy.logs.get(log)?.events[0]?.seq
       if (first) this.issueStarts.set(log, first)
       this.forget(log)
@@ -910,7 +921,8 @@ export class CoreSource implements WorkSource {
     return new Promise<Answered<S>>((done, fail) => {
       const message = { ...sent, id: "core-" + uuid() } as unknown as Asked
       const timer = setTimeout(() => { this.waiting.delete(message.id); fail(new Refused(UNSURE)) }, limit)
-      this.waiting.set(message.id, { message, done, fail, timer, durable })
+      const target = message.type === "core.change" && message.command.op === "issue.comment" ? this.commentTarget(message.command.issue) : undefined
+      this.waiting.set(message.id, { message, target, done, fail, timer, durable })
       try { this.post(message) } catch (error) {
         this.waiting.delete(message.id)
         clearTimeout(timer)
