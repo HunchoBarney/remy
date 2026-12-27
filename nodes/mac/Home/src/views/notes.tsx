@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ChevronLeft, List, Network, Search, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { NewButton } from "@/components/new-button"
@@ -24,7 +24,7 @@ type Visit = {
   fact?: { id: string }
   position: NotePosition
 }
-type Props = { entry?: { resumeNotes?: true }; target?: Target; showingNote?: (id: string) => () => void; openCode?: () => void }
+type Props = { entry?: { resumeNotes?: true }; target?: Target; showingNote?: (read: () => string | undefined) => () => void; openCode?: () => void }
 
 function section(note: Note) {
   if (note.pinned) return "Pinned"
@@ -95,10 +95,15 @@ function Workspace({ entry, target, showingNote, openCode }: Props) {
   useLayoutEffect(() => {
     if (entry && position) visits.set(entry, { tab, query, trash, expanded, id, graph, focus, fact, position })
   }, [entry, visits, position, tab, query, trash, expanded, id, graph, focus, fact])
-  const displayed = status === "ready" && tab === "notes" && expanded && !trash && !query ? note?.id : undefined
+  const pane = useRef<HTMLDivElement>(null)
+  const displayed = status === "ready" && tab === "notes" && !trash && !query ? note?.id : undefined
   useLayoutEffect(() => {
-    if (displayed) return showingNote?.(displayed)
-  }, [displayed, showingNote])
+    if (!displayed) return
+    return showingNote?.(() => {
+      const wide = pane.current?.closest('[data-shell="notes"][data-room~="610"]')
+      return expanded || wide ? displayed : undefined
+    })
+  }, [displayed, expanded, showingNote])
   const create = (text = "") => {
     if (status !== "ready") return
     const current = notes.find(n => n.id === selected && !n.trashed)
@@ -158,7 +163,7 @@ function Workspace({ entry, target, showingNote, openCode }: Props) {
               {trash ? <><ChevronLeft />All notes</> : <><Trash2 />Trash</>}
             </Button>
           </div>
-          {note && <div className={cn("flex min-w-0 flex-1 flex-col", !expanded && "group-not-data-[room~=610]/view:hidden")}>
+          {note && <div ref={pane} className={cn("flex min-w-0 flex-1 flex-col", !expanded && "group-not-data-[room~=610]/view:hidden")}>
             <Button variant="ghost" size="xs" className="w-fit group-data-[room~=610]/view:hidden" onClick={() => setExpanded(false)}><ChevronLeft />{trash ? "Trash" : "Notes"}</Button>
             <NoteDocument key={note.id} position={position} note={note} book={book} openNote={openNote} openCode={openCode} reviewFacts={() => showFacts()} localGraph={() => {
               setFocus(note.id)

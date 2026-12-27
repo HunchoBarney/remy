@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, onTestFinished, vi } from "vitest"
 import { EditorView } from "@codemirror/view"
 import { Notebook, type Note, type NotesRequest, type NotesReply } from "@/bridge/notes"
+import { viewRoom } from "@/lib/room"
 import { RemyClient } from "@/bridge/client"
 import { FRAME_KEY } from "@/bridge/snapshot"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -771,6 +772,46 @@ it.each([false, true])("keeps focus and Forward when re-picking the open note (t
   expect(search().value).toBe("")
   await key("[")
   expect(search().value).toBe("Funicular")
+})
+
+it.each([610, 609])("re-picks the pinned fallback according to the live Notes width (%i)", async width => {
+  const { a, b, key, pick, view, route, title, button } = await noteShell(true)
+  const shell = title().closest<HTMLElement>('[data-shell="notes"]')!
+  const resize = (value: number) => {
+    Object.defineProperty(shell, "clientWidth", { value, configurable: true })
+    viewRoom(shell)?.()
+  }
+  const listOnlyOnNarrow = () => title().closest("article")!.parentElement!.classList.contains("group-not-data-[room~=610]/view:hidden")
+  resize(610)
+  await pick(b)
+  await pick(a)
+  await key("[")
+  const entry = route.read()
+  expect(entry.id).toBe(b.id)
+  await act(async () => button("Trash").click())
+  await act(async () => button("All notes").click())
+  expect(title().value).toBe(b.title)
+  expect(listOnlyOnNarrow()).toBe(true)
+  resize(width)
+  if (width === 610) {
+    act(() => {
+      view().focus()
+      view().dispatch({ selection: { anchor: 7 } })
+    })
+    await pick(b)
+    expect(route.read()).toBe(entry)
+    expect(document.activeElement).toBe(view().contentDOM)
+    expect(view().state.selection.main.head).toBe(7)
+    await key("]")
+    expect(title().value).toBe(a.title)
+  } else {
+    await pick(b)
+    expect(route.read()).not.toBe(entry)
+    expect(listOnlyOnNarrow()).toBe(false)
+    await key("[")
+    expect(route.read()).toBe(entry)
+    expect(listOnlyOnNarrow()).toBe(true)
+  }
 })
 
 it("keeps the local Memory tab on Back even when the entry opened a note", async () => {
