@@ -339,7 +339,7 @@ export class WorkStore {
     this.tell()
     const answered = (async () => { try {
       check?.()
-      const answer = await this.source.run(command, assignOnly)
+      const answer = await (assignOnly ? this.source.run(command, true) : this.source.run(command))
       if (kept) home.set(kept, undefined)
       const at = this.pending.indexOf(entry)
       this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })
