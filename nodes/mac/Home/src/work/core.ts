@@ -428,7 +428,22 @@ export class CoreSource implements WorkSource {
     }
   }
 
-  watchEdits = (issue: string, agent: string) => this.outbox?.watchEdits(issue, agent)
+  watchEdits = (issue: string, agent: string) => {
+    const replay = this.outbox?.watchEdits(issue, agent)
+    const before = this.copy.get("issue", issue)
+    const full = before && this.body(before)
+    return {
+      saved: () => replay?.saved() ?? true,
+      close: () => replay?.close(),
+      sameIssue: (title: string, body = replay?.body ?? full) => {
+        const current = this.copy.get("issue", issue)
+        if (!current || current.title !== title) return false
+        if (body === undefined) return current.body_at === before?.body_at
+        const read = this.bodies.get(issue)
+        return read?.at === current.body_at && read.text === body
+      },
+    }
+  }
 
   run = (command: Command): Promise<Answer> => {
     if (!this.synced && (command.type.endsWith(".rename") || command.type.endsWith(".delete") ||
@@ -816,6 +831,14 @@ export class CoreSource implements WorkSource {
     }, async op => {
       const reply = await this.ask(op, ANSWER_MS, true)
       if (!outbox.active) return
+      const { command } = op
+      if (command.op === "issue.update" && typeof command.set.body === "string") {
+        const made = reply.changes?.find(c => c.kind === "issue" && "object" in c && c.object.id === command.issue)
+        if (made && "object" in made) {
+          const at = (made.object as Issue).body_at
+          if (at >= (this.copy.get("issue", command.issue)?.body_at ?? 0)) this.bodies.set(command.issue, { at, text: command.set.body })
+        }
+      }
       this.take(reply)
       await this.cache.flush()
     }, this.reload, this.retryOutbox)

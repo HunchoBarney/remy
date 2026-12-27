@@ -82,9 +82,15 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
     id: "REM-1", revision: 1, title: "Original", state: "todo", priority: "none", ready: true,
     created_at: 1, updated_at: 1, body_at: 1, excerpt: "", labels: [], blocked_by: [], links: [],
   }
+  const revise = (patch: Partial<Issue>) => {
+    issue = { ...issue, ...patch, revision: issue.revision + 1 }
+    push({ type: "core.changed", revision: issue.revision, events: [], changes: [{ kind: "issue", object: issue }] })
+  }
   const accept = (message: Change) => {
     if (message.command.op === "issue.update") {
-      issue = { ...issue, ...message.command.set, revision: issue.revision + 1 } as Issue
+      const { body, ...set } = message.command.set
+      issue = { ...issue, ...set, revision: issue.revision + 1 } as Issue
+      if (typeof body === "string") issue = { ...issue, body_at: issue.revision, excerpt: body.split("\n")[0] }
     }
     push({ type: "core", id: message.id, revision: issue.revision, changes: [{ kind: "issue", object: issue }] })
   }
@@ -131,7 +137,7 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
       { kind: "project", object: { ...row, id: "p", name: "Shop", prefix: "SHOP", folders: [], repos: [] } },
     ] })
   }
-  return { cache, mac, source, store, words, online, connect, drop, change, close, accept, push, error, changes, queries, shop, owners }
+  return { cache, mac, source, store, words, online, connect, drop, change, close, accept, revise, push, error, changes, queries, shop, owners }
 }
 
 describe("Home mutation outbox", () => {
@@ -542,6 +548,9 @@ describe("Home mutation outbox", () => {
   it.each([
     ["instructions", "refused"], ["instructions", "refused on replay"], ["instructions", "accepted"], ["instructions", "accepted on replay"],
     ["issue", "refused"], ["issue", "refused on replay"], ["issue", "accepted"], ["issue", "accepted on replay"],
+    ["issue", "replaced title on replay"], ["issue", "priority on replay"],
+    ["issue", "accepted body"], ["issue", "accepted body on replay"], ["issue", "replaced body on replay"],
+    ["instructions", "replaced instructions on replay"],
     ["other", "refused on replay"],
   ])("starts once with both edits or not at all: %s %s", async (first, outcome) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
@@ -553,7 +562,8 @@ describe("Home mutation outbox", () => {
     h.mac.send = () => {}
     const saving = h.store.run({ type: "agent.update", agent: bot.id, patch: { instructions: "Ask first" } })
     sendDraft(h.words, "bot:bot:instructions", { text: "Ask first", was: bot.instructions }, saving.then(Boolean))
-    const editing = h.store.run({ type: "issue.update", issue: "REM-1", patch: { title: "Edited" }, was: { title: "Original" } })
+    const body = outcome.includes("body") ? "First line\nOnly this task" : undefined
+    const editing = h.store.run({ type: "issue.update", issue: "REM-1", patch: { title: "Edited", ...(body && { body }) }, was: { title: "Original", ...(body && { body: "" }) } })
     sendDraft(h.words, "issue:REM-1:title", { text: "Edited", was: "Original" }, editing.then(Boolean))
     await vi.advanceTimersByTimeAsync(0)
     expect(h.changes.map(m => m.command.op)).toEqual(["agent.update", "issue.update"])
@@ -583,12 +593,23 @@ describe("Home mutation outbox", () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(db.pending()).toEqual([])
     expect(h.changes).toHaveLength((first === "other" ? 3 : 2) + Number(replay))
+    if (outcome.startsWith("replaced title")) h.revise({ title: "Different task" })
+    if (outcome.startsWith("priority")) h.revise({ priority: "high" })
+    if (outcome.startsWith("replaced body")) {
+      h.revise({ body_at: 3 })
+      expect(h.store.read().issues[0]).toMatchObject({ body: "First line", partial: true })
+    }
+    if (outcome.startsWith("replaced instructions")) h.push({ type: "core.changed", revision: 4, events: [], changes: [{ kind: "agent", object: { ...bot, revision: 4, instructions: "Do something else" } }] })
     h.mac.send = h.accept
     if (first !== "issue") accept(issue)
     if (first !== "instructions") accept(instructions)
     const result = await sent
     const starts = h.changes.filter(m => m.command.op === "thread.create")
-    if (refused && first !== "other") {
+    if (outcome.startsWith("replaced")) {
+      expect(result).toBeUndefined()
+      expect(starts).toEqual([])
+      expect(h.error).toHaveBeenCalledWith(expect.stringMatching(/^Nothing started/))
+    } else if (refused && first !== "other") {
       expect(result).toBeUndefined()
       expect(starts).toEqual([])
       expect(h.changes.filter(m => m.command.op === "issue.update")).toEqual(first === "issue" && replay ? [issue, attempt] : [issue])

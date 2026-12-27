@@ -102,10 +102,15 @@ export class Outbox {
       if (intent.type === "issue.update" && intent.issue === issue && ("title" in intent.patch || "body" in intent.patch)) pending.add(id)
       if (intent.type === "agent.update" && intent.agent === agent && "instructions" in intent.patch) pending.add(id)
     }
-    this.entries.forEach(include)
+    let body: string | undefined
+    for (const entry of this.entries) {
+      include(entry)
+      const { intent } = entry
+      if (intent.type === "issue.update" && intent.issue === issue) body = intent.patch.body ?? body
+    }
     const check = { include, pending }
     this.checks.add(check)
-    return { saved: () => this.active && !pending.size, close: () => { this.checks.delete(check) } }
+    return { body, saved: () => this.active && !pending.size, close: () => { this.checks.delete(check) } }
   }
 
   saving(id: string) {

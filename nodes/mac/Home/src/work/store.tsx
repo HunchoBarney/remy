@@ -3,6 +3,7 @@ import { Words } from "@/bridge/words"
 import { sendDraft, type Draft } from "@/lib/draft"
 import { useFields } from "@/lib/fields"
 import { lineAt } from "@/lib/line"
+import { Refused } from "./refused"
 import { chosenFor, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Answer, type Command, type Entry, type FileInfo, type Issue, type Printed, type Request, type Step, type StepId, type Thread, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
@@ -12,7 +13,7 @@ export interface WorkSource {
   subscribe(listener: () => void): () => void
   /** Rejects with a message a person can read. */
   run(command: Command): Promise<Answer>
-  watchEdits?(issue: string, agent: string): { saved(): boolean; close(): void } | undefined
+  watchEdits?(issue: string, agent: string): { saved(): boolean; sameIssue(title: string, body?: string): boolean; close(): void }
   entries(thread: string): Entry[] | undefined
   /** The thread is on screen: load it and keep it current until the returned call. */
   open(thread: string): () => void
@@ -232,7 +233,7 @@ export class WorkStore {
   }
 
   /** Saves what he wrote on what this starts and hasn't saved, so the work begins with every word on the screen. All of it is taken as he presses, so what he writes after that stays his. Rejects when some of it isn't saved. Undefined with nothing to save. */
-  private saveFirst(command: Command, generation: number | undefined): Promise<void> | undefined {
+  private saveFirst(command: Command, generation: number | undefined): Promise<() => void> | undefined {
     const target = startsOn(command), work = this.read(), words = this.words()
     if (!target.issue && !target.agent) return undefined
     const issue = work.issues.find((i) => i.id === target.issue), agent = work.agents.find((a) => a.id === target.agent)
@@ -251,10 +252,15 @@ export class WorkStore {
     const comment = issue && lineAt(words, "comment:" + issue.id)
     if (!going.length && !unsaved.length && !comment?.read().trim()) return undefined
     const replay = command.type === "issue.update" && target.agent ? this.source.watchEdits?.(command.issue, target.agent) : undefined
+    let body: string | undefined
     if (command.type === "issue.update") for (const { command: c, done } of this.pending) {
-      if (done && c.type === "issue.update" && c.issue === target.issue && ("title" in c.patch || "body" in c.patch)) going.push(done)
+      if (done && c.type === "issue.update" && c.issue === target.issue && ("title" in c.patch || "body" in c.patch)) {
+        going.push(done)
+        body = c.patch.body ?? body
+      }
     }
-    const stop = (why = "") => { throw new Error(("Nothing started, because what you wrote isn’t saved yet. " + why).trim()) }
+    const edit = (field: string) => drafts.find((at) => at.field === field && (at.draft.sending || unsaved.includes(at)))?.text
+    const stop = (why = "") => { throw new Refused(("Nothing started, because what you wrote isn’t saved yet. " + why).trim(), "unsent") }
     const saving = (async () => {
       const torn = unsaved.find((at) => at.value !== at.draft.was && !at.partial)
       if (torn) stop(torn.of + " was changed somewhere else too. Open it and choose which to keep.")
@@ -271,9 +277,11 @@ export class WorkStore {
       const rest = Promise.all(going)
       while (comment?.read().trim()) going.push(comment.send(async (text, key) => !(await rest).includes(false) && save({ type: "issue.comment", key, issue: issue!.id, text })))
       if ((await Promise.all(going)).includes(false) || replay?.saved() === false) stop(why)
-      if (command.type === "issue.update" && agent && generation === this.source.generation) {
-        const expected = unsaved.find((at) => at.field === "instructions")?.text ?? agent.instructions
-        if (this.source.read().agents.find((a) => a.id === agent.id)?.instructions !== expected) stop("The bot’s instructions changed. Check them and try again.")
+      return () => {
+        if (command.type !== "issue.update") return
+        if (generation !== this.source.generation) stop()
+        if (issue && replay && !replay.sameIssue(edit("title") ?? issue.title, edit("body") ?? body)) stop("The issue changed. Check it and try again.")
+        if (agent && this.source.read().agents.find((a) => a.id === agent.id)?.instructions !== (edit("instructions") ?? agent.instructions)) stop("The bot’s instructions changed. Check them and try again.")
       }
     })()
     return replay ? saving.finally(replay.close) : saving
@@ -297,10 +305,10 @@ export class WorkStore {
       this.base = undefined
     }
     const unsent = () => { this.failed.set(pressed, "unsent"); return undefined }
-    const answer = saved.then(() => {
+    const answer = saved.then((check) => {
       if (off || generation !== this.source.generation) return unsent()
       end()
-      return this.send(this.seen(pressed), fail)
+      return this.send(this.seen(pressed), fail, check)
     }, (error: Error) => { end(); this.tell(); if (generation === this.source.generation) fail(error.message); return unsent() })
     const start = { command: pressed, answer, callOff: () => { off = true; end(); this.tell() } }
     this.starting.set(pressedKey, start)
@@ -310,7 +318,7 @@ export class WorkStore {
     return answer
   }
 
-  private send(command: Command, fail: (message: string) => void): Promise<Answer | undefined> {
+  private send(command: Command, fail: (message: string) => void, check?: () => void): Promise<Answer | undefined> {
     const entry: Pending = { command, at: this.now(), ...(command.type === "issue.comment" && { last: this.source.read().issues.find((i) => i.id === command.issue)?.comments?.at(-1)?.id }) }
     const kept = command.type === "request.answer" && "yes" in command && command.yes ? "request:" + command.request : undefined
     // His sign-in may change before the answer; these words stay with the home they were for.
@@ -320,6 +328,7 @@ export class WorkStore {
     this.base = undefined
     this.tell()
     const answered = (async () => { try {
+      check?.()
       const answer = await this.source.run(command)
       if (kept) home.set(kept, undefined)
       const at = this.pending.indexOf(entry)
