@@ -5,7 +5,7 @@ import { messageTexts, newTurnId } from "../harness/state.ts";
 import { ProtocolError } from "../protocol.ts";
 import { Diffs } from "./diffs.ts";
 import type { Begun, Host, Standing } from "./host.ts";
-import type { CodexRoute } from "../plan.ts";
+import { planRefusal, type CodexRoute } from "../plan.ts";
 import { Journal, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
 import { readAll, readOne } from "./printed.ts";
 import { Run, messageOf, type Found } from "./run.ts";
@@ -334,6 +334,8 @@ export class CoreRuns {
               run.journal.save({ pinRefused: true });
               this.end(run, "failed", messageOf(error));
             });
+          } else if (planRefusal(error) && !this.look(run)?.active) {
+            this.end(run, "failed", messageOf(error));
           } else await this.fail(run, messageOf(error) || "Remy couldn't go on with this.").catch((failure) => this.host.log(`core: ${messageOf(failure)}`));
         }
       }
@@ -801,7 +803,11 @@ export class CoreRuns {
   }
 
   private async advance(run: Run, threadId: string, stuck: number): Promise<number> {
-    await this.host.advance(threadId);
+    try {
+      await this.host.advance(threadId);
+    } catch (error) {
+      if (!planRefusal(error) || this.look(run)?.queued) throw error;
+    }
     const at = this.look(run);
     if (!this.mayGo(run) || !at || at.active || !(at.queued || at.sent)) return 0;
     if (stuck + 1 >= STUCK) throw new Error("Remy couldn't go on with this.");

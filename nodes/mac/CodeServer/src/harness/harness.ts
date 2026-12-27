@@ -829,18 +829,17 @@ export class Harness {
   }
 
   /** A turn begins, ahead of any queue, so how the last one ended no longer describes the task. */
-  resumed(threadId: string, change: { turnId: string; prompt?: string; messageId?: string | undefined; from?: readonly string[] | undefined; checkPin?: true; messageEnds?: readonly number[]; mode: TurnMode; model: string; effort: string | undefined; carries?: string }, commandId?: string, explicit = false) {
+  resumed(threadId: string, change: { turnId: string; prompt?: string; messageId?: string | undefined; from?: readonly string[] | undefined; checkPin?: true; messageEnds?: readonly number[]; mode: TurnMode; model: string; effort: string | undefined; carries?: string }, commandId?: string, taken: readonly Queued[] = []) {
     const task = this.state.task(threadId);
     if (!task) return;
     const { outcome: _, effort: __, ...kept } = task;
     const { effort, prompt, messageId, from, checkPin, messageEnds, ...rest } = change;
     const pinned = checkPin || task.queue?.some((one) => one.turnId === change.turnId && one.checkPin);
-    const retry = explicit && !task.pinned && task.refused?.length;
-    const later = [...(retry ? task.refused! : []), ...(task.queue ?? [])].filter(({ turnId }) => turnId !== change.turnId);
+    const later = (task.queue ?? []).filter((one) => one.turnId !== change.turnId && !taken.includes(one));
     const queue = prompt === undefined ? later : [{ turnId: change.turnId, text: prompt, ...(pinned && { checkPin: true as const }), ...(messageEnds?.length && { messageEnds }), ...(messageId === undefined ? {} : { messageId }), ...(from === undefined ? {} : { from }) }, ...later];
     // Without a prompt the engine has the message already, now for this turn.
     const sent = kept.sent && { sent: kept.sent.map((message) => (prompt === undefined && message.messageId === messageId ? { ...message, from: [...(message.from ?? []), message.turnId], turnId: change.turnId } : message)) };
-    this.state.saveTask({ ...kept, ...sent, ...rest, ...(retry && { refused: [] }), queue, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() }, { commandId, turnId: change.turnId });
+    this.state.saveTask({ ...kept, ...sent, ...rest, queue, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() }, { commandId, turnId: change.turnId });
   }
 
   /** He stopped the words that this run of the Brain's left. */
@@ -1057,7 +1056,7 @@ const AT_WORK: ReadonlySet<Child["status"]> = new Set(["queued", "running", "wai
 const made = ({ ready, launched }: Task) => ready === true || launched;
 
 /** Its turn never reached the engine before the helper ended, and goes on later. */
-const waits = ({ queue, turnId }: Task) => queue?.[0]?.turnId === turnId;
+const waits = ({ queue, turnId }: Task) => turnId !== undefined && queue?.[0]?.turnId === turnId;
 
 const failureOf = (at: "worktree" | "uncommitted", error: unknown): string => {
   if (error instanceof ProtocolError) return error.message;

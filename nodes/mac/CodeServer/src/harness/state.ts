@@ -33,7 +33,7 @@ export interface Task {
   /** The engine knows its thread. Until then nothing has run in its worktree. */
   readonly launched: boolean;
   readonly updatedAt: string;
-  readonly turnId: string;
+  readonly turnId?: string;
   /** The turn it began with, which a repeated start is told again. */
   readonly firstTurnId: string;
   readonly mode: TurnMode;
@@ -64,6 +64,16 @@ export interface Task {
   readonly replaced?: readonly string[];
   /** The Brain's run whose words that its agent never read one of these turns took along, or he stopped. */
   readonly carries?: string;
+}
+
+export function nextQueued(task: Task) {
+  const next = task.queue?.[0];
+  return task.turnId !== undefined && (task.outcome === "completed" || next?.turnId === task.turnId) ? next : undefined;
+}
+
+function paused(task: Task) {
+  const { turnId: _, ...held } = task;
+  return held;
 }
 
 export interface Sent {
@@ -191,14 +201,18 @@ export class State {
     this.write();
   }
 
+  pauseQueue(threadId: string) {
+    const task = this.task(threadId);
+    if (task && nextQueued(task)) this.saveTask(paused(task));
+  }
+
   clearCodexBlock() {
     const before = this.saved.codexBlock;
     if (!before) return;
     const tasks = this.saved.tasks;
     this.saved.tasks = { ...tasks };
     for (const task of this.tasks) {
-      if (!task.queue?.length || (task.outcome !== "completed" && task.queue[0]!.turnId !== task.turnId)) continue;
-      this.saved.tasks[task.threadId] = { ...task, refused: [...(task.refused ?? []), ...task.queue], queue: [] };
+      if (nextQueued(task)) this.saved.tasks[task.threadId] = paused(task);
     }
     delete this.saved.codexBlock;
     try {

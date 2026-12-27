@@ -1,9 +1,12 @@
 import type { ServerConfig } from "@t3tools/contracts";
-import { fail, type TurnOutcome } from "./protocol.ts";
+import { ProtocolError, fail, type TurnOutcome } from "./protocol.ts";
 import type { CodexBlock, State } from "./harness/state.ts";
 
 export type CodexRoute = "managed" | CodexBlock | undefined;
 type Provider = ServerConfig["providers"][number];
+
+export const planRefusal = (error: unknown) => error instanceof ProtocolError &&
+  (error.code === "authRequired" || error.code === "limitReached" || error.extra.reason === "unknownModel" || error.extra.reason === "unknownEffort" || error.extra.reason === "heldQueue");
 
 export class CodexPlan {
   private current: CodexRoute;

@@ -810,3 +810,170 @@ test("words that a working run took aren't said again when only that couldn't be
     await until(() => journal.saved.said[0].given || journal.saved.said[0].queue);
     assert.deepEqual([failed, steered, journal.saved.said[0].given], [true, ["From him."], true]);
   }));
+
+function checkedMac(mac) {
+  const { adapter } = mac;
+  delete adapter.continueThread;
+  delete adapter.modelSelection;
+  delete adapter.checkFolder;
+  delete adapter.harness.folder;
+  const actual = [];
+  const gate = { cached: "m", fresh: "m", hold: false };
+  let account = PROVIDER.auth, finish;
+  const catalog = (slug) => ({ providers: slug ? [{ ...PROVIDER, auth: account, models: [{ slug }] }] : [] });
+  const client = {
+    rpc: {
+      "orchestration.getThreadProjection": () => ({ type: "read" }),
+      "orchestration.dispatchCommand": (command) => command,
+      "orchestration.launchThread": (command) => command,
+      "server.getConfig": () => catalog(gate.cached),
+      "server.refreshProviders": () => catalog(gate.fresh),
+      "provider.auth.logout": () => { account = { status: "unauthenticated" }; return { phase: "idle" }; },
+      "provider.auth.start": () => ({ phase: "waiting", flowId: "example", authorizationUrl: "https://auth.openai.com/example" }),
+      "provider.auth.subscribe": () => ({}),
+    },
+    subscribe: (_, update) => { finish = update; return async () => {}; },
+    call: async (command) => {
+      if (command.type === "read") return { thread: { projectId: "p", runtimeMode: "approval-required" }, runs: [] };
+      if (!command.modelSelection) return command;
+      actual.push([command.initialMessage?.text ?? command.text, command.modelSelection.model, git(mac.state.task("task").path, "rev-parse", "HEAD")]);
+    },
+  };
+  adapter.call = (go) => go(client);
+  adapter.connection = { client };
+  adapter.follow = (turn) => {
+    mac.core.launched(turn.threadId);
+    if (gate.hold) gate.active = turn;
+    else turn.finish("completed");
+  };
+  async function otherLimit() {
+    const other = adapter.newTurn("other", mac.state.task("task").root, "readOnly", "second", "elsewhere");
+    other.finish("limitReached");
+    await other.finished;
+    assert.equal(mac.state.codexBlock, "limited");
+  }
+  async function reconnect() {
+    gate.fresh = gate.cached = "m";
+    assert.deepEqual((await mac.ask("auth.disconnect", {})).result, { state: "signedOut" });
+    await adapter.auth.connect();
+    account = PROVIDER.auth;
+    finish({ phase: "succeeded", authorizationUrl: null });
+    await adapter.checkPlan(client, "m");
+    assert.equal(mac.state.codexBlock, undefined);
+  }
+  return { actual, gate, otherLimit, reconnect };
+}
+
+for (const owner of ["Brain", "Code"]) for (const pinned of [false, true]) for (const why of ["first catalog", "final catalog", "other limit"]) {
+  test(owner + " keeps its " + (pinned ? "inherited" : "ordinary") + " queue after " + why + " through restart until an explicit retry", () =>
+    trial({}, async (mac, again) => {
+      const { h, base, projectId } = await makePinned(mac);
+      if (!pinned) {
+        const { pinned: _, ...task } = h.task("task");
+        mac.state.saveTask({ ...task, queue: [{ turnId: "one", text: "Words." }] });
+      }
+      const { actual, gate, otherLimit, reconnect } = checkedMac(mac);
+      mac.adapter.offered.add(projectId);
+      gate.hold = owner === "Brain";
+      let stops = 0;
+      const stop = mac.core.host.stop;
+      mac.core.host.stop = (...args) => { stops++; return stop(...args); };
+      mac.ready();
+      const started = [["Words.", "m", base]];
+      if (owner === "Code") {
+        await until(() => mac.saved().state === "done");
+        gate.hold = true;
+        await mac.say("Local.", "local");
+        started.push(["Local.", "m", base]);
+      }
+      await until(() => gate.active);
+      assert.deepEqual(actual, started);
+      const text = "After.\n\nStill one.";
+      const accepted = await mac.say(text, "queued", "queue");
+      assert.equal(accepted.result.threadId, "task");
+      if (why === "other limit") await otherLimit();
+      else if (why === "first catalog") gate.cached = "different";
+      else gate.fresh = "different";
+      gate.hold = false;
+      gate.active.finish("completed");
+      await mac.rests();
+      await until(() => !mac.core.drives("task"));
+      await mac.rests();
+      assert.equal(stops, 0);
+      assert.deepEqual(actual, started);
+      if (why !== "final catalog") assert.equal(h.task("task").outcome, "completed");
+      if (owner === "Brain" && why !== "final catalog") assert.equal(mac.saved().state, "done");
+      if (why === "other limit") await reconnect();
+      gate.cached = gate.fresh = "m";
+      assert.deepEqual(await mac.waits(), [text]);
+      mac.adapter.connected();
+      await mac.rests();
+      assert.deepEqual(actual, started);
+      mac.core.shut();
+      const later = await again();
+      const replay = checkedMac(later);
+      later.adapter.offered.add(projectId);
+      later.ready();
+      assert.deepEqual(await later.waits(), [text]);
+      later.adapter.connected();
+      await later.rests();
+      assert.deepEqual(replay.actual, []);
+      assert.equal((await later.say(text, "queued", "queue")).result.turnId, accepted.result.turnId);
+      assert.deepEqual(replay.actual, []);
+      const params = { threadId: "task", mode: "readOnly", prompt: "Retry.", commandId: "choice", model: "m" };
+      const retry = await later.ask("turn.start", params);
+      await later.rests();
+      assert.equal((await later.ask("turn.start", params)).result.turnId, retry.result.turnId);
+      assert.deepEqual(replay.actual, [["Retry.", "m", base], [text, "m", base]]);
+      assert.equal(await later.waits(), undefined);
+    }));
+}
+
+for (const via of ["Brain", "Code"]) for (const why of ["denied", "other limit"]) for (const moved of [true, false]) {
+  test(via + " retries a pinned resume after " + why + " only on the original checkout (moved: " + moved + ")", () =>
+    trial({}, async (mac, again) => {
+      const { h, base, plan, projectId } = await makePinned(mac);
+      h.sending("task", word("Words.", "swift-1", "remy-one"), true);
+      mac.ready();
+      await until(() => mac.saved().state === "stopped");
+      const { actual, gate, otherLimit, reconnect } = checkedMac(mac);
+      if (why === "denied") gate.fresh = undefined;
+      else {
+        const verify = h.verifyPin.bind(h);
+        let checks = 0;
+        h.verifyPin = async (...args) => {
+          if (++checks === 2) await otherLimit();
+          return verify(...args);
+        };
+      }
+      await mac.say("Go on.", "swift-2");
+      await mac.rests();
+      assert.equal(mac.state.codexBlock, why === "denied" ? "refused" : "limited");
+      assert.deepEqual(actual, []);
+      assert.deepEqual(await mac.waits(), ["Words.", "Go on."]);
+      await reconnect();
+      mac.core.shut();
+      if (moved) git(plan.path, "commit", "-qm", "Changed while disconnected", "--allow-empty");
+      const later = await again();
+      const replay = checkedMac(later);
+      later.adapter.offered.add(projectId);
+      later.ready();
+      assert.deepEqual(await later.waits(), ["Words.", "Go on."]);
+      await later.rests();
+      assert.deepEqual(replay.actual, []);
+      if (via === "Brain") {
+        later.next("Retry.");
+        await until(() => ["done", "failed"].includes(later.saved("run_y").state));
+        assert.equal(later.saved("run_y").pinRefused, moved ? true : undefined);
+        assert.equal(later.saved("run_y").state, moved ? "failed" : "done");
+        later.core.kickAll();
+      } else {
+        const answer = await later.say("Retry.", "again");
+        await later.rests();
+        assert.equal((await later.say("Retry.", "again")).result.turnId, answer.result.turnId);
+      }
+      await later.rests();
+      assert.deepEqual(replay.actual, moved ? [] : [["Words.\n\nGo on.\n\nRetry.", "m", base]]);
+      assert.deepEqual(await later.waits(), moved ? ["Words.", "Go on.", "Retry."] : undefined);
+    }));
+}
