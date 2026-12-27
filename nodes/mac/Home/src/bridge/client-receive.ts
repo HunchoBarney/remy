@@ -4,7 +4,11 @@ import { watchCalendar } from "./client-lifecycle"
 import { applyInboundFrame } from "./client-apply"
 import { applyInventory, handleRemoveFailed, retireDisconnectedMail, verifyAccountRemoval } from "./client-connections"
 import { LOST_MAIL, homeChanged, listed, wholeMacPart, type ClientHost, type AppList } from "./client-state"
-import type { Inbound } from "./types"
+import type { CalEvent, Inbound } from "./types"
+
+function legacyPartial(message: Extract<Inbound, { type: "calendar" }>) {
+  return message.part !== "mac" && message.oldest_at === undefined && message.checks?.some(check => check.status === "partial")
+}
 
 function handleCalendarRouting(host: ClientHost, message: Extract<Inbound, { type: "calendar" }>, id: string | undefined, target: string | undefined): boolean {
   const { client, session } = host
@@ -28,6 +32,16 @@ function handleCalendarRouting(host: ClientHost, message: Extract<Inbound, { typ
     if (newerLocalRead && !client.state.calendarGrid && !client.state.calendarYear) return true
     client.refreshCalendar()
     return true
+  }
+  if (!id && legacyPartial(message)) {
+    const before = session.calParts.brain
+    const key = (e: CalEvent) => JSON.stringify([e.calendar, e.id])
+    const known = new Set(before?.events.map(key))
+    if (!before || message.events?.some(e => !known.has(key(e))) ||
+        message.calendars?.some(c => !before.calendars.some(was => was.id === c.id && was.connection_key === c.connection_key))) {
+      if (client.state.connection === "online") client.refreshCalendar()
+      return true
+    }
   }
   if (!id && message.part === "mac") client.grid.fromMac(message)
   return false
@@ -99,7 +113,7 @@ function finishInboundFrame(host: ClientHost, message: Inbound, id: string | und
     const age = Math.max(0, message.age ?? 0)
     const oldest = message.oldest_at ?? (checks.length ? Math.max(...checks) : now) - age
     const checked = message.id && message.id === session.todayRead?.id
-    const partialPush = message.part !== "mac" && !checked && message.oldest_at === undefined && message.checks?.some(check => check.status === "partial")
+    const partialPush = !checked && legacyPartial(message)
     const prior = partialPush ? session.calendarAt.brain ?? 0 : Infinity
     session.calendarAt[message.part ?? "brain"] = Math.min(now - age, oldest, prior, ...checks)
     watchCalendar(host)

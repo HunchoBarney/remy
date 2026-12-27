@@ -304,6 +304,52 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     }
   })
 
+  it("keeps the live half when a legacy cached push revives a missing event after a partial check", () => {
+    const from = today(), to = from + 3 * 86_400_000, first = from + 10 * 3_600_000
+    vi.setSystemTime(first)
+    const { client, push, sent } = open()
+    push({ type: "connection", state: "online" })
+    const page = {
+      type: "calendar", part: "brain", from, to, age: 0,
+      calendars: [{ id: "c", name: "Work", source: "googlecalendar", shown: true }],
+      events: ["a", "b"].map(id => ({ id, calendar: "c", title: id, start: from, end: to })),
+    }
+    push({ ...page, checks: [{ slug: "googlecalendar", status: "ok", checked_at: first }] })
+    client.browseCalendar(from, to)
+    vi.advanceTimersByTime(45 * 60_000)
+    client.loadCalendar(from, to, true)
+    const request = sent.filter(m => m.type === "calendar.get").at(-1)!
+    expect(request.check_today).toBe(true)
+    const checked_at = Date.now(), checks = [{ slug: "googlecalendar", status: "partial", checked_at }]
+    push({ ...page, id: request.id, checks, incomplete: ["Google Calendar"], events: page.events.slice(0, 1) })
+    const onlyA = (home: RemyClient) => {
+      expect(home.state.calendar?.events.map(e => e.id)).toEqual(["a"])
+      expect(home.state.calendarGrid?.events.map(e => e.id)).toEqual(["a"])
+    }
+    onlyA(client)
+    vi.advanceTimersByTime(60_000)
+    const start = sent.length
+    push({ ...page, checks, age: 60_000 })
+    onlyA(client)
+    const refresh = sent.slice(start).filter(m => m.type === "calendar.get")
+    expect(refresh).toHaveLength(2)
+    for (const { id } of refresh) push({ type: "error", id, error: "Unavailable" })
+    vi.advanceTimersByTime(14 * 60_000)
+    onlyA(client)
+    client.dispose()
+    const saved = JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!).calendar
+    expect(saved.at).toBe(checked_at)
+    expect(saved.parts.brain.events).toMatchObject([{ id: "a" }])
+    const offline = open()
+    offline.push({ type: "connection", state: "offline" })
+    offline.client.browseCalendar(from, to)
+    vi.advanceTimersByTime(45 * 60_000 - 1)
+    onlyA(offline.client)
+    vi.advanceTimersByTime(1)
+    expect(offline.client.state.calendar?.events ?? []).toEqual([])
+    expect(offline.client.state.calendarGrid?.events).toEqual([])
+  })
+
   it("expires a delayed pair from one provider at the earlier page, not the latest check or arrival", () => {
     const from = today(), first = from + 10 * 3_600_000
     vi.setSystemTime(first + 50 * 60_000)
