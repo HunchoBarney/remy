@@ -193,7 +193,7 @@ export class MailOutbox {
 
   private competing(mail: MailCompose) {
     if (mail.thread || mail.forward) return [];
-    const recipients = (list: string[] = []) => list.map((address) => address.toLowerCase()).sort();
+    const recipients = (list: string[] = []) => [...new Set(list.map((address) => address.toLowerCase()))].sort();
     const signature = (one: MailCompose) => JSON.stringify([one.subject, one.text.replace(/\r\n/g, "\n"),
       recipients(one.to), recipients(one.cc), recipients(one.bcc), one.draft_files ? one.opened : one.files?.map((file) => file.key)]);
     const wanted = signature(mail);
@@ -213,7 +213,7 @@ export class MailOutbox {
 
   async check(key: string): Promise<boolean> {
     const row = this.row(key);
-    if (row?.state !== "unsure" || !row.mail || row.error === AMBIGUOUS || this.working.has(key)) return false;
+    if (row?.state !== "unsure" || !row.mail || this.working.has(key)) return false;
     const mail = row.mail;
     const home = row.tried === undefined ? this.homeSent(mail, row.at) : undefined;
     await this.hands(key, async () => {

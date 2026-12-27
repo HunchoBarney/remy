@@ -512,7 +512,10 @@ for (const clear of [false, true]) test(`a confirmed standalone delivery cannot 
     await ask({ type: "mail.outbox.clear", key: "compose-B" });
     restart();
   }
+  const reads = composio.of("GMAIL_FETCH_EMAILS").length;
   const checked = await ask({ type: "mail.outbox", check: compose.key });
+  assert.equal(checked.checked, compose.key);
+  assert.equal(composio.of("GMAIL_FETCH_EMAILS").length, reads + 1);
   assert.deepEqual([checked.items.find((item: MailOut) => item.key === compose.key).state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["unsure", opened, 0]);
   await send({ ...compose, draft, opened });
   assert.equal((await rest()).find((item) => item.key === compose.key)?.state, "unsure");

@@ -439,7 +439,7 @@ export class MailDesk extends MailReader {
       const { items, checked } = await this.ask({ type: "mail.outbox", check: key }, "mail.outbox")
       if (session !== this.session || this.sendNotices.get(key) !== id || this.stuck(key)?.state !== "unsure") return
       if (items.some((one) => one.key === key && one.state === "sent")) return this.takeOutbox(items)
-      const description = checked === key ? "No match in Sent yet. Nothing was resent." : "Check Sent in Gmail. Remy couldn’t verify delivery."
+      const description = checked === key ? "Remy couldn’t verify delivery. Nothing was resent." : "Check Sent in Gmail. Remy couldn’t verify delivery."
       toast.error("Delivery unconfirmed", { id: this.nextSendNotice(key), description })
     } catch (error) {
       if (session === this.session && this.sendNotices.get(key) === id && this.stuck(key)?.state === "unsure" && (error as MailError).kind !== "gone") toast.error("Couldn’t check Sent", { id: this.nextSendNotice(key), description: "Nothing was resent. Check Sent in Gmail." })
