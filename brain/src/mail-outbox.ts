@@ -306,6 +306,7 @@ export class MailOutbox {
   private async eligible(mail: MailCompose, since: number, thread: string | undefined, at: number) {
     if (at <= since && this.priorMail(mail, since, thread)) return false;
     if (!thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return true;
+    if (at <= since && this.now() - at > HOME_KEPT_MS) return false;
     const rows = this.homeRows({ ...mail, thread }, await this.markers(mail, thread));
     return !rows.some((row) => row.state != null || row.at >= since || at <= since);
   }
@@ -412,7 +413,7 @@ export class MailOutbox {
     if (home) {
       const found = await this.courier.sent(mail, home.at, home.asked).then((copy) => ({ copy }), () => undefined);
       if (this.row(mail.key)?.state !== "held") return;
-      if (!found || (home.unsure && !found.copy) || (found.copy && found.copy !== "earlier" && !await this.available(mail, found.copy))) {
+      if (!found || (home.unsure && !found.copy) || (found.copy && found.copy !== "earlier" && !await this.available(mail, found.copy).catch(() => false))) {
         // Tried again, it's looked for as the same reply, however long after.
         this.sql.exec(`INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked)
           SELECT ?, ?, ?, '', '', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mail_from_home WHERE key = ?)`,
@@ -442,7 +443,7 @@ export class MailOutbox {
     for (let i = 0; i < 2; i++) {
       if (i) await new Promise((resolve) => setTimeout(resolve, this.recheckMs));
       const copy = await this.lookup(mail, since, asked).catch(() => undefined);
-      if (copy && copy !== "earlier" && await this.available(mail, copy)) return this.sent(mail, copy);
+      if (copy && copy !== "earlier" && await this.available(mail, copy).catch(() => false)) return this.sent(mail, copy);
     }
     this.set(mail.key, "unsure", this.row(mail.key)?.error === AMBIGUOUS ? AMBIGUOUS : NO_ANSWER);
   }

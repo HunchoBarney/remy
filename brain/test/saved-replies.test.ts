@@ -935,11 +935,14 @@ test("a reply he turned down doesn't go from a Home that hasn't heard", async (t
 
 const fromHome = (item: string, text: string, more: Record<string, unknown> = {}) => ({ type: "feed.send", replies: [{ item, text, key: "compose-1", seen: [], ...more }] });
 
-for (const homeFirst of [false, true]) for (const scenario of ["confirmed", "pending", "later", "precise", "separate"]) {
+for (const homeFirst of [false, true]) for (const scenario of [
+  "confirmed", "pending", "later", "precise", "separate", ...(homeFirst ? ["expired", "later expired", "other mailbox", "legacy", "visible"] : []),
+]) {
   test("Home and standalone receipts: " + JSON.stringify({ homeFirst, scenario }), async (t) => {
     let now = Math.floor(Date.now() / 1000) * 1000;
     t.mock.method(Date, "now", () => now);
-    const { item, say, mine, composio, restart, replies, out, open, compose, desk } = await both(t, !homeFirst);
+    const expired = scenario.endsWith("expired"), other = scenario === "other mailbox";
+    const { item, say, mine, composio, restart, replies, out, open, compose, desk, inside } = await both(t, !homeFirst || expired);
     await open();
     let hidden = true;
     const run = mine.run.bind(mine);
@@ -952,7 +955,7 @@ for (const homeFirst of [false, true]) for (const scenario of ["confirmed", "pen
       }
       return data;
     });
-    const pending = scenario === "pending", later = scenario === "later" || scenario === "separate";
+    const pending = scenario === "pending", later = other || scenario.startsWith("later") || scenario === "separate";
     const mail = compose("Noon?", { key: "standalone-1", thread: undefined });
     const home = () => say(fromHome(item, mail.text));
     let draft = "", opened = "";
@@ -960,14 +963,19 @@ for (const homeFirst of [false, true]) for (const scenario of ["confirmed", "pen
       const unsure = !first || pending;
       composio.fault = (tool) => unsure && (tool === "GMAIL_REPLY_TO_THREAD" || tool === "GMAIL_SEND_EMAIL")
         ? first || later ? "lost" : { status: 503 } : undefined;
-      if (first === homeFirst) {
+      if (first && other) {
+        const hash = await sha256(JSON.stringify(["ca_other", "a", mail.to[0], mail.text]));
+        inside.feed.unsure("approval:another", hash, now);
+      } else if (first === homeFirst) {
         const result = await home();
         assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent], unsure ? [[], true] : [[item], undefined]);
+        if (scenario === "legacy") inside.feed.sql.exec("UPDATE feed_unsure SET text = ? WHERE item GLOB 'approval:*'", await sha256(mail.text));
       } else {
         if (homeFirst) {
           ({ draft, opened } = await say({ type: "mail.draft.save", compose: mail }));
           assert.ok(draft && opened);
         }
+        if (scenario === "visible") hidden = false;
         const box = desk().outbox;
         box.recheckMs = 0;
         await say({ type: "mail.send", compose: draft ? { ...mail, draft, opened } : mail, hold: 0 });
@@ -977,15 +985,21 @@ for (const homeFirst of [false, true]) for (const scenario of ["confirmed", "pen
       restart(true);
       now += 500;
     }
-    if (scenario === "later") {
+    if (scenario.startsWith("later")) {
       now += 1000;
       mine.messages.filter((m) => m.labels.includes("SENT")).at(-1)!.at = now;
+    }
+    if (expired) {
+      now += 991000;
+      await say({ type: "mail.outbox" });
+      assert.equal(inside.feed.sql.exec("SELECT id FROM mail_from_home").toArray().length, 0);
+      restart(true);
     }
     hidden = false;
     composio.fault = undefined;
     const checked = await say({ type: "mail.outbox", check: mail.key });
-    const result = await home();
-    assert.deepEqual([replies(), composio.of("GMAIL_SEND_EMAIL").length, out()], [[mail.text], 1, later ? [mail.text, mail.text] : [mail.text]]);
+    const result = other || expired ? undefined : await home();
+    assert.deepEqual([replies(), composio.of("GMAIL_SEND_EMAIL").length, out()], [other ? [] : [mail.text], 1, later && !other ? [mail.text, mail.text] : [mail.text]]);
     assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length],
       homeFirst ? later ? ["sent", undefined, 1] : ["unsure", opened, 0] : [pending ? "unsure" : "sent", undefined, 0]);
     if (!homeFirst || pending) assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent], later ? [[item], undefined] : [[], true]);
