@@ -1,5 +1,24 @@
 import type { Attendee, CalEvent, CalendarSource, PlanCache } from "./calendar.ts";
 
+const MAX_ATTENDEES = 50;
+export type OutlookPerson = { emailAddress?: { address?: unknown; name?: unknown }; type?: unknown; status?: { response?: unknown } };
+export type OutlookPeople = { attendees?: unknown; organizer?: OutlookPerson; isOrganizer?: unknown };
+
+export function guestList(attendees: Attendee[]) {
+  return attendees.length ? { attendees: attendees.filter((one, n) => n < MAX_ATTENDEES || one.you || one.organizer) } : {};
+}
+
+export function outlookGuestList(people: Attendee[], { attendees, organizer, isOrganizer }: OutlookPeople) {
+  if (attendees === undefined || (Array.isArray(attendees) && !attendees.length)) return {};
+  const missing = (person?: OutlookPerson | null) => {
+    const email = person?.emailAddress?.address;
+    return typeof email !== "string" || !email.trim() || email.trim().length > 500;
+  };
+  const incompleteGuests = people.length > MAX_ATTENDEES || (organizer && missing(organizer))
+    || !Array.isArray(attendees) || attendees.some((person: OutlookPerson | null) => person?.type === "resource" || missing(person));
+  return { ...(isOrganizer !== false ? { guests: true } : {}), ...guestList(people), ...(incompleteGuests ? { incompleteGuests } : {}) };
+}
+
 /** One event of a year: when it starts and ends, then 1 when it takes whole days, 2 when he declined it, 3 for both. */
 export type Mark = [start: number, end: number, kind?: number];
 /** A mark as it is saved: with its event's id, so one that moved leaves its old day. */

@@ -6673,7 +6673,9 @@ for (const change of ["same", "guests", "stop", "expired", "changed"]) test(`an 
   }
 });
 
-for (const change of ["same", "returning guest", "new guest", "stop"]) test(`an Outlook delete keeps the guests he saw through a Google create (${change})`, async (t) => {
+for (const change of [
+  "same", "returning guest", "new guest", "stop", "complete 50", "live 51", "month 51", "live missing", "month missing",
+]) test(`an Outlook delete keeps the guests he saw through a Google create (${change})`, async (t) => {
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });
   const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
@@ -6689,17 +6691,23 @@ for (const change of ["same", "returning guest", "new guest", "stop"]) test(`an 
     Promise.race([point.entered.promise, work.then(() => assert.fail("missed the held call: " + change))]);
   const returning = change === "returning guest";
   const added = returning || change === "new guest";
+  const liveOnly = change.startsWith("live ");
+  const overlap = change.startsWith("month ");
+  const full = change === "complete 50" || change.endsWith("51");
+  const guests = full ? Array.from({ length: 49 }, (_, i) => person("guest" + i)) : [person("A")];
+  const seen = [person("owner"), ...guests].map((p) => p.emailAddress.address.toLowerCase());
+  const extra = change.endsWith("missing") ? { emailAddress: { name: "No address" } } : person("B");
   let views = 0, deleting = false;
   const provider = homeReadProvider(async (tool) => {
     const done = (data: unknown) => Response.json({ result_type: "completed", data });
     if (tool === "OUTLOOK_LIST_CALENDARS") return done({ value: [{ id: "work", canEdit: true }] });
     if (tool !== "OUTLOOK_GET_CALENDAR_VIEW") return done({});
     const view = ++views;
-    if (view === 3) await hold(week);
-    if (view === 4) await hold(live);
+    if (view === 3 && !liveOnly) await hold(week);
+    if (view === (liveOnly ? 3 : 4)) await hold(live);
     if (view === 5) await hold(month);
-    const both = view === 1 && returning || view === 5 && added;
-    return done({ value: [{ ...row, attendees: both ? [person("A"), person("B")] : [person("A")] }] });
+    const changed = view === 1 && returning || view === 3 && liveOnly || view === 5 && (added || overlap);
+    return done({ value: [{ ...row, attendees: changed ? [...guests, extra] : guests }] });
   });
   const route = globalThis.fetch;
   globalThis.fetch = (async (input, init) => new URL(String(input)).pathname.endsWith("/connected_accounts")
@@ -6721,6 +6729,7 @@ for (const change of ["same", "returning guest", "new guest", "stop"]) test(`an 
     await read("day", 1);
     const [event] = sent.find((frame) => frame.id === "day").events;
     assert.equal(withB(), returning ? 1 : 0);
+    assert.equal(event.attendees.length, seen.length);
     const google = async (tool: string) => {
       if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "work", primary: true, accessRole: "owner" }] };
       assert.equal(tool, "GOOGLECALENDAR_CREATE_EVENT");
@@ -6732,11 +6741,22 @@ for (const change of ["same", "returning guest", "new guest", "stop"]) test(`an 
     }, "UTC", false, { account: { app: "googlecalendar", id: "other" }, key: accountKey("other"), writable: true, run: google });
     await wait(other, create);
     t.mock.timers.tick(60_000);
-    const earlier = read("week", 7);
-    await wait(week, earlier);
+    const earlier = liveOnly ? undefined : read("week", 7);
+    if (earlier) await wait(week, earlier);
     beforeCalendarDispatch(instance, "OUTLOOK_DELETE_CALENDAR_EVENT", async () => { deleting = true; });
-    const press = say({ type: "calendar.delete", id: "press", event, seen: ["a@example.test", "owner@example.test"] });
+    const press = say({ type: "calendar.delete", id: "press", event, seen });
     await wait(live, press);
+    if (liveOnly) {
+      other.release.resolve();
+      await create;
+      refill.release.resolve();
+      live.release.resolve();
+      await press;
+      assert.equal(deleting, false);
+      assert.equal(provider.calls.some(({ tool }) => tool === "OUTLOOK_DELETE_CALENDAR_EVENT"), false);
+      assert.equal(sent.find((frame) => frame.id === "press")?.type, "error");
+      return;
+    }
     t.mock.timers.tick(60_000);
     const newer = read("month", 28);
     await wait(month, newer);
@@ -6750,12 +6770,21 @@ for (const change of ["same", "returning guest", "new guest", "stop"]) test(`an 
     await create;
     assert.equal(instance.calendar.cached(event.id), true);
     assert.equal(withB(), Number(returning) + Number(added));
+    if (overlap || full) {
+      const [item] = sent.find((frame) => frame.id === "month").events;
+      assert.equal(item.attendees.length, full ? 50 : 3);
+      assert.equal("incompleteGuests" in item, false);
+      const pages = instance.calendar.cache.values<{ rows: { incompleteGuests?: boolean; attendees: unknown[] }[]; outdated?: boolean }>("cal:outlook:events:");
+      assert.equal(pages.some((page) => page.outdated && page.rows.some((row) => row.incompleteGuests)), overlap);
+      assert.ok(pages.every((page) => page.rows.every((row) => row.attendees.length <= 50)));
+    }
     if (change === "stop") await say({ type: "stop" });
     deleting = false;
     refill.release.resolve();
     await press;
-    assert.equal(provider.calls.filter(({ tool }) => tool === "OUTLOOK_DELETE_CALENDAR_EVENT").length, change === "same" ? 1 : 0);
-    assert.equal(sent.find((frame) => frame.id === "press")?.type, change === "same" ? "calendar" : "error");
+    const unchanged = change === "same" || change === "complete 50";
+    assert.equal(provider.calls.filter(({ tool }) => tool === "OUTLOOK_DELETE_CALENDAR_EVENT").length, unchanged ? 1 : 0);
+    assert.equal(sent.find((frame) => frame.id === "press")?.type, unchanged ? "calendar" : "error");
   } finally {
     for (const point of [week, live, month, refill, other]) point.release.resolve();
     provider.restore();

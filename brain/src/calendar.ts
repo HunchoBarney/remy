@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
 import { calendarReadFailure, type Check, googleCalendarEvidence, readPage } from "./calendar-behind.ts";
-import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
+import { guestList, guestsOn, markOf, markYears, outlookGuestList, type OutlookPeople, type OutlookPerson } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
 import { type CardMadeItem, type EventPress, PlanCache, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, Undos } from "./calendar-store.ts";
 import { DAY, endOfDay, type Execute, type Kept, googleCalendarPage, type GoogleEvent, googleEventId, line, list, type ReadCheck, type Related, time } from "./feed-core.ts";
@@ -65,7 +65,6 @@ const SEARCH_CALENDAR_PAGE_SIZE = 250;
 export const SEARCH_PAGES = 4;
 export const SEARCH_CALENDARS_AT_ONCE = 4;
 const SEARCH_RESULTS = 30;
-const MAX_ATTENDEES = 50;
 /** How long accepting an invite may take before its answer goes, then for each call. Together they fit in the time Home waits (ACCEPT_WAIT_MS). */
 export const ACCEPT_MS = { before: 15_000, read: 10_000, write: 20_000, reread: 10_000 };
 const GOOGLE_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", declined: "no", tentative: "maybe", needsAction: "pending" };
@@ -158,7 +157,7 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
-type ProviderEvent = CalEvent & { feedTitle?: string };
+type ProviderEvent = CalEvent & { feedTitle?: string; incompleteGuests?: boolean };
 type EventProof = { id: string; prefix: string; calendar: string; until: number; digest: string; deletion?: { guests: boolean } };
 const eventDigest = (event: Omit<ProviderEvent, "calendar">) => createHash("sha256").update(JSON.stringify(event)).digest("hex");
 type CalendarRead = { checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
@@ -168,12 +167,10 @@ type CachedPage<T> = CalendarPage<T> & { outdated?: true; row_origins?: number[]
 type CalendarData = Record<string, unknown> & { response_data?: Record<string, unknown> } | null;
 type WrittenEvent = { htmlLink?: string; id?: unknown; attendees?: unknown };
 type GoogleWrite = WrittenEvent & { response_data?: WrittenEvent } | null | undefined;
-type OutlookPerson = { emailAddress?: { address?: unknown; name?: unknown }; type?: unknown; status?: { response?: unknown } };
 type Coordinates = { latitude?: unknown; longitude?: unknown };
-type OutlookEvent = Record<string, unknown> & {
+type OutlookEvent = Record<string, unknown> & OutlookPeople & {
   start?: { dateTime?: unknown };
   end?: { dateTime?: unknown };
-  organizer?: OutlookPerson;
   location?: { displayName?: unknown; coordinates?: Coordinates };
   onlineMeeting?: { joinUrl?: unknown };
 };
@@ -255,15 +252,14 @@ export const CALENDAR_APPS: Record<string, {
       return calendarPage(data, data?.value ?? data?.events ?? data?.items, EVENT_PAGE_SIZE, incomplete).filter((event) => !event.isCancelled).map((event: OutlookEvent) => ({
         id: `outlook:${event.id}`, title: text(event.subject, 200) ?? "(no title)",
         start: instant(event.start?.dateTime, timeZone), end: instant(event.end?.dateTime, timeZone), ...(event.isAllDay ? { all_day: true } : {}), ...(event.seriesMasterId ? { repeats: true as const } : {}),
-        ...(event.isOrganizer !== false && list(event.attendees).length ? { guests: true } : {}),
-        ...(list(event.attendees).length ? guestList([
+        ...outlookGuestList([
           ...(event.organizer?.emailAddress ? [{ name: String(event.organizer.emailAddress.name || event.organizer.emailAddress.address || "Organizer"),
             ...optional({ email: text(event.organizer.emailAddress.address) }), status: "yes" as const, organizer: true, ...(event.isOrganizer === true ? { you: true } : {}) }] : []),
           ...list(event.attendees).filter((attendee: OutlookPerson) => attendee.type !== "resource" && attendee.emailAddress?.address !== event.organizer?.emailAddress?.address).map((attendee: OutlookPerson) => ({
             name: String(attendee.emailAddress?.name || attendee.emailAddress?.address || "Guest"),
             ...optional({ email: text(attendee.emailAddress?.address), status: OUTLOOK_STATUS[String(attendee.status?.response)] }),
           })),
-        ]) : {}),
+        ], event),
         ...optional({ place: text(event.location?.displayName), pin: pinOf(event.location?.coordinates), notes: text(event.bodyPreview, 2000), link: text(event.onlineMeeting?.joinUrl) }),
       }));
     },
@@ -367,9 +363,6 @@ function mentions(event: GoogleEvent, words: string[], him: (person: { email?: u
   const found = plain([event.summary, event.location, ...people].filter((value) => typeof value === "string").join("\n"));
   return words.every((word) => found.includes(word));
 }
-
-/** An event's guest list, at most MAX_ATTENDEES besides him and its organizer, or nothing when it has none. */
-const guestList = (attendees: Attendee[]): { attendees?: Attendee[] } => (attendees.length ? { attendees: attendees.filter((one, n) => n < MAX_ATTENDEES || one.you || one.organizer) } : {});
 
 /**
  * An event's times as an app's fields: exact instants, or for an all-day event its first day and the day after its last (both apps take the end as exclusive).
@@ -497,7 +490,7 @@ export class Calendar {
       return this.readEvents(calendar, run!, from, end, timeZone, route, route?.writable && calendar.default ? primaryRead : undefined, retry, checkToday)
         .then(({ rows: found, ...read }) => {
           const check: CalendarRead = checkToday && found.some((event) => event.end <= event.start) ? { ...read, incomplete: true } : read;
-          const events = found.map(({ attendees, feedTitle: _, ...event }) => {
+          const events = found.map(({ attendees, feedTitle: _, incompleteGuests: _incomplete, ...event }) => {
             const { marked, shown, holder } = guestsOn(calendar, attendees);
             return {
               ...event, calendar: calendar.id,
@@ -696,7 +689,7 @@ export class Calendar {
     return (shown, timeZone = "UTC") => {
       const { current: next, copies } = this.cachedCopies(id, prefix, deletion ? calendar : undefined);
       if (!valid() || next?.calendar !== calendar || eventDigest(next.cached) !== digest) return false;
-      if (deletion) return deletion.guests || !copies.some((copy) => copy.guests);
+      if (deletion) return !copies.some((copy) => copy.incompleteGuests || (!deletion.guests && copy.guests));
       if (!shown) return true;
       const event = next.cached;
       const at = (ms: number) => shown.all_day ? startOfDay(new Date(ms).toISOString().slice(0, 10), timeZone) : ms;
@@ -954,7 +947,7 @@ export class Calendar {
   deleteCheck(action: AppAction, { id, calendar }: Pick<CalEvent, "id" | "calendar">, bound?: EventPress) {
     const review = this.reviews.get(action), scope = calendar.slice("outlook:".length);
     const check = bound ?? this.press(id, eventKey("outlook"), scope);
-    return (live?: Omit<CalEvent, "calendar">, allows?: (copy: CalEvent) => boolean) => (review?.current() ?? true)
+    return (live?: Omit<CalEvent, "calendar">, allows?: (copy: ProviderEvent) => boolean) => (review?.current() ?? true)
       && (live && check.recheck ? check.match(scope + ":" + eventDigest(live)) : check.current())
       && (!allows || this.cachedCopies(id, eventKey("outlook"), scope).copies.every(allows));
   }

@@ -14,7 +14,8 @@ const people = (list: (string | undefined)[]) => createHash("sha256")
 export function deleteReview(calendar: Calendar, ask: Ask, { event, seen }: PressedDelete, press?: EventPress) {
   const current = calendar.deleteCheck(ask.action, event, press);
   const digest = people(seen);
-  const matches = (copy: Pick<CalEvent, "attendees">) => people((copy.attendees ?? []).map(({ email }) => email)) === digest;
+  const matches = (copy: Pick<CalEvent, "attendees"> & { incompleteGuests?: boolean }) =>
+    !copy.incompleteGuests && people((copy.attendees ?? []).map(({ email }) => email)) === digest;
   return { current, matches, canDispatch: (read?: boolean) => current(undefined, read ? undefined : matches) };
 }
 
