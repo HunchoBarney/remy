@@ -9,6 +9,7 @@ import type { Inbound, Outbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { toInbox } from "@/components/mail/actions"
 import type { MailRow } from "@/lib/mail"
+import { composeOf } from "@/lib/mail-compose"
 import { setMailRoom } from "@/lib/mail-folders"
 import { RemyProvider } from "@/state"
 import { MailPage } from "@/views/mail"
@@ -48,6 +49,68 @@ async function open(change = (message: Inbound) => message, scene: Parameters<ty
 }
 const see = (check: () => void) => vi.waitFor(async () => { await act(async () => { await new Promise((done) => setTimeout(done, 20)) }); check() }, 5_000)
 const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button")].find((one) => one.textContent === name || one.getAttribute("aria-label") === name || one.getAttribute("title") === name)
+
+test("choosing between two Alexes keeps the address, not its position in the suggestions", async () => {
+  const { client, of } = await open(undefined, "empty")
+  await see(() => {
+    expect(client.mail.desk?.snapshot().accounts).toBeTruthy()
+    expect(client.state.apps.some(app => app.slug === "gmail" && app.status === "connected")).toBe(true)
+  })
+  const desk = client.mail.desk!
+  const east = "alex.east@example.com", west = "alex.west@example.com"
+  const display = { app: "gmail", id: "display", handle: "participant@example.com" }
+  const refresh = (...emails: string[]) => act(() => client.contacts.set({
+    mac: emails.map(email => ({ id: email, name: "Alex", organization: "", emails: [email], phones: [] })),
+    work: [{ ...display, name: display.handle, title: "Lunch", at: 1 }],
+    names: [{ ...display, name: "Alex" }],
+  }))
+  act(() => { desk.write({ subject: "Lunch", text: "How is noon?" }) })
+  await see(() => expect(document.querySelector("[data-mail-writer]")).toBeTruthy())
+  const writer = document.querySelector<HTMLElement>("[data-mail-writer]")!
+  const field = writer.querySelector<HTMLInputElement>("input[role=combobox]")!
+  const preview = () => composeOf(desk.snapshot().composers[writer.dataset.mailWriter!])
+  const type = (text: string) => act(() => {
+    field.blur()
+    field.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text)
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const key = (key: string) => act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })) })
+  const selected = () => writer.querySelector('[role=option][aria-selected=true]')?.textContent
+
+  refresh(east, west)
+  expect(client.contacts.people(client.state.apps).named.some(person => person.name === "Alex" && person.emails.includes(display.handle))).toBe(true)
+  type("Alex")
+  expect(writer.querySelectorAll("[role=option]")).toHaveLength(2)
+  expect(writer.textContent).toContain("Choose an address")
+  expect(selected()).toBeUndefined()
+  key("Enter")
+  key("Tab")
+  expect(field.value).toBe("Alex")
+  expect(preview().to).toEqual([])
+
+  key("ArrowUp")
+  expect(selected()).toContain(west)
+  refresh(east)
+  key("Enter")
+  expect(preview().to).toEqual([])
+  refresh(east, west)
+  key("ArrowDown")
+  key("ArrowUp")
+  expect(selected()).toContain(west)
+  refresh("alex.central@example.com", east, west)
+  expect(selected()).toContain(west)
+  key("Enter")
+  refresh(east)
+  expect(writer.textContent).toContain(west)
+  expect(preview().to).toEqual([west])
+
+  refresh("alex@example.com.au")
+  type("alex@example.com")
+  key("Enter")
+  expect(preview().to).toEqual([west, "alex@example.com"])
+  expect(of("mail.send")).toEqual([])
+}, 20_000)
 
 test("⌘Enter sends to the address still being typed, and never without one that isn't finished", async () => {
   const { client, of } = await open()

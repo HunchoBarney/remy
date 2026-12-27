@@ -16,7 +16,7 @@ export function Recipients({ ref, label, value, onChange, text = "", onText, aut
   const { people } = useDirectory()
   const accounts = useMail((state) => state.accounts)
   const [on, setOn] = useState(false)
-  const [at, setAt] = useState(0)
+  const [choice, setChoice] = useState<string>()
   const field = useRef<HTMLInputElement>(null)
   const id = useId()
   const { known, suggest } = useMemo(() => {
@@ -24,11 +24,12 @@ export function Recipients({ ref, label, value, onChange, text = "", onText, aut
     return { known, suggest: on ? (query: string, omit: string[]) => matchPeople(known, query, omit) : undefined }
   }, [people, desk, accounts, on])
   const found = suggest && text.trim() ? suggest(text, without ?? value) : []
-  const nameOf = (email: string) => known.get(email.toLowerCase())?.name || email
+  const at = choice ? found.findIndex((person) => sameAddress(person.email, choice)) : found.length === 1 && !isAddress(text) ? 0 : -1
+  const choose = found.length > 0 && at < 0 && !isAddress(text)
   const add = (emails: string[], rest = "") => {
     onChange([...value, ...emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)], known)
     onText(rest || undefined)
-    setAt(0)
+    setChoice(undefined)
   }
   const take = (person: Known) => add([person.email])
   const commit = () => { const { found, rest } = readAddresses(text); if (found.length) add(found, rest); return !rest }
@@ -39,33 +40,39 @@ export function Recipients({ ref, label, value, onChange, text = "", onText, aut
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
         {value.map((email) => (
           <span key={email} title={email} className={cn("flex h-6 max-w-full items-center gap-1 rounded-full bg-foreground/[0.07] pr-1 pl-2.5 text-small/[16px]", !isAddress(email) && "text-destructive")}>
-            <span className="truncate">{nameOf(email)}</span>
-            <button type="button" tabIndex={-1} aria-label={"Remove " + nameOf(email)} onClick={() => onChange(value.filter((one) => one !== email), known)} className="grid size-4 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"><X className="size-2.5" /></button>
+            <span className="truncate">{email}</span>
+            <button type="button" tabIndex={-1} aria-label={"Remove " + email} onClick={() => onChange(value.filter((one) => one !== email), known)} className="grid size-4 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"><X className="size-2.5" /></button>
           </span>
         ))}
-        <input ref={field} id={id} value={text} placeholder={without && label} autoFocus={autoFocus} autoComplete="off" spellCheck={false} role="combobox" aria-expanded={found.length > 0} aria-controls={id + "-list"} aria-activedescendant={found.length ? `${id}-${at}` : undefined}
+        <input ref={field} id={id} value={text} placeholder={without && label} autoFocus={autoFocus} autoComplete="off" spellCheck={false} role="combobox" aria-expanded={found.length > 0} aria-controls={id + "-list"} aria-activedescendant={at >= 0 ? `${id}-${at}` : undefined}
           className={cn("h-6 min-w-24 flex-1 bg-transparent text-body outline-none placeholder:text-muted-foreground", without && "h-[22px]")}
           onFocus={() => setOn(true)}
           onBlur={() => { commit(); setOn(false) }}
-          onChange={(e) => { const next = e.target.value; setAt(0); if (/[,;\n]/.test(next)) { const { found, rest } = readAddresses(next); add(found, rest) } else onText(next || undefined) }}
+          onChange={(e) => { const next = e.target.value; setChoice(undefined); if (/[,;\n]/.test(next)) { const { found, rest } = readAddresses(next); add(found, rest) } else onText(next || undefined) }}
           onPaste={(e) => { const { found, rest } = readAddresses(e.clipboardData.getData("text")); if (found.length) { e.preventDefault(); add(found, rest) } }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
-            if (found.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); setAt((at + (e.key === "ArrowDown" ? 1 : found.length - 1)) % found.length) }
-            else if ((e.key === "Enter" && !e.metaKey) || (e.key === "Tab" && text.trim())) {
+            if (found.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+              e.preventDefault()
+              const down = e.key === "ArrowDown"
+              const next = at < 0 ? (down ? 0 : found.length - 1) : (at + (down ? 1 : -1) + found.length) % found.length
+              setChoice(found[next].email)
+            } else if ((e.key === "Enter" && !e.metaKey) || (e.key === "Tab" && text.trim())) {
               if (found[at]) { e.preventDefault(); take(found[at]) }
               else if (isAddress(text)) { e.preventDefault(); commit() }
+              else if (choose && e.key === "Enter") e.preventDefault()
             } else if (e.key === "Backspace" && !text) onChange(value.slice(0, -1), known)
-            else if (e.key === "Escape" && found.length) { e.stopPropagation(); e.preventDefault(); onText() }
+            else if (e.key === "Escape" && found.length) { e.stopPropagation(); e.preventDefault(); setChoice(undefined); onText() }
           }} />
       </div>
       {children}
       {found.length > 0 && (
         <ul id={id + "-list"} role="listbox" className={cn("absolute top-full left-10 z-30 w-[min(320px,calc(100%-2.5rem))] rounded-xl bg-popover p-1 shadow-lg ring-1 ring-foreground/10", without && "left-0 w-full")}>
+          {choose && <li role="presentation" className="px-2 py-1 text-small text-muted-foreground">Choose an address</li>}
           {found.map((person, i) => (
-            <li key={person.email} id={`${id}-${i}`} role="option" aria-selected={i === at} onMouseDown={(e) => { e.preventDefault(); take(person) }} onMouseMove={() => setAt(i)} className={cn("flex items-center gap-2 rounded-lg px-2 py-1.5", i === at && "bg-accent")}>
+            <li key={person.email} id={`${id}-${i}`} role="option" aria-selected={i === at} onMouseDown={(e) => { e.preventDefault(); take(person) }} className={cn("flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-accent", i === at && "bg-accent")}>
               <PersonAvatar person={{ name: person.name || person.email }} size="sm" />
-              <span className="min-w-0"><span className="block truncate leading-4">{person.name || person.email}</span>{person.name && <span className="block truncate text-small text-muted-foreground">{person.email}</span>}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]"><span className="block leading-4">{person.name || person.email}</span>{person.name && <span className="block text-small text-muted-foreground">{person.email}</span>}</span>
             </li>
           ))}
         </ul>
