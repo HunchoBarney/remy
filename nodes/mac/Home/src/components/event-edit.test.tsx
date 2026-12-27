@@ -106,6 +106,108 @@ it("says which dates a change is for, and sends the one he picked", async () => 
   expect(last("event.save")).toMatchObject({ scope: "all", change: { title: "Budget" } })
 })
 
+it("won’t save a skipped or repeated local time, then sends just the corrected occurrence", async () => {
+  vi.stubEnv("TZ", "America/Los_Angeles")
+  try {
+    const { type, press, last, count, field, button, text } = await open(weekly)
+    await type("Start date", "2027-03-14")
+    await type("Start time", "02:30")
+    expect(text()).toContain("clock skips that start time")
+    expect(button("Save").disabled).toBe(true)
+    await press("Save")
+    await type("Start date", "2027-11-07")
+    await type("Start time", "01:30")
+    expect(text()).toContain("start time happens twice")
+    expect(button("Save").disabled).toBe(true)
+    await press("Save")
+    await type("Start time", "00:30")
+    expect(text()).toContain("end time happens twice")
+    expect(button("Save").disabled).toBe(true)
+    expect(count("event.save")).toBe(0)
+
+    await type("Start time", "02:30")
+    expect(field("End time").value).toBe("03:30")
+    await press("Save")
+    expect(count("event.save")).toBe(1)
+    expect(last("event.save")).toMatchObject({
+      scope: "one", change: { start: Date.parse("2027-11-07T10:30Z"), end: Date.parse("2027-11-07T11:30Z"), all_day: false },
+    })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+it.each([
+  { name: "blank after a skipped time", original: "2027-03-07T10:30Z", extend: "", day: "2027-03-14", blank: true, fix: "04:30", start: "11:30", end: "12:30" },
+  { name: "longer draft through a skipped time", original: "2027-03-07T10:30Z", extend: "04:30", day: "2027-03-14", blank: false, fix: "03:30", start: "10:30", end: "12:30" },
+  { name: "longer draft through a repeated time", original: "2027-10-31T08:30Z", extend: "03:30", day: "2027-11-07", blank: true, fix: "02:30", start: "10:30", end: "12:30" },
+])("keeps the last valid duration: $name", async ({ original, extend, day, blank, fix, start, end }) => {
+  vi.stubEnv("TZ", "America/Los_Angeles")
+  try {
+    const { type, button, press, count, last } = await open({ ...weekly, start: Date.parse(original), end: Date.parse(original) + 3_600_000 })
+    if (extend) await type("End time", extend)
+    await type("Start date", day)
+    expect(button("Save").disabled).toBe(true)
+    if (blank) {
+      await type("Start time", "")
+      expect(button("Save").disabled).toBe(true)
+    }
+    await type("Start time", fix)
+    await press("Save")
+    expect(count("event.save")).toBe(1)
+    expect(last("event.save")).toMatchObject({
+      scope: "one", change: { start: Date.parse(`${day}T${start}Z`), end: Date.parse(`${day}T${end}Z`), all_day: false },
+    })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+it.each([
+  { extend: false, shown: "10:00", expected: "2027-01-06T18:00Z" },
+  { extend: true, shown: "10:30", expected: "2027-01-06T18:30Z" },
+])("keeps the displayed end at $shown when moving a start with seconds", async ({ extend, shown, expected }) => {
+  vi.stubEnv("TZ", "America/Los_Angeles")
+  try {
+    const { type, press, field, last } = await open({ ...weekly, start: Date.parse("2027-01-05T17:00:01Z"), end: Date.parse("2027-01-05T18:00Z") })
+    if (extend) await type("End time", shown)
+    expect(field("Start time").value).toBe("09:00")
+    expect(field("End time").value).toBe(shown)
+    await type("Start date", "2027-01-06")
+    expect(field("End time").value).toBe(shown)
+    await press("Save")
+    expect(last("event.save")).toMatchObject({ scope: "one", change: { start: Date.parse("2027-01-06T17:00Z"), end: Date.parse(expected), all_day: false } })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+it("keeps the exact second 01:30 when editing only the end", async () => {
+  vi.stubEnv("TZ", "America/Los_Angeles")
+  try {
+    const start = Date.parse("2027-11-07T09:30Z")
+    const { type, press, last } = await open({ ...weekly, start, end: Date.parse("2027-11-07T10:30Z") })
+    await type("End time", "03:00")
+    await press("Save")
+    expect(last("event.save")).toMatchObject({ scope: "one", change: { start, end: Date.parse("2027-11-07T11:00Z"), all_day: false } })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+it("moves two whole days across spring forward without adding an hour or a day", async () => {
+  vi.stubEnv("TZ", "America/Los_Angeles")
+  try {
+    const { type, press, last, field } = await open({ ...weekly, all_day: true, start: Date.parse("2027-03-07T08:00Z"), end: Date.parse("2027-03-09T08:00Z") })
+    await type("Start date", "2027-03-14")
+    expect(field("End date").value).toBe("2027-03-15")
+    await press("Save")
+    expect(last("event.save")).toMatchObject({ scope: "one", change: { start: Date.parse("2027-03-14T08:00Z"), end: Date.parse("2027-03-16T07:00Z"), all_day: true } })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
 it("reads the event again after a save it couldn't confirm, keeps what Google lacks, and tries again as the same change", async () => {
   const { type, press, last, push, opened, text, count, button, client } = await open()
   await type("Title", "Budget")
