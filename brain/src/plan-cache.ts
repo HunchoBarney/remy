@@ -1,5 +1,6 @@
-import { FEED_CACHE_MS } from "./feed.ts";
 import type { Sql } from "./memory.ts";
+
+const PLAN_CACHE_MS = 60 * 60 * 1000;
 
 /** Words for the person when a calendar or task change can't be made; the window shows them as they are. */
 export class Refusal extends Error {
@@ -10,7 +11,7 @@ const providerPage = /^cal:(?:outlook(?::~[^~]+~)?|googlecalendar(?::~[^~]+~)?(?
 type CachedRead = { checked_at?: number; oldest_at?: number };
 type ProviderPage = { at: number; value: CachedRead & { rows: unknown[]; carried_at?: number[]; outdated?: true } };
 
-/** Each read is reused for FEED_CACHE_MS, like the feed's. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
+/** Each read is reused for an hour by default. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
 export class PlanCache {
   /** Bumped by every drop, so a read that started before it doesn't put back what was dropped. */
   private generation = 0;
@@ -20,7 +21,7 @@ export class PlanCache {
   private readonly providerPages = new Map<string, ProviderPage>();
   private readonly root: PlanCache;
   /** How long a read is reused, in ms. */
-  readonly keeps = FEED_CACHE_MS;
+  readonly keeps = PLAN_CACHE_MS;
 
   /** `scope`: the accounts an agent was given. What was read with them is kept apart from what every account shows. */
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, private readonly scope = "", shared?: PlanCache) {
@@ -79,7 +80,7 @@ export class PlanCache {
     return this.scope ? key.replace(/^\w+:\w+/, `$&:~${this.scope}~`) : key;
   }
 
-  async read<T>(name: string, find: () => Promise<T>, ttl = FEED_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
+  async read<T>(name: string, find: () => Promise<T>, ttl = PLAN_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
     const key = this.own(name), provider = providerPage.test(key);
     const pending = this.root.refreshing.get(key);
     if (pending) return pending as Promise<T>;
@@ -110,7 +111,7 @@ export class PlanCache {
       this.root.providerPages.set(key, { at, value: value as ProviderPage["value"] });
     } else {
       this.expireCalendars(now);
-      this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", now - FEED_CACHE_MS);
+      this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", now - PLAN_CACHE_MS);
       if (now - at >= this.keeps) return value;
       this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, at, JSON.stringify(value));
     }
