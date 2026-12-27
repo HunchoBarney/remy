@@ -143,12 +143,12 @@ describe("Devices", () => {
     expect(group("Active tasks")?.textContent).toContain("At capacity" + capacity)
     expect(group("Active tasks")?.textContent).toContain("Paused task" + paused)
     expect(group("Active tasks")?.textContent).toContain("Lost taskProgress unconfirmed · Production Mac is offline")
-    expect(group("Recent tasks")?.textContent).toContain("Failed task" + failure)
+    expect(group("Recent tasks")?.textContent).toContain("Failed taskFailed · " + failure)
     expect(group("Active tasks")?.textContent).not.toContain("Waiting for this computer")
     update({ syncing: true })
     expect(group("Active tasks")?.textContent).toContain("At capacityLast reported: " + capacity)
     expect(group("Active tasks")?.textContent).toContain("Paused taskLast reported: " + paused)
-    expect(group("Recent tasks")?.textContent).toContain("Failed taskLast reported: " + failure)
+    expect(group("Recent tasks")?.textContent).toContain("Failed taskLast reported: Failed · " + failure)
   })
 
   it.each(["cold", "restored"])("waits for a successful directory retry before naming a %s PC", (start) => {

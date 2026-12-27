@@ -22,13 +22,15 @@ export function Devices({ route }: { route: Route }) {
 }
 
 function taskStatus(task: Thread, current: boolean, online: boolean) {
-  const reported = task.step && (current ? task.step : "Last reported: " + task.step)
+  const state = task.state && stateWords[task.state]
+  const detail = task.step && state && !live(task.state) && task.step !== state ? state + " · " + task.step : task.step
+  const reported = detail && (current ? detail : "Last reported: " + detail)
   if (task.state === "running" && (!current || !online || task.lost)) {
     return reported && (task.lost || task.stopping) ? "Progress unconfirmed · " + reported : "Progress unconfirmed"
   }
   if (reported) return reported
   if (task.state === "queued" && current && !online) return "Waiting for this computer"
-  return task.state && stateWords[task.state]
+  return state
 }
 
 const row = "flex w-full items-center gap-3 px-3.5 py-2.5 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted first:rounded-t-[16px] last:rounded-b-[16px]"
