@@ -2373,6 +2373,54 @@ for (const deferred of [false, true]) for (const text of [NEW, OLD]) {
   });
 }
 
+for (const enabled of [false, true]) for (const named of [false, true]) {
+  test("review after a Home replay still owns the draft: " + JSON.stringify({ enabled, named }), async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const { item, saved, sql, say, mine, restart, compose, desk, asksAgain, replies, out, home } = await homeWithSave(t, enabled);
+    sql.exec("UPDATE feed_saved SET tried = ?", item);
+    if (enabled) sql.exec("UPDATE mail_from_home SET id = ?, draft = ?, unsure = 1", crypto.randomUUID(), saved.draft);
+    else sql.exec("DELETE FROM feed_unsure WHERE item GLOB 'approval:*'");
+    restart(enabled);
+    assert.deepEqual((await home()).sent, [item]);
+    now += 5000;
+    const newer = await asksAgain(now - 1000);
+    const sent = mine.messages.find((one) => one.labels.includes("SENT"))!;
+    restart(true);
+    const old = compose(NEW, named ? { draft: saved.draft } : {});
+    await say({ type: "mail.send", compose: old, hold: 0 });
+    await desk().outbox.run();
+    restart(true);
+    assert.deepEqual([replies(), out(), mine.drafts.has(saved.draft)], [[NEW], [NEW], true]);
+    const key = "compose-2";
+    const later = await say({ type: "mail.draft.save", compose: compose(NEW, { key, draft: saved.draft }), base: saved.version });
+    assert.equal(later.draft, saved.draft);
+    const answer = await say(fromHome(newer.id, NEW, { key, saved: later.version, seen: ["a1", sent.id] }));
+    assert.deepEqual([answer.sent, replies(), out()], [[newer.id], [NEW, NEW], [NEW, NEW]]);
+  });
+}
+
+for (const named of [false, true]) test("confirming an old reply is not a new answer on Home: " + named, async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { save, reply, row, say, compose, mine, restart, desk, asksAgain, replies, out } = await both(t);
+  const draft = await save(NEW);
+  await reply(NEW, { saved: (await row()).saved_reply.version });
+  const sent = mine.messages.find((one) => one.labels.includes("SENT"))!;
+  now += 5000;
+  const newer = await asksAgain(now - 1000);
+  const key = "compose-2";
+  const later = await say({ type: "mail.draft.save", compose: compose(OLD, { key }), base: 0 });
+  assert.ok(later.draft && later.draft !== draft);
+  restart();
+  await say({ type: "mail.send", compose: compose(NEW, named ? { draft } : {}), hold: 0 });
+  await desk().outbox.run();
+  assert.deepEqual([replies(), out(), mine.drafts.has(later.draft)], [[NEW], [NEW], true]);
+  restart();
+  const answer = await say(fromHome(newer.id, OLD, { key, saved: later.version, seen: ["a1", sent.id] }));
+  assert.deepEqual([answer.sent, replies(), out()], [[newer.id], [NEW, OLD], [NEW, OLD]]);
+});
+
 test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {
   const { say, mine, composio, replies, out, compose, item, inside } = await both(t);
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW) });
