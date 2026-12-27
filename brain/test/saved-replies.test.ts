@@ -1325,7 +1325,30 @@ test("a refused second approval doesn't erase the first while Gmail's Sent copy 
   assert.equal(replies().length, 2);
 });
 
-for (const mode of ["preview", "short", "absent", "unreadable", "missing ID", "preview only"]) {
+for (const whole of [true, false]) for (const same of [true, false]) {
+  test("another recipient's mail does not block a distinct approval: " + JSON.stringify({ whole, same }), async (t) => {
+    const { item, say, mine, composio, restart, replies, open } = await both(t);
+    await open();
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+    assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+    const other = mine.add({ from: mine.address, thread: "a", to: "sam@acme.example", text: same ? NEW : "Other", at: Date.now(), labels: ["SENT"] });
+    mine.whole = whole;
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") for (const row of data.messages) if (row.messageId === other.id) delete row.messageText;
+      return data;
+    });
+    restart();
+    composio.fault = undefined;
+    const replay = await say(fromHome(item, NEW));
+    assert.deepEqual([replay.sent, replay.failed[0].maybe_sent, replies()], [[], true, [NEW]]);
+    const fresh = await say(fromHome(item, "Later", { key: "compose-later" }));
+    assert.deepEqual([fresh.sent, replies(), composio.of("GMAIL_DELETE_DRAFT").length], [[item], [NEW, "Later"], 0]);
+  });
+}
+
+for (const mode of ["preview", "short", "absent", "unreadable", "missing ID", "preview only", "newline", "clipped", "different", "missing recipient", "invalid recipient"]) {
   test("Home checks the full Sent copy without messageText: " + mode, async (t) => {
     const { item, say, mine, composio, restart, replies, out } = await both(t);
     const thread = mine.thread.bind(mine);
@@ -1338,7 +1361,10 @@ for (const mode of ["preview", "short", "absent", "unreadable", "missing ID", "p
     t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
       const data = run(tool, args) as any;
       if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") for (const row of data.messages) if (row.labelIds.includes("SENT")) {
-        delete row.messageText;
+        if (mode === "newline") row.messageText = NEW + "\r\n";
+        else if (mode === "clipped") row.messageText = NEW.slice(0, 7);
+        else if (mode === "different") row.messageText = row.preview.body = "Other";
+        else if (!mode.endsWith("recipient")) delete row.messageText;
         if (mode === "short") row.preview.body = NEW.slice(0, 3);
         if (mode === "absent") delete row.preview;
         if (mode === "missing ID") delete row.messageId;
@@ -1347,11 +1373,16 @@ for (const mode of ["preview", "short", "absent", "unreadable", "missing ID", "p
         delete data.messageText;
         delete data.payload;
       }
+      if (mode.endsWith("recipient") && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") {
+        delete data.to;
+        data.payload.headers = data.payload.headers.filter((h: any) => h.name !== "To");
+        if (mode === "invalid recipient") data.to = "not-an-address";
+      }
       return data;
     });
     composio.fault = (tool) => mode === "unreadable" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" ? { status: 503 } : undefined;
     const checked = await say(fromHome(item, NEW, { key: "compose-2" }));
-    const proven = ["preview", "short", "absent"].includes(mode);
+    const proven = ["preview", "short", "absent", "newline", "clipped", "different"].includes(mode);
     assert.deepEqual([replies(), out(), checked.sent, checked.failed?.[0]?.maybe_sent], [[NEW], [NEW], proven ? [item] : [], proven ? undefined : true]);
     if (mode !== "missing ID") assert.ok(composio.of("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").some(({ args }) => args.format === "full" && mine.get(args.message_id)?.labels.includes("SENT")));
   });

@@ -384,10 +384,10 @@ for (const delayed of [false, true]) test(`a new message keeps a different Remy 
   }
 });
 
-for (const mode of ["page", "last page", "unidentified", "preview", "unreadable", "truncated", "partial"]) {
+for (const mode of ["page", "last page", "unidentified", "preview", "unreadable", "truncated", "partial", "newline page", "clipped page", "different page", "subject page", "no subject page", "no recipient page", "no Cc page", "no size page", "other"]) {
   test("Check Sent requires complete standalone results: " + mode, async (t) => {
     const { ask, send, mine, composio, restart, rest } = setup();
-    const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+    const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", ...(mode === "no Cc page" && { cc: ["cc@acme.example"] }), ...(mode === "no size page" && { files: [{ key: "menu", name: "menu.pdf", mime: "application/pdf", size: 10 }] }) };
     const { draft, opened } = await ask({ type: "mail.draft.save", compose: original });
     assert.ok(draft && opened);
     const reopened = { ...original, draft, opened, key: "compose-2" };
@@ -403,6 +403,21 @@ for (const mode of ["page", "last page", "unidentified", "preview", "unreadable"
           delete data.messages[0].messageText;
           if (mode === "truncated") data.messages[0].preview.body = "No";
         }
+        if (args.page_token) {
+          const row = data.messages[0];
+          if (mode === "newline page") row.messageText += "\r\n";
+          if (mode === "clipped page") row.messageText = "No";
+          if (mode === "different page") row.messageText = row.preview.body = "Elsewhere";
+          if (mode === "subject page") row.subject = "Something else";
+        }
+      }
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && !hidden && args.message_id === copy.id) {
+        if (mode === "no size page") delete data.payload.parts[1].body.size;
+        const field = mode === "no recipient page" ? "To" : mode === "no subject page" ? "Subject" : mode === "no Cc page" ? "Cc" : undefined;
+        if (field) {
+          delete data[field.toLowerCase()];
+          data.payload.headers = data.payload.headers.filter((h: any) => h.name !== field);
+        }
       }
       return data;
     });
@@ -410,14 +425,15 @@ for (const mode of ["page", "last page", "unidentified", "preview", "unreadable"
     await send(reopened);
     assert.deepEqual([(await rest())[0].state, mine.drafts.get(draft)], ["unsure", opened]);
     restart();
-    hidden = false;
     const copy = mine.messages.find((one) => one.labels.includes("SENT"))!;
-    if (mode.endsWith("page")) for (let i = 1; i <= (mode === "page" ? 19 : 20); i++) mine.add({ ...copy, id: "other" + i, text: "Elsewhere", at: copy.at + i });
-    if (["page", "unidentified", "unreadable"].includes(mode)) mine.add({ ...copy, id: "second", at: copy.at + 25 });
+    hidden = false;
+    if (mode.endsWith("page")) for (let i = 1; i <= (mode === "last page" ? 20 : 19); i++) mine.add({ ...copy, id: "other" + i, text: "Elsewhere", at: copy.at + i });
+    if ((mode.endsWith("page") && mode !== "last page") || ["unidentified", "unreadable"].includes(mode)) mine.add({ ...copy, id: "second", at: copy.at + 25 });
+    if (mode === "other") mine.add({ ...copy, id: "unrelated", text: "Other", at: copy.at + 25 });
     composio.fault = (tool, _account, args) => mode === "unreadable" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === "second" ? { status: 503 } : undefined;
     const checked = await ask({ type: "mail.outbox", check: reopened.key });
     if (mode.endsWith("page")) assert.ok(composio.of("GMAIL_FETCH_EMAILS").some(({ args }) => args.page_token === "20"));
-    const verified = mode === "preview" || mode === "truncated" || mode === "last page";
+    const verified = mode === "preview" || mode === "truncated" || mode === "last page" || mode === "other";
     assert.equal(checked.checked, verified ? reopened.key : undefined);
     assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, composio.of("GMAIL_SEND_EMAIL").length],
       [verified ? "sent" : "unsure", verified ? undefined : opened, verified ? 1 : 0, 1]);
