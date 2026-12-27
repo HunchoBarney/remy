@@ -384,6 +384,44 @@ for (const delayed of [false, true]) test(`a new message keeps a different Remy 
   }
 });
 
+for (const mode of ["page", "unidentified", "preview", "unreadable", "truncated", "partial"]) {
+  test("Check Sent requires complete standalone results: " + mode, async (t) => {
+    const { ask, send, mine, composio, restart, rest } = setup();
+    const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose: original });
+    assert.ok(draft && opened);
+    const reopened = { ...original, draft, opened, key: "compose-2" };
+    const run = mine.run.bind(mine);
+    let hidden = true;
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_FETCH_EMAILS") {
+        if (hidden) return { messages: [] };
+        if (mode === "partial") data.next_page_token = "more";
+        if (mode === "unidentified") delete data.messages[0].messageId;
+        if (["preview", "truncated", "unreadable"].includes(mode)) {
+          delete data.messages[0].messageText;
+          if (mode === "truncated") data.messages[0].preview.body = "No";
+        }
+      }
+      return data;
+    });
+    composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+    await send(reopened);
+    assert.deepEqual([(await rest())[0].state, mine.drafts.get(draft)], ["unsure", opened]);
+    restart();
+    hidden = false;
+    const copy = mine.messages.find((one) => one.labels.includes("SENT"))!;
+    if (mode === "page") for (let i = 1; i < 20; i++) mine.add({ ...copy, id: "other" + i, text: "Elsewhere", at: copy.at + i });
+    if (["page", "unidentified", "unreadable"].includes(mode)) mine.add({ ...copy, id: "second", at: copy.at + 25 });
+    composio.fault = (tool, _account, args) => mode === "unreadable" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === "second" ? { status: 503 } : undefined;
+    const checked = await ask({ type: "mail.outbox", check: reopened.key });
+    const verified = mode === "preview" || mode === "truncated";
+    assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, composio.of("GMAIL_SEND_EMAIL").length],
+      [verified ? "sent" : "unsure", verified ? undefined : opened, verified ? 1 : 0, 1]);
+  });
+}
+
 for (const delayed of [false, true]) test(`a new message can change keys before ${delayed ? "Check Sent" : "delivery"} and retire only the approved save`, async (t) => {
   for (const when of ["reopened", "edited", "undo", "undo with replacement"]) {
     const { ask, send, mine, composio, restart, rest } = setup();

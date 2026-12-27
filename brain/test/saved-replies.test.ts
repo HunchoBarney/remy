@@ -1003,6 +1003,14 @@ for (const homeFirst of [false, true]) for (const scenario of [
     assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length],
       homeFirst ? later ? ["sent", undefined, 1] : ["unsure", opened, 0] : [pending ? "unsure" : "sent", undefined, 0]);
     if (!homeFirst || pending) assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent], later ? [[item], undefined] : [[], true]);
+    if (!homeFirst && (scenario === "confirmed" || scenario === "precise")) {
+      const later = () => say(fromHome(item, "Later", { key: "compose-later" }));
+      composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" ? { status: 503 } : undefined;
+      assert.equal((await later()).failed[0].maybe_sent, true);
+      assert.deepEqual(replies(), [mail.text]);
+      composio.fault = undefined;
+      assert.deepEqual([(await later()).sent, replies(), out()], [[item], [mail.text, "Later"], [mail.text, "Later"]]);
+    }
   });
 }
 
@@ -1098,8 +1106,8 @@ for (const incomplete of ["page", "repeated ID"]) {
   });
 }
 
-for (const position of [0, 2]) for (const failure of ["missing", "corrupt", "failed"]) {
-  test("a fresh reply still waits for every earlier copy: " + JSON.stringify({ position, failure }), async (t) => {
+for (const summary of [true, false]) for (const position of [0, 2]) for (const failure of ["missing", "corrupt", "failed"]) {
+  test("a fresh reply still waits for every earlier copy: " + JSON.stringify({ summary, position, failure }), async (t) => {
     const { item, say, mine, composio, restart, replies, open, inside } = await both(t);
     await open();
     composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
@@ -1110,6 +1118,7 @@ for (const position of [0, 2]) for (const failure of ["missing", "corrupt", "fai
     const run = mine.run.bind(mine);
     t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
       const data = run(tool, args) as any;
+      if (!summary && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") for (const row of data.messages) if (row.messageId === copies[position].id) delete row.messageText;
       if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === copies[position].id) {
         if (failure === "missing") delete data.messageId;
         if (failure === "corrupt") data.payload.parts[0].parts[0].body.data = "!";
@@ -1315,6 +1324,38 @@ test("a refused second approval doesn't erase the first while Gmail's Sent copy 
   assert.deepEqual((await say(fromHome(item, NEW))).sent, [item]);
   assert.equal(replies().length, 2);
 });
+
+for (const mode of ["preview", "short", "absent", "unreadable", "missing ID", "preview only"]) {
+  test("Home checks the full Sent copy without messageText: " + mode, async (t) => {
+    const { item, say, mine, composio, restart, replies, out } = await both(t);
+    const thread = mine.thread.bind(mine);
+    const hidden = t.mock.method(mine, "thread", (id: string) => thread(id).filter((one) => !one.labels.includes("SENT")));
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+    assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+    restart();
+    hidden.mock.restore();
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") for (const row of data.messages) if (row.labelIds.includes("SENT")) {
+        delete row.messageText;
+        if (mode === "short") row.preview.body = NEW.slice(0, 3);
+        if (mode === "absent") delete row.preview;
+        if (mode === "missing ID") delete row.messageId;
+      }
+      if (mode === "preview only" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") {
+        delete data.messageText;
+        delete data.payload;
+      }
+      return data;
+    });
+    composio.fault = (tool) => mode === "unreadable" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" ? { status: 503 } : undefined;
+    const checked = await say(fromHome(item, NEW, { key: "compose-2" }));
+    const proven = ["preview", "short", "absent"].includes(mode);
+    assert.deepEqual([replies(), out(), checked.sent, checked.failed?.[0]?.maybe_sent], [[NEW], [NEW], proven ? [item] : [], proven ? undefined : true]);
+    if (mode !== "missing ID") assert.ok(composio.of("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").some(({ args }) => args.format === "full" && mine.get(args.message_id)?.labels.includes("SENT")));
+  });
+}
 
 for (const keyed of [true, false]) test(`replaying a Home ${keyed ? "compose key" : "request"} after restart waits for the accepted reply to appear in Sent`, async (t) => {
   const { item, say, sent, mine, composio, restart, replies, out } = await both(t);
