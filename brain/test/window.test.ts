@@ -6504,7 +6504,7 @@ test("the same window can ask again at the original RSVP cutoff without reviving
 
 test("a scoped Google move keeps its evidence through account lookup and the final dispatch check", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  for (const change of ["sign out at lookup", "cold disconnect", "identical", "changed", "expired"]) {
+  for (const change of ["Outlook at lookup", "sign out at lookup", "cold disconnect", "identical", "changed", "expired"]) {
     const { instance, sent, say } = home();
     await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
     const now = Date.now();
@@ -6515,15 +6515,22 @@ test("a scoped Google move keeps its evidence through account lookup and the fin
     const route = { account: { app: "googlecalendar", id: "work" }, key: accountKey("work"), writable: true, run: read };
     const today = () => instance.calendar.get(["googlecalendar"], read, now, now + DAY, "UTC", true, route, undefined, true);
     const [event] = (await today()).events;
-    if (change === "sign out at lookup" || change === "cold disconnect") instance.calendar.forget(route);
+    if (change.endsWith("at lookup") || change === "cold disconnect") instance.calendar.forget(route);
     const writes: string[] = [];
     t.mock.method(instance, "cloudReads", async (_home: unknown, _check: boolean, canDispatch?: () => boolean) => {
+      if (change === "Outlook at lookup") {
+        await instance.calendar.create(["outlook"], async (tool) => {
+          if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "other", canEdit: true }] };
+          assert.equal(tool, "OUTLOOK_CALENDAR_CREATE_EVENT");
+          return {};
+        }, { calendar: "outlook:other", title: "Other", start: now + HOUR, end: now + 2 * HOUR }, "UTC");
+      }
       if (change === "sign out at lookup") instance.calendar.cache.clearCalendarEvents();
       const run = async (tool: string) => {
         if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return read(tool);
         if (tool === "GOOGLECALENDAR_EVENTS_GET") return { response_data: row };
         if (change === "cold disconnect") instance.calendar.invalidate("googlecalendar", route.key);
-        else {
+        else if (change !== "Outlook at lookup") {
           t.mock.timers.tick(10 * 60_000);
           if (change === "changed") row.summary = "Changed";
           await today();
@@ -6537,7 +6544,7 @@ test("a scoped Google move keeps its evidence through account lookup and the fin
     });
     t.mock.method(instance, "calendarNow", async () => ({}));
     await say({ type: "calendar.update", id: "move", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } });
-    const success = change === "identical";
+    const success = change === "identical" || change === "Outlook at lookup";
     assert.deepEqual(writes, success ? ["GOOGLECALENDAR_PATCH_EVENT"] : [], change);
     assert.equal(sent.find((frame) => frame.id === "move")?.type, success ? "calendar" : "error", change);
   }

@@ -364,6 +364,46 @@ test("unanswered Calendar questions bind the whole event without keeping the eve
   }
 });
 
+test("a cold or outdated Outlook delete can finish across a Google create, but not an Outlook reset", async () => {
+  for (const state of ["cold", "outdated", "reset"]) {
+    const { calendar, route } = invitation();
+    const at = (hours: number) => ({ dateTime: new Date(NOW + hours * HOUR).toISOString() });
+    const late = { id: "late", subject: "Reading", start: at(80), end: at(81) };
+    const read = async (tool: string) => tool === "OUTLOOK_LIST_CALENDARS"
+      ? { value: [{ id: "work", name: "Work" }] } : { value: [late] };
+    const [shown] = (await calendar.get(["outlook"], read, ...WEEK, "UTC")).events;
+    if (state === "outdated") {
+      const earlier = async (tool: string) => tool === "OUTLOOK_LIST_CALENDARS"
+        ? read(tool) : { value: [{ id: "early", subject: "New", start: at(2), end: at(3) }] };
+      assert.equal((await calendar.get(["outlook"], earlier, NOW, NOW + 3 * DAY, "UTC", true, undefined, undefined, true)).behind, true);
+    } else calendar.invalidate("outlook");
+    const ask = calendar.remove(shown, "UTC", undefined, true);
+    assert.ok("prompt" in ask);
+    assert.equal(calendar.reviews.has(ask.action), false);
+    const writes: string[] = [];
+    const create = async (tool: string) => {
+      if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "me@example.com", primary: true, accessRole: "owner" }] };
+      writes.push(tool);
+      return {};
+    };
+    const run = async (tool: string) => {
+      if (tool === "OUTLOOK_GET_CALENDAR_VIEW") {
+        await calendar.create(["googlecalendar"], create, {
+          calendar: "googlecalendar:account:me@example.com", title: "Other", start: NOW + HOUR, end: NOW + 2 * HOUR,
+        }, "UTC", false, { ...route, run: create });
+        if (state === "reset") calendar.invalidate("outlook");
+        return read(tool);
+      }
+      writes.push(tool);
+      return {};
+    };
+    const pressed = deletePressed(calendar, ask, { event: shown, seen: [] }, run, "UTC", () => false);
+    if (state === "reset") await assert.rejects(pressed, /changed/);
+    else await pressed;
+    assert.deepEqual(writes, state === "reset" ? ["GOOGLECALENDAR_CREATE_EVENT"] : ["GOOGLECALENDAR_CREATE_EVENT", "OUTLOOK_DELETE_CALENDAR_EVENT"]);
+  }
+});
+
 test("an unrelated Today change leaves an Outlook press to the live attendee check, never a legacy question", async () => {
   const wall = (at: number) => ({ dateTime: new Date(at).toISOString().slice(0, 19) });
   const item = (id: string, at: number) => ({ id, subject: "A".repeat(199) + " B", start: wall(at), end: wall(at + HOUR) });
