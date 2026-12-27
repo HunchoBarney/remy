@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -395,3 +396,63 @@ for (const lost of [false, true]) {
     assert.deepEqual(core.orders(), []);
   });
 }
+
+test("confirmed absence after a failed first publication leaves no staged fingerprint", { skip }, async (t) => {
+  const { core, put, start, root } = await withFiles(t);
+  const { engine } = listener();
+  start(engine);
+  await core.online();
+  const file = put("first.txt", Buffer.from("first"));
+  const dir = join(root, "runner", "local-copies");
+  const rename = fs.renameSync;
+  let staged: string | undefined;
+  const stop = t.mock.method(fs, "renameSync", (from: string, to: string) => {
+    if (!staged && from === to + ".next" && to.startsWith(dir)) {
+      staged = readFileSync(from, "utf8");
+      throw new Error("stopped");
+    }
+    rename(from, to);
+  });
+  syncBuiltinESMExports();
+  let work: string;
+  try {
+    const thread = core.thread(core.project({ checks: [] }), "once", { files: [file] });
+    work = core.runs(thread)[0]!.id;
+    assert.equal((await core.ended(work)).state, "failed");
+  } finally {
+    stop.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(Object.keys(JSON.parse(staged!)), [file]);
+  assert.equal(existsSync(join(root, "runner", "files", work, file, "first.txt")), false);
+  core.change({ op: "file.delete", file });
+  const order = core.orders().find(({ command }) => command.op === "forget")!;
+  await core.wait("confirmed absence", () => !core.orders().some(({ n }) => n === order.n));
+  assert.ok(core.heard.some((m) => m.type === "runner.accept" && m.command === order.command.command && !m.error));
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("reopening unfinished work retires only the edited attachment's fingerprint", { skip }, async (t) => {
+  const { core, put, start, root } = await withFiles(t);
+  const { engine, given } = listener();
+  const runner = start(engine);
+  await core.online();
+  const first = put("first.txt", Buffer.from("first")), other = put("other.txt", Buffer.from("other"));
+  const thread = core.thread(core.project({ checks: [] }), "Look at both", { files: [first, other] });
+  await core.wait("both copies", () => given.length === 1);
+  const [path, beside] = paths(given[0]!);
+  const work = core.runs(thread)[0]!.id;
+  const record = join(root, "runner", "local-copies", work);
+  const before = JSON.parse(readFileSync(record, "utf8"));
+  assert.ok(before[first] && before[other]);
+  writeFileSync(path!, "edits");
+  await runner.close();
+  start(engine);
+  await core.wait("unfinished work replayed", () => given.length === 2);
+  assert.deepEqual(paths(given[1]!), [beside]);
+  assert.equal(readFileSync(path!, "utf8"), "edits");
+  assert.equal(readFileSync(beside!, "utf8"), "other");
+  assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), { [other]: before[other] });
+  core.change({ op: "thread.send", thread, text: "stop now" });
+  assert.equal((await core.ended(work)).state, "done");
+});

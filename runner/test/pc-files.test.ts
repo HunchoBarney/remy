@@ -261,3 +261,66 @@ test("an uncertain staged record is never overwritten during retirement", (t) =>
   assert.ok(existsSync(record));
   assert.equal(readFileSync(path, "utf8"), "edits");
 });
+
+for (const cut of ["renameSync", "linkSync"] as const) {
+  test(`an addition interrupted at ${cut} keeps only its verified neighbor`, (t) => {
+    const { root, run, work, id, record, saved, begin, restart, path } = fixture(t);
+    const other = "fil_" + randomUUID();
+    const dir = join(root, "files", work, other);
+    mkdirSync(dir);
+    const second = join(dir, "second.txt");
+    const neighbor = download(run, other, dir + ".1.2", second);
+    neighbor.append(Buffer.from("other"));
+    neighbor.publish();
+    neighbor.close();
+    const before = saved();
+    const copy = begin();
+    const stop = t.mock.method(fs, cut, () => { throw new Error("stopped"); });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => copy.publish(), /stopped/);
+      const written = cut === "renameSync" ? record + ".next" : record;
+      assert.ok(JSON.parse(readFileSync(written, "utf8"))[id]);
+    } finally {
+      stop.mock.restore();
+      syncBuiltinESMExports();
+      copy.close();
+    }
+    assert.equal(existsSync(path), false);
+    assert.equal(existsSync(record + ".next"), false);
+    assert.deepEqual(saved(), before);
+    restart().forget([id]);
+    assert.equal(readFileSync(second, "utf8"), "other");
+    assert.deepEqual(saved(), before);
+    restart().forget([other]);
+    assert.equal(existsSync(second), false);
+  });
+}
+
+test("a staged record alone never authorizes removing a matching file", (t) => {
+  const { id, record, path, begin, restart } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  renameSync(record, record + ".next");
+  assert.throws(() => restart().forget([id]), /confirm/);
+  assert.equal(readFileSync(path, "utf8"), "first");
+  assert.equal(existsSync(record + ".next"), false);
+});
+
+test("an interrupted read is not evidence of a changed copy", async (t) => {
+  const { root, work, id, path, saved, begin, run } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  const before = saved();
+  const store = new PcFiles(join(root, "files"), ({ read }) => {
+    store.got({ type: "file", read, error: "unavailable" });
+  }, new Map([[work, run]]));
+  await store.bring({
+    work, runId: work, text: "Read", files: [{ id, name: "task.txt", size: 5, type: "text/plain" }],
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(saved(), before);
+  assert.equal(readFileSync(path, "utf8"), "first");
+});
