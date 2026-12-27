@@ -709,6 +709,7 @@ export class CoreSource implements WorkSource {
     copy.begin(log, { events: pages.reverse().flat(), more })
     this.changed()
     this.persist(reply.changes)
+    void this.count()
   }
 
   /** Shows one log: watched first, so nothing falls between the read and the next event. */
@@ -763,8 +764,12 @@ export class CoreSource implements WorkSource {
   }
 
   private take({ changes = [], events = [], revision }: Pick<Reply, "changes" | "events"> & { revision?: number }) {
-    if (revision !== undefined) events = events.filter(({ log }) => log.startsWith("thr_") ||
-      (revision > this.syncedAt && revision >= (this.copy.get("issue", log)?.revision ?? 0)))
+    if (revision !== undefined && events.length) {
+      const starts = new Map<string, number>()
+      events.forEach(({ log, seq }, i) => { if (seq === 1 && !log.startsWith("thr_")) starts.set(log, i) })
+      events = events.filter(({ log }, i) => log.startsWith("thr_") ||
+        (i >= (starts.get(log) ?? 0) && revision > this.syncedAt && revision >= (this.copy.get("issue", log)?.revision ?? 0)))
+    }
     this.spend(changes, (id) => this.copy.has("runner", id))
     this.apply(changes)
     for (const change of changes) if (change.kind === "file" && "gone" in change) this.carrier.forget(change.gone)

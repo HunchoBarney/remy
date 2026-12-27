@@ -1831,6 +1831,29 @@ it("replaces a watched discussion even when the import lands just after the sync
   expect(h.read().issues[0]).toMatchObject({ title: "Replacement", body: "New details", comments: [{ text: "New" }] })
 })
 
+it("ignores a previous issue's edits batched ahead of the replacement already read", async () => {
+  const h = await open()
+  await h.connect()
+  const draft = { key: "BUG-11", title: "Export", source: { app: "tracker", id: "11" } }
+  const note = (text: string) => ({ from: "me", text, at: 1000 })
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ ...draft, comments: [note("Old")] }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  const first = h.read().issues[0].comments![0]
+  h.drop()
+  const edit = h.elsewhere({ op: "issue.comment.update", issue, seq: first.seq, comment: first.id, was: first.text, text: "Old correction" })
+  const tail = h.elsewhere({ op: "issue.comment", issue, text: "Old tail" })
+  h.elsewhere({ op: "issue.delete", issue })
+  const next = h.elsewhere({ op: "issue.import", issues: [{ ...draft, comments: [note("New")] }] })
+  await settle()
+  await h.connect()
+  const comments = () => h.read().issues.find(i => i.id === issue)?.comments?.map(c => c.text)
+  expect(comments()).toEqual(["New"])
+  const added = h.elsewhere({ op: "issue.comment", issue, text: "More" })
+  h.push({ type: "core.changed", revision: added.revision, changes: added.changes, events: [...edit.events!, ...tail.events!, ...next.events!, ...added.events!] })
+  await vi.waitFor(() => expect(comments()).toEqual(["New", "More"]))
+})
+
 it("keeps the first loaded comment across a second drop during history recovery", async () => {
   const h = await open()
   await h.connect()
@@ -1880,6 +1903,27 @@ it("finds and loads conversations older than the first ones", async () => {
   await h.source.older()!()
   expect(h.read().threads).toHaveLength(270)
   expect(h.source.older()).toBeUndefined()
+})
+
+it("counts an older project's task when opening its issue brings the task into view", async () => {
+  const h = await open()
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Plan the launch", project } }).made!
+  const task = h.elsewhere({ op: "thread.create", issue, project, text: "Check the dates" }).made!
+  h.core.change((work) => {
+    const run = h.runOf(task)
+    work.moveRun(run.id, "running")
+    h.core.store.set("run", h.core.store.need("run", run.id), { usage: { input: 30, output: 10 } })
+    work.moveRun(run.id, "done")
+    h.core.store.set("thread", h.core.store.need("thread", task), { last_at: 1 })
+  })
+  for (let n = 0; n < 200; n++) h.elsewhere({ op: "run.stop", thread: h.elsewhere({ op: "thread.create", text: "Later " + n }).made! })
+  await settle()
+  await h.connect()
+  const shown = () => h.read().threads.find((t) => t.id === task)
+  expect(shown()).toBeUndefined()
+  h.source.open(issue)
+  await vi.waitFor(() => expect(shown()?.spent).toMatchObject({ tokens: 40, runs: 1, reported: 1 }))
 })
 
 it("counts a project task's tokens only once every run of it is here", async () => {
