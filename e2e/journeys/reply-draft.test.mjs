@@ -50,6 +50,7 @@ test("on Home, his words wait on the card for that draft, and go once it's gone 
 
   outbox.length = 0
   const dana = mail(rig, "Dana Wu", "Contract")
+  const startFrame = rig.mac.frames.length
   rig.services.begins({ ...dana, body: BEGUN })
   dialog = await card(/^Dana Wu/)
   await dialog.getByText(/Your unsent reply is in/).waitFor()
@@ -57,7 +58,17 @@ test("on Home, his words wait on the card for that draft, and go once it's gone 
   await me.shot("home-begun-before")
   await dialog.getByText(BEGUN, { exact: true }).waitFor()
   await dialog.getByRole("button", { name: "Keep this one" }).click()
-  await until("Gmail has only the one he kept", () => dana.drafts().join() === "Both are fine.")
+  await until("Gmail has only the one he kept", () => dana.drafts().join() === "Both are fine.").catch((error) => {
+    const events = rig.mac.frames.slice(startFrame).map(({ message }) => message)
+    const saves = events.filter((m) => m.type === "mail.draft.save").map((m) => ({
+      chosen: m.compose.text === "Both are fine.", pinned: !!m.compose.opened, draft: !!m.compose.draft, base: m.base,
+      answer: events.find((one) => one !== m && one.id === m.id)?.type,
+    }))
+    const views = events.flatMap((m) => [m.item, ...(Array.isArray(m.items) ? m.items : [])].filter((one) => one?.saved_reply?.thread === dana.thread)
+      .map((one) => [one.saved_reply.version, !!one.draft, one.saved_reply.alternative === BEGUN]))
+    t.diagnostic(JSON.stringify({ saves, views, inGmail: dana.drafts().map((text) => text === BEGUN ? "original" : text === "Both are fine." ? "chosen" : "other") }))
+    throw error
+  })
   await send()
   await until("the reply he kept never went", () => outbox.length)
   assert.deepEqual(outbox.map(({ to, body }) => [to, body]), [[dana.to, "Both are fine."]])

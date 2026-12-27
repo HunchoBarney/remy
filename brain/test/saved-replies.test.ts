@@ -28,7 +28,7 @@ const unclear = (fault: Fault) => {
 };
 
 /** Kay's Home and Mail on one brain, with Dana's question waiting and Remy's suggested reply to it. */
-async function both(t: TestContext) {
+async function both(t: TestContext, mail = true) {
   for (const name of ["log", "warn", "error"] as const) t.mock.method(console, name, () => {});
   const composio = new FakeComposio();
   const mine = composio.connect("ca_work", new FakeMailbox("kay@work.example"));
@@ -44,7 +44,7 @@ async function both(t: TestContext) {
       delete: async (keys: string | string[]) => [keys].flat().filter((key) => stored.delete(key)).length,
     },
     getWebSockets: () => sockets, waitUntil: (promise: Promise<unknown>) => { pending.push(promise); },
-  } as never, { COMPOSIO_API_KEY: "key", DIRECTORY: directory, MAIL_VIEW: "on" } as never);
+  } as never, { COMPOSIO_API_KEY: "key", DIRECTORY: directory, MAIL_VIEW: mail ? "on" : "off" } as never);
   const inside = instance as any;
   const homes = [inside];
   t.after(() => { for (const one of homes) for (const timer of one.mailDesk?.desk.outbox.timers.values() ?? []) clearTimeout(timer); });
@@ -68,7 +68,11 @@ async function both(t: TestContext) {
   const compose = (text: string, more: Record<string, unknown> = {}) => ({ key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text, thread: "a", ...more });
   return {
     composio, mine, inside, item, sent, row, say, settle, compose,
-    restart: () => { homes.push(instance = new Home(inside.ctx, inside.env)); },
+    restart: (enabled?: boolean) => {
+      instance = new Home(inside.ctx, enabled === undefined ? inside.env : { ...inside.env, MAIL_VIEW: enabled ? "on" : "off" });
+      homes.push(instance);
+      return instance as any;
+    },
     /** Another email from Dana in the same conversation, on Home. */
     asksAgain: async (at: number) => {
       mine.add({ id: "a2", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "Still sure?", at, labels: ["INBOX", "UNREAD"] });
@@ -1722,6 +1726,66 @@ for (const second of ["lost", "refused"]) test(`replaying the first Home approva
   hidden = false;
   const replay = await press("compose-1");
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, replies().length], second === "lost" ? [[], true, 2] : [[item], undefined, 2], JSON.stringify({ counts, replay: [replay.type, replay.sent, replay.failed] }));
+});
+
+for (const homeFirst of [true, false]) for (const rival of ["confirmed", "later", "pending", "empty"]) test(`Home and standalone Mail check the same Sent evidence across restart: Home first ${homeFirst}, ${rival}`, async (t) => {
+  const first = Math.floor(Date.now() / 1000) * 1000;
+  let now = first, hidden = true;
+  t.mock.method(Date, "now", () => now);
+  const { mine, inside, item, say, compose, composio, restart } = await both(t, !homeFirst);
+  let current = inside;
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const data = run(tool, args) as any;
+    if (!homeFirst && tool === "GMAIL_SEND_EMAIL") mine.get(data.id)!.thread = data.threadId = "a";
+    if (tool.startsWith("GMAIL_FETCH_")) {
+      if (hidden && data.messages) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+      for (const one of data.messages ?? [data]) if (one.labelIds?.includes("SENT")) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+    }
+    return data;
+  };
+  const home = () => say(fromHome(item, "Noon?", { key: "compose-home" }));
+  const mail = compose("Noon?", { key: "compose-mail", thread: undefined });
+  let draft: string | undefined, revision: string | undefined;
+  const send = async () => {
+    if (!draft) ({ draft, revision } = await say({ type: "mail.draft.save", compose: mail }));
+    assert.ok(draft && revision);
+    const result = await say({ type: "mail.send", compose: { ...mail, draft, opened: revision }, hold: 10_000 });
+    assert.equal(result.type, "mail.outbox");
+    const box = current.mailDesk.desk.outbox;
+    box.recheckMs = 1;
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
+    await box.run();
+    return box.item(mail.key).state;
+  };
+  const pending = rival === "pending" || rival === "empty";
+  const tool = homeFirst ? "GMAIL_REPLY_TO_THREAD" : "GMAIL_SEND_EMAIL";
+  composio.fault = (name) => name === tool && pending ? "lost" : undefined;
+  if (homeFirst) assert.deepEqual((await home()).sent, pending ? [] : [item]);
+  else assert.equal(await send(), pending ? "unsure" : "sent");
+  const a = mine.messages.find((one) => one.labels.includes("SENT"))!;
+  assert.equal(a.subject, "Re: Contract");
+  assert.equal(a.thread, "a");
+  if (pending) a.at = first + 1000;
+  current = restart(homeFirst);
+  now += 500;
+  const other = homeFirst ? "GMAIL_SEND_EMAIL" : "GMAIL_REPLY_TO_THREAD";
+  composio.fault = (name) => name !== other ? undefined : rival === "later" ? "lost" : { status: 503 };
+  if (homeFirst) assert.equal(await send(), "unsure");
+  else assert.equal((await home()).failed?.[0].maybe_sent, true);
+  if (rival === "later") mine.messages.find((one) => one.labels.includes("SENT") && one !== a)!.at = first + 1000;
+  now += 1000;
+  current = restart(homeFirst);
+  hidden = rival === "empty";
+  composio.fault = undefined;
+  if (homeFirst) {
+    const state = await send();
+    assert.deepEqual([state, mine.drafts.get(draft!), composio.of("GMAIL_DELETE_DRAFT").length], rival === "later" ? ["sent", undefined, 1] : ["unsure", revision, 0]);
+  } else {
+    const result = await home();
+    assert.deepEqual([result.sent, result.failed?.[0].maybe_sent], rival === "later" ? [[item], undefined] : [[], true]);
+  }
+  assert.deepEqual([composio.of(tool).length, composio.of(other).length], [1, 1]);
 });
 
 for (const prune of [true, false]) test(`Home's reply cannot settle an independent new message after restart, pruned: ${prune}`, async (t) => {
