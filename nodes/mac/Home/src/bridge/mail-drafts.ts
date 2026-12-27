@@ -304,7 +304,7 @@ export class MailDrafts {
   private missed(key: string, text: string, { kind, message }: Error & { kind?: string }) {
     const composer = this.desk.composers()[key]
     // He sent it, or another in its place, somewhere this window hadn't heard of.
-    if (Object.values(OVER_ERROR).includes(message)) return composer && this.end(composer, composer.touched === true || composer.text !== text)
+    if (Object.values(OVER_ERROR).includes(message)) return composer && this.end(composer, composer.pressed === "changed" || composer.touched === true || composer.text !== text)
     const was = this.failed.get(key)
     const { times, refused } = was?.text === text ? was : { times: 0, refused: 0 }
     this.failed.set(key, { times: times + 1, text, refused: refused + Number(kind === "answer") })

@@ -2481,9 +2481,9 @@ for (const missing of ["summary", "full", "third"]) test(`a Sent preview with no
   }
 });
 
-for (const enabled of [true, false]) for (const timing of ["later", "rounded answer", "rounded question", "same second", "before"]) test(`Home checks its original answer after restart with no refresh: Mail ${enabled}, ${timing}`, async (t) => {
+for (const enabled of [true, false]) for (const timing of ["later", "rounded answer", "rounded question", "same second", "overlap", "before"]) test(`Home checks its original answer after restart with no refresh: Mail ${enabled}, ${timing}`, async (t) => {
   const start = Math.floor(Date.now() / 1000) * 1000;
-  let now = start;
+  let now = start + (timing === "overlap" ? 5 : 0);
   t.mock.method(Date, "now", () => now);
   const { mine, item, say, composio, restart, replies, out, said } = await both(t, enabled);
   const press = () => say(fromHome(item, NEW));
@@ -2492,9 +2492,9 @@ for (const enabled of [true, false]) for (const timing of ["later", "rounded ans
   assert.equal((await press()).failed?.[0].maybe_sent, true);
   assert.deepEqual(out(), answered ? [NEW] : []);
   composio.fault = undefined;
-  const next = start + (timing === "same second" ? 0 : 1000);
+  const next = start + (["same second", "overlap"].includes(timing) ? 0 : 1000);
   now += 5000;
-  mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Tomorrow too?", at: next + (["same second", "rounded question"].includes(timing) ? 0 : 19) });
+  mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Tomorrow too?", at: next + (["same second", "overlap", "rounded question"].includes(timing) ? 0 : 19) });
   if (!answered) mine.add({ id: "s2", thread: "a", from: mine.address, to: "dana@acme.example", labels: ["SENT"], text: NEW, at: next + (timing === "rounded answer" ? 0 : 32) });
   const run = mine.run.bind(mine);
   mine.run = (tool, args) => {
@@ -2517,11 +2517,11 @@ for (const enabled of [true, false]) for (const timing of ["later", "rounded ans
   assert.deepEqual([out(), replies(), composio.of("GMAIL_DELETE_DRAFT")], [[NEW], [NEW], []]);
 });
 
-for (const source of ["Home", "Mail"]) for (const changed of [true, false]) test(`a recovered ${source} delivery only retires the original revision: changed ${changed}`, async (t) => {
+for (const source of ["Home", "Home after restart", "Mail"]) for (const changed of [true, false]) test(`a recovered ${source} delivery only retires the original revision: changed ${changed}`, async (t) => {
   const { mine, item, say, compose, composio, restart, replies, out, inside } = await both(t);
   const { draft, version, revision } = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
   const press = async (current: typeof inside) => {
-    if (source === "Home") {
+    if (source !== "Mail") {
       const answer = await say(fromHome(item, NEW, { over: version }));
       return answer.failed?.[0].maybe_sent ? "unsure" : answer.sent?.includes(item) ? "sent" : "failed";
     }
@@ -2539,10 +2539,11 @@ for (const source of ["Home", "Mail"]) for (const changed of [true, false]) test
   if (changed) mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW, attachment: { s3key: "new", name: "annex.pdf", mimetype: "application/pdf" } });
   const current = mine.drafts.get(draft)!;
   assert.equal(current !== revision, changed);
-  assert.equal(await press(restart()), "sent");
+  assert.equal(await press(source === "Home" ? inside : restart()), "sent");
   restart();
   await say({ type: "mail.thread", account: work, thread: "a" });
-  assert.deepEqual([out(), replies(), [...mine.drafts], composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], [NEW], changed ? [[draft, current]] : [], Number(!changed)]);
+  const keep = changed || source === "Home after restart";
+  assert.deepEqual([out(), replies(), [...mine.drafts], composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], [NEW], keep ? [[draft, current]] : [], Number(!keep)]);
   if (changed) assert.deepEqual(mine.get(current)?.files?.map(({ id }) => id), ["new"]);
 });
 
