@@ -179,16 +179,21 @@ export const replied = (id: string, item: Source, words: string, state: DidState
   why: state === "done" ? "You pressed Send." : state === "failed" ? `You pressed Send, but ${appName(item.app)} didn't take it.` : `You pressed Send, but ${appName(item.app)} didn't say whether it went out.`,
 });
 
-export function recordedReply(sql: Sql, items: Set<string>, text: string) {
-  if (!items.size || !sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'did'").toArray().length) return;
+export function recordedReplies(sql: Sql, items: Set<string>, text: string) {
+  const matches: { item: string; id: string; at: number }[] = [];
+  if (!items.size || !sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'did'").toArray().length) return matches;
   const lf = text.replace(/\r\n/g, "\n");
   const forms = new Set([text, lf, lf.replace(/\n/g, "\r\n")]);
-  for (const row of sql.exec(`SELECT key, at, json_extract(data, '$.item.id') AS item FROM did
-    WHERE app = 'gmail' AND key IS NOT NULL AND json_extract(data, '$.state') = 'done' ORDER BY at DESC, rowid DESC`).toArray()) {
+  for (const row of sql.exec(`SELECT id, key, at, json_extract(data, '$.item.id') AS item FROM did
+    WHERE app = 'gmail' AND key IS NOT NULL AND json_valid(data) AND json_extract(data, '$.state') = 'done'`).toArray()) {
     const item = String(row.item);
     if (!items.has(item)) continue;
-    for (const words of forms) if (row.key === hashed(keyOf({ type: "reply", item, words }))) return Number(row.at);
+    for (const words of forms) if (row.key === hashed(keyOf({ type: "reply", item, words }))) {
+      matches.push({ item, id: String(row.id), at: Number(row.at) });
+      break;
+    }
   }
+  return matches;
 }
 
 /** A message from the Mail view, once Gmail has it, refused it or never said. */

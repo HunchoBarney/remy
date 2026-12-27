@@ -3106,3 +3106,44 @@ for (const missing of ["hold", "sender", "incoming", "none"]) test("a second Mai
   assert.equal(await check("compose-2"), missing === "none" ? "sent" : "unsure");
   assert.deepEqual([replies(), said("mail.replied").length, composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], 0, 0]);
 });
+
+for (const enabled of [false, true]) for (const evict of [false, true]) test("one rounded Home copy with an unresolved second send: " + JSON.stringify({ enabled, evict }), async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000;
+  t.mock.method(Date, "now", () => now);
+  const { inside, say, item, open, mine, replies, composio, restart, out, said } = await both(t, enabled);
+  await open();
+  const press = (key: string) => say(fromHome(item, NEW, { key: "compose-" + key }));
+  assert.deepEqual((await press("A")).sent, [item]);
+  const sql = inside.feed.sql;
+  assert.equal(sql.exec("SELECT 1 FROM feed_unsure").toArray().length, 0);
+  now += 500;
+  if (evict) {
+    sql.exec(`WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 2000)
+      INSERT INTO did(id, at, agent, data) SELECT 'noise:' || n, ?, 'remy', '{"state":"done","text":"other"}' FROM ids`, now);
+    inside.record.prune();
+    assert.equal(sql.exec("SELECT 1 FROM did WHERE app = 'gmail'").toArray().length, 0);
+  }
+  const run = mine.run.bind(mine);
+  let hidden = true;
+  t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+    const data = run(tool, args) as any;
+    if (hidden && data?.messages) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+    for (const one of data?.messages ?? [data]) if (one?.labelIds?.includes("SENT") && one.messageTimestamp) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+    return data;
+  });
+  composio.fault = (tool) => {
+    if (tool !== "GMAIL_REPLY_TO_THREAD") return;
+    hidden = false;
+    return { status: 503 };
+  };
+  assert.equal((await press("B")).failed[0].maybe_sent, true);
+  const pending = inside.feed.unsent(item);
+  assert.ok(pending);
+  composio.fault = undefined;
+  for (const key of ["B", "C"]) {
+    restart(enabled);
+    const result = await press(key);
+    assert.deepEqual([result.sent, result.failed[0].maybe_sent, inside.feed.unsent(item)], [[], true, pending]);
+  }
+  assert.deepEqual([replies(), out(), said("mail.replied").length, composio.of("GMAIL_DELETE_DRAFT").length], [[NEW, NEW], [NEW], Number(enabled), 0]);
+});

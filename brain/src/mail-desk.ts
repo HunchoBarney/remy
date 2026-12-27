@@ -1,7 +1,7 @@
 import type OpenAI from "openai";
 import { type AccountRoute, ComposioError, connectionKey, unknownOutcome } from "./apps.ts";
 import { Refusal } from "./calendar.ts";
-import { recordedReply } from "./did.ts";
+import { recordedReplies } from "./did.ts";
 import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
 import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, OVER_ERROR } from "./mail-contract.ts";
@@ -137,12 +137,13 @@ export class MailDesk {
         if (!mail.thread || !scope?.length) return true;
         const route = await this.route(mail.account), run = this.reader(route);
         const prefix = "gmail:" + await sha256(route.id) + ":";
-        const prior = recordedReply(host.sql, new Set(scope.map((id) => prefix + id)), mail.text);
-        if (prior === undefined) return true;
+        const prior = recordedReplies(host.sql, new Set(scope.map((id) => prefix + id)), mail.text);
+        if (!prior.length) return true;
         const rows = await sentRows(run, { thread: mail.thread });
         const incoming = rows.filter((row) => !gmailLabels(row).has("DRAFT") && !gmailLabels(row).has("SENT"));
         const asked = Math.max(0, ...incoming.map(messageAt).filter((at) => at <= pressed));
-        if (asked <= prior || incoming.some((row) => !messageAt(row) || (messageAt(row) === asked && !scope.includes(messageId(row)!)))) return false;
+        if (!asked || incoming.some((row) => !messageAt(row) || !messageId(row) || (messageAt(row) === asked && !scope.includes(messageId(row)!)))) return false;
+        if (prior.some(({ item }) => !incoming.some((row) => prefix + messageId(row) === item && messageThrough(row) < asked))) return false;
         return onlyEarlierSent(rows.filter((row) => gmailLabels(row).has("SENT")), mail, 0, run, (raw) => messageThrough(raw) >= asked);
       },
       firstReply: async (mail) => {
@@ -150,6 +151,8 @@ export class MailDesk {
         const rows = await sentRows(run, { thread: mail.thread! });
         const incoming = rows.filter((row) => !gmailLabels(row).has("DRAFT") && !gmailLabels(row).has("SENT"));
         if (incoming.length !== 1 || !messageId(incoming[0])) return false;
+        const item = "gmail:" + await sha256(route.id) + ":" + messageId(incoming[0]);
+        if (recordedReplies(host.sql, new Set([item]), mail.text).length) return false;
         return !await uniqueSent(rows.filter((row) => gmailLabels(row).has("SENT")), mail, 0, run);
       },
       draftHistory: async (mail) => this.replies.draftHistory(await sha256((await this.route(mail.account)).id), mail),
