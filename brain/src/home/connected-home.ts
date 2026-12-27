@@ -135,7 +135,8 @@ export abstract class ConnectedHome extends DurableObject<Env> implements MailSe
       for (const ws of this.ctx.getWebSockets()) if (attached(ws).did) this.pushToSocket(ws, frame);
     },
   });
-  readonly bots = new Bots(this.ctx.storage.sql, () => this.hasCore() && copied(this.core().store.sql), (bot, run, cut) => this.did(rows.botRan(bot, run, cut)), "api");
+  protected get workBilling(): "api" | undefined { return "api"; }
+  readonly bots = new Bots(this.ctx.storage.sql, () => this.hasCore() && copied(this.core().store.sql), (bot, run, cut) => this.did(rows.botRan(bot, run, cut)), this.workBilling);
   /** The receipt each delete the window asked about gets once it's approved. */
   readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
   /** The invite a question about answering one is for. */

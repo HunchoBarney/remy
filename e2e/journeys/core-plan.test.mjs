@@ -42,9 +42,16 @@ before(async () => {
 after(async () => { await me?.close(); await other?.close(); await rig?.stop() })
 
 test("one goal becomes a plan he changes on one screen and sees on another, and nothing starts yet", async () => {
-  const goal = main(me).getByRole("textbox", { name: "Goal" })
-  await goal.fill("Launch the new page")
-  await goal.press("Enter")
+  const goal = "Launch the new page"
+  const reply = await change({ op: "plan.create", project, goal })
+  assert.equal(reply.code, "refused")
+  assert.equal(rig.model.requests.some(({ body }) => JSON.stringify(body.input).includes(goal)), false)
+  const { changes } = await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "runner" } })
+  const mac = changes.find(({ object }) => object.codex === "managed").object.id
+  const pieces = ["Write the page", "Check the links", "Draw the icon", "Publish the page"].map((title, i) =>
+    ({ id: String(i + 1), title, text: title, agent: "remy", runner: mac, after: i === 3 ? ["1", "2"] : [] }))
+  await rig.cloud.priorPlan(rig.account, project, goal, pieces)
+  await opens(me)
   await opens(other)
   await button(other, "Start 4 tasks").waitFor()
   await main(other).getByText("MacBook Pro does 2 at a time, so some may wait their turn").waitFor()

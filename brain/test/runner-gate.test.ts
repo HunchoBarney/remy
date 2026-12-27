@@ -10,7 +10,8 @@ registerHooks({
     ? { url: "data:text/javascript,export class DurableObject { constructor(ctx,env){this.ctx=ctx;this.env=env} } export class WorkerEntrypoint {}", shortCircuit: true }
     : next(specifier, context),
 });
-const { default: worker, Home } = await import("../src/index.ts");
+const { default: worker } = await import("../src/index.ts");
+const { UnbilledHome: Home } = await import("./unbilled-home.ts");
 const { CODE_MS, RunnerGate, RunnerSignIns } = await import("../src/runner-gate.ts");
 
 const home = (env: object = {}) => runnerHome(Home, env);

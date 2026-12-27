@@ -5,7 +5,7 @@ import { RunContext } from "@openai/agents";
 import { ComposioApps, connectionKey } from "../src/apps.ts";
 import { nextRun } from "../src/core/schedule.ts";
 import { workTools } from "../src/tools/work.ts";
-import { type Item, lab, last, say, tools, use, words } from "./agent-lab.ts";
+import { type Item, scriptedLab as lab, last, say, tools, use, words } from "./agent-lab.ts";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 

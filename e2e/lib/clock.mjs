@@ -41,6 +41,14 @@ export const clocked = (Class: any) => class extends Class {
     }
     super(ctx, env);
   }
+  get workBilling() { return (env as any).RIG_SCRIPTED_WORK === "on" ? undefined : super.workBilling; }
+  async priorPlan(project: string, goal: string, pieces: unknown[]) {
+    return this.core().change((work: any) => {
+      const thread = work.createThread({ title: "Plan: " + goal, project, runner: "brain", read_only: true }).id;
+      work.say(thread, "Plan this goal: " + goal, "me");
+      return work.store.add("plan", { id: "pln_" + crypto.randomUUID(), title: goal, goal, project, state: "ready", thread, pieces }).id;
+    }).value;
+  }
   async rested() { await this.ctx.storage.delete("rateBuckets"); }
   async aged(ms: number) {
     this.ctx.storage.sql.exec("UPDATE plan_cache SET at = at - ?1, value = CASE WHEN json_type(value, '$.checked_at') IS NULL THEN value ELSE json_set(value, '$.checked_at', json_extract(value, '$.checked_at') - ?1) END", ms);

@@ -172,7 +172,7 @@ test("a goal stays, and says so, when the link goes while its work is being stop
 
 test("a goal with a plan takes a new name, and its chat goes with it", async () => {
   const project = (await all("project")).find(({ name }) => name === "Reading room").id
-  const plan = await elsewhere({ op: "plan.create", project, goal: "Open the garden door" })
+  const plan = await rig.cloud.priorPlan(rig.account, project, "Open the garden door", [{ id: "door", title: "Open it", text: "Open it", agent: "remy", runner: mac, after: [] }])
   const { thread } = await until("the plan never came to rest", async () => { const it = await one("plan", plan); return it.state !== "drafting" && !(await one("thread", it.thread))?.active && it })
   await goal("Reading room", /Open the garden door/)
   await pick("Goal options", "Delete")
@@ -195,7 +195,7 @@ test("deleting a project says what goes, stops its work first, and keeps its bot
   const other = await elsewhere({ op: "project.create", project: { name: "Garden", prefix: "GARD", repos: [] } })
   const issue = await elsewhere({ op: "issue.create", issue: { title: "Sort the picture books", project: id } })
   const spared = await elsewhere({ op: "issue.create", issue: { title: "Plant the bulbs", project: other } })
-  const bot = await elsewhere({ op: "agent.create", agent: { name: "Shelver", instructions: "Keep the shelves in order.", tools: ["code"], project: id } })
+  const bot = await elsewhere({ op: "agent.create", agent: { name: "Shelver", instructions: "Keep the shelves in order.", tools: ["code"], project: id, runner: mac } })
   const thread = await elsewhere({ op: "thread.create", project: id, runner: mac, text: "Add a page for picture books" })
   await until("the work never started", () => runner.started.find((run) => run.thread === thread))
   await project("Harbour Books shop")

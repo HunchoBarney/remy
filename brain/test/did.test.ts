@@ -18,7 +18,7 @@ registerHooks({
     ? { url: "data:text/javascript,export class DurableObject { constructor(ctx,env){this.ctx=ctx;this.env=env} } export class WorkerEntrypoint {}", shortCircuit: true }
     : next(specifier, context),
 });
-const { Home } = await import("../src/index.ts");
+const { UnbilledHome: Home } = await import("./unbilled-home.ts");
 
 const HOUR = 3_600_000;
 const BOX: AccountRoute = { app: "gmail", id: "box" };

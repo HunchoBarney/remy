@@ -85,6 +85,7 @@ export async function holdAddress() {
 }
 
 export async function startCloud({ dir, outbound, address, log = () => {}, brainVars = {}, keysVars = {}, phone = false }) {
+  if (process.env.REMY_RIG_LIVE && brainVars.RIG_SCRIPTED_WORK) throw new Error("Scripted work requires the stand-in model")
   const brain = bundle("brain"), keys = bundle("jarvis-keys")
   const clock = offset ? { RIG_CLOCK: String(offset) } : {}
   const require = wranglerRequire()
@@ -155,6 +156,10 @@ export async function startCloud({ dir, outbound, address, log = () => {}, brain
     const { HOME } = await mf.getBindings("brain")
     await HOME.get(HOME.idFromName(home)).aged(ms)
   }
+  const priorPlan = async (home, project, goal, pieces) => {
+    const { HOME } = await mf.getBindings("brain")
+    return HOME.get(HOME.idFromName(home)).priorPlan(project, goal, pieces)
+  }
   const via = (name) => async (path, { method = "GET", headers = {}, body } = {}) => {
     const reply = await workers[name].fetch(`http://rig${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     const text = await reply.text()
@@ -162,5 +167,5 @@ export async function startCloud({ dir, outbound, address, log = () => {}, brain
     try { json = JSON.parse(text) } catch {}
     return { status: reply.status, json, text }
   }
-  return { url: address.url, keys: via("keys"), admin: via("admin"), crash, rested, aged, stop: async () => { address.close(); await mf.dispose() }, require }
+  return { url: address.url, keys: via("keys"), admin: via("admin"), crash, rested, aged, priorPlan, stop: async () => { address.close(); await mf.dispose() }, require }
 }

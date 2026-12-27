@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { said, takes } from "../src/core/said.ts";
-import { type Ask, type Item, lab, last, say, use } from "./agent-lab.ts";
+import { type Ask, type Item, scriptedLab as lab, last, say, use } from "./agent-lab.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
 
 const email = (to: string) => use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: to, subject: "Hi", body: "Hello" } });

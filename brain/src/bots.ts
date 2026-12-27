@@ -76,7 +76,7 @@ export class Bots {
   private wiped = false;
 
   /** `moved`: whether the core runs these bots' schedules now. They stay here for when it's switched off. `ended` hears of each run that finished, failed, or was cut short by something other than him. */
-  constructor(private sql: Sql, private moved: () => boolean = () => false, private ended: (bot: Bot | undefined, run: BotRun, cut?: string) => void = () => {}, private billing?: "api") {
+  constructor(private sql: Sql, private moved: () => boolean = () => false, private ended: (bot: Bot | undefined, run: BotRun, cut?: string) => void = () => {}, readonly billing?: "api") {
     sql.exec("CREATE TABLE IF NOT EXISTS bot_work (id INTEGER PRIMARY KEY, data TEXT NOT NULL)");
     const row = sql.exec("SELECT data FROM bot_work WHERE id=1").toArray()[0];
     this.state = row ? JSON.parse(String(row.data)) : {

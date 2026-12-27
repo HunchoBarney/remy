@@ -7,7 +7,7 @@ import { startRig } from "../rig.mjs"
 // A computer that only runs work, joining a home and doing a run, over the real Workers.
 
 let rig, WebSocket
-before(async () => { rig = await startRig({ core: true, brainVars: { RUNNERS: "on" } }); WebSocket = rig.cloud.require("ws").WebSocket })
+before(async () => { rig = await startRig({ core: true, brainVars: { RIG_SCRIPTED_WORK: "on", RUNNERS: "on" } }); WebSocket = rig.cloud.require("ws").WebSocket })
 after(() => rig?.stop())
 
 const until = async (what, find) => {

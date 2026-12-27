@@ -11,6 +11,9 @@ registerHooks({
     : next(specifier, context),
 });
 const { Home } = await import("../src/index.ts");
+const { UnbilledHome } = await import("./unbilled-home.ts");
+
+export const scriptedLab = (t: Parameters<typeof lab>[0], answer: Parameters<typeof lab>[1], env?: Record<string, unknown>) => lab(t, answer, env, UnbilledHome);
 
 export type Item = Record<string, any>;
 export const say = (text: string): Item => ({ type: "message", id: `msg_${crypto.randomUUID()}`, role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] });
@@ -29,7 +32,7 @@ const ACCOUNTS = [
 const waiting = new Set<globalThis.Request>();
 
 /** A home with a scripted model and Composio at the far end of its real clients. It can restart, losing everything but storage. */
-export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => Item | Item[] | Response | Promise<Item | Item[] | Response>, env: Record<string, unknown> = {}) {
+export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => Item | Item[] | Response | Promise<Item | Item[] | Response>, env: Record<string, unknown> = {}, House: typeof Home = Home) {
   const db = new DatabaseSync(":memory:");
   const sql: Sql = { exec: (query, ...bindings) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
   const stored = new Map<string, unknown>([["homeName", "owner"]]);
@@ -69,7 +72,7 @@ export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => I
     return Response.json({ id: "r", object: "response", status: "completed", output: [reply].flat(), usage: { input_tokens: 100, output_tokens: 10, input_tokens_details: { cached_tokens: 50 } } });
   };
   const directory = { spendCheck: async () => ({ held: 0 }), spendCharge: async () => {}, callsTake: async (_: string, __: string, count: number) => ({ granted: count }), milestone: async () => {}, homeInstalls: async () => [] };
-  const make = () => new Home({
+  const make = () => new House({
     getWebSockets: () => sockets, waitUntil: (p: Promise<unknown>) => { const done = p.catch(() => {}).finally(() => work.delete(done)); work.add(done); },
     storage: {
       sql, setAlarm: async (at: number) => void alarms.push(at), getAlarm: async () => alarms.at(-1) ?? null, delete: async (key: string) => stored.delete(key), get: async (key: string) => stored.get(key),

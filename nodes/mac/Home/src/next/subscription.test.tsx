@@ -74,6 +74,17 @@ it("uses one supported Mac, not a team plan; closes again when access is lost", 
   expect(run).toHaveBeenCalledWith(expect.objectContaining({ type: "thread.start", runner: mac.id, text: "Check this build" }))
 })
 
+it("creates a coding bot on the managed project, never a server bot", async () => {
+  const { run, change } = open("bots")
+  await change("managed")
+  await view.type("What should it do?", "Plan my day")
+  await view.key("What should it do?", { key: "Enter" })
+  expect(run).not.toHaveBeenCalled()
+  await view.type("What should it do?", "Check the remy build named Rivet")
+  await view.click("Create Rivet")
+  expect(run).toHaveBeenCalledWith(expect.objectContaining({ type: "agent.create", agent: expect.objectContaining({ project: "remy", kind: "code" }) }))
+})
+
 it("does not offer an offline, unverified or non-Mac runner", () => {
   const managed = { ...mac, codex: "managed" as const }
   expect(subscription([managed], false).macs).toEqual([])

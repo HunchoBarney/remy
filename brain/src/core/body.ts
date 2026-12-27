@@ -143,7 +143,7 @@ function callTitle({ name, args }: ToolCall): string {
 }
 
 /** Remy and the bots as `Agents` runs them: the Chat agent's model, tools and approvals, cut to what each may use. */
-export function body(home: Home): Body {
+export function body(home: Home, billing: Body["billing"]): Body {
   const turnFor = (job: Job, signal?: AbortSignal) => {
     const node: NodeLink = { device: "cloud", tools: [], appOnly: true, screen: false, status: () => {}, call: async () => ({ ok: false, error: "There's no device here." }) };
     const abort = new AbortController();
@@ -165,7 +165,7 @@ export function body(home: Home): Body {
   const never = (): never => { throw new Error("needs consent"); };
 
   return {
-    billing: "api",
+    billing,
     async think(job, input, signal, waiting): Promise<Reply> {
       const { run, agent } = job;
       const facts = may(agent, "memory") ? await (keptFor(job).facts ??= home.memory(job).catch(() => "")) : "";

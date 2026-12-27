@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import type { CoreCommand, Plan, RunnerCommand } from "../src/core-contract.ts";
-import { type Ask, lab, last, say, tools, use } from "./agent-lab.ts";
+import { type Ask, scriptedLab as lab, last, say, tools, use } from "./agent-lab.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
 
 const { MAX_KEPT, PART } = await import("../src/core/files.ts");

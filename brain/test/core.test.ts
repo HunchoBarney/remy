@@ -581,7 +581,7 @@ test("a Mac that offers to run things is one runner across its connections, and 
   const say = (ws: any, message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
   const join = async (ws: any) => {
     await say(ws, { type: "hello", device: "mac", tools: [], appOnly: true, capabilities: ["core.v1", "runner.v1"] });
-    await say(ws, { type: "runner.hello", name: "Studio Mac", engines: ["codex"], parallel: 2, folders: [], runs: [] });
+    await say(ws, { type: "runner.hello", name: "Studio Mac", codex: "managed", engines: ["codex"], parallel: 2, folders: [], runs: [] });
     return ws.sent.find((message: any) => message.type === "runner.ready").runner;
   };
   const online = async (ws: any) => {

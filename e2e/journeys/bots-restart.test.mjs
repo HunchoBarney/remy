@@ -15,7 +15,7 @@ let rig
 /** The same home, with the shared core on or off. */
 const start = async (core) => {
   await rig?.stop()
-  rig = await startRig({ dir, core })
+  rig = await startRig({ brainVars: { RIG_SCRIPTED_WORK: "on" }, dir, core })
   await until(() => rig.mac.features, "the Mac to come online")
 }
 const until = async (ready, what, ms = 30_000) => {
