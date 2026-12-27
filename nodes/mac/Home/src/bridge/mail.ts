@@ -1,5 +1,5 @@
 import { toast } from "sonner"
-import { CHECK_REPLY, MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
+import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
@@ -1430,12 +1430,7 @@ export class MailDesk {
     // A save still going when he pressed Send: Undo brings the message back on top of it.
     const sent = this.sentFrom.get(key)
     if (!was && !("kind" in change)) return void (sent && change.draft && change.opened && this.sentFrom.set(key, { ...sent, draft: change.draft, opened: change.opened, base: change.base }))
-    const next = edited(was, change)
-    if (was?.thread && was.files && change.touched && (change.to || change.cc || change.bcc || change.text !== undefined || change.opened && was.other?.review)) {
-      next.saveShown = this.viewed(was) ?? []
-      if (next.trouble === CHECK_REPLY) delete next.trouble
-    }
-    this.set({ composers: { ...this.state.composers, [key]: next } })
+    this.set({ composers: { ...this.state.composers, [key]: edited(was, change, () => was && this.viewed(was)) } })
   }
 
   saveDraft(compose: MailCompose) { return this.writing.save(compose) }

@@ -1,5 +1,5 @@
 import type { Composer } from "@/bridge/mail"
-import type { MailAddress, MailCompose, MailMessage, MailThread, MailUpload } from "./mail"
+import { CHECK_REPLY, type MailAddress, type MailCompose, type MailMessage, type MailThread, type MailUpload } from "./mail"
 
 const ADDRESS = /^[^\s@<>,;"]+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[\p{L}]{2,}$/u
 export const isAddress = (value: string) => ADDRESS.test(value.trim())
@@ -92,8 +92,12 @@ export const composerOf = (compose: MailCompose, key: string): Composer => ({
 
 export const reviewed = (message: MailMessage) => !!message.id && !message.more && !message.hidden && !message.clipped && !message.labels.includes("TRASH") && (message.text !== undefined || message.html !== undefined)
 
-export function edited(was: Composer | undefined, change: Partial<Composer>): Composer {
+export function edited(was: Composer | undefined, change: Partial<Composer>, viewed?: () => string[] | undefined): Composer {
   const next = { ...was, ...change, ...(was?.pressed && change.touched && { pressed: "changed" }) } as Composer
+  if (was?.thread && was.files && change.touched && (change.to || change.cc || change.bcc || change.text !== undefined || change.opened && was.other?.review)) {
+    next.saveShown = viewed?.() ?? []
+    if (next.trouble === CHECK_REPLY) delete next.trouble
+  }
   if (written(next)) delete next.cleared
   else if (was && change.touched && written(was)) next.cleared = true
   return next

@@ -315,8 +315,27 @@ for (const field of ["to", "cc", "bcc"] as const) it(`pins review to the edit of
   expect(of("mail.send")).toEqual([])
 })
 
-for (const action of ["add", "swap", "remove"]) for (const source of ["same", "changed", "other", "cold"]) it(`reviews an unsaved upload after restart: ${action}, ${source}`, async () => {
+for (const action of ["remove", "replace"]) it(`keeps the proposal when another draft is all that remains: ${action}`, async () => {
   const start = () => open("home-a", ["work"], false, true)
+  const first = start()
+  const b = { id: "added", key: "B", name: "B.pdf", mime: "application/pdf", size: 10 }
+  const files = action === "remove" ? [] : [b]
+  first.desk.composer("k1", { ...saved, opened: "m2", base: 1, files, touched: true })
+  first.desk.dispose()
+  const next = start()
+  const other = inGmail({ text: "Other draft", id: "m3", draft: "d2" })
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", other)
+  await vi.advanceTimersByTimeAsync(3_000)
+  await next.say("mail.thread", other)
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(next.composers().k1).toMatchObject({ draft: "d1", text: "Friday", files, other: { missing: true } })
+  for (const type of ["mail.send", "mail.draft.save", "mail.draft.discard"]) expect(next.of(type)).toEqual([])
+})
+
+for (const action of ["add", "swap", "remove"]) for (const source of ["same", "changed", "other", "cold", ...(action === "remove" ? ["id only"] : [])]) it(`reviews an unsaved upload after restart: ${action}, ${source}`, async () => {
+  const start = () => open("home-a", ["work"], false, true)
+  const matches = source === "same" || source === "id only"
   const first = start()
   const a = { id: "local", key: "A", name: "A.pdf", mime: "application/pdf", size: 10 }
   const b = { ...a, id: "added", key: "B", name: "B.pdf" }
@@ -326,20 +345,20 @@ for (const action of ["add", "swap", "remove"]) for (const source of ["same", "c
   first.desk.dispose()
   const next = start()
   const { thread } = inGmail({ text: "Friday", id: source === "changed" ? "m3" : "m2",
-    files: [{ id: "gmail", name: a.name, mime: a.mime, size: 10 }], upload_key: source === "same" ? "k1" : source === "other" ? "k2" : undefined })
+    files: [{ id: "gmail", name: a.name, mime: a.mime, size: 10 }], upload_key: matches ? "k1" : source === "other" ? "k2" : undefined })
   await vi.advanceTimersByTimeAsync(5_000)
   await next.say("mail.thread", { type: "mail.thread", thread: { ...thread, seen: ["m1"], saved_draft: "d1", saved: source === "changed" ? 2 : 1 } })
   next.desk.go({ account: "work", id: "t1" })
   await vi.advanceTimersByTimeAsync(2_000)
   const local = next.composers().k1
   expect(local).toMatchObject({ draft: "d1", files, other: { review: { kept: [{ name: a.name }] } } })
-  expect(next.desk.writing.canKeep(local)).toBe(source === "same")
+  expect(next.desk.writing.canKeep(local)).toBe(matches)
   expect(next.of("mail.draft.save")).toEqual([])
   next.desk.writing.settle("k1", true)
   await vi.advanceTimersByTimeAsync(2_000)
   expect(next.of("mail.send")).toEqual([])
   expect(next.of("mail.draft.discard")).toEqual([])
-  if (source !== "same") {
+  if (!matches) {
     expect(next.of("mail.draft.save")).toEqual([])
     next.desk.dispose()
     const back = start().composers().k1
@@ -351,6 +370,12 @@ for (const action of ["add", "swap", "remove"]) for (const source of ["same", "c
   expect(save).toMatchObject({ opened: "m2", compose: { shown: ["m1"] } })
   if (action === "remove") {
     expect(save.compose.draft).toBeUndefined()
+    if (source === "same") {
+      await next.say("mail.draft.save", { type: "mail.draft", draft: "d2", revision: "m4", version: 2 })
+      expect(next.of("mail.draft.discard")).toMatchObject([{ draft: "d1", opened: "m2" }])
+      expect(next.composers().k1).toMatchObject({ draft: "d2", opened: "m4", files: [] })
+      return
+    }
     await next.say("mail.draft.save", { type: "mail.draft", draft: "d2" })
     expect(next.composers().k1).toMatchObject({ draft: "d1", files, other: { review: null } })
     expect(next.of("mail.draft.discard")).toEqual([])
