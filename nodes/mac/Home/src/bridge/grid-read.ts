@@ -196,8 +196,8 @@ export class GridRead {
       const uncertain = check ? check.status !== "ok" : source.source !== "remy" && (incomplete?.length || checks?.some(c => c.slug === source.source))
       const older = move.checkedAt !== undefined && (checkedAt === undefined || checkedAt < move.checkedAt)
       if (uncertain || older) {
-        if (move.answer) rejected.add(key)
-        else move.preview = true
+        if (move.answer === "missing") rejected.add(key)
+        else if (!move.answer) move.preview = true
         continue
       }
       if (move.borrowed) retired.add(key)

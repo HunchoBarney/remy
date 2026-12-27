@@ -790,6 +790,20 @@ describe("an event he moves or stretches", () => {
     expect(updates(view).map(m => m.event.id)).toEqual([review.id])
   })
 
+  it("keeps the confirmed occurrence visible when an older grid answer agrees", () => {
+    const view = grid()
+    const { client, reads, push } = view
+    const moved = { ...review, start: at(32), end: at(33) }
+    act(() => { client.edits.saved(review, moved); client.refreshCalendar() })
+    const [today, week] = reads().slice(-2)
+    const check = { slug: work.source, status: "ok" as const, checked_at: Date.now() }
+    push({ ...today, type: "calendar", calendars: [work], events: [moved], checks: [check] })
+    push({ ...week, type: "calendar", calendars: [work], events: [{ ...moved }], checks: [{ ...check, checked_at: check.checked_at - 1000 }] })
+    expect(provider.props.events.map(e => e.start.getTime())).toEqual([moved.start])
+    act(() => provider.props.onEventUpdate({ ...provider.props.events[0], start: new Date(at(34)), end: new Date(at(35)) }))
+    expect(updates(view).map(m => m.event.id)).toEqual([review.id])
+  })
+
   it("goes back to both of its old times on ⌘Z, with everything else it had", async () => {
     const view = grid()
     await move(view, at(16), at(18))
