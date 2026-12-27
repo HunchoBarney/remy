@@ -708,7 +708,7 @@ export async function sentRows(run: MailRun, scope: { thread: string } | { to: s
   throw new Error("Gmail didn't list all matching messages");
 }
 
-export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, forwarded?: string) {
+async function verifiedSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, forwarded?: string) {
   const earliest = Math.max(0, since - SLACK_MS);
   const near = copies.filter((copy) => {
     const stamped = stamp(copy);
@@ -717,8 +717,7 @@ export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number
   });
   if (near.length > 100) throw new Error("Too many Sent messages to check");
   let earlier = false, otherRecipients = false;
-  const verified = new Set<string>();
-  let found: Raw | undefined;
+  const verified = new Map<string, Raw>();
   for (const copy of near) {
     const at = stamp(copy);
     const seconds = /^\d{10}$/.test(String(copy.messageTimestamp));
@@ -747,13 +746,22 @@ export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number
       if (!thread || (threadId(copy) && threadId(copy) !== thread)) throw new Error("Gmail didn't identify the conversation");
       if (!await eligible(thread, at)) continue;
     }
-    verified.add(id);
-    found = eligible ? raw : copy;
+    verified.set(id, eligible ? raw! : copy);
   }
-  if (!found && mail.thread && otherRecipients) throw new DisputedCopy("The same reply went to someone else");
-  if (!found && earlier) throw new DisputedCopy("That copy could belong to an earlier send");
-  if (verified.size > 1) throw new DisputedCopy("More than one Sent copy matches this reply");
-  return found;
+  if (!verified.size && mail.thread && otherRecipients) throw new DisputedCopy("The same reply went to someone else");
+  if (!verified.size && earlier) throw new DisputedCopy("That copy could belong to an earlier send");
+  return [...verified.values()];
+}
+
+export async function uniqueSent(...args: Parameters<typeof verifiedSent>) {
+  const found = await verifiedSent(...args);
+  if (found.length > 1) throw new DisputedCopy("More than one Sent copy matches this reply");
+  return found.at(0);
+}
+
+export async function onlyEarlierSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, later: (raw: Raw) => boolean) {
+  const found = await verifiedSent(copies, mail, since, run);
+  return found.length > 0 && !found.some(later);
 }
 
 export async function sameDraft(run: MailRun, draft: string, mail: MailCompose): Promise<boolean> {

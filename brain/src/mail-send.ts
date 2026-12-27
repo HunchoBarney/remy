@@ -3,7 +3,7 @@ import { Refusal } from "./calendar-store.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT } from "./saved-replies.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, gmailId, jsonBytes, mailBody, mailSubject, type MailRun, messageAt, messageId, type Raw, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
+import { addresses, gmailId, jsonBytes, mailBody, mailSubject, type MailRun, messageAt, messageId, onlyEarlierSent, type Raw, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -107,7 +107,7 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
     const copies = all.filter((raw) => gmailLabels(raw).has("SENT"));
     const found = await uniqueSent(copies.filter(later), mail, since, run, 0, messageAt, eligible);
     if (found) return { thread: mail.thread, id: messageId(found), at: messageAt(found) };
-    return asked > since && await uniqueSent(copies, mail, since, run) ? "earlier" : undefined;
+    return asked > since && await onlyEarlierSent(copies, mail, since, run, later) ? "earlier" : undefined;
   }
   const rows = await sentRows(run, { to: mail.to[0] });
   const original = mail.forward ? await mailBody(run, mail.forward) : undefined;
