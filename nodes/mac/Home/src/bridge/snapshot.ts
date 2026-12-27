@@ -1,6 +1,6 @@
 import { isNative } from "./native"
 import type { Check } from "./connections"
-import type { CalendarSource, CalEvent, ConnectedApp, Device, FeedItem, Inbound, MailRow, Part, Suggestion, Task, TaskList } from "./types"
+import type { CalendarSource, CalEvent, ConnectedApp, Device, FeedItem, Inbound, MailRow, Part, Settings, Suggestion, Task, TaskList } from "./types"
 
 declare global {
   interface Window {
@@ -139,4 +139,17 @@ export function freshParts(message: Inbound, calendar: { from: number; to: numbe
     case "devices": return Array.isArray(message.devices) ? ["devices"] : []
     default: return []
   }
+}
+
+export function homeChanged(previous: Settings | null, next: Settings) {
+  if (!previous) return false
+  if (previous.epoch && previous.epoch !== next.epoch) return true
+  if (previous.account_key) return previous.account_key !== next.account_key
+  return !next.account_key && !previous.epoch && Boolean(previous.account?.home) && previous.account?.home !== next.account?.home
+}
+
+export function wholeMacPart(message: Inbound, calendar: { from: number; to: number } | null) {
+  if (message.type === "tasks" && message.part === "mac" && Array.isArray(message.tasks) && Array.isArray(message.lists)) return "tasks"
+  if (message.type === "calendar" && message.part === "mac" && Array.isArray(message.events) && Array.isArray(message.calendars)
+      && (!calendar || (calendar.from === message.from && calendar.to === message.to))) return "calendar"
 }

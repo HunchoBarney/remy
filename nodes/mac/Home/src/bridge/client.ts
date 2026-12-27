@@ -23,7 +23,8 @@ import { toast } from "sonner"
 import type { KeptBase, NewerMail, SourceCheck, TaughtSender } from "./types"
 import { active, added, appName, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { isNative } from "./native"
-import { CALENDAR_MAX_AGE_MS, clearSnapshot, freshParts, homeKey, readSnapshot, setHomeKey, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
+import { SavedCalendar } from "./saved-calendar"
+import { homeChanged, wholeMacPart, clearSnapshot, freshParts, homeKey, readSnapshot, setHomeKey, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
@@ -260,19 +261,6 @@ const FEED_LATE_MS = 45_000
 const FEED_RETRIES_MS = [35_000, 2 * 60_000, 10 * 60_000]
 const SEND_UNCONFIRMED = "Sending wasn't confirmed. Check the app before sending again."
 
-function homeChanged(previous: Settings | null, next: Settings) {
-  if (!previous) return false
-  if (previous.epoch && previous.epoch !== next.epoch) return true
-  if (previous.account_key) return previous.account_key !== next.account_key
-  return !next.account_key && !previous.epoch && Boolean(previous.account?.home) && previous.account?.home !== next.account?.home
-}
-
-function wholeMacPart(message: Inbound, calendar: RemyState["calendar"]) {
-  if (message.type === "tasks" && message.part === "mac" && Array.isArray(message.tasks) && Array.isArray(message.lists)) return "tasks"
-  if (message.type === "calendar" && message.part === "mac" && Array.isArray(message.events) && Array.isArray(message.calendars)
-      && (!calendar || (calendar.from === message.from && calendar.to === message.to))) return "calendar"
-}
-
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
   readonly mail = new MailLoader((message) => this.bridge.send(message), () => this.words)
@@ -374,8 +362,11 @@ export class RemyClient {
   private linking?: string
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
-  private calendarAt: Partial<Record<Part, number>> = {}
-  private calendarTimer?: ReturnType<typeof setTimeout>
+  private savedCalendar = new SavedCalendar(
+    () => ({ state: this.state, grid: this.grid, todayRead: this.todayRead, calParts: this.calParts,
+      freshAt: this.freshAt, waitingForMac: this.waitingForMac }),
+    patch => { this.set(patch); this.save() },
+  )
   private todayRead?: TodayRead
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
   private unsubscribe = () => {}
@@ -442,9 +433,7 @@ export class RemyClient {
     if (snap.tasks) this.taskParts = snap.tasks.parts
     if (snap.calendar) {
       this.calParts = snap.calendar.parts
-      for (const part of ["mac", "brain"] as const) {
-        if (this.calParts[part]) this.calendarAt[part] = snap.calendar.at
-      }
+      this.savedCalendar.restore(snap.calendar)
     }
     return {
       stale,
@@ -474,44 +463,6 @@ export class RemyClient {
     if (at.apps) snap.apps = { at: at.apps, items: s.apps }
     if (at.devices && s.devices) snap.devices = { at: at.devices, items: s.devices }
     writeSnapshot(snap)
-  }
-
-  private watchCalendar() {
-    clearTimeout(this.calendarTimer)
-    const { calendar } = this.state
-    if (!calendar) return
-    const now = Date.now()
-    const expired = (["mac", "brain"] as const).filter(part => {
-      const at = this.calendarAt[part]
-      return at !== undefined && (at > now || now - at >= CALENDAR_MAX_AGE_MS)
-    })
-    for (const part of expired) {
-      delete this.calendarAt[part]
-      delete this.calParts[part]
-      this.grid.expireBorrowed(part)
-    }
-    const oldest = Math.min(this.calendarAt.mac ?? Infinity, this.calendarAt.brain ?? Infinity)
-    if (Number.isFinite(oldest)) {
-      this.calendarTimer = setTimeout(() => this.watchCalendar(), oldest + CALENDAR_MAX_AGE_MS - now)
-      if (this.freshAt.calendar !== undefined) this.freshAt.calendar = oldest
-    } else delete this.freshAt.calendar
-    if (!expired.length) return
-
-    const stale = { ...this.state.stale }, macFresh = { ...this.state.macFresh }
-    if (expired.includes("mac")) delete macFresh.calendar
-    if (expired.includes("brain")) this.waitingForMac.delete("calendar")
-    if (expired.includes("mac") && this.waitingForMac.delete("calendar")) {
-      delete stale.calendar
-      this.freshAt.calendar = this.calendarAt.brain
-    }
-    const parts = [this.calParts.mac, this.calParts.brain].filter(p => p !== undefined)
-    if (!parts.length || (expired.includes("brain") && macFresh.calendar)) delete stale.calendar
-    this.set({
-      stale, macFresh,
-      calendar: parts.length ? { ...calendar, calendars: parts.flatMap(p => p.calendars), events: parts.flatMap(p => p.events) }
-        : this.state.connection === "online" && this.todayRead ? { from: calendar.from, to: calendar.to, calendars: [], events: [], loading: false } : null,
-    })
-    this.save()
   }
 
   private markFresh(message: Inbound) {
@@ -599,8 +550,7 @@ export class RemyClient {
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
     clearTimeout(this.feedTimer)
-    clearTimeout(this.calendarTimer)
-    this.calendarAt = {}
+    this.savedCalendar.clear()
     this.freshAt = {}
     this.waitingForMac.clear()
     this.taskParts = {}
@@ -656,7 +606,7 @@ export class RemyClient {
     this.unsubscribe()
     this.unsubscribe = this.bridge.subscribe((message) => this.receive(message))
     this.awaitingHello = true
-    this.watchCalendar()
+    this.savedCalendar.watch()
     if (this.state.connection === "connecting") this.waitForConnection()
     this.send({ type: "hello" })
   }
@@ -1119,7 +1069,7 @@ export class RemyClient {
     this.whoop.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
-    clearTimeout(this.calendarTimer)
+    this.savedCalendar.stop()
   }
 
   subscribe = (listener: () => void) => {
@@ -1663,15 +1613,8 @@ export class RemyClient {
     if (!refresh && c && c.from <= from && c.to >= to && !this.state.errors["load-calendar"]) return
     const changed = !c || c.from !== from || c.to !== to
     if (changed) {
-      if (c) {
-        this.grid.expireBorrowed("mac")
-        this.grid.expireBorrowed("brain")
-      }
       this.calParts = {}
-      this.calendarAt = {}
-      clearTimeout(this.calendarTimer)
-      delete this.freshAt.calendar
-      this.waitingForMac.delete("calendar")
+      this.savedCalendar.clear()
     }
     if (!quiet || changed) this.set({ calendar: { from, to, calendars: changed ? [] : c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
     this.cancelReads("load-calendar")
@@ -1940,11 +1883,7 @@ export class RemyClient {
     if (message.type === "error" && id) this.retireAttempt(id)
     this.markFresh(message)
     if (message.type === "calendar" && (wholeMacPart(message, this.state.calendar) || freshParts(message, this.state.calendar).length)) {
-      const now = Date.now()
-      const checks = (message.checks ?? []).map(check => check.checked_at)
-      const asOf = checks.length ? Math.min(now, Math.max(...checks)) : now
-      this.calendarAt[message.part ?? "brain"] = Math.min(asOf - Math.max(0, message.age ?? 0), ...checks)
-      this.watchCalendar()
+      this.savedCalendar.read(message)
     }
     // The Mac answers for its own calendars each time, so its changes leave the days read of the others as they are
     if (refresh) this.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")

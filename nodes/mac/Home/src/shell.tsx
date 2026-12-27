@@ -7,7 +7,6 @@ import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House
 import { Rolling } from "@/components/number"
 import { Button } from "@/components/ui/button"
 import { ContactSearch } from "@/components/contact-search"
-import { MailSearch } from "@/components/mail-search"
 import { PaletteGroup } from "@/components/palette-group"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
@@ -41,6 +40,10 @@ import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
 
 /** First paint is Home and this frame. Everything else loads right after it, in this order, so opening one never waits. */
 const ChatView = retryableLazy<{ openCode: () => void; target?: { id: string } }>(() => import("@/views/chat").then((m) => ({ default: m.Chat })))
+const MailSearch = later(() => import("@/components/mail-search").then((m) => m.MailSearch),
+  ({ query }) => query.trim() ? <CommandGroup heading="Mail">
+    <CommandItem value="loading mail" keywords={[query]} aria-busy="true">Loading mail…</CommandItem>
+  </CommandGroup> : null)
 const DetailHost = later(() => import("@/components/details").then((m) => m.DetailHost))
 const InboxView = retryableLazy<{ onChat: () => void }>(() => import("@/views/inbox").then((m) => ({ default: m.Inbox })))
 const MailPage = retryableLazy<object>(() => import("@/views/mail").then((m) => ({ default: m.MailPage })))
