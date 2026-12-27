@@ -185,12 +185,12 @@ test.each(["Enter", "Tab"])("%s accepts a pasted name after an address only whil
 }, 20_000)
 
 test.each(["Enter", "Tab"])("%s rechecks a pending name when only a delayed Mail page changes", async (accept) => {
-  let hold = false
+  let target: string | undefined
   const pending: (() => void)[] = []
   let rows: MailRow[] = []
-  const setup = () => open(message => message.type === "mail.page" && message.page && hold
+  const setup = () => open(message => message.type === "mail.page" && message.page && message.id === target
     ? { ...message, page: { ...message.page, rows } } : message, "empty", (message, say) => {
-    if (hold && message.type === "mail.page") pending.push(say)
+    if (message.type === "mail.page" && message.id === target) pending.push(say)
     else say()
   })
   const { client, paste, preview, field, writer, selected, east, west, key, of } = await openRecipients("Lunch?", setup)
@@ -203,12 +203,15 @@ test.each(["Enter", "Tab"])("%s rechecks a pending name when only a delayed Mail
       account, id: "lunch-" + index, people: [{ name: "Alex", email }], subject: "Lunch", snippet: "Noon?",
       at: Date.now(), labels: ["INBOX"], messages: ["time-" + index], unread: false, starred: false,
     }))
+    const before = of("mail.list").length
     act(() => desk.retry(account))
+    const request = of("mail.list").slice(before).find(message => message.view.label === "INBOX" && message.accounts?.[0] === account)
+    expect(request).toBeDefined()
+    target = request!.id
     await see(() => expect(pending).toHaveLength(1))
   }
   const deliver = () => act(async () => { pending.shift()!() })
 
-  hold = true
   await page(east)
   await deliver()
   await page(east)
