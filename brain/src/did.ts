@@ -173,6 +173,11 @@ const subjectOf = (item: Source) => item.kind !== "promised" && ["gmail", "outlo
 
 const replyKey = (item: string, words: string) => keyOf({ type: "reply", item, words });
 
+export function homePressAt(id: string): number | undefined {
+  const press = /^write-home-[0-9]+-ui-([0-9a-z]+)-[0-9a-z]+$/.exec(id);
+  return press ? parseInt(press[1], 36) : undefined;
+}
+
 /** A reply he sent from Home: sent, not sent, or sent without the app ever saying so. */
 export const replied = (id: string, item: Source, words: string, state: DidState, url?: string): Row => ({
   id, app: item.app, state, key: replyKey(item.id, words), from: fromIn(item.id),
@@ -579,8 +584,8 @@ export class DidLog {
     if (rows.some((row) => row.key === key)) return "same";
     if (rows.length) return "other";
     if (since === undefined) return;
-    const press = /^write-home-[0-9]+-ui-([0-9a-z]+)-[0-9a-z]+$/.exec(id);
-    if (press && parseInt(press[1], 36) < this.now - DID_DAYS * DAY) return "other";
+    const at = homePressAt(id);
+    if (at !== undefined && at < this.now - DID_DAYS * DAY) return "other";
     if (this.sql.exec("SELECT 1 FROM did WHERE at >= ? LIMIT 1 OFFSET ?", since, DID_ROWS - 1).toArray().length) return "other";
   }
 
