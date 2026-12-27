@@ -2826,7 +2826,7 @@ describe("files", () => {
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", files, text: "One more line", ...(secondary ? { opened: "m3" } : { base: 9 }) })
   })
 
-  for (const action of ["pending", "close", "completed", "removed", "cancelled", "late", "failed", "retry", "replacement", "words", "address", "typing", "saving"]) it(`keeps only local changes when Home sends during a file edit: ${action}`, async () => {
+  for (const action of ["pending", "close", "completed", "removed", "cancelled", "late", "failed", "retry", "replacement", "words", "address", "typing", "saving", "savingCancel", "savingTyping", "savingEdit", "saveError"]) it(`keeps only local changes when Home sends during a file edit: ${action}`, async () => {
     const t = await reply()
     const home = (version: number) => t.sync({ features: ["mail.v1", "mail.one_draft"], mail: [{
       app: "gmail", connection_key: "work", id: "gmail:box:a-1", conversation: "a", at: NOW, title: "Subject a", kind: "reply", mail_kind: "person", matters: true,
@@ -2849,10 +2849,32 @@ describe("files", () => {
     if (action === "address") t.desk.composer(t.key, { cc: ["jo@example.com"], touched: true })
     if (action === "typing") t.desk.composer(t.key, { typing: { bcc: "j" } })
     if (action === "replacement") home(4)
-    if (["completed", "removed", "saving"].includes(action)) await complete(id)
-    if (action === "saving") await vi.advanceTimersByTimeAsync(1_500)
+    const saving = action.startsWith("saving") || action === "saveError"
+    if (["completed", "removed"].includes(action) || saving) await complete(id)
+    if (saving) await vi.advanceTimersByTimeAsync(1_500)
+    if (action === "saveError") {
+      t.say({ type: "error", id: t.last("mail.draft.save").id, error: "Stopped" })
+      await flush()
+    }
+    if (action === "savingTyping") t.desk.composer(t.key, { typing: { bcc: "j" } })
+    if (action === "savingEdit") t.desk.composer(t.key, { text: "Later", touched: true })
+    if (["savingCancel", "savingTyping", "savingEdit"].includes(action)) remove()
     if (action === "cancelled" || action === "removed") remove()
     t.say({ type: "mail.replied", account: "work", thread: "a", draft: "sent", key: "another" })
+    if (action === "savingCancel" || action === "savingTyping") {
+      if (action === "savingTyping") {
+        expect(current().typing?.bcc).toBe("j")
+        t.desk.composer(current().key, { typing: { bcc: "" } })
+      }
+      t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, version: 4, draft: "stale", opened: "old" })
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect([current(), t.count("mail.draft.save"), t.count("mail.draft.discard")]).toEqual([undefined, 1, 0])
+      return
+    }
+    if (action === "savingEdit") {
+      expect(current()).toMatchObject({ text: "Later", base: 0, files: [] })
+      return
+    }
     if (action === "cancelled" || action === "removed") {
       await complete(id)
       await vi.advanceTimersByTimeAsync(2_000)
@@ -2890,7 +2912,7 @@ describe("files", () => {
     await vi.advanceTimersByTimeAsync(2_000)
     expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
     if (action === "late") return expect(t.count("mail.draft.save")).toBe(0)
-    expect(t.count("mail.draft.save")).toBe(action === "saving" ? 2 : 1)
+    expect(t.count("mail.draft.save")).toBe(saving ? 2 : 1)
     expect(t.last("mail.draft.save")).toMatchObject({ base: 0, compose: { key: current().key, text, files: [{ key: "uploaded" }], ...(action === "address" && { cc: ["jo@example.com"] }) } })
     expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
   })

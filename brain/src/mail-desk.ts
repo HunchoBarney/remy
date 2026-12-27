@@ -966,13 +966,11 @@ export class MailDesk {
         const route = await this.route(message.account);
         const { draft } = message, mailbox = await sha256(route.id);
         const check = new Refusal("Open the conversation again and check your draft before discarding it.");
-        const thread = this.replies.threadOf(mailbox, draft);
-        const prior = this.replies.messageIn(draft);
+        const thread = this.replies.threadOf(mailbox, draft), prior = this.replies.messageIn(draft);
         const run = this.reader(route);
         let text: string | undefined, native: { thread: string; id: string } | undefined;
         if (thread) {
-          const saved = this.replies.find(mailbox, thread);
-          const first = saved?.revisions?.[0];
+          const saved = this.replies.find(mailbox, thread), first = saved?.revisions?.[0];
           if (!saved || saved.state === "saving" || !first?.id || ((message.opened !== undefined || first.updated) && message.opened !== first.id)) throw check;
           const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw check; });
           const raw = messages.find((one) => messageId(one) === first.id && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));

@@ -583,7 +583,7 @@ export class MailDesk extends MailReader {
       return
     }
     if (was && ("opened" in change || "base" in change || "draft" in change)) change = { reviewed: undefined, sourceRecipients: undefined, sourceFiles: undefined, discardOnly: undefined, ...change }
-    if (was?.filesOnly && ((change.touched && !change.files) || "base" in change || "draft" in change)) change = { ...change, filesOnly: undefined }
+    if (was?.filesOnly && ("base" in change || "draft" in change || (change.touched && ("text" in change || "to" in change || "cc" in change || "bcc" in change || "subject" in change)))) change = { ...change, filesOnly: undefined }
     if (was?.fragment && change.touched && !change.fragment) change = { ...change, fragment: undefined }
     if (was && change.typing && !change.touched) {
       if (this.writing.typing({ ...was, typing: change.typing })) {
