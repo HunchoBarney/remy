@@ -33,6 +33,7 @@ export interface Composer {
   draft?: string
   opened?: string
   files?: ComposerFile[]
+  removedUploads?: boolean
   /** The files its Gmail draft already has, which go with it as they are. Nothing can be added to them. */
   kept?: MailFile[]
   /** What he had written before Remy's words took its place. */

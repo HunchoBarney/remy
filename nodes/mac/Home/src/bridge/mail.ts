@@ -513,7 +513,7 @@ export class MailDesk extends MailReader {
     const saving = this.writing.saving(key)
     if (saving) Object.assign(saving, { account, next: undefined })
     else if (composer.draft && !theirs(composer)) void this.discardWritten(composer, composer.draft, composer.opened)
-    this.composer(key, { account, draft: undefined, opened: undefined, base: undefined, saved: undefined, touched: true, ...(theirs(composer) && { other: undefined }) })
+    this.composer(key, { account, draft: undefined, opened: undefined, removedUploads: undefined, base: undefined, saved: undefined, touched: true, ...(theirs(composer) && { other: undefined }) })
   }
 
   // Writing
@@ -578,7 +578,21 @@ export class MailDesk extends MailReader {
   /** Opens a draft Gmail has: under its conversation, or by itself when nothing else is in it. */
   resume(thread: MailThread, message: MailMessage, text = message.text ?? "") {
     const open = Object.values(this.state.composers).find((composer) => composer.account === thread.account && composer.draft === message.draft)
-    if (message.draft && open) return void (open.shut && this.composer(open.key, { shut: undefined }))
+    if (message.draft && open) {
+      if (open.kind === "new" && open.opened !== message.id && !open.pressed && !this.writing.saving(open.key) && !message.more && !message.clipped) {
+        const session = this.session
+        toast("Gmail has another version", {
+          description: open.kept ? "Keep your words separately. The files stay with Gmail’s draft." : "Keep your changes separately and open Gmail’s draft.",
+          action: { label: "Keep both", onClick: () => {
+            if (session !== this.session || this.state.composers[open.key] !== open || this.writing.saving(open.key)) return
+            this.composer(open.key, { draft: undefined, opened: undefined, kept: undefined, thread: undefined, base: undefined, shown: undefined,
+              removedUploads: undefined, saved: undefined, touched: true, shut: undefined })
+            this.resume(thread, message, text)
+          } },
+        })
+      } else if (open.shut) this.composer(open.key, { shut: undefined })
+      return
+    }
     if (!message.draft || this.state.outbox.some((out) => out.account === thread.account && out.compose?.draft === message.draft)) return
     if (message.more || message.clipped) return void toast.error("Couldn’t open the full draft", { description: "Check Drafts in Gmail." })
     const key = newKey()
@@ -643,11 +657,9 @@ export class MailDesk extends MailReader {
     const composer = this.state.composers[key]
     const file = composer?.files?.find((one) => one.id === id)
     if (!composer || !file) return
-    if (file.key && composer.kind === "new" && composer.draft && composer.opened) {
-      const id = mailKey({ account: composer.account, id: composer.draft })
-      if (!this.writing.files.has(id)) this.writing.files.set(id, { opened: composer.opened, files: [], hadUploads: true })
-    }
-    this.composer(key, { files: composer.files!.filter((one) => one !== file), touched: true, trouble: undefined })
+    const files = composer.files!.filter((one) => one !== file)
+    const removed = file.key && composer.kind === "new" && composer.draft && composer.opened && !files.some((one) => one.key)
+    this.composer(key, { files, ...(removed && { removedUploads: true }), touched: true, trouble: undefined })
     this.stop(file)
   }
 
@@ -719,15 +731,33 @@ export class MailDesk extends MailReader {
     const { account, thread, draft } = composer, stays = theirs(composer)
     if (saving) saving.next = undefined
     if (stays) void (thread && this.thread(account, thread, true))
-    else if (saving) void saving.running.then((draft) => { if (draft) void this.discardWritten(composer, draft, saving.opened) })
+    else if (saving && !composer.kept) void saving.running.then((draft) => { if (draft && session === this.session) void this.discardWritten(composer, draft, saving.opened) })
     else if (draft && !composer.kept) void this.discardWritten(composer, draft, composer.opened)
     if (draft && thread && !stays && composer.kind !== "new") this.dropDraft(account, thread, draft)
+    let saved = draft
     if (draft && composer.kept && !stays) {
-      this.discarding.set(draft, setTimeout(() => { this.discarding.delete(draft); void this.discardWritten(composer, draft, composer.opened) }, 7_000))
+      if (saving) void saving.running.then((id) => { saved = id })
+      this.discarding.set(key, setTimeout(async () => {
+        this.discarding.delete(key)
+        const id = saving ? await saving.running : draft
+        if (id && session === this.session) void this.discardWritten(composer, id, saving ? saving.opened : composer.opened)
+      }, 7_000))
     }
     if (!written(composer)) return
     this.draftNotes.add("mail-draft-" + key)
-    toast("Draft discarded", { id: "mail-draft-" + key, action: { label: "Undo", onClick: () => { if (session !== this.session) return; const next = newKey(); const waiting = composer.draft && this.discarding.get(composer.draft); if (composer.kept && !waiting && !stays) return; clearTimeout(waiting || undefined); this.discarding.delete(composer.draft ?? ""); this.composer(next, { ...composer, key: next, draft: composer.kept || stays ? composer.draft : undefined, saved: undefined, touched: true, pressed: undefined }); for (const file of composer.files ?? []) if (!file.key) void this.upload(file.id); composer.thread && !composer.card ? openMail({ account: composer.account, thread: composer.thread }) : showMail() } } })
+    toast("Draft discarded", { id: "mail-draft-" + key, action: { label: "Undo", onClick: () => {
+      if (session !== this.session) return
+      const waiting = this.discarding.get(key)
+      if (composer.kept && !waiting && !stays) return
+      clearTimeout(waiting)
+      this.discarding.delete(key)
+      const resume = composer.kind === "new" && composer.kept && saving
+      const next = resume ? key : newKey()
+      this.composer(next, { ...composer, key: next, draft: composer.kept || stays ? saved ?? draft : undefined,
+        ...(resume && { opened: resume.opened ?? composer.opened }), saved: undefined, touched: true, pressed: undefined })
+      for (const file of composer.files ?? []) if (!file.key) void this.upload(file.id)
+      composer.thread && !composer.card ? openMail({ account: composer.account, thread: composer.thread }) : showMail()
+    } } })
   }
 
   /** A reply says which messages he had on screen, so the brain holds it when someone has written since. */

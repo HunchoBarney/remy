@@ -1,5 +1,4 @@
 import { Refusal } from "./calendar-store.ts";
-import { same } from "./feed-core.ts";
 import { gmailLabels, type GmailRow, isGmailRow } from "./gmail-metadata.ts";
 import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailCompose, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailSort, type MailThread, type MailView } from "./mail-contract.ts";
 import { gmailMailKind } from "./mail-kind.ts";
@@ -552,16 +551,18 @@ export async function sentEvidence(run: MailRun, id: string) {
   if (!raw || messageId(raw) !== id || !gmailLabels(raw).has("SENT")) return;
   return (mail: MailCompose) => {
     if (mail.forward) return true;
-    if (mail.thread) return (!threadId(raw) || threadId(raw) === mail.thread) && (!mail.text.trim() || same(raw.messageText ?? raw.preview?.body, mail.text));
+    if (mail.thread && !threadId(raw)) return true;
     return matchesMessage(raw, id, mail, raw) !== false;
   };
 }
 
 function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sent?: Raw): boolean | undefined {
-  const current = raw && message(raw, false);
+  const flat = sent && raw && mail.thread && !hasParts(raw) && !raw.payload?.body && !raw.payload?.parts && typeof raw.messageText === "string" && !!raw.messageText.trim();
+  const current = raw && message(raw, !!flat);
   if (!raw || !current || current.more || current.id !== id || !current.labels.includes(sent ? "SENT" : "DRAFT") || current.labels.includes("TRASH")
-    || !hasParts(raw) || current.clipped || current.html !== undefined || current.inline || !agrees(raw, current.files) || (sent && !agrees(sent, current.files))) return;
-  if (sent && messageAt(raw) !== messageAt(sent)) return false;
+    || (!flat && !hasParts(raw)) || current.clipped || current.html !== undefined || current.inline || !agrees(raw, current.files) || (sent && !agrees(sent, current.files))) return;
+  if (sent && messageAt(raw) !== messageAt(sent)) return;
+  if (sent && mail.thread && threadId(raw) && threadId(raw) !== mail.thread) return false;
   if (mail.draft_files) {
     if (mail.opened !== id || !current.files.length) return false;
   } else {
@@ -569,7 +570,7 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
     if (current.files.length !== files.length || files.some((file, i) => current.files[i].name !== file.name || current.files[i].mime !== file.mime.toLowerCase()
       || current.files[i].size !== file.size || (sent && current.files[i].id !== file.key))) return false;
   }
-  if (current.text?.replace(/\r\n/g, "\n") !== mail.text.replace(/\r\n/g, "\n") || headerText(header(raw, "subject") ?? raw.subject) !== mail.subject) return false;
+  if (current.text?.replace(/\r\n/g, "\n") !== mail.text.replace(/\r\n/g, "\n") || (!(sent && mail.thread) && headerText(header(raw, "subject") ?? raw.subject) !== mail.subject)) return false;
   for (const field of ["to", "cc", "bcc"] as const) {
     const expected = (mail[field] ?? []).map((email) => email.toLowerCase());
     const actual = shown(raw, field).map((email) => email.toLowerCase());
@@ -578,9 +579,25 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
   return true;
 }
 
-export async function sameSent(run: MailRun, raw: Raw, mail: MailCompose): Promise<boolean> {
-  const id = messageId(raw);
-  return !!id && exactMessage(run, id, mail, raw);
+export function sameWords(raw: Raw, words: string) {
+  return typeof raw.messageText === "string" && raw.messageText.replace(/\r\n/g, "\n") === words.replace(/\r\n/g, "\n");
+}
+
+export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number, run?: MailRun, after = 0, stamp = messageAt) {
+  if (!sentProof(copies, mail, since, after, stamp)) return;
+  let found: Raw | undefined;
+  for (const copy of copies) {
+    const at = stamp(copy);
+    if (at && (at < (at % 1000 ? since : Math.floor(since / 1000) * 1000) || at < after)) continue;
+    const id = messageId(copy);
+    if (!id || !at || at >= Date.now() + 86_400_000) throw new Error("Gmail didn't identify that copy");
+    const raw = run ? answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" })) : copy;
+    const match = matchesMessage(raw, id, mail.forward ? { ...mail, subject: String(copy.subject), text: String(copy.messageText) } : mail, copy);
+    if (match === false) continue;
+    if (!match || found) throw new Error("Gmail didn't identify a single matching copy");
+    found = copy;
+  }
+  return found;
 }
 
 export async function sameDraft(run: MailRun, draft: string, mail: MailCompose): Promise<boolean> {

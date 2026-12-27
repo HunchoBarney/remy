@@ -1399,6 +1399,32 @@ describe("sending again", () => {
     expect(t.count("mail.send")).toBe(0)
   })
 
+  it.each(["same", "changed", "legacy"])("recovers edits after quitting before autosave with a %s revision", async (version) => {
+    const words = new Words()
+    const t = setup(["work"], words)
+    const draft = { ...thread("a").messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "One", files: [] }
+    t.desk.resume({ ...thread("a"), messages: [draft] }, draft)
+    const key = Object.keys(t.desk.snapshot().composers)[0]
+    t.desk.composer(key, { text: "Local edits", touched: true, ...(version === "legacy" && { opened: undefined }) })
+    t.desk.dispose()
+    const next = setup(["work"], words)
+    expect(next.desk.snapshot().composers[key].text).toBe("Local edits")
+    if (version !== "same") {
+      const gmail = { ...draft, id: "m2", text: "In Gmail" }
+      next.desk.resume({ ...thread("a"), messages: [gmail] }, gmail)
+      const action = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { label: string; onClick: () => void }
+      expect(action.label).toBe("Keep both")
+      action.onClick()
+      expect(Object.values(next.desk.snapshot().composers)).toMatchObject([{ text: "Local edits" }, { text: "In Gmail", draft: "d1", opened: "m2" }])
+    }
+    await vi.advanceTimersByTimeAsync(1_500)
+    const request = next.last("mail.draft.save")
+    expect(request.compose.text).toBe("Local edits")
+    expect(request.compose.draft).toBe(version === "same" ? "d1" : undefined)
+    expect(request.compose.opened).toBe(version === "same" ? "m1" : undefined)
+    expect(next.count("mail.draft.discard")).toBe(0)
+  })
+
   it.each([false, true])("keeps sole upload removal over another restart (offline: %s)", async (offline) => {
     const words = new Words()
     const t = setup(["work"], words)

@@ -257,13 +257,13 @@ async function precheckFeedReply(
 ): Promise<{ stop: true; refused: boolean } | { stop: false; mailbox?: string; thread?: string; used?: ReturnType<Feed["savedFor"]> }> {
   const unsent = host.feed.unsent(item.id), before = host.feed.savedFor(item);
   const marker = approval && host.feed.unsent(`approval:${approval}`);
-  const replay = marker ? { at: marker.at, text: reply.text, confirm: undefined }
+  const replay = marker ? { at: marker.at, text: reply.text, confirm: undefined, disputed: undefined }
     : approval ? desk?.outbox.homeAttempt(approval) : undefined;
   const earlier = replay ?? unsent ?? (host.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
   if (earlier) {
     const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
     const conflict = replay && (replay.text !== reply.text || (unsent && unsent.text !== replay.text) || (marker && marker.text !== await sha256(reply.text)));
-    if (!found || (replay && !found.proof) || conflict) {
+    if (!found || (replay && !found.proof) || conflict || (found.proof && replay?.disputed?.())) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
     }
@@ -314,7 +314,7 @@ async function precheckFeedReply(
   const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
   if (doubt) {
     const found = await within(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
-    if (!found) {
+    if (!found || (found.proof && unsure?.disputed())) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
     }
@@ -402,7 +402,7 @@ async function sendSingleFeedReply(
       host.feed.unsure(item.id, reply.text, started);
       if (used) host.feed.saved.tried(used.mailbox, used.thread, used.version, item.id);
       proof = await within(source.sent(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
-      if (!proof) {
+      if (!proof || (approval && desk?.outbox.homeAttempt(approval)?.disputed())) {
         console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
         failed.push({ item: item.id, error: `${name} didn't say whether it sent. Check ${name} before sending again.`, maybe_sent: true });
         host.did(rows.replied(`${messageId}:${item.id}`, item, reply.text, "unconfirmed"), { gone });

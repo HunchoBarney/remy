@@ -234,6 +234,7 @@ export class MailDesk {
         if (!composing.draft_files) await this.reviewedDraft(read, update, composing.opened);
         else if (!files) throw new Refusal("This draft changed. Open it again to check it.");
       }
+      if (tool === "GMAIL_SEND_EMAIL" && composing?.draft && composing.opened) await this.reviewedDraft(read, composing.draft, composing.opened);
       if (tool === "GMAIL_SEND_DRAFT" && composing?.draft_files) {
         if (!composing.opened || !composing.draft || args.draft_id !== composing.draft || (await draftIds(read)).get(composing.opened) !== composing.draft) throw new Refusal("Open the draft to check its files again.");
         this.outbox.sendingDraft(composing);
@@ -279,7 +280,7 @@ export class MailDesk {
       const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });
       if (unsent) throw new Refusal(unsent.why);
     }
-    return deliver(this.writer(route, false, mail.draft_files && !mail.thread ? mail : undefined), mail, timeZone).finally(() => this.sent.delete(mail.account));
+    return deliver(this.writer(route, false, !mail.thread ? mail : undefined), mail, timeZone).finally(() => this.sent.delete(mail.account));
   }
 
   private later(work: Promise<unknown>): void {
