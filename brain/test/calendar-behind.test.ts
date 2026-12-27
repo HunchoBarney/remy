@@ -189,6 +189,59 @@ test("a partial recheck does not renew rows borrowed from the earlier page", asy
   assert.equal(mixed.oldest_at, NOW);
 });
 
+for (const format of ["per row", "same as saved", "oldest_at", "rows_at"]) test(`alternating short checks date only the versions still shown (${format})`, async () => {
+  const a = (title: string) => event("a", NOW + HOUR, title);
+  const b = (title: string) => event("b", NOW + 2 * HOUR, title);
+  const { at, google, calendar, get, week } = open([a("A0"), b("B0")]);
+  await week();
+  at.now += 10 * 60_000;
+  google.rows = [a("A1"), b("B1")];
+  await get(...WEEK, true);
+  at.now += 20 * 60_000;
+  google.cut = "events";
+  const title = format === "same as saved" ? "A0" : "A2";
+  google.rows = [a(title)];
+  assert.deepEqual((await get(...WEEK, true)).events.map(e => e.title), [title]);
+  if (format.endsWith("_at")) {
+    const [[key, page]] = calendar.cache.entries<{ rows: unknown[]; checked_at: number }>("cal:googlecalendar:events:me@example.com:today:");
+    calendar.cache.rewrite(key, { rows: page.rows, checked_at: page.checked_at, incomplete: true, [format]: format === "rows_at" ? NOW + 10 * 60_000 : NOW });
+  }
+
+  at.now += 60_000;
+  google.rows = [b("B2")];
+  assert.deepEqual((await get(...WEEK, true)).events.map(e => e.title), ["B2"]);
+  at.now += 60_000;
+  const latest = await week();
+  assert.deepEqual(latest.events.map(e => e.title), [title, "B2"]);
+  assert.equal(latest.checks?.[0].checked_at, NOW + 31 * 60_000);
+  assert.equal(latest.oldest_at, NOW);
+  assert.equal(latest.age, (format === "oldest_at" ? 32 : format === "rows_at" ? 22 : 2) * 60_000);
+  assert.equal(google.reads, 4);
+
+  google.rows = [a("A3")];
+  await get(...WEEK, true);
+  at.now += 60_000;
+  const next = await week();
+  assert.deepEqual(next.events.map(e => e.title), ["A3", "B2"]);
+  assert.equal(next.oldest_at, NOW);
+  assert.equal(next.age, 2 * 60_000);
+  at.now = NOW + 36 * 60_000;
+  assert.equal((await week()).age, 5 * 60_000);
+  at.now++;
+  assert.equal((await week()).age, 5 * 60_000 + 1);
+  at.now = NOW + HOUR - 1;
+  assert.equal((await week()).oldest_at, NOW);
+  assert.equal(google.reads, 5);
+
+  at.now++;
+  google.cut = "";
+  google.rows = [b("B3")];
+  const refreshed = await week();
+  assert.equal(google.reads, 6);
+  assert.deepEqual(refreshed.events.map(e => e.title), ["B3"]);
+  assert.equal(refreshed.age, 0);
+});
+
 test("Undo keeps the title already checked when the next check was cut short and another calendar failed", async () => {
   let now = NOW, reads = 0;
   const sql = memorySql(), calendar = new Calendar(sql, () => now);

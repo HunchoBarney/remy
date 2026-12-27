@@ -3,7 +3,7 @@ import type { PlanCache } from "./calendar.ts";
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
-type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; outdated?: true };
+type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; rows_at?: number; confirmed_at?: number[]; outdated?: true };
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
@@ -17,29 +17,43 @@ const daysOf = (key: string) => {
 const timeOf = (page: Kept | undefined) => (page && !Array.isArray(page) && page.checked_at) || 0;
 const within = <T>(rows: T[], from: number, to: number) => (rows as (T & { start: number; end: number })[]).filter((row) => row.end > from && row.start < to);
 
+const savedRowTimes = (saved: Kept, cut: Timed<unknown>) =>
+  !Array.isArray(saved) && cut.oldest_at === timeOf(saved) && cut.confirmed_at?.length === saved.rows.length ? cut.confirmed_at : undefined;
+
 /** A cut-short read with what the read before it had. */
 const together = <T extends { id: string }>(saved: Kept<T>, cut: Timed<T>) => {
   const before = Array.isArray(saved) ? saved : saved.rows;
   const newer = new Map(cut.rows.map((row) => [row.id, row]));
   const both = before.map((row) => newer.get(row.id) ?? row), had = new Set(before.map((row) => row.id));
   const rows = [...both, ...cut.rows.filter((row) => !had.has(row.id))];
-  return { ...cut, rows, ...(before.some((row) => !newer.has(row.id)) ? { oldest_at: timeOf(saved) } : {}) };
+  const times = savedRowTimes(saved, cut);
+  const borrowed = before.some((row) => !newer.has(row.id));
+  const rows_at = times ? Math.min(...times) : borrowed ? timeOf(saved) : cut.rows_at ?? cut.oldest_at;
+  return rows_at === undefined ? { ...cut, rows } : { ...cut, rows, rows_at, oldest_at: timeOf(saved) };
 };
 
 function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cut: Timed<T>) {
   const saved = cache.saved<Kept<T>>(key);
-  if (!saved || Array.isArray(saved) || !saved.outdated || timeOf(cut) - timeOf(saved) >= cache.keeps) return cut;
+  if (!saved || Array.isArray(saved) || timeOf(cut) - timeOf(saved) >= cache.keeps) return cut;
   const checked = cache.saved<Kept<T>>(checkOf(key));
   if (!checked || Array.isArray(checked) || checked.outdated || timeOf(checked) < timeOf(saved)) return cut;
   const missed = new Map(saved.rows.map((row) => [row.id, row]));
   for (const row of cut.rows) missed.delete(row.id);
-  const keep = checked.rows.filter((row) => missed.has(row.id) && JSON.stringify(row) !== JSON.stringify(missed.get(row.id)));
-  return keep.length ? { ...cut, rows: [...cut.rows, ...keep], oldest_at: timeOf(saved) } : cut;
+  if (!missed.size) return cut;
+  const keep = saved.outdated ? checked.rows.filter((row) => missed.has(row.id) && JSON.stringify(row) !== JSON.stringify(missed.get(row.id))) : [];
+  const times = savedRowTimes(saved, checked);
+  const seen = new Set(checked.rows.map((row) => row.id));
+  const readAt = checked.rows_at ?? checked.oldest_at ?? timeOf(checked);
+  const confirmed_at = saved.rows.map((row, index) => {
+    if (!missed.has(row.id)) return timeOf(cut);
+    return times?.[index] ?? (seen.has(row.id) ? readAt : timeOf(saved));
+  });
+  return { ...cut, rows: [...cut.rows, ...keep], confirmed_at, oldest_at: timeOf(saved) };
 }
 
 /** Reads one range or the list, `key`, from what was saved or from the app. A read of the app marks the other saved ranges it proves out of date. */
 export async function readPage<T extends { id: string }>(cache: PlanCache, now: () => number, key: string, read: (partial: () => void) => Promise<T[]>,
-  { check, retry, onSaved }: { check: Check; retry: boolean; onSaved?: () => void }): Promise<Timed<T> & { behind?: true; oldest_at?: number }> {
+  { check, retry, onSaved }: { check: Check; retry: boolean; onSaved?: () => void }): Promise<Timed<T> & { behind?: true }> {
   const saved = cache.saved<Kept<T>>(key), checked = cache.saved<Kept<T>>(checkOf(key));
   const old = saved && !Array.isArray(saved) && saved.outdated;
   const newer = checked && (old ? timeOf(checked) >= timeOf(saved) : timeOf(checked) > timeOf(saved)) ? checked as Timed<T> : undefined;
