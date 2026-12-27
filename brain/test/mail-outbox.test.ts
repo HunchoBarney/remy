@@ -535,6 +535,49 @@ for (const mode of ["unchanged", "replaced", "legacy", "after update", "unreadab
 });
 
 
+for (const source of ["missing", "failed", "preview"]) test(`needs the whole draft before discarding: ${source}`, async (t) => {
+  const { mine, ask, composio } = setup();
+  const id = mine.add({ from: mine.address, thread: "a", labels: ["DRAFT"], text: "Keep this" }).id;
+  mine.drafts.set("r-1", id);
+  mine.whole = false;
+  const run = mine.run.bind(mine);
+  t.mock.method(mine, "run", (tool: string, args: any) => {
+    const result = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && source !== "preview") delete result.messages[0].messageText;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") {
+      if (source !== "missing") throw { status: 500 };
+      delete result.payload;
+      delete result.messageText;
+    }
+    return result;
+  });
+  const read = await ask({ type: "mail.thread", account: work, thread: "a" });
+  const discard = await ask({ type: "mail.draft.discard", account: work, draft: "r-1", opened: id });
+  assert.deepEqual([read.thread?.messages[0].more, discard.type, composio.of("GMAIL_DELETE_DRAFT").length, mine.drafts.get("r-1")], [true, "error", 0, id]);
+});
+
+for (const thread of ["a", undefined]) for (const copy of ["none", "different", "same name", "incomplete", "exact"]) test(`checks the file dispatch itself in Sent: ${thread}, ${copy}`, async () => {
+  const { mine, composio, send, rest } = setup();
+  const file = { id: "A", name: "lease.pdf", mime: "application/pdf", size: 5 };
+  const draft = "r-1", message = { from: mine.address, to: "priya@acme.example", subject: "Lunch", text: "Noon?", ...(thread && { thread }) };
+  const opened = mine.add({ ...message, labels: ["DRAFT"], files: [file] }).id;
+  mine.drafts.set(draft, opened);
+  composio.fault = (tool) => {
+    if (tool !== "GMAIL_SEND_DRAFT") return;
+    if (copy === "exact" || copy === "incomplete") {
+      if (copy === "incomplete") mine.get(mine.drafts.get(draft)!)!.files = [];
+      return "lost";
+    }
+    mine.add({ ...message, labels: ["SENT"], at: Date.now(), files: copy === "none" ? [] : [{ ...file, id: "B", name: copy === "different" ? "other.pdf" : file.name }] });
+    return { status: 500 };
+  };
+  await send({ thread, draft, opened, draft_files: true });
+  const [result] = await rest();
+  assert.equal(composio.of("GMAIL_SEND_DRAFT").length, 1);
+  assert.equal(result.state, copy === "exact" ? "sent" : "unsure");
+  if (copy !== "exact") assert.equal(result.compose?.opened, opened);
+});
+
 test("a draft goes with the files it already has in Gmail and his latest words, and only once", async () => {
   const { composio, mine, ask, send, rest } = setup();
   const files = [{ id: "f", name: "lease.pdf", mime: "application/pdf" }];

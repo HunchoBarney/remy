@@ -547,6 +547,43 @@ describe("sending", () => {
   })
 })
 
+for (const alone of [true, false]) for (const field of ["cc", "bcc", "empty"]) it(`closing never discards a saved draft just because the body is empty: ${alone}, ${field}`, () => {
+  const t = setup(), original = thread("a")
+  const draft = { ...original.messages[0], id: "v1", draft: "d1", labels: ["DRAFT"], text: "", ...(field !== "empty" && { [field]: [{ name: "", email: "ana@example.com" }] }) }
+  t.desk.resume({ ...original, subject: "", messages: alone ? [draft] : [...original.messages, draft] }, draft)
+  const [writer] = Object.values(t.desk.snapshot().composers)
+  expect(writer.opened).toBe("v1")
+  if (field === "bcc") t.desk.composer(writer.key, { touched: true, bcc: ["other@example.com"] })
+  t.desk.close(writer.key)
+  expect(t.count("mail.draft.discard")).toBe(0)
+})
+
+for (const missing of [{ text: undefined }, { more: true as const }, { clipped: true as const }, { hidden: true as const }]) it(`doesn't open an incomplete draft: ${Object.keys(missing)}`, () => {
+  const t = setup()
+  const draft = { ...thread("a").messages[0], id: "v1", draft: "d1", labels: ["DRAFT"], ...missing }
+  t.desk.resume({ ...thread("a"), messages: [draft] }, draft)
+  expect(t.desk.snapshot().composers).toEqual({})
+})
+
+for (const [account, id, revision] of [["work", "v1", "v1"], ["work", "v2", "v1"], ["home", "v1", "v1"], ["work", "v1", undefined]] as const) it(`only reuses uploads from this exact Gmail copy: ${account}, ${id}, ${revision}`, async () => {
+  const t = setup()
+  const file = { name: "lease.pdf", mime: "application/pdf", size: 5 }
+  t.desk.composer("k1", { key: "k1", kind: "new", account: "work", to: ["ana@example.com"], cc: [], bcc: [], subject: "Lease", text: "Attached", files: [{ ...file, id: "f", key: "A" }], touched: true })
+  t.desk.close("k1")
+  t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision })
+  await flush()
+  expect(t.desk.snapshot().composers.k1).toBeUndefined()
+  const same = account === "work" && id === revision
+  const draft = { ...thread("a").messages[0], id, draft: "d1", labels: ["DRAFT"], to: [{ name: "", email: "ana@example.com" }], files: [{ ...file, id: same ? "A" : "B" }] }
+  t.desk.resume({ ...thread("a", account), messages: [draft] }, draft)
+  const [writer] = Object.values(t.desk.snapshot().composers)
+  expect(writer.files?.[0].key).toBe(same ? "A" : undefined)
+  expect(writer.kept?.[0].id).toBe(same ? undefined : "B")
+  t.desk.submit(writer.key)
+  const mail = t.last("mail.send").compose
+  expect([mail.account, mail.opened, mail.files?.[0].key, mail.draft_files]).toEqual([account, id, same ? "A" : undefined, same ? undefined : true])
+})
+
 for (const refused of [true, false]) it(`pins the old mailbox discard while saving a standalone draft, refused: ${refused}`, async () => {
   const t = setup()
   const draft = { ...thread("a").messages[0], id: "v1", draft: "d1", labels: ["DRAFT"], text: "First" }
@@ -1051,6 +1088,19 @@ describe("sending again", () => {
     await flush()
     return { ...t, item }
   }
+
+  for (const compact of [false, true]) it(`keeps the mailbox that holds the file after restart, compact: ${compact}`, async () => {
+    const mail = compose({ draft: "d1", draft_files: true, opened: "v1" })
+    const t = await stuck("failed", compact ? { more: true, compose: undefined } : { compose: mail })
+    t.sync({ apps: [gmail("work", "home")] })
+    t.desk.reopen("k1")
+    if (compact) t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...t.item, more: undefined, compose: mail } })
+    await flush()
+    const [writer] = Object.values(t.desk.snapshot().composers)
+    t.desk.from(writer.key, "home")
+    expect(t.count("mail.draft.discard")).toBe(0)
+    expect(composeOf(t.desk.snapshot().composers[writer.key])).toMatchObject({ account: "work", draft: "d1", opened: "v1", draft_files: true })
+  })
 
   for (const compact of [false, true]) for (const opened of ["v1", undefined]) it(`removes the last upload before the first save after reopen, compact: ${compact}, opened: ${opened}`, async () => {
     const mail = compose({ draft: "d1", opened, files: [{ key: "A", name: "lease.pdf", mime: "application/pdf", size: 5 }] })

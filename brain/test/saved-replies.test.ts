@@ -1513,6 +1513,18 @@ test("a reply he begins while the last one is on its way is saved beside it, and
   assert.deepEqual([out(), draftsOf(mine)], [[NEW], ["And one more thing"]]);
 });
 
+for (const pinned of [true, false]) test(`saving another reply needs the version he read: ${pinned}`, async (t) => {
+  const { say, compose, mine, row } = await both(t);
+  const args = { thread_id: "a", recipient_email: "lawyer@law.example", body: "First" };
+  mine.run("GMAIL_CREATE_EMAIL_DRAFT", args);
+  const [[draft, opened]] = mine.drafts;
+  const { version } = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+  if (pinned) mine.run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: draft, body: "Newer" });
+  const before = mine.drafts.get(draft);
+  const result = await say({ type: "mail.draft.save", compose: compose("Local", { key: "compose-2", to: [args.recipient_email], draft, ...(pinned && { opened }) }) });
+  assert.deepEqual([result.type, mine.drafts.get(draft), (await row()).saved_reply.version, draftsOf(mine).sort()], ["error", before, version, [NEW, pinned ? "Newer" : "First"].sort()]);
+});
+
 test("of several drafts in a conversation Mail hears which one Home shows, and saving another leaves that one be", async (t) => {
   const { say, compose, mine, row } = await both(t);
   mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "lawyer@law.example", body: "To the lawyer" });
@@ -1520,7 +1532,7 @@ test("of several drafts in a conversation Mail hears which one Home shows, and s
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
   const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
   assert.deepEqual([thread.saved, thread.saved_draft], [version, draft]);
-  assert.equal((await say({ type: "mail.draft.save", compose: compose("To the lawyer again", { key: "compose-2", to: ["lawyer@law.example"], draft: lawyer }) })).draft, lawyer);
+  assert.equal((await say({ type: "mail.draft.save", compose: compose("To the lawyer again", { key: "compose-2", to: ["lawyer@law.example"], draft: lawyer, opened: mine.drafts.get(lawyer) }) })).draft, lawyer);
   assert.deepEqual([(await row()).draft, (await row()).saved_reply.version, draftsOf(mine).sort()], [NEW, version, [NEW, "To the lawyer again"].sort()]);
   assert.ok((await say({ type: "mail.draft.save", compose: compose(OLD, { key: "compose-3", draft }), base: version - 1 })).changed);
 });

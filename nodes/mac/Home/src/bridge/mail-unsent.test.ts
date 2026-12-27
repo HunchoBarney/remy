@@ -253,6 +253,20 @@ const inGmail = (draft?: object) => ({ type: "mail.thread", thread: { id: "t1", 
   ...(draft ? [{ id: "m2", from: { email: "me@example.com" }, to: [{ email: "ana@example.com" }], cc: [], at: NOW, labels: ["DRAFT"], snippet: "", files: [], draft: "d1", ...draft }] : []),
 ] } })
 
+for (const whole of [true, false]) it(`rejoins a parked upload only as the current Gmail file, whole: ${whole}`, async () => {
+  const file = { name: "lease.pdf", mime: "application/pdf", size: 5 }
+  open().desk.composer("k1", { ...saved, opened: "m1", files: [{ ...file, id: "f", key: "A" }] })
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", inGmail({ text: "Friday", files: [{ ...file, id: "B" }], ...(!whole && { clipped: true }) }))
+  const current = next.composers().k1
+  if (whole) {
+    expect(current).toMatchObject({ draft: "d1", opened: "m2", kept: [{ id: "B" }] })
+    expect(current.files).toBeUndefined()
+  } else expect(current).toBeUndefined()
+  expect(next.of("mail.draft.save")).toEqual([])
+})
+
 it("shows a reply Gmail had saved as Gmail has it now", async () => {
   open().desk.composer("k1", saved)
   const next = open()
