@@ -1409,7 +1409,7 @@ for (const enabled of [false, true]) for (const mode of ["immediate", "checked",
   });
 }
 
-for (const enabled of [false, true]) for (const mode of ["confirmed", "disputed", "unreadable", "two later", "new incoming"]) {
+for (const enabled of [false, true]) for (const mode of ["confirmed", "disputed", "unreadable", "two later", "new incoming", "multiline", "quote", "multipart quote", "only possible", "corrupt", "missing", "no detail", "equal", "later", "competing", "lost quote"]) {
   test("three reviewed questions with the same answer: " + JSON.stringify({ enabled, mode }), async (t) => {
     let now = Math.floor(Date.now() / 1000) * 1000 + 100;
     t.mock.method(Date, "now", () => now);
@@ -1427,29 +1427,47 @@ for (const enabled of [false, true]) for (const mode of ["confirmed", "disputed"
       mine.add({ id, thread: "a", from: "Dana <dana@acme.example>", text: "What about " + id + "?", at: now - 1000 });
       return mine.thread("a").map((one) => one.id);
     };
-    const submit = async (key: string, shown: string[]) => {
+    const submit = async (key: string, shown: string[], answer = "Yes") => {
       const box = desk().outbox;
       box.recheckMs = 0;
-      await say({ type: "mail.send", compose: compose("Yes", { key, shown }), hold: 0 });
+      await say({ type: "mail.send", compose: compose(answer, { key, shown }), hold: 0 });
       await box.run();
     };
     const state = async (key: string, check?: string) => (await say({ type: "mail.outbox", check })).items.find((one: any) => one.key === key)?.state;
     const second = "compose-2", third = "compose-3";
     composio.fault = (tool) => disputed && tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
-    await submit(second, ask("a2"));
+    const answer = mode === "multiline" ? "Yes\nBut only until noon" : "Yes";
+    await submit(second, ask("a2"), answer);
     const prior = disputed ? "unsure" : "sent";
-    assert.deepEqual([await state(second), replies().length, out()], [prior, 2, ["Yes", "Yes"]]);
+    assert.deepEqual([await state(second), replies().length, out()], [prior, 2, ["Yes", answer]]);
     restart(true);
     const shown = ask("a3");
+    const middle = mine.messages.filter((one) => one.labels.includes("SENT"))[1];
+    const quoted = new TextEncoder().encode("Yes\n\nOn Dec 27, Dana wrote:\n> Still sure?");
+    if (["quote", "multipart quote", "only possible", "equal", "later", "competing"].includes(mode)) middle.bytes = quoted;
+    if (mode === "multipart quote") middle.html = "<p>Yes</p><blockquote>Still sure?</blockquote>";
+    if (mode === "only possible") original.labels = [];
+    if (mode === "corrupt") middle.bytes = Uint8Array.of(255);
+    if (mode === "missing") middle.text = undefined;
+    if (mode === "equal") middle.at = now - 1000;
+    if (mode === "later" || mode === "competing") middle.at = now - 500;
+    if (mode === "competing") mine.add({ ...original, id: "later", at: now - 400 });
     if (mode === "two later") for (const id of ["x", "y"]) mine.add({ ...original, id, at: now - 500 });
     composio.fault = (tool, _account, args) => {
+      if (mode === "lost quote") {
+        if (tool === "GMAIL_REPLY_TO_THREAD") return "lost";
+        const last = mine.messages.filter((one) => one.labels.includes("SENT"))[2];
+        if (last) { last.bytes = quoted; last.at = now + 1000; }
+      }
+      if (mode === "no detail" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === middle.id) return { status: 503 };
       if (tool !== "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" || args.message_id !== original.id) return;
       if (mode === "unreadable") return { status: 503 };
       if (mode === "new incoming" && !mine.get("a4")) mine.add({ id: "a4", thread: "a", from: "dana@acme.example", text: "Wait", at: now + 1 });
     };
-    const allowed = mode === "confirmed" || disputed;
+    const allowed = mode === "confirmed" || disputed || ["multiline", "quote", "multipart quote"].includes(mode);
     const expected = allowed ? "sent" : mode === "new incoming" ? "failed" : "unsure";
-    const writes = allowed ? 3 : 2;
+    const writes = allowed || mode === "lost quote" ? 3 : 2;
+    const copies = mode === "two later" ? 4 : mode === "competing" ? 3 : mode === "only possible" ? 1 : writes;
     await submit(third, shown);
     const before = await state(third);
     restart(true);
@@ -1458,7 +1476,7 @@ for (const enabled of [false, true]) for (const mode of ["confirmed", "disputed"
     restart(true);
     if (disputed) assert.equal((await home()).failed[0].maybe_sent, true);
     assert.deepEqual([before, after, await state(third), await state(second, second), replies().length, out().length, composio.of("GMAIL_DELETE_DRAFT").length],
-      [expected, expected, expected, prior, writes, mode === "two later" ? 4 : writes, 0]);
+      [expected, expected, expected, prior, writes, copies, 0]);
   });
 }
 
