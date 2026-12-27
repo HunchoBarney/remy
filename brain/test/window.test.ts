@@ -6451,6 +6451,28 @@ test("reconnecting only replays an RSVP while its original calendar read is curr
   assert.deepEqual(await reconnect(), []);
 });
 
+test("a cold Feed decline checks the whole displayed title before offering a confirmation", async (t) => {
+  const summary = "A  " + "B".repeat(198);
+  const { instance, ws, invite, event, say, sent, writes } = await invited(t, { summary });
+  assert.equal(invite.title, "A " + "B".repeat(198));
+  const decline = (id: string) => say({ type: "feed.act", id, item: invite.id, action: "rsvp", answer: "no" });
+  instance.calendar.invalidate("googlecalendar");
+  event.summary = summary.slice(0, -1) + "C";
+  await decline("changed");
+  assert.equal(sent.find((frame) => frame.id === "changed")?.type, "error");
+  assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+  assert.equal(instance.waiting(ws as never), false);
+  assert.deepEqual(writes, []);
+
+  instance.calendar.invalidate("googlecalendar");
+  event.summary = summary;
+  await decline("same");
+  const card = sent.find((frame) => frame.type === "confirm");
+  assert.match(card?.prompt, /decline/);
+  await say({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+  assert.deepEqual(writes.map((row) => row.rsvp_response), ["declined"]);
+});
+
 test("the same window can ask again at the original RSVP cutoff without reviving the old card", async (t) => {
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });
@@ -6478,6 +6500,42 @@ test("the same window can ask again at the original RSVP cutoff without reviving
   assert.deepEqual(writes, []);
   await say({ type: "confirm.answer", id: next.id, yes: true, source: "tap" });
   assert.deepEqual(writes.map((row) => row.rsvp_response), ["accepted"]);
+});
+
+test("an Outlook press keeps its original read through connection lookup, live comparison and dispatch", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  for (const expires of ["lookup", "read", "dispatch", "later", "other calendar"]) {
+    const { instance, sent, say } = home();
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    const now = Date.now();
+    const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+    const row = { id: "event", subject: "Review", start: at(3), end: at(4) };
+    const read = async (tool: string) => tool === "OUTLOOK_LIST_CALENDARS" ? { value: [{ id: "main", name: "Work" }] } : { value: [row] };
+    const [event] = (await instance.calendar.get(["outlook"], read, now, now + DAY, "UTC")).events;
+    t.mock.timers.tick(HOUR - 1000);
+    const writes: string[] = [];
+    t.mock.method(instance, "cloudReads", async (_home: unknown, _check: boolean, canDispatch?: () => boolean) => {
+      if (expires === "lookup") t.mock.timers.tick(1000);
+      return { apps: ["outlook"], run: async (tool: string, args: Record<string, unknown>) => {
+        if (tool === "OUTLOOK_GET_CALENDAR_VIEW") {
+          assert.equal(args.calendar_id, event.calendar.slice("outlook:".length));
+          if (expires === "read") t.mock.timers.tick(1000);
+          return { value: [row] };
+        }
+        if (expires === "dispatch" || expires === "other calendar") t.mock.timers.tick(1000);
+        if (canDispatch?.() === false) throw new Error("Stopped before dispatch");
+        writes.push(tool);
+        return {};
+      } };
+    });
+    t.mock.method(instance, "calendarNow", async () => ({}));
+    if (expires === "other calendar") event.calendar = "outlook:other";
+    await say({ type: "calendar.delete", id: "press", event, seen: [] });
+    const success = expires === "later" || expires === "other calendar";
+    assert.deepEqual(writes, success ? ["OUTLOOK_DELETE_CALENDAR_EVENT"] : [], expires);
+    assert.equal(sent.find((frame) => frame.id === "press")?.type, success ? "calendar" : "error", expires);
+    assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+  }
 });
 
 test("a legacy Outlook delete needs a current read to warn about guests", async () => {
@@ -6539,9 +6597,9 @@ test("an invite retains its source calendar when another calendar in the same ac
 });
 
 /** A home with one unanswered invite, and what Remy sent Google about it. */
-async function invited(t: { after: (done: () => void) => void }, given: { start?: { date: string } | { dateTime: string }; end?: { date: string } | { dateTime: string }; zone?: string } = {}) {
+async function invited(t: { after: (done: () => void) => void }, given: { summary?: string; start?: { date: string } | { dateTime: string }; end?: { date: string } | { dateTime: string }; zone?: string } = {}) {
   const now = Date.now(), at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
-  const event = { summary: "Board  prep", start: given.start ?? at(1), end: given.end ?? at(2), organizer: { email: "host@example.test" }, status: "needsAction" };
+  const event = { summary: given.summary ?? "Board  prep", start: given.start ?? at(1), end: given.end ?? at(2), organizer: { email: "host@example.test" }, status: "needsAction" };
   const google: { answers: boolean; down: boolean; silent: boolean; full?: boolean; says?: string; hold?: Promise<void>; read?: () => void } = { answers: true, down: false, silent: false }, writes: Record<string, unknown>[] = [];
   const provider = homeReadProvider(async (tool, args) => {
     const done = (data: unknown) => Response.json({ result_type: "completed", data });

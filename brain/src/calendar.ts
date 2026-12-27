@@ -945,6 +945,13 @@ export class Calendar {
     return activity({ app, text: said(before?.start), undoable: false, ...proof(written.url) });
   }
 
+  deleteCheck(action: AppAction): () => boolean {
+    const review = this.reviews.get(action);
+    if (review) return review.current;
+    const valid = this.reviewGuard(), until = this.now() + this.cache.keeps;
+    return () => valid() && this.now() < until;
+  }
+
   /** Deletes an event Remy made itself at once; any other event comes back as the question to ask, since a delete needs the person's yes. */
   remove(event: unknown, timeZone: string, google?: GoogleCalendarRoute, pressed = false): ActivityItem | Ask {
     const gone = checked(event);

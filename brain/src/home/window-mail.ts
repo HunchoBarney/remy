@@ -48,7 +48,7 @@ interface WindowMailHost {
   inviteAnswered(home: string | undefined, answered: string | string[], hideMs?: number): Promise<void>;
   changed(ws: WebSocket, home: string | undefined, timeZone: string, item: ActivityItem | undefined, what: ("calendar" | "tasks")[]): Promise<void>;
   waiting(ws: WebSocket): boolean;
-  inviteRoute(home: string | undefined, id: string, timeZone: string): Promise<{ apps: string[]; run?: Execute; google?: GoogleCalendarRoute; current: () => boolean }>;
+  inviteRoute(home: string | undefined, id: string, timeZone: string): Promise<{ apps: string[]; run?: Execute; google?: GoogleCalendarRoute; current: ReturnType<Calendar["inviteCheck"]> }>;
   ask(ws: WebSocket, ask: Omit<Ask, "kind" | "receipt"> & { kind?: "send" | "other"; receipt?: Ask["receipt"] }, before?: PendingConfirm, run?: SavedCleanup["run"]): void;
   answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed"): Promise<unknown>;
   answerable(id: string): Kept | undefined;
@@ -162,7 +162,7 @@ async function handleFeedAct(host: WindowMailHost, ctx: WindowContext, message: 
     if (ws.readyState >= 2) return;
     if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
     if (host.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
-    if (!current()) throw new Refusal("Refresh the calendar first.");
+    if (!current(item, timeZone)) throw new Refusal("Refresh the calendar first.");
     host.ask(ws, ask);
     return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
   }
