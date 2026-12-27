@@ -368,8 +368,7 @@ function applyAppsFrame(host: ClientHost, message: Extract<Inbound, { type: "app
       && ![...session.pending].some(([id, target]) => target === "load-apps" && !session.priorUpdateRequests.has(id))) client.loadApps()
   }
   if (session.updatesBlocked) host.set({ updates: [] })
-  if (listed(message)) applyInventory(host, message)
-  if (recovering && !session.updatesBlocked && s.connection === "online") client.refreshFeed(true)
+  if (listed(message)) applyInventory(host, message, recovering && !session.updatesBlocked)
   if (s.scan) client.scanStatus()
 }
 

@@ -28,7 +28,7 @@ import { ConfirmCard, Empty, Section, ShowMore } from "./cards"
 import { InlineError } from "./inline-error"
 import { later } from "./later"
 import { emptyReason } from "./connection-notice"
-import { accountRows, feedSources, issues } from "@/bridge/connections"
+import { accountRows, feedSources, issues, silentAccounts } from "@/bridge/connections"
 import { PressRow, RowActions } from "./press-row"
 import { All, Mark, Row, ROW_CARD, RowButton, SlimWords, useNewRows } from "./row"
 import { openDetail } from "@/lib/detail"
@@ -471,9 +471,10 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
   if (bare && !decisions && !newRows) return null
   /** In the new app the list is always here, and an empty one says how things stand in a word or two. */
   const calendarPending = apps.some(app => app.slug === "googlecalendar" && app.status === "connected") && (state.calendar?.checkedAt === undefined || stale.calendar !== undefined)
-  const unavailable = accounts.some(({ app, account }) => feedSources.has(app.slug) && account.status !== "connected")
-  const failed = unavailable || incomplete.size || errors["load-apps"] || state.calendar?.incomplete?.length || state.calendar?.conflicting
+  const unavailable = accounts.some(({ app, account }) => feedSources.has(app.slug) && (account.status !== "connected" || ("removal" in account && account.removal)))
   const checking = checkingApps || !current || !state.feedCurrent || reading.length > 0 || pendingMail || calendarPending
+  const missing = newRows && empty && !checking && (silentAccounts(state, "feed").length || silentAccounts(state, "calendar").length)
+  const failed = unavailable || incomplete.size || missing || errors["load-apps"] || state.calendar?.incomplete?.length || state.calendar?.conflicting
   const status = newRows && empty && connection !== "offline" && !paused
     ? failed ? "Not everything could be checked" : loaded.feed && checking ? "Checking…" : undefined
     : undefined

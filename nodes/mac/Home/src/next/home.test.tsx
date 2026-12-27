@@ -223,6 +223,80 @@ it("keeps checking when a late mail update is lost and reports a failed retry", 
   } finally { vi.useRealTimers() }
 })
 
+it.each(["feed first", "apps first"])("checks the new mailbox on cold start and reconnect: %s", async order => {
+  const reads = (type: string) => send.mock.calls.map(([m]) => m).filter(m => m.type === type)
+  const latest = (type: string) => reads(type).at(-1).id
+  const inventory = (...keys: string[]) => ({
+    ...gmail, id: latest("apps.list"), apps: [{ ...gmail.apps[0], accounts: keys.map(key => ({ key, account: key, status: "connected" })) }],
+  })
+  const feed = (...keys: string[]) => ({ type: "feed", items: [], checks: keys.map(key => ({ slug: "gmail", key, status: "ok", checked_at: Date.now() })) })
+  for (const reconnect of [false, true]) {
+    const el = await open(reconnect ? "needs" : undefined, new MockWork("empty"))
+    const needs = () => el.querySelector('main section[aria-label="Needs you"]')!.textContent
+    const clear = reconnect ? "Nothing needs you" : "Nothing right now"
+    if (reconnect) {
+      await push(inventory("A"), { ...feed("A"), id: latest("feed.get") })
+      expect(needs()).toContain(clear)
+      await push({ type: "connection", state: "offline" }, { type: "connection", state: "online" })
+    }
+    const before = reads("feed.get").length
+    const original = latest("feed.get")
+    if (order === "feed first") await push({ ...feed("A"), id: original })
+    await push(inventory("A", "B"))
+    const replace = reconnect || order === "feed first"
+    if (replace) {
+      await push({ ...feed("A", "B"), id: original })
+      expect(needs()).toContain("Checking…")
+    }
+    await push({ ...feed("A"), id: latest("feed.get") })
+    expect(needs()).toContain("Not everything could be checked")
+    await push(feed("A", "B"))
+    expect(needs()).toContain(clear)
+    expect(reads("feed.get")).toHaveLength(before + Number(replace))
+    close()
+  }
+})
+
+it("does not count a generic check twice or require mail from calendar-only Outlook", async () => {
+  const el = await open(undefined, new MockWork("empty"))
+  const needs = () => el.querySelector('main section[aria-label="Needs you"]')!.textContent
+  const latest = (type: string) => send.mock.calls.map(([m]) => m).filter(m => m.type === type).at(-1)
+  const accounts = ["A", "B"].map(key => ({ key, account: key, status: "connected" }))
+  const check = (key?: string) => ({ slug: "gmail", key, status: "ok", checked_at: Date.now() })
+  const feed = { type: "feed", items: [], checks: [check()] }
+  const outlook = { slug: "outlook", name: "Outlook", status: "connected", accounts: [{ key: "C", account: "C", status: "connected" }] }
+  await push({ ...feed, id: latest("feed.get").id })
+  await push({ ...gmail, id: latest("apps.list").id, apps: [{ ...gmail.apps[0], accounts }, outlook] })
+  expect(needs()).toContain("Checking…")
+  await push({ ...feed, id: latest("feed.get").id })
+  expect(needs()).toContain("Not everything could be checked")
+  const complete = { ...feed, checks: [check("A"), check("B")] }
+  await push(complete)
+  expect(needs()).toContain("Nothing right now")
+  await push({ type: "features", types: ["mail.outlook.v1"] })
+  expect(needs()).toContain("Not everything could be checked")
+  await push({ ...feed, checks: [...complete.checks, { ...check("C"), slug: "outlook" }] })
+  expect(needs()).toContain("Nothing right now")
+})
+
+it("bounds an unanswered read for a newly listed mailbox", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    const el = await open(undefined, new MockWork("empty"))
+    const needs = () => el.querySelector('main section[aria-label="Needs you"]')!.textContent
+    const latest = (type: string) => send.mock.calls.map(([m]) => m).filter(m => m.type === type).at(-1)
+    const accounts = [{ key: "B", account: "B", status: "connected" }]
+    await push({ ...latest("calendar.get"), type: "calendar", events: [], calendars: [], incomplete: [] })
+    await push({ type: "feed", id: latest("feed.get").id, items: [] })
+    await push({ ...gmail, id: latest("apps.list").id, apps: [{ ...gmail.apps[0], accounts }] })
+    expect(needs()).toContain("Checking…")
+    await act(async () => { await vi.advanceTimersByTimeAsync(16_000) })
+    expect(needs()).toContain("Not everything could be checked")
+    await push({ type: "feed", items: [], checks: [{ slug: "gmail", key: "B", status: "ok", checked_at: Date.now() }] })
+    expect(needs()).toContain("Nothing right now")
+  } finally { vi.useRealTimers() }
+})
+
 it("says nothing needs him only once everything was read and no card waits", async () => {
   const says = async (from: MockWork, ...messages: object[]) => {
     const text = (await open("needs", from, ...messages)).querySelector("main")!.textContent!

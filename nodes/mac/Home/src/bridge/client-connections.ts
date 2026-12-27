@@ -1,4 +1,4 @@
-import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, type Attempt, type Check, type Removal } from "./connections"
+import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, silentAccounts, withoutPrep, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot } from "./snapshot"
 import { ANSWER_MS, FEED_LATE_MS, FEED_RETRIES_MS, MAIL_APPS, type AppList, type ClientHost } from "./client-state"
 import type { ConnectedApp, SourceCheck } from "./types"
@@ -85,7 +85,7 @@ export function handleRemoveFailed(host: ClientHost, id: string, reason?: string
   if (client.state.connection === "online") client.loadApps()
 }
 
-export function applyInventory(host: ClientHost, { apps }: AppList) {
+export function applyInventory(host: ClientHost, { apps }: AppList, recovering = false) {
   const { client, session } = host
   const before = client.state
   apps = retainedApps(apps, session.removed)
@@ -118,11 +118,19 @@ export function applyInventory(host: ClientHost, { apps }: AppList) {
     const [was, now] = [before.apps, apps].map(rows => active(rows.find(a => a.slug === slug)).join())
     return was !== "" && was !== now
   }
-  host.set({ apps, checks: client.state.checks.filter(c => c.key || c.status !== "ok" || !swapped(c.slug)), loaded: { ...client.state.loaded, apps: true } })
-  if (!refresh || client.state.connection !== "online") return
-  client.refreshFeed(true)
-  client.refreshSuggestions()
-  client.refreshCalendar()
+  const checks = client.state.checks.filter(c => c.key
+    ? c.status !== "unchecked" || active(apps.find(a => a.slug === c.slug)).includes(c.key)
+    : c.status !== "ok" || !swapped(c.slug))
+  const next = { ...before, apps, checks }
+  const missedFeed = !before.loaded.apps && before.feedCurrent && silentAccounts(next, "feed")
+    .some(({ slug }) => !before.reading.includes(slug) && !before.partial.includes(slug))
+  const missedCalendar = !before.loaded.apps && before.calendar?.checkedAt !== undefined && silentAccounts(next, "calendar").length > 0
+  const readFeed = refresh || recovering || missedFeed
+  host.set({ apps, checks, feedCurrent: before.feedCurrent && !readFeed, loaded: { ...client.state.loaded, apps: true } })
+  if (client.state.connection !== "online") return
+  if (readFeed) client.refreshFeed(true)
+  if (refresh) client.refreshSuggestions()
+  if (refresh || missedCalendar) client.refreshCalendar()
 }
 
 function purgeRemovedAccount(host: ClientHost, removal: Removal) {
