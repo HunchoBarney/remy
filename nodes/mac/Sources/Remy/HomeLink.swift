@@ -195,6 +195,12 @@ final class HomeLink {
         return key
     }
 
+    func acceptsWork(_ key: String) -> Bool {
+        guard held?() != true, key == defaults.string(forKey: Self.savedHomeKeyName) else { return false }
+        guard let token = localSignIn() else { return false }
+        return defaults.string(forKey: Self.savedHomeSignInName) == SHA256.hash(data: Data(token.utf8)).map({ String(format: "%02x", $0) }).joined()
+    }
+
     /// Makes every saved Home unusable, durably and before anything else, then
     /// clears the open page and purges the stored copy. What the Mac keeps for
     /// a page that opens later (chats, runs and their screenshots, receipts,
@@ -653,6 +659,12 @@ final class HomeLink {
             if mailOffer { typed[id] = .mailOffer }
             else if type == "feed.act" || type == "confirm.answer" || type == "task.help" { typed[id] = .home }
             var message = message
+            if type == "core.get" || type == "core.change" {
+                guard let key = message.removeValue(forKey: "workHome") as? String,
+                      acceptsWork(key) else {
+                    return window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
+                }
+            }
             if type == "confirm.answer" {
                 message["action"] = nil
                 message["signature"] = nil

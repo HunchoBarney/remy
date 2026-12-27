@@ -63,6 +63,7 @@ async function home() {
   const sql = { exec: (query: string, ...bound: never[]) => { const rows = db.prepare(query).all(...bound); return { toArray: () => rows } } }
   const transaction = <T>(work: () => T): T => { db.exec("BEGIN"); try { const value = work(); db.exec("COMMIT"); return value } catch (error) { db.exec("ROLLBACK"); throw error } }
 
+  const owners: (string | null | undefined)[] = []
   const listeners = new Set<(message: Inbound) => void>()
   let held: (() => void)[] | undefined
   let before: (message: CoreInbound) => void = () => {}
@@ -73,11 +74,12 @@ async function home() {
   const core = new Core(sql, transaction, () => (mac.online ? [window] : []), { online: () => [], send: () => false })
   const client = new RemyClient({
     subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l) } },
-    send: (raw: Outbound) => {
+    send: (raw: Outbound, owner?: string | null) => {
       const message = raw as unknown as CoreInbound
       if (raw.type.startsWith("runners.")) return void mac.runners.push(raw)
       if (raw.type === "did.get" || raw.type === "activity.undo") return void mac.record.push(raw)
       if (!message.type.startsWith("core.")) return
+      if (message.type === "core.get" || message.type === "core.change") owners.push(owner)
       mac.sent.push(message)
       if (!mac.online) return queueMicrotask(() => push({ type: "error", id: message.id, error: "offline" }))
       const deliver = () => {
@@ -111,7 +113,7 @@ async function home() {
   const take = () => held!.splice(0)
   const release = () => { const late = held; held = undefined; late?.forEach((deliver) => deliver()) }
   const runOf = (thread: string) => core.store.all("run", { thread }).at(0)!
-  return { core, mac, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, take, release, before: (then: typeof before) => { before = then }, runOf, read: store.read }
+  return { core, mac, client, source, store, owners, error, stop, push, connect, drop, start, elsewhere, hold, take, release, before: (then: typeof before) => { before = then }, runOf, read: store.read }
 }
 /** Longer than the core holds changes to send them together. */
 const settle = () => new Promise((done) => setTimeout(done, 70))
@@ -1632,6 +1634,100 @@ it("says nothing stopped when he changes a plan while Remy writes its last line,
   await h.store.run({ type: "plan.rename", plan: pressed.id, title: "Launch day", was: "Launch it at last" })
   await settle()
   expect(shows(pressed.thread)).toEqual(["Here is the", "Stopped"])
+})
+
+it("waits for the next native home after sign-out and tags only that home's reads and changes", async () => {
+  vi.stubGlobal("window", { remyHomeKey: "a", webkit: { messageHandlers: { remy: {} } } })
+  const h = await open()
+  await h.connect()
+  expect(h.owners.length).toBeGreaterThan(0)
+  expect(new Set(h.owners)).toEqual(new Set(["a"]))
+  h.owners.length = 0
+  h.push({ type: "snapshot.clear" })
+  expect(h.read().loading).toBe(true)
+  expect(h.owners).toEqual([])
+  h.push({ type: "home.key", key: "b" })
+  await settle()
+  await h.start("Next home")
+  expect(new Set(h.owners)).toEqual(new Set(["b"]))
+  expect(h.read().threads).toMatchObject([{ title: "Next home" }])
+})
+
+it("opens once when features precede online, and waits for fresh features after a drop", async () => {
+  const h = await open()
+  const reads = () => h.mac.sent.flatMap(m => m.type === "core.get" && ["open", "sync"].includes(m.query.op) ? [m.query.op] : [])
+  h.mac.online = true
+  h.push({ type: "features", types: [CORE] })
+  expect(reads()).toEqual([])
+  h.push({ type: "connection", state: "online" })
+  await settle()
+  expect(h.read().loading).toBeFalsy()
+  expect(reads()).toEqual(["open"])
+  h.drop()
+  h.mac.online = true
+  h.push({ type: "connection", state: "online" })
+  expect(reads()).toEqual(["open"])
+  h.drop()
+  h.mac.online = true
+  h.push({ type: "features", types: [CORE] })
+  h.push({ type: "connection", state: "online" })
+  await settle()
+  expect(reads()).toEqual(["open", "sync"])
+  await h.start("Continue")
+  expect(h.read().threads).toMatchObject([{ title: "Continue" }])
+})
+
+it("leaves a completed earlier page and its reader behind on sign-out", async () => {
+  const h = await open()
+  await h.connect()
+  const log = await h.start("Line 0")
+  h.core.change(work => { for (let n = 1; n < 120; n++) work.say(log, "Line " + n, "me") })
+  h.source.open(log)
+  await vi.waitFor(() => expect(h.source.earlier(log)).toBeDefined())
+  const earlier = h.source.earlier(log)!
+  h.hold()
+  const page = earlier()
+  const request = h.mac.sent.at(-1)!
+  expect(request).toMatchObject({ type: "core.get", query: { op: "events", log } })
+  h.push({ type: "core", id: request.id, events: [{ log, seq: 1, at: 1, body: { type: "message", from: "me", text: "Line 0" } }] })
+  h.drop()
+  h.push({ type: "snapshot.clear" })
+  await page
+  expect(h.source.entries(log)).toBeUndefined()
+  const count = h.mac.sent.length
+  await earlier()
+  expect(h.mac.sent).toHaveLength(count)
+})
+
+it("discards an issue read answered just before sign-out and cancels the edit waiting behind it", async () => {
+  const h = await open()
+  await h.connect()
+  const issue = (await h.store.run({ type: "issue.create", title: "First" }))!.id!
+  h.hold()
+  const edit = (title: string) => h.store.run({ type: "issue.update", issue, patch: { title }, was: { title: "First" } })
+  const first = edit("Second"), next = edit("Third")
+  const request = h.mac.sent.at(-1)!
+  expect(request).toMatchObject({ type: "core.get", query: { op: "read", id: issue } })
+  h.push({ type: "core", id: request.id, changes: [{ kind: "issue", object: h.core.store.need("issue", issue) }] })
+  h.push({ type: "snapshot.clear" })
+  const count = h.mac.sent.length
+  expect(await Promise.all([first, next])).toEqual([undefined, undefined])
+  expect(h.mac.sent).toHaveLength(count)
+  expect(h.read().issues).toEqual([])
+})
+
+it("allows a new thread only after the bot edit is acknowledged", async () => {
+  const h = await sharedBot()
+  h.hold()
+  const saving = h.store.run({ type: "agent.update", agent: h.id, patch: { instructions: "Watch trains." } })
+  const start = () => h.store.run({ type: "thread.start", agent: h.id, text: "Begin" })
+  expect(await start()).toBeUndefined()
+  expect(h.mac.sent.some(m => m.type === "core.change" && m.command.op === "thread.create")).toBe(false)
+  h.release()
+  await saving
+  expect(h.bot().instructions).toBe("Watch trains.")
+  expect(await start()).toMatchObject({ id: expect.any(String) })
+  expect(h.mac.sent.filter(m => m.type === "core.change" && m.command.op === "thread.create")).toHaveLength(1)
 })
 
 it("asks a new connection for nothing until that connection says it has the core", async () => {
