@@ -394,7 +394,8 @@ export class MailDesk {
 
   /** A saved reply in this conversation is over: its Gmail draft goes, and every Mail hears. */
   private async end(account: string, thread: string, over: SavedReply): Promise<void> {
-    this.host.over?.(account, thread, await this.over(account, thread, over));
+    const gone = await this.over(account, thread, over);
+    this.host.over?.(account, thread, gone);
   }
 
   /** Deletes the Gmail draft of a reply that is over. Answers with what Mail has to let go of. */
@@ -462,7 +463,7 @@ export class MailDesk {
       const before = this.replies.find(mailbox, thread);
       const over = this.replies.over(mailbox, thread);
       const hidden = drafts.map(({ id, text }) => !(id && id === before?.draft) && over.some((one) => isOver(one, id, text)));
-      if (over.length) this.later(this.bury(route.key, thread));
+      if (over.length) void this.later(this.bury(route.key, thread));
       this.replies.seen(mailbox, thread, drafts.filter((_, i) => !hidden[i]).map(({ text }) => text), since);
       const row = this.replies.find(mailbox, thread);
       if (row?.version !== before?.version) this.host.saved?.();
@@ -514,7 +515,7 @@ export class MailDesk {
     }
     if (other && other.draft !== draft && !(other.state === "native" && given.draft) && !other.copies.some((copy) => unchanged(copy, mail.text))) {
       this.replies.end(mailbox, thread, other, mail);
-      this.later(this.bury(route.key, thread, other));
+      void this.later(this.bury(route.key, thread, other));
     }
     return { draft, version };
   }

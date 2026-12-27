@@ -1918,7 +1918,7 @@ test("Home keeps a legacy quoted draft replaced after the final review", async (
   assert.deepEqual([replies(), out(), mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], [NEW], true, 0]);
 });
 
-for (const mode of ["file", "recipient", "identical", "same ID", "no full", "missing revision", "newer save", "unchanged"]) {
+for (const mode of ["file", "recipient", "identical", "same ID", "no full", "missing revision", "newer save", "flat full", "preview only", "corrupt", "unchanged"]) {
   test("Check Sent verifies the saved reply separately: " + mode, async (t) => {
     const { say, mine, composio, restart, replies, out, compose, desk, inside } = await both(t);
     const next = compose(NEW, { shown: ["a1"] });
@@ -1936,6 +1936,16 @@ for (const mode of ["file", "recipient", "identical", "same ID", "no full", "mis
     const current = mine.drafts.get(draft);
     assert.ok(current);
     if (mode === "same ID") mine.get(current)!.to = "sam@acme.example";
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === current) {
+        if (mode === "flat full" || mode === "preview only") data.payload = { headers: [] };
+        if (mode === "preview only") delete data.messageText;
+        if (mode === "corrupt") data.payload = { mimeType: "text/plain", body: { data: "!!" } };
+      }
+      return data;
+    });
     if (mode === "missing revision") inside.feed.sql.exec("DELETE FROM feed_made WHERE draft = ?", draft);
     if (mode === "newer save") inside.feed.sql.exec("UPDATE feed_saved SET version = version + 1 WHERE draft = ?", draft);
     restart();
@@ -1945,7 +1955,7 @@ for (const mode of ["file", "recipient", "identical", "same ID", "no full", "mis
     restart();
     await check();
     await say({ type: "mail.thread", thread: "a", account: work });
-    const clean = mode === "unchanged";
+    const clean = mode === "unchanged" || mode === "flat full";
     assert.deepEqual([result.items[0].state, replies(), out(), mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length],
       ["sent", [NEW], [NEW], clean ? undefined : current, Number(clean)]);
   });
