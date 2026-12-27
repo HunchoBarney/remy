@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { existsSync, readdirSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -129,4 +130,43 @@ test("unreliable local identity cannot confirm a removal or erase its record", (
   assert.throws(() => restart().forget([id]), /confirm/);
   assert.equal(readFileSync(path, "utf8"), "first");
   assert.deepEqual(saved(), unsure);
+});
+
+test("one edited copy cannot block removal in another workspace for the same file", (t) => {
+  const { id, root, path, begin, restart } = fixture(t);
+  const other = "run_" + randomUUID();
+  const second = Journal.create(join(root, "runs"), spec(other, []));
+  const dir = join(root, "files", other, id);
+  mkdirSync(dir, { recursive: true });
+  const copy = begin(), another = download(second, id, dir + ".1.2", join(dir, "task.txt"));
+  another.append(Buffer.from("first"));
+  for (const item of [copy, another]) {
+    item.publish();
+    item.close();
+  }
+  const [edited, unchanged] = readdirSync(join(root, "files")).map((name) => join(root, "files", name, id, "task.txt"));
+  assert.deepEqual(new Set([edited, unchanged]), new Set([path, join(dir, "task.txt")]));
+  writeFileSync(edited!, "edits");
+  assert.throws(() => restart().forget([id]), /confirm/);
+  assert.equal(readFileSync(edited!, "utf8"), "edits");
+  assert.equal(existsSync(unchanged!), false);
+  assert.throws(() => restart().forget([id]), /confirm/);
+  rmSync(edited!);
+  restart().forget([id]);
+});
+
+test("a stop before the task owns the download leaves no published file", (t) => {
+  const { run, id, path, coming } = fixture(t);
+  const stop = t.mock.method(fs, "fchownSync", () => { throw new Error("stopped"); });
+  syncBuiltinESMExports();
+  try {
+    const copy = download(run, id, coming, path, { uid: 21345, gid: 21345 });
+    copy.append(Buffer.from("first"));
+    assert.throws(() => copy.publish(), /stopped/);
+    copy.close();
+    assert.equal(existsSync(path), false);
+  } finally {
+    stop.mock.restore();
+    syncBuiltinESMExports();
+  }
 });

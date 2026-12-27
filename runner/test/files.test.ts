@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -193,7 +193,7 @@ test("a name fits every disk, and only pictures that are in the store are shown"
 async function sentPair(t: Parameters<typeof setUp>[0]) {
   const { core, put, start } = await withFiles(t);
   const { engine, given } = listener();
-  const runner = start(engine);
+  let runner = start(engine);
   await core.online();
   const project = core.project({ checks: [] });
   const file = put("first.txt", Buffer.from("first"));
@@ -217,7 +217,7 @@ async function sentPair(t: Parameters<typeof setUp>[0]) {
   const again = async () => {
     core.deaf = false;
     await core.listen();
-    start(engine);
+    runner = start(engine);
     await core.online();
     const next = core.thread(project, "once more");
     assert.equal((await core.ended(core.runs(next)[0]!.id)).state, "done");
@@ -324,4 +324,32 @@ test("deleting a thread still leaves its edited PC copy unconfirmed", { skip }, 
   assert.ok(core.orders().some(({ n }) => n === order.n));
   assert.ok(core.heard.some((m) => m.type === "runner.accept" && m.command === order.command.command && m.error));
   assert.equal(readFileSync(target, "utf8"), "edits");
+});
+
+test("a temporary failure through thread close retains just the proof for restart", { skip }, async (t) => {
+  const { core, file, target, disconnect, again } = await sentPair(t);
+  const { id, thread } = core.all("run")[0]!;
+  const dir = join(target, ".."), journal = join(target, "../../../../runs", id);
+  const record = join(journal, "run.json");
+  const proof = JSON.parse(readFileSync(record, "utf8")).localCopies[file];
+  await disconnect();
+  renameSync(dir, dir + ".away");
+  writeFileSync(dir, "temporarily unavailable");
+  core.change({ op: "thread.delete", thread });
+  const order = core.orders().find(({ command }) => command.op === "forget" && command.files.includes(file))!;
+  const close = core.orders().find(({ command }) => command.op === "close")!;
+  await again();
+  await core.wait("workspace closed", () => !core.orders().some(({ n }) => n === close.n));
+  assert.ok(core.orders().some(({ n }) => n === order.n));
+  await disconnect();
+  assert.ok(!existsSync(record));
+  assert.deepEqual(existsSync(journal) && readdirSync(journal), ["local-copies.json"]);
+  const copies = join(journal, "local-copies.json");
+  assert.deepEqual(JSON.parse(readFileSync(copies, "utf8")), { [file]: proof });
+  rmSync(dir);
+  renameSync(dir + ".away", dir);
+  await again();
+  await core.wait("same order confirmed", () => !core.orders().some(({ n }) => n === order.n));
+  assert.ok(!existsSync(target) && !existsSync(copies));
+  assert.ok(!existsSync(record));
 });
