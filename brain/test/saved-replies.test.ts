@@ -69,7 +69,7 @@ async function both(t: TestContext, mail = true, incoming = Date.now() - HOUR) {
   inside.feed.keepDraft(inside.feed.item(item, true) ?? inside.feed.listed(item), OLD);
   const compose = (text: string, more: Record<string, unknown> = {}) => ({ key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text, thread: "a", ...more });
   return {
-    composio, mine, inside, item, sent, row, say, settle, compose,
+    composio, mine, inside, item, sent, row, say, settle, compose, stored,
     restart: (enabled?: boolean, core?: "owner" | "off") => {
       const env = enabled === undefined ? inside.env : { ...inside.env, MAIL_VIEW: enabled ? "on" : "off" };
       instance = core ? new Home({ ...inside.ctx, id: { equals: (id: string) => id === "owner" } }, { ...env, CORE: core, HOME: { idFromName: String } }) : new Home(inside.ctx, env);
@@ -3892,4 +3892,68 @@ for (const mail of [false, true]) test(`Mark done cannot replace missing Home ac
   restart();
   const again = await say({ ...first, id: oldPress(item, 2).id });
   assert.deepEqual([again.sent, again.failed?.[0]?.maybe_sent, replies(), out()], [[], true, [NEW], [NEW]]);
+});
+
+for (const shape of ["old", "current", "composer"]) test(`Home first and repeated presses after Done, Mail off: ${shape}`, async (t) => {
+  const start = Math.floor(Date.now() / 1000) * 1000 + 13;
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const key = crypto.randomUUID();
+  const history = async (delivered: boolean) => {
+    now = start;
+    const { inside, item, open, row, say, restart, mine, replies, out, stored, said } = await both(t, false);
+    const sql = inside.feed.sql;
+    const run = mine.run.bind(mine);
+    const pages: unknown[] = [];
+    mine.run = (tool, args) => {
+      if (tool === "GMAIL_ADD_LABEL_TO_EMAIL") {
+        const one = mine.get(args.message_id)!;
+        one.labels = one.labels.filter((label) => !args.remove_label_ids.includes(label));
+        return { id: one.id, labelIds: one.labels };
+      }
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") {
+        data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+        pages.push(structuredClone(data));
+      }
+      return data;
+    };
+    await open();
+    assert.equal((await say({ type: "feed.act", item, action: "done" })).type, "feed");
+    const card = await row();
+    assert.deepEqual([card.id, card.dealt, card.answered, card.can_reply], [item, true, undefined, true]);
+    assert.equal((await open()).id, item);
+    now += 1000;
+    const frame = { ...oldPress(item, 1), replies: [{ item, text: NEW, ...(shape !== "old" && { seen: [] }), ...(shape === "composer" && { key }) }] };
+    if (delivered) {
+      const writes = t.mock.method(inside.record, "record");
+      sql.exec("CREATE TEMP TRIGGER unavailable BEFORE INSERT ON did WHEN NEW.app = 'gmail' BEGIN SELECT RAISE(FAIL, 'activity unavailable'); END");
+      const first = await say(frame);
+      sql.exec("DROP TRIGGER unavailable");
+      assert.ok(writes.mock.calls.some((call: any) => String(call.error).includes("activity unavailable")));
+      assert.deepEqual([first.type, first.sent, first.failed, replies(), out()], ["feed", [item], undefined, [NEW], [NEW]]);
+      assert.equal(said("activity").at(-1).item.verified, true);
+    }
+    now += 15_000;
+    const home = restart(false);
+    assert.ok(home.feed.wasAnswering(item));
+    assert.equal(home.feed.unsent(item), undefined);
+    const tables = sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").toArray().map(({ name }: any) => name as string);
+    assert.ok(!tables.includes("mail_from_home") && !tables.includes("mail_outbox"));
+    const db = Object.fromEntries(tables.map((name: string) => [name, sql.exec('SELECT * FROM "' + name + '"').toArray()]));
+    assert.deepEqual([db.did, db.feed_unsure, db.feed_saved, db.feed_hidden.map((one: any) => one.until)], [[], [], [], [Number.MAX_SAFE_INTEGER]]);
+    const kv = structuredClone(stored);
+    const before = pages.length;
+    const answer = await say(frame);
+    const visible = pages[before] as any;
+    assert.deepEqual([visible.nextPageToken, visible.next_page_token, visible.messages.map((one: any) => one.messageId)], [undefined, undefined, ["a1"]]);
+    const result = { writes: replies().length, copies: out().length, confirmed: answer.sent?.includes(item), warning: !!answer.failed?.[0]?.maybe_sent };
+    return { db, kv, frame, visible, result };
+  };
+  const fresh = await history(false), repeated = await history(true);
+  assert.deepEqual([fresh.frame, fresh.visible], [repeated.frame, repeated.visible]);
+  assert.deepEqual(fresh.result, { writes: 1, copies: 1, confirmed: true, warning: false });
+  const tables = Object.keys(fresh.db).filter((name) => JSON.stringify(fresh.db[name]) !== JSON.stringify(repeated.db[name]));
+  const keys = [...new Set([...fresh.kv.keys(), ...repeated.kv.keys()])].filter((name) => JSON.stringify(fresh.kv.get(name)) !== JSON.stringify(repeated.kv.get(name)));
+  assert.deepEqual(repeated.result, { writes: 1, copies: 1, confirmed: false, warning: true }, JSON.stringify({ tables, keys, fresh: fresh.result, repeated: repeated.result }));
 });
