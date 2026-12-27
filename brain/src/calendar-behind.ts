@@ -3,7 +3,7 @@ import type { PlanCache } from "./calendar.ts";
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
-type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; rows_at?: number; outdated?: true };
+type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; rows_at?: number; carried_at?: number[]; outdated?: true };
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
@@ -34,8 +34,15 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
   if (!checked || Array.isArray(checked) || checked.outdated || timeOf(checked) < timeOf(saved)) return cut;
   const missed = new Map(saved.rows.map((row) => [row.id, row]));
   for (const row of cut.rows) missed.delete(row.id);
-  const keep = checked.rows.filter((row) => missed.has(row.id) && JSON.stringify(row) !== JSON.stringify(missed.get(row.id)));
-  return keep.length ? { ...cut, rows: [...cut.rows, ...keep], rows_at: checked.rows_at ?? timeOf(checked) } : cut;
+  const keep: T[] = [], carried_at: number[] = [];
+  const start = checked.rows.length - (checked.carried_at?.length ?? 0);
+  const readAt = checked.carried_at ? timeOf(checked) : checked.rows_at ?? timeOf(checked);
+  checked.rows.forEach((row, index) => {
+    if (!missed.has(row.id) || JSON.stringify(row) === JSON.stringify(missed.get(row.id))) return;
+    keep.push(row);
+    carried_at.push(checked.carried_at?.[index - start] ?? readAt);
+  });
+  return keep.length ? { ...cut, rows: [...cut.rows, ...keep], carried_at, rows_at: Math.min(...carried_at) } : cut;
 }
 
 /** Reads one range or the list, `key`, from what was saved or from the app. A read of the app marks the other saved ranges it proves out of date. */

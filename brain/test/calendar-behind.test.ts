@@ -233,6 +233,42 @@ test("Undo keeps the title already checked when the next check was cut short and
   assert.equal(changed.oldest_at, now);
 });
 
+for (const legacy of [false, true]) test(`alternating partial pages date only the versions kept from a ${legacy ? "legacy" : "timed"} check`, async () => {
+  const a = (name: string) => event("a", NOW + HOUR, name);
+  const b = (name: string) => event("b", NOW + 2 * HOUR, name);
+  const { at, google, week, get, calendar } = open([a("A0"), b("B0")]);
+  await week();
+  at.now += 10 * 60_000;
+  google.rows = [a("A1"), b("B1")];
+  await get(...WEEK, true);
+  at.now += 20 * 60_000;
+  google.cut = "events";
+  google.rows = [a("A2")];
+  await get(...WEEK, true);
+  if (legacy) {
+    const [[key, page]] = calendar.cache.entries<{ rows: unknown[]; checked_at: number; rows_at: number }>("cal:googlecalendar:events:me@example.com:today:");
+    calendar.cache.rewrite(key, { rows: page.rows, checked_at: page.checked_at, rows_at: page.rows_at, incomplete: true });
+  }
+  at.now += 60_000;
+  google.rows = [b("B2")];
+  await get(...WEEK, true);
+  at.now += 60_000;
+  const latest = await week();
+  assert.deepEqual(latest.events.map(e => e.title), ["A2", "B2"]);
+  assert.equal(latest.oldest_at, NOW);
+  assert.equal(latest.age, (legacy ? 22 : 2) * 60_000);
+  assert.equal(google.reads, 4);
+
+  google.rows = [a("A3")];
+  await get(...WEEK, true);
+  at.now += 60_000;
+  const next = await week();
+  assert.deepEqual(next.events.map(e => e.title), ["A3", "B2"]);
+  assert.equal(next.oldest_at, NOW);
+  assert.equal(next.age, 2 * 60_000);
+  assert.equal(google.reads, 5);
+});
+
 test("a retained calendar list row still bounds freshly read events", async () => {
   const { at, google, week, get } = open([event("a", NOW + HOUR)]);
   await week();
