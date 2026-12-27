@@ -632,6 +632,12 @@ describe("sending", () => {
     await sending
     t.desk.sendAgain("k1")
     const current = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    const held = t.desk.snapshot().outbox[0]
+    const accepted = { ...held, at: NOW - 2_000, due: held.due! - 2_000 }
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [accepted] })
+    await flush()
+    expect(t.desk.snapshot().outbox[0].due).toBe(accepted.due)
+    vi.advanceTimersByTime(6_500)
     first.onClick()
     expect(t.count("mail.unsend")).toBe(0)
     current.onClick()
@@ -641,6 +647,21 @@ describe("sending", () => {
     t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
     await flush()
     expect(t.desk.snapshot().outbox).toEqual([])
+  })
+
+  it("does not extend Undo when the brain's clock is ahead", async () => {
+    const t = setup(["work"])
+    const sending = t.desk.sendMail(compose())
+    const undo = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    const held = t.desk.snapshot().outbox[0]
+    const accepted = { ...held, at: NOW + 2_000, due: held.due! + 2_000 }
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [accepted] })
+    await sending
+    vi.advanceTimersByTime(held.due! - NOW)
+    undo.onClick()
+    expect(t.count("mail.unsend")).toBe(0)
+    expect(t.count("mail.send")).toBe(1)
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending"])
   })
 
   it("shows a fresh result when the prior notice expires during a retry without Undo", async () => {

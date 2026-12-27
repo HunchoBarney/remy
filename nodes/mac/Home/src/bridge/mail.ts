@@ -280,7 +280,7 @@ export class MailDesk extends MailReader {
       const undo = () => {
         if (this.sendNotices.get(out.key) !== id || this.takingBack.has(out.key)) return
         const held = this.state.outbox.find((item) => item.key === out.key)
-        if (held?.state === "held" && (held.due === undefined || Date.now() < held.due)) void this.takeBack(out.key)
+        if (held?.state === "held" && (out.due === undefined || Date.now() < out.due)) void this.takeBack(out.key)
       }
       toast("Sending", { id, description: to, duration: (out.due ?? Date.now()) - Date.now(), action: { label: "Undo", onClick: undo } })
     } else if (out.state === "sent") toast("Sent", { id, description: to, duration: 2_500, action: undefined })
