@@ -19,11 +19,11 @@ beforeEach(() => { vi.useFakeTimers().setSystemTime(NOW) })
 afterEach(() => { vi.useRealTimers(); localStorage.clear() })
 
 /** Mail as a page opens it: nothing but what this Mac kept. */
-function open(key = "home-a", mailboxes = ["work", "home"], stale = false, one = false) {
+function open(key = "home-a", mailboxes = ["work", "home"], stale = false, one = false, auto = true) {
   const sent: Sent[] = []
   let kept = new Words(key)
   const accept = reviewed((frame) => desk.receive(frame))
-  const desk: MailDesk = new MailDesk((message) => { sent.push(message as Sent); accept(message) }, () => kept)
+  const desk: MailDesk = new MailDesk((message) => { sent.push(message as Sent); if (auto) accept(message) }, () => kept)
   const sync = (keys: string[], cached = false) => desk.sync({ ...(cached && { stale: { apps: NOW - 60_000 } }), connection: "online", features: ["gmail.reply.once", "mail.v1", ...(one ? [ONE_DRAFT] : [])], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null, reading: [] })
   sync(mailboxes, stale)
   return {
@@ -1422,4 +1422,33 @@ it("keeps his last words when the window closes with a second save still waiting
   await flush()
   await first.say("mail.draft.save", { type: "mail.draft", draft: "d1" })
   expect(open().composers().k1?.text).toBe("Friday at seven")
+})
+
+it.each([false, true])("only changes a restored reply key with confirmation of Undo: %s", async (confirmed) => {
+  const first = open()
+  const reply: Composer = { ...words, kind: "reply", thread: "a", shown: ["a-1"] }
+  first.desk.composer("k1", reply)
+  first.desk.submit("k1")
+  await flush()
+  const original = first.of("mail.commit")[0].compose
+  await first.say("mail.commit", { type: "mail.outbox", items: [{ key: "k1", account: "work", state: "held", to: words.to, subject: "Dinner", at: NOW, thread: "a", compose: original }] })
+  void first.desk.takeBack("k1")
+  await flush()
+  const next = open("home-a", ["work"], false, false, false)
+  await next.outbox([])
+  expect(next.composers().k1).toMatchObject({ text: words.text, pressed: "same" })
+  expect(next.of("mail.prepare")).toHaveLength(0)
+  next.desk.submit("k1")
+  await flush()
+  expect(next.of("mail.prepare")).toHaveLength(1)
+  expect(next.of("mail.prepare")[0]).toMatchObject({ resume: true, compose: { key: "k1", text: words.text } })
+  expect(next.of("mail.commit")).toHaveLength(0)
+  await next.say("mail.prepare", { type: "mail.ready", permit: "resume", ...(confirmed && { replacement: "confirmed-replacement" }) })
+  const key = confirmed ? "confirmed-replacement" : "k1"
+  expect(next.of("mail.commit")).toMatchObject([{ permit: "resume", compose: { ...original, key } }])
+  expect(next.desk.snapshot().outbox).toMatchObject([{ key, state: "held" }])
+  await next.say("mail.commit", { type: "mail.outbox", items: [], spent: [] })
+  expect(next.of("mail.prepare")).toHaveLength(1)
+  expect(next.of("mail.commit")).toHaveLength(1)
+  expect(next.desk.snapshot().outbox).toMatchObject([{ key, state: "failed" }])
 })

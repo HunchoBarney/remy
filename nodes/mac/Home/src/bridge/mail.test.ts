@@ -1862,3 +1862,34 @@ it.each(["older Brain", "Undo", "new session", "bare response"])("does not queue
   expect(t.count("mail.send")).toBe(0)
   expect(t.count("mail.commit")).toBe(0)
 })
+
+it.each(["same", "changed", "held", "sent", "Undo", "spent"])("a Mail retry sees an outbox refresh during preparation: %s", async (change) => {
+  const t = setup(["work"], false)
+  const compose = { key: "old-failure", account: "work", thread: "a", text: "Yes", to: ["ana@example.com"], subject: "Re: A" }
+  const old: MailOut = { ...compose, state: "failed", at: NOW - 20, compose, error: "No connection" }
+  const another: MailOut = { ...old, key: "another", thread: "b", state: "sending", compose: undefined }
+  void t.desk.loadOutbox()
+  t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [old] })
+  await flush()
+  void t.desk.sendAgain(old.key)
+  await flush()
+  const ready = t.last("mail.prepare")
+  expect(ready.compose.key).toBe(old.key)
+  if (change === "Undo") await t.desk.unsend(old.key)
+  else if (change === "spent") {
+    void t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [another], spent: [old.key] })
+  } else {
+    const current: MailOut = change === "changed" ? { ...old, compose: { ...compose, text: "No" } }
+      : change === "same" ? structuredClone(old) : { ...old, state: change === "sent" ? "sent" : "held" }
+    t.say({ type: "mail.outbox", items: [another, current] })
+  }
+  await flush()
+  t.say({ type: "mail.ready", id: ready.id, permit: "checked" })
+  await flush()
+  expect(t.count("mail.commit")).toBe(change === "same" ? 1 : 0)
+  if (change === "same") {
+    expect(t.last("mail.commit").compose).toEqual(compose)
+    expect(t.desk.snapshot().outbox.map((one) => one.state).sort()).toEqual(["held", "sending"])
+  }
+})

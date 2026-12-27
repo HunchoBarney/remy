@@ -8911,3 +8911,55 @@ test("an event on another account or calendar, one that changed, and an old wind
   assert.equal(old.sent.find((frame) => frame.type === "features").types.includes("event.edit"), false);
   assert.match((await old.ask({ type: "event.open", calendar: old.calendar, event: old.event })).error, /isn't on/);
 });
+
+for (const mixed of [false, true]) test(`Slack Send anyway after a successful empty check is separate from Gmail: mixed ${mixed}`, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const executed: any[] = [];
+  const ts = String((NOW - 2 * HOUR) / 1000);
+  const slack = { messages: { matches: [{ ts, user: "U2", username: "sam", text: "<@UME> can you look?", channel: { id: "C1", name: "eng" },
+    permalink: "https://acme.slack.com/archives/C1/p1?thread_ts=111.000&cid=C1" }] } };
+  const answers: Record<string, (args: any) => unknown> = {
+    SLACK_SEARCH_MESSAGES: () => slack,
+    SLACK_SEND_MESSAGE: () => 503,
+    SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION: () => ({ messages: [] }),
+    GMAIL_REPLY_TO_THREAD: () => ({ id: "m9", threadId: "t1", labelIds: ["SENT"] }),
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/connected_accounts?")) return Response.json({ items: [{ id: "ca", toolkit: { slug: "gmail" }, status: "ACTIVE" }, { id: "cb", toolkit: { slug: "slack" }, status: "ACTIVE" }] });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) {
+      return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }, { slug: "slack", name: "Slack", connected_account: { id: "cb" } }] });
+    }
+    if (path.endsWith("/execute")) {
+      executed.push(body);
+      const data = answers[body.tool_slug] ? answers[body.tool_slug](body.arguments) : DATA[body.tool_slug] ?? {};
+      return typeof data === "number" ? Response.json({ error: { message: "upstream" } }, { status: data }) : Response.json({ result_type: "completed", data });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "feed.get", id: "f1" });
+    const reply = { item: "slack:C1:" + ts, text: "Looking now" };
+    const tools = () => executed.map((one) => one.tool_slug).filter((name) => ["SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION", "GMAIL_REPLY_TO_THREAD"].includes(name));
+    executed.length = 0;
+    await say({ type: "feed.send", id: "s1", replies: [reply] });
+    assert.equal(sent.at(-1).failed[0].maybe_sent, true);
+    assert.deepEqual(tools(), ["SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
+    executed.length = 0;
+    answers.SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION = () => 503;
+    await say({ type: "feed.send", id: "s2", replies: [reply] });
+    assert.equal(sent.at(-1).failed[0].maybe_sent, true);
+    assert.ok(!tools().includes("SLACK_SEND_MESSAGE"));
+    executed.length = 0;
+    answers.SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION = () => ({ messages: [] });
+    answers.SLACK_SEND_MESSAGE = () => ({ ok: true, channel: "C1", ts: "222.333" });
+    const batch = mixed ? [reply, { item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] : [reply];
+    await say({ type: "feed.send", id: "s3", replies: batch });
+    assert.deepEqual(tools(), ["SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION", "SLACK_SEND_MESSAGE", ...(mixed ? ["GMAIL_REPLY_TO_THREAD"] : [])]);
+    assert.deepEqual(sent.at(-1).sent, batch.map(({ item }) => item));
+  } finally { globalThis.fetch = original; }
+});
