@@ -722,6 +722,29 @@ describe("writing", () => {
     }
   })
 
+  for (const newer of [true, false, "opened later"] as const) it(`uses the original press when a failed reply is abbreviated in this window, newer: ${newer}`, async () => {
+    vi.mocked(openMail).mockClear()
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
+    t.desk.submit(t.key)
+    const { compose, id } = t.last("mail.send")
+    expect(compose.shown).toEqual(["a-1"])
+    const failed = out(t.key, "failed", { thread: "a", more: true })
+    t.say({ type: "mail.outbox", id, items: [failed] })
+    await flush()
+    t.desk.go(undefined)
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: newer ? ["a-1", "a-2"] : ["a-1"] } })
+    await flush()
+    t.desk.sendAgain(t.key)
+    expect(t.count("mail.send")).toBe(1)
+    if (newer === "opened later") t.desk.go({ account: "work", id: "a" })
+    t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...failed, more: undefined, compose } })
+    await flush()
+    expect(t.count("mail.send")).toBe(newer ? 1 : 2)
+    if (newer) expect(openMail).toHaveBeenCalledWith({ account: "work", thread: "a" })
+    else expect(t.last("mail.send").compose.shown).toEqual(["a-1"])
+  })
+
   it("doesn't take a conversation that opened by itself for one he has read, sending again or for the first time", async () => {
     vi.mocked(openMail).mockClear()
     const t = await reply()

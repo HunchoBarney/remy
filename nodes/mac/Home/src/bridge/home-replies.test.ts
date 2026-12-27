@@ -468,6 +468,17 @@ it("lets him keep his words over the verified plain alternative Home actually sh
   expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
 })
 
+it("lets him choose the plain alternative carried with an empty detail draft", async () => {
+  const item = { ...ana, draft: "", saved_reply: { version: 9, thread: "t1", alternative: "From Gmail" } }
+  const t = open({ items: [item] })
+  await flush()
+  t.client.setReplyDraft(ana.id, "From the card")
+  expect(t.composers()[0].other).toEqual({ version: 9, text: "From Gmail" })
+  t.client.settleReply(item, true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 9, compose: { text: "From the card" } })
+})
+
 it("restores a visible choice when detail follows a summary of the same version", async () => {
   const item = { ...ana, draft: undefined, saved_reply: { version: 9, thread: "t1" } }
   const t = open()
