@@ -66,6 +66,7 @@ export interface Task {
 }
 
 export interface Sent {
+  readonly checkPin?: true;
   /** What T3 calls it. */
   readonly messageId: string;
   readonly turnId: string;
@@ -80,6 +81,7 @@ export interface Sent {
 export type Left = Pick<Task, "path" | "branch" | "baseCommit" | "copied">;
 
 export interface Queued {
+  readonly checkPin?: true;
   readonly turnId: string;
   readonly text: string;
   /** What T3 already calls it, when it was first meant for an earlier turn. */

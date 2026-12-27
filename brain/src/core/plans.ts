@@ -183,7 +183,7 @@ export class Plans {
     const piece = plan?.pieces.find((piece) => piece.thread === run.thread);
     if (!plan || piece?.state !== "going") return;
     // It may finish after he pressed Stop, and then nothing goes on from there by itself.
-    const blocked = pin && state === "failed" && (!workspace || unavailable(store, pin, run.runner, plan.project));
+    const blocked = pin && state === "failed" && (!workspace || store.get("run", id)?.pin_refused || unavailable(store, pin, run.runner, plan.project));
     const how = run.stopping ? "stopped" : blocked ? "blocked" : state as "done" | "failed" | "stopped";
     if (how === "blocked") reason = `${reason ?? "This couldn't start."} Check the original folder and commit ${pin!.head.slice(0, 12)}, then try again.`;
     this.advance(plan, plan.pieces.map((other) => (other === piece ? { ...piece, state: how, reason: how === "done" ? undefined : reason, finished: how === "done" ? id : undefined } : other)));

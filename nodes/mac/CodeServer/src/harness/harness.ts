@@ -347,10 +347,10 @@ export class Harness {
     return task && taskCheckout(this.git, task);
   }
 
-  async verifyPin(threadId: string, turnId: string) {
+  async verifyPin(threadId: string, turnId: string, messageId?: string) {
     const task = this.state.task(threadId);
     if (!task?.pinned) return;
-    const first = turnId === task.firstTurnId || task.sent?.some((message) => message.turnId === turnId && message.from?.includes(task.firstTurnId));
+    const first = task.sent?.some((one) => one.checkPin && one.turnId === turnId && (messageId === undefined || one.messageId === messageId));
     if (first && (await taskCheckout(this.git, task))?.head !== task.baseCommit) {
       refuse("unknownBase", "This folder doesn't match the earlier task's commit. Restore the commit and try again.");
     }
@@ -658,7 +658,7 @@ export class Harness {
       updatedAt: now,
       turnId: input.turnId,
       firstTurnId: input.turnId,
-      ...(input.prompt === undefined ? {} : { queue: [{ turnId: input.turnId, text: input.prompt }] }),
+      ...(input.prompt === undefined ? {} : { queue: [{ turnId: input.turnId, text: input.prompt, ...(plan.pinned && { checkPin: true as const }) }] }),
       mode: input.mode,
       model: input.model,
       launched: false,
@@ -827,13 +827,14 @@ export class Harness {
   }
 
   /** A turn begins, ahead of any queue, so how the last one ended no longer describes the task. */
-  resumed(threadId: string, change: { turnId: string; prompt?: string; messageId?: string | undefined; from?: readonly string[] | undefined; mode: TurnMode; model: string; effort: string | undefined; carries?: string }, commandId?: string) {
+  resumed(threadId: string, change: { turnId: string; prompt?: string; messageId?: string | undefined; from?: readonly string[] | undefined; checkPin?: true; mode: TurnMode; model: string; effort: string | undefined; carries?: string }, commandId?: string) {
     const task = this.state.task(threadId);
     if (!task) return;
     const { outcome: _, effort: __, ...kept } = task;
-    const { effort, prompt, messageId, from, ...rest } = change;
+    const { effort, prompt, messageId, from, checkPin, ...rest } = change;
+    const pinned = checkPin || task.queue?.some((one) => one.turnId === change.turnId && one.checkPin);
     const later = (task.queue ?? []).filter(({ turnId }) => turnId !== change.turnId);
-    const queue = prompt === undefined ? later : [{ turnId: change.turnId, text: prompt, ...(messageId === undefined ? {} : { messageId }), ...(from === undefined ? {} : { from }) }, ...later];
+    const queue = prompt === undefined ? later : [{ turnId: change.turnId, text: prompt, ...(pinned && { checkPin: true as const }), ...(messageId === undefined ? {} : { messageId }), ...(from === undefined ? {} : { from }) }, ...later];
     // Without a prompt the engine has the message already, now for this turn.
     const sent = kept.sent && { sent: kept.sent.map((message) => (prompt === undefined && message.messageId === messageId ? { ...message, from: [...(message.from ?? []), message.turnId], turnId: change.turnId } : message)) };
     this.state.saveTask({ ...kept, ...sent, ...rest, queue, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() }, { commandId, turnId: change.turnId });
@@ -872,12 +873,14 @@ export class Harness {
   sending(threadId: string, message: Sent, launches = false) {
     const task = this.state.task(threadId);
     if (!task) return;
-    const from = task.queue?.find(({ turnId }) => turnId === message.turnId)?.from;
+    const queued = task.queue?.find(({ turnId }) => turnId === message.turnId);
+    const from = queued?.from;
+    const first = launches && task.pinned && (message.turnId === task.firstTurnId || queued?.checkPin);
     const queue = task.queue && { queue: task.queue.filter(({ turnId }) => turnId !== message.turnId) };
     const others = (task.sent ?? []).filter(({ messageId }) => messageId !== message.messageId);
     const launched = launches ? { launched: true, installs: false, updatedAt: new Date().toISOString() } : {};
     // Its command is answered once it is known what became of it.
-    this.state.saveTask({ ...task, ...queue, ...launched, sent: [...others, { ...message, ...(from === undefined ? {} : { from }) }] }, { commandId: undefined, turnId: message.turnId });
+    this.state.saveTask({ ...task, ...queue, ...launched, sent: [...others, { ...message, ...(first && { checkPin: true as const }), ...(from === undefined ? {} : { from }) }] }, { commandId: undefined, turnId: message.turnId });
   }
 
   renamed(threadId: string, from: string, to: string) {
@@ -901,7 +904,12 @@ export class Harness {
     const task = this.state.task(threadId);
     if (!task) return false;
     const runs = ({ messageId }: Sent) => task.sent?.some((message) => message.messageId === messageId && !message.over) === true;
-    const next = messages.flatMap((message) => (message.next && runs(message) ? [message.next] : []));
+    const next = messages.flatMap((message) => {
+      if (!message.next || !runs(message)) return [];
+      const sent = task.sent?.find((one) => one.messageId === message.messageId);
+      const first = task.pinned && (sent?.checkPin || message.messageId === `remy-${task.firstTurnId}`);
+      return [first ? { ...message.next, checkPin: true as const } : message.next];
+    });
     const replaced = messages.flatMap((message) => (message.next && runs(message) && message.next.messageId === undefined ? [message.messageId] : []));
     const { outcome, ...rest } = without(task, ({ messageId }) => messages.some((message) => message.messageId === messageId));
     this.state.saveTask(

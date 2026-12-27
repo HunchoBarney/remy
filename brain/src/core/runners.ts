@@ -19,7 +19,7 @@ const count = z.number().nonnegative();
 const on = z.literal(true);
 const reports = z.discriminatedUnion("type", [
   z.object({
-    type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional(),
+    type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional(), pin_refused: on.optional(),
     checkout: z.object({ folder: line, workspace: name, head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/).nullable() }).optional().catch(undefined),
   }),
   z.object({ type: z.literal("waiting"), reason: line.optional() }),
@@ -341,6 +341,9 @@ export class Runners {
     switch (report.type) {
       case "state":
         if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
+        if (report.state === "failed" && report.pin_refused && !run.merge && store.need("thread", run.thread).pin?.runner === run.runner) {
+          store.set("run", store.need("run", run.id), { pin_refused: true });
+        }
         if (report.state === "done" && !run.merge) {
           const thread = store.need("thread", run.thread);
           if (thread.pin && thread.pin.runner === run.runner && thread.workspace?.runner === run.runner) store.set("thread", thread, { pin: undefined });

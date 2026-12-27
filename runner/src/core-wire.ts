@@ -208,6 +208,7 @@ export class CoreWire {
         // A request is what makes a run wait for him, so the run itself just carries on.
         return {
           type: "state", state: state === "needs_you" ? "running" : state, ...(why && { reason: why }), ...(data.cut === true && { cut: true }),
+          ...(state === "failed" && data.pinRefused === true && this.folders && { pin_refused: true }),
           ...(state === "done" && data.checkout !== undefined && this.folders && { checkout: data.checkout }),
         };
       }

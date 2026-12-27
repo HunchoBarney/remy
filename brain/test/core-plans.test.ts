@@ -213,6 +213,35 @@ for (const closed of [false, true]) test(`a reported workspace is not proof a te
   assert.equal(mac.started.length, 2);
 });
 
+test("a checkout refusal after a cut needs an explicit new pinned attempt, unlike an ordinary failure", async (t) => {
+  const { it, mac, device, plan, begin, end, press } = await office(t);
+  const made = await begin(piece("build", device), piece("test", device, ["build"]));
+  await it.until(() => mac.started.length === 1);
+  end("build");
+  await it.until(() => mac.started.length === 2);
+  const first = mac.started[1];
+  mac.report(first.run, { type: "workspace", id: first.run }, { type: "state", state: "stopped", cut: true });
+  await it.until(() => plan(made).pieces[1].state === "stopped");
+  await it.change({ op: "thread.send", thread: first.thread, text: "Go on." });
+  await it.until(() => mac.started.length === 3);
+  const resume = mac.started[2];
+  assert.equal(resume.workspace?.id, first.run);
+  const failure = { type: "state", state: "failed", reason: "Check failed." } as const;
+  mac.report(resume.run, { ...failure, pin_refused: true });
+  await it.until(() => plan(made).pieces[1].state === "blocked");
+  assert.match(plan(made).pieces[1].reason!, /commit/);
+  assert.equal(mac.started.length, 3);
+  await press({ op: "plan.go", plan: made, piece: "test" });
+  await it.until(() => mac.started.length === 4);
+  const retry = mac.started[3];
+  assert.deepEqual([retry.pinned, retry.base, retry.workspace], [true, first.base, undefined]);
+  assert.notEqual(retry.thread, first.thread);
+  mac.report(retry.run, { type: "workspace", id: retry.run }, failure);
+  await it.until(() => plan(made).pieces[1].state === "failed");
+  await press({ op: "plan.go", plan: made, piece: "test" });
+  assert.equal(mac.started.length, 4);
+});
+
 test("a downgrade cannot replace his pending Stop with a blocked tester", async (t) => {
   const { it, mac, device, plan, begin, end } = await office(t);
   const made = await begin(piece("build", device), piece("test", device, ["build"]));

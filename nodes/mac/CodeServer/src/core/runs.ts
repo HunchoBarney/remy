@@ -64,6 +64,12 @@ export class CoreRuns {
     });
     for (const journal of Journal.all(this.root)) {
       const run = this.add(journal);
+      const { left, leftTurns, leftFrom } = journal.saved;
+      if (left?.length && leftFrom && leftTurns) {
+        const first = this.look(run)?.firstPinnedTurn;
+        const turnId = first && leftTurns.find((id) => id === first || leftFrom[id]?.includes(first));
+        if (turnId) journal.save({ pinnedLeft: { words: left, turnId }, left: undefined, leftFrom: undefined });
+      }
       run.fresh = true;
       run.recheck = true;
       // The engine asks again if it still needs to know. What he is asked to publish is on disk whole, so that stays.
@@ -276,7 +282,7 @@ export class CoreRuns {
 
   private async leaving(run: Run, threadId: string) {
     const { journal } = run;
-    if (!journal.saved.left) {
+    if (!journal.saved.left && !journal.saved.pinnedLeft) {
       journal.save({ cut: true });
       const unread = await this.host.unread(threadId);
       if (!this.mayGo(run)) return;
@@ -286,8 +292,11 @@ export class CoreRuns {
       const words = his.map(({ text }) => text);
       for (const one of more) words.push(await run.brought.bring(one));
       if (!this.mayGo(run)) return;
-      const leftFrom = Object.fromEntries(his.flatMap(({ turnId, from }) => from ? [[turnId, from] as const] : []));
-      journal.save({ left: words, leftTurns: his.map(({ turnId }) => turnId), leftFrom, taken: unread.map(({ turnId }) => turnId) });
+      const first = his.find(({ checkPin }) => checkPin);
+      journal.save({
+        ...(first ? { pinnedLeft: { words, turnId: first.turnId } } : { left: words }),
+        leftTurns: his.map(({ turnId }) => turnId), taken: unread.map(({ turnId }) => turnId),
+      });
     }
     this.host.take(threadId, journal.saved.taken ?? []);
     this.end(run, "stopped", CLOSED, false, true);
@@ -341,10 +350,10 @@ export class CoreRuns {
         if (this.before(run)) return;
         const commandId = nameOf(journal.runId);
         const last = this.newest(run)?.journal;
-        const left = at && at.carries === last?.runId ? undefined : last?.saved.left;
+        const left = at && at.carries === last?.runId ? undefined : last?.saved.pinnedLeft?.words ?? last?.saved.left;
         const started = () => {
           journal.save({ started: true, ...(left && { cut: true }) });
-          if (left) last?.save({ left: undefined });
+          if (left) last?.save({ left: undefined, pinnedLeft: undefined });
         };
         if (this.host.had(commandId)) started();
         else if (at?.active) return;
@@ -371,6 +380,7 @@ export class CoreRuns {
         this.link.report(run);
         continue;
       }
+      if (saved.pinRefused && !at.active) return this.end(run, "failed", "The earlier task's exact checkout couldn't be verified.");
       if (this.closedOn(run, at)) return this.leave(run, at.threadId);
       if (!at.active) {
         if (run.fresh) {
@@ -842,7 +852,7 @@ export class CoreRuns {
     if (publish?.state === "came") this.came(run, publish, reason);
     else if (publish?.state === "yes" && publish.sent) this.came(run, { state: "came", seq: publish.seq, why: UNSURE });
     if (counted) run.journal.save({ counted: true });
-    run.journal.add("state", { state, ...(reason !== undefined && { reason }), ...(cut && { cut }), ...(checkout && { checkout: { ...checkout, workspace: run.work } }) });
+    run.journal.add("state", { state, ...(reason !== undefined && { reason }), ...(cut && { cut }), ...(state === "failed" && run.journal.saved.pinRefused && { pinRefused: true }), ...(checkout && { checkout: { ...checkout, workspace: run.work } }) });
     this.link.report(run);
     this.settle(run);
     // One that waited for its place.
@@ -870,21 +880,23 @@ export class CoreRuns {
   }
 
   /** What the last run in a task left there, unless a turn has it already. `turns` are those of it that were messages in the task. */
-  left(threadId: string): { readonly run: string; readonly words: readonly string[]; readonly from: readonly string[]; readonly turns: ReadonlyArray<{ readonly turnId: string; readonly text: string }> } | undefined {
-    const run = [...this.runs.values()].findLast((one) => one.journal.saved.left?.length && this.look(one)?.threadId === threadId);
+  left(threadId: string): { readonly run: string; readonly words: readonly string[]; readonly checkPin: boolean; readonly turns: ReadonlyArray<{ readonly turnId: string; readonly text: string }> } | undefined {
+    const run = [...this.runs.values()].findLast((one) => (one.journal.saved.pinnedLeft || one.journal.saved.left?.length) && this.look(one)?.threadId === threadId);
     if (!run || this.newest(run) !== run || this.look(run)?.carries === run.journal.runId) return undefined;
-    const { left: words = [], leftTurns = [], leftFrom } = run.journal.saved;
-    const from = leftTurns.flatMap((id) => [...(leftFrom?.[id] ?? []), id]);
-    return { run: run.journal.runId, words, from, turns: leftTurns.map((turnId, i) => ({ turnId, text: words[i]! })) };
+    const { pinnedLeft, left, leftTurns = [] } = run.journal.saved;
+    const words = pinnedLeft?.words ?? left ?? [];
+    return { run: run.journal.runId, words, checkPin: !!pinnedLeft, turns: leftTurns.map((turnId, i) => ({ turnId, text: words[i]! })) };
   }
 
   /** He took back the message that had this turn, so nothing takes it along. False when nothing would have. */
   forget(turnId: string): boolean {
     for (const run of this.runs.values()) {
-      const { journal } = run, { left = [], leftTurns = [] } = journal.saved;
+      const { journal } = run, { pinnedLeft, left = [], leftTurns = [] } = journal.saved;
       const at = leftTurns.indexOf(turnId);
       if (at < 0 || this.left(this.look(run)?.threadId ?? "")?.run !== journal.runId) continue;
-      journal.save({ left: left.toSpliced(at, 1), leftTurns: leftTurns.toSpliced(at, 1) });
+      const words = (pinnedLeft?.words ?? left).toSpliced(at, 1);
+      const keep = pinnedLeft && pinnedLeft.turnId !== turnId;
+      journal.save({ pinnedLeft: keep ? { ...pinnedLeft, words } : undefined, left: keep ? undefined : words, leftTurns: leftTurns.toSpliced(at, 1) });
       return true;
     }
     return false;
@@ -916,6 +928,10 @@ export class CoreRuns {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), STOP_FIRST_MS)));
     return Promise.race([over, late]).finally(() => clearTimeout(timer));
+  }
+
+  pinRefused(threadId: string) {
+    this.at(threadId)?.journal.save({ pinRefused: true });
   }
 
   /** A turn of the task is over. */

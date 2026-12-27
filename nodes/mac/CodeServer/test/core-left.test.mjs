@@ -31,7 +31,7 @@ const open = async (root, { task, saved } = {}) => {
   const runs = join(root, "base", "harness", "runs");
   if (task) {
     const journal = Journal.create(runs, "run_x", { runId: "run_x", prompt: "A", ...SPEC });
-    journal.add("state", { state: "running" });
+    journal.add("state", { state: saved?.state ?? "running" });
     journal.save({ started: true, app: "opening-1", ...saved });
     new harness.State(join(root, "base", "harness", "state.json")).saveTask({
       ...{ threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0" },
@@ -85,25 +85,60 @@ const unread = { task: { sent: [word("Words.", "swift-1")] } };
 const left = (found, run) => trial(found, async (mac, again) => {
   mac.ready();
   await until(() => mac.saved().state === "stopped");
-  assert.ok(mac.saved().left.includes("Words."));
+  if (found.task.sent.some((message) => message.checkPin)) {
+    assert.equal(mac.saved().left, undefined);
+    assert.ok(mac.saved().pinnedLeft.words.includes("Words."));
+  } else assert.ok(mac.saved().left.includes("Words."));
   await run(mac, again);
 });
 
+const pinnedUnread = { task: { pinned: true, sent: [{ ...word("Words.", "swift-1", "remy-one"), checkPin: true }] } };
+
 describe("words that a closed run left", () => {
   for (const via of ["Code", "Brain"]) test(`keep the unread first turn pinned when he goes on from ${via}`, () =>
-    left({ task: { ...unread.task, pinned: true } }, async (first, again) => {
+    left(pinnedUnread, async (first, again) => {
       first.core.shut();
       const mac = await again();
       mac.ready();
       if (via === "Brain") {
         mac.next("Go on.");
+        assert.equal(mac.saved().left, undefined);
         await until(() => mac.saved("run_y").state === "failed");
+        const events = mac.core.runs.get("run_y").journal.owed;
+        assert.equal(events.findLast((event) => event.kind === "state").data.pinRefused, true);
+        mac.core.kickAll();
       } else {
         await mac.say("Go on.", "swift-2");
         await mac.rests();
       }
       assert.equal(mac.state.task("task").outcome, "failed");
       assert.deepEqual(mac.sent, []);
+    }));
+
+  test("protect a previous helper's saved first-message ancestry when it reopens", () =>
+    trial({ task: { pinned: true }, saved: { state: "stopped", left: ["Words."], leftTurns: ["replacement"], leftFrom: { replacement: ["one"] } } }, async (mac) => {
+      assert.equal(mac.saved().left, undefined);
+      assert.deepEqual(mac.saved().pinnedLeft, { words: ["Words."], turnId: "replacement" });
+      mac.ready();
+      await mac.say("Go on.", "swift-2");
+      await mac.rests();
+      assert.deepEqual(mac.sent, []);
+    }));
+
+  test("an unread steer shares the first turn but not its pin", () =>
+    left({ task: { pinned: true, sent: [word("Words.", "swift-1", "remy-steer-swift-1")] } }, async (mac) => {
+      assert.equal(mac.saved().pinnedLeft, undefined);
+      mac.next("Go on.");
+      await until(() => mac.saved("run_y").state === "done");
+      assert.match(mac.sent.join("|"), /Words\.\n\nGo on\.$/);
+    }));
+
+  test("a Stop discards even a pinned message before the next local turn", () =>
+    left(pinnedUnread, async (mac) => {
+      assert.equal((await mac.ask("thread.stop", { threadId: "task" })).result.stopped, true);
+      await mac.say("Go on.", "swift-2");
+      await mac.rests();
+      assert.deepEqual(mac.sent, ["Go on."]);
     }));
 
   test("do not pin a later unread message after the first was read", () =>
@@ -114,7 +149,7 @@ describe("words that a closed run left", () => {
     }));
 
   test("do not carry a pin from a message he took back", () =>
-    left({ task: { ...unread.task, pinned: true } }, async (mac) => {
+    left(pinnedUnread, async (mac) => {
       const { turnId } = (await mac.say("Words.", "swift-1")).result;
       assert.equal((await mac.ask("turn.unqueue", { turnId })).result.removed, true);
       await mac.say("Go on.", "swift-2");

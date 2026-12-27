@@ -390,6 +390,8 @@ test("a pinned start requires an exact local commit in a new folder worktree", (
   }
   const spec = (start().down[0] as any).params;
   assert.deepEqual([spec.base, spec.pinned, spec.access, spec.workspace], [base, true, "read", undefined]);
+  const failure = wire.up({ type: "event", event: { runId: "run_1", seq: 1, at: 1, kind: "state", data: { state: "failed", pinRefused: true } } })[0] as any;
+  assert.deepEqual(failure.reports[0], { type: "state", state: "failed", pin_refused: true });
 });
 
 test("a merge is a command of its own, and only a computer that may merge says so", () => {
