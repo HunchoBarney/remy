@@ -1833,20 +1833,22 @@ it("replaces a watched discussion even when the import lands just after the sync
 
 it("ignores a previous issue's edits batched ahead of the replacement already read", async () => {
   const h = await open()
-  await h.connect()
+  const features = [CORE, "issue.comment.update"]
+  await h.connect(features)
   const draft = { key: "BUG-11", title: "Export", source: { app: "tracker", id: "11" } }
   const note = (text: string) => ({ from: "me", text, at: 1000 })
   const issue = h.elsewhere({ op: "issue.import", issues: [{ ...draft, comments: [note("Old")] }] }).imported![0].issue
   h.source.open(issue)
   await settle()
   const first = h.read().issues[0].comments![0]
+  expect(first.seq).toBe(2)
   h.drop()
   const edit = h.elsewhere({ op: "issue.comment.update", issue, seq: first.seq, comment: first.id, was: first.text, text: "Old correction" })
   const tail = h.elsewhere({ op: "issue.comment", issue, text: "Old tail" })
   h.elsewhere({ op: "issue.delete", issue })
   const next = h.elsewhere({ op: "issue.import", issues: [{ ...draft, comments: [note("New")] }] })
   await settle()
-  await h.connect()
+  await h.connect(features)
   const comments = () => h.read().issues.find(i => i.id === issue)?.comments?.map(c => c.text)
   expect(comments()).toEqual(["New"])
   const added = h.elsewhere({ op: "issue.comment", issue, text: "More" })
