@@ -190,6 +190,7 @@ function parts(raw: Raw, strict: boolean): Body {
     const attachment = text(part.body?.attachmentId);
     if ((name || attachment) && !mime.startsWith("multipart/")) {
       const size = Number(part.body?.size);
+      if (strict && gmailLabels(raw).has("SENT") && (!name || !mime || !attachment || !Number.isSafeInteger(size) || size <= 0)) found.unreadable = true;
       const file = { id: attachment || `part:${path}`, name: name.slice(0, 255) || "Attachment", mime: mime || "application/octet-stream", ...(size > 0 ? { size } : {}) };
       const cid = of("content-id").replace(/^<|>$/g, "").trim();
       if (cid && mime.startsWith("image/") && !/^\s*attachment/i.test(of("content-disposition"))) found.inline[cid] = file;
@@ -624,13 +625,28 @@ export async function sentEvidence(run: MailRun, id: string) {
   return { thread: threadId(raw), matches };
 }
 
+function matchingRecipients(raw: Raw, mail: MailCompose): boolean | undefined {
+  for (const field of ["to", "cc", "bcc"] as const) {
+    const expected = (mail[field] ?? []).map((email) => email.toLowerCase());
+    const actual = shown(raw, field).map((email) => email.toLowerCase());
+    if (actual.some((email) => !EMAIL.test(email))) return;
+    if (actual.some((email) => !expected.includes(email))) return false;
+    if (expected.some((email) => !actual.includes(email))) return;
+  }
+  return true;
+}
+
+const plain = (value: string) => value.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
+
 function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sent?: Raw): boolean | undefined {
   const flat = sent && raw && mail.thread && !hasParts(raw) && !raw.payload?.body && !raw.payload?.parts && typeof raw.messageText === "string" && !!raw.messageText.trim();
   const current = raw && message(raw, !!flat);
   if (!raw || !current || current.more || current.id !== id || !current.labels.includes(sent ? "SENT" : "DRAFT") || current.labels.includes("TRASH")
     || (!flat && !hasParts(raw)) || current.clipped || current.html !== undefined || current.inline || !agrees(raw, current.files) || (sent && !agrees(sent, current.files))) return;
   if (sent && messageAt(raw) !== messageAt(sent)) return;
+  if (sent && threadId(sent) && threadId(raw) && threadId(sent) !== threadId(raw)) return;
   if (sent && mail.thread && threadId(raw) && threadId(raw) !== mail.thread) return false;
+  if (flat && current.files.length) return;
   if (mail.draft_files) {
     if (mail.opened !== id || !current.files.length) return false;
   } else {
@@ -638,13 +654,17 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
     if (current.files.length !== files.length || files.some((file, i) => current.files[i].name !== file.name || current.files[i].mime !== file.mime.toLowerCase()
       || current.files[i].size !== file.size || (sent && current.files[i].id !== file.key))) return false;
   }
-  if (current.text === undefined || deliveryText(current.text) !== deliveryText(mail.text) || (!(sent && mail.thread) && headerText(header(raw, "subject") ?? raw.subject) !== mail.subject)) return false;
-  for (const field of ["to", "cc", "bcc"] as const) {
-    const expected = (mail[field] ?? []).map((email) => email.toLowerCase());
-    const actual = shown(raw, field).map((email) => email.toLowerCase());
-    if (actual.some((email) => !expected.includes(email)) || expected.some((email) => !actual.includes(email))) return false;
+  if (current.text === undefined) return;
+  if (deliveryText(current.text) !== deliveryText(mail.text)) return false;
+  if (!sent || !mail.thread) {
+    const value = header(raw, "subject") ?? raw.subject;
+    if (sent && typeof value !== "string") return;
+    const title = headerText(value);
+    if (sent && mail.forward) {
+      if (!/^\s*fwd?\s*:/i.test(title) || plain(title) !== plain(mail.subject)) return false;
+    } else if (title !== mail.subject) return false;
   }
-  return true;
+  return matchingRecipients(raw, mail);
 }
 
 export const deliveryText = (text: string) => text.replace(/\r\n/g, "\n");
@@ -677,14 +697,13 @@ export async function sentRows(run: MailRun, scope: { thread: string } | { to: s
   throw new Error("Gmail didn't list all matching messages");
 }
 
-export function couldMatchWords(raw: Raw, words: string) {
-  return typeof raw.messageText !== "string" || !raw.messageText || deliveryText(raw.messageText) === deliveryText(words);
-}
-
 export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, forwarded?: string) {
   const earliest = Math.max(0, since - SLACK_MS);
-  const near = copies.filter((copy) => !stamp(copy) || stamp(copy) >= earliest);
-  if (!sentProof(near, mail, earliest, 0, stamp)) return;
+  const near = copies.filter((copy) => {
+    const at = stamp(copy) || messageAt(copy);
+    return !at || at >= earliest;
+  });
+  if (near.length > 100) throw new Error("Too many Sent messages to check");
   let earlier = false;
   const verified = new Set<string>();
   let found: Raw | undefined;
@@ -693,10 +712,10 @@ export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number
     const seconds = /^\d{10}$/.test(String(copy.messageTimestamp));
     const id = messageId(copy);
     if (!id || !at || at >= Date.now() + 86_400_000) throw new Error("Gmail didn't identify that copy");
+    if (hasParts(copy) && matchingRecipients(copy.payload, mail) === false && matchesMessage(copy, id, mail, copy) === false) continue;
     const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
-    const expected = mail.forward ? { ...mail, subject: String(copy.subject) } : mail;
-    let match = matchesMessage(raw, id, expected, copy);
-    if (match === false && forwarded !== undefined) match = matchesMessage(raw, id, { ...expected, text: forwarded }, copy);
+    let match = matchesMessage(raw, id, mail, copy);
+    if (match === false && forwarded !== undefined) match = matchesMessage(raw, id, { ...mail, text: forwarded }, copy);
     if (match === false) continue;
     if (!match || verified.has(id)) throw new Error("Gmail did not identify a single matching copy");
     sentProof([copy], mail, earliest, 0, stamp);

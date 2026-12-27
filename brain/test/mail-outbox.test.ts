@@ -384,10 +384,10 @@ for (const delayed of [false, true]) test(`a new message keeps a different Remy 
   }
 });
 
-for (const mode of ["page", "last page", "unidentified", "preview", "unreadable", "truncated", "partial", "newline page", "clipped page", "different page", "subject page", "no subject page", "no recipient page", "no Cc page", "no size page", "other"]) {
+for (const mode of ["page", "last page", "unidentified", "preview", "unreadable", "truncated", "partial", "newline page", "clipped page", "different page", "subject page", "no subject page", "no recipient page", "no Cc page", "no size page", "no file ID page", "no filename page", "no type page", "other"]) {
   test("Check Sent requires complete standalone results: " + mode, async (t) => {
     const { ask, send, mine, composio, restart, rest } = setup();
-    const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", ...(mode === "no Cc page" && { cc: ["cc@acme.example"] }), ...(mode === "no size page" && { files: [{ key: "menu", name: "menu.pdf", mime: "application/pdf", size: 10 }] }) };
+    const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", ...(mode === "no Cc page" && { cc: ["cc@acme.example"] }), ...(["no size page", "no file ID page", "no filename page", "no type page"].includes(mode) && { files: [{ key: "menu", name: "menu.pdf", mime: "application/pdf", size: 10 }] }) };
     const { draft, opened } = await ask({ type: "mail.draft.save", compose: original });
     assert.ok(draft && opened);
     const reopened = { ...original, draft, opened, key: "compose-2" };
@@ -413,6 +413,9 @@ for (const mode of ["page", "last page", "unidentified", "preview", "unreadable"
       }
       if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && !hidden && args.message_id === copy.id) {
         if (mode === "no size page") delete data.payload.parts[1].body.size;
+        if (mode === "no file ID page") delete data.payload.parts[1].body.attachmentId;
+        if (mode === "no filename page") delete data.payload.parts[1].filename;
+        if (mode === "no type page") delete data.payload.parts[1].mimeType;
         const field = mode === "no recipient page" ? "To" : mode === "no subject page" ? "Subject" : mode === "no Cc page" ? "Cc" : undefined;
         if (field) {
           delete data[field.toLowerCase()];
