@@ -189,3 +189,97 @@ test("a name fits every disk, and only pictures that are in the store are shown"
     assert.ok(!existsSync(join(root, "files", "w1")) && existsSync(join(root, "else", "w1", "fil_1", "c.png")));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+async function sentPair(t: Parameters<typeof setUp>[0]) {
+  const { core, put, start } = await withFiles(t);
+  const { engine, given } = listener();
+  const runner = start(engine);
+  await core.online();
+  const project = core.project({ checks: [] });
+  const file = put("first.txt", Buffer.from("first"));
+  const other = put("other.txt", Buffer.from("other"));
+  const thread = core.thread(project, "once with both", { files: [file, other] });
+  assert.equal((await core.ended(core.runs(thread)[0]!.id)).state, "done");
+  const [target, beside] = paths(given[0]!);
+  assert.equal(readFileSync(target!, "utf8"), "first");
+  writeFileSync(beside!, "edited");
+  const remove = () => {
+    core.change({ op: "file.delete", file });
+    assert.deepEqual(core.all("file").map((row) => row.id), [other]);
+    const order = core.orders().find(({ command }) => command.op === "forget")!.command;
+    assert.deepEqual(order.files, [file]);
+    return order.command as string;
+  };
+  const disconnect = async () => {
+    await runner.close();
+    await core.down();
+  };
+  const again = async () => {
+    core.deaf = false;
+    await core.listen();
+    start(engine);
+    await core.online();
+    const next = core.thread(project, "once more");
+    assert.equal((await core.ended(core.runs(next)[0]!.id)).state, "done");
+    assert.equal(readFileSync(beside!, "utf8"), "edited");
+  };
+  return { core, file, target: target!, remove, disconnect, again };
+}
+
+for (const lost of [false, true]) {
+  test(`a PC finishes a removal after a temporary error (${lost ? "lost" : "received"} reply)`, { skip }, async (t) => {
+    const { core, file, target, remove, disconnect, again } = await sentPair(t);
+    const forget = FileStore.prototype.forget;
+    let attempts = 0;
+    t.mock.method(FileStore.prototype, "forget", function (this: FileStore, ids: readonly string[]) {
+      assert.deepEqual(ids, [file]);
+      if (++attempts === 1) throw new Error("Temporarily busy");
+      forget.call(this, ids);
+    });
+    core.deaf = lost;
+    const key = remove();
+    const replies = () => core.heard.filter((m) => m.type === "runner.accept" && m.command === key);
+    await core.wait("first attempt", () => attempts > 0);
+    if (!lost) {
+      await core.wait("the reply", () => replies().length);
+      assert.equal(replies()[0]!.error, "Temporarily busy");
+    }
+    assert.equal(readFileSync(target, "utf8"), "first");
+    assert.equal(attempts, 1);
+    const pending = core.orders().some(({ command }) => command.command === key);
+    await disconnect();
+    await again();
+    assert.deepEqual({
+      pending, attempts, replies: replies().map((m) => m.error ?? "done"),
+      remains: existsSync(target), outstanding: core.orders().length,
+    }, {
+      pending: true, attempts: 2, replies: lost ? ["done"] : ["Temporarily busy", "done"],
+      remains: false, outstanding: 0,
+    });
+  });
+}
+
+test("a PC acknowledges an absent copy again after the answer is lost", { skip }, async (t) => {
+  const { core, target, remove, disconnect, again } = await sentPair(t);
+  rmSync(target);
+  core.deaf = true;
+  const key = remove();
+  await core.wait("empty directory removed", () => !existsSync(join(target, "..")));
+  assert.ok(core.orders().some(({ command }) => command.command === key));
+  await disconnect();
+  await again();
+  assert.deepEqual(core.heard.filter((m) => m.command === key).map((m) => m.error), [undefined]);
+  assert.equal(core.orders().length, 0);
+});
+
+for (const edited of [false, true]) {
+  test(`a removal ordered offline ${edited ? "preserves an edited" : "removes an unchanged"} copy on reconnect`, { skip }, async (t) => {
+    const { target, remove, disconnect, again } = await sentPair(t);
+    await disconnect();
+    remove();
+    if (edited) writeFileSync(target, "edits");
+    await again();
+    if (edited) assert.equal(existsSync(target) && readFileSync(target, "utf8"), "edits");
+    else assert.equal(existsSync(target), false);
+  });
+}
