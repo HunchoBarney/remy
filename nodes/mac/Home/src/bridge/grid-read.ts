@@ -78,6 +78,12 @@ const sourceCheck = (source: CalendarSource, checks: Read["checks"]) =>
   checks?.find(c => c.slug === source.source && c.key === source.connection_key) ??
   checks?.find(c => c.slug === source.source && !c.key)
 
+const listedWithoutEvents = (reply: Reply) => reply.calendars.some(source => {
+  const evidence = reply.calendar_evidence?.[source.id]
+  return source.source === "googlecalendar" && source.shown && evidence?.list_at !== undefined &&
+    evidence.events_at === undefined && sourceCheck(source, reply.checks)?.status === "failed"
+})
+
 function latestPlacement(known?: Placement, incoming?: Placement) {
   if (!known || !incoming) return known ?? incoming
   return { earliest: Math.max(known.earliest, incoming.earliest), latest: Math.max(known.latest, incoming.latest) }
@@ -147,6 +153,7 @@ export class GridRead {
   private changesAsked = 0
   /** The read on its way asks the app itself. */
   private asksApp = false
+  private listWithoutEvents = false
   private staying?: ReturnType<typeof setTimeout>
 
   constructor(private home: GridHome) {}
@@ -384,7 +391,8 @@ export class GridRead {
     for (const source of calendars) {
       if (source.source !== "googlecalendar") continue
       const check = sourceCheck(source, checks)
-      if (source.writable && (check ? check.status === "failed" : incomplete?.length || checks?.some(c => c.slug === source.source))) continue
+      const listed = reply.calendar_evidence?.[source.id]?.list_at !== undefined
+      if (source.writable && !listed && (check ? check.status === "failed" : incomplete?.length || checks?.some(c => c.slug === source.source))) continue
       const { checkedAt, checkedBy } = evidenceFor(source, reply, check)
       const key = owner(source)
       this.access.set(key, latest(this.access.get(key), { source, checkedAt, checkedBy }))
@@ -424,10 +432,20 @@ export class GridRead {
         move.pending = move.pending?.filter(candidate => !overlaps(candidate, from, to) || placement.earliest < candidate.latest)
       }
       if (!replacement && !here) continue
-      if (source.source === "googlecalendar" && event && move.answer && move.answer !== "missing" && !move.borrowed &&
-          placement && known && placement.latest <= known.latest) {
-        move.answer.event = event
-        continue
+      if (event && placement) {
+        move.pending = move.pending?.filter(candidate => !sameDestination(candidate, event) && placement.earliest <= candidate.latest)
+      }
+      const confirmed = move.answer && move.answer !== "missing" ? move.answer : undefined
+      if (event && confirmed && !move.borrowed) {
+        if (home && !confirmed.home) {
+          move.placement = latestPlacement(known, placement)
+          confirmed.event = event
+          continue
+        }
+        if (source.source === "googlecalendar" && (home || !confirmed.home) && placement && known && placement.latest <= known.latest) {
+          confirmed.event = event
+          continue
+        }
       }
       if (move.borrowed || !event) retired.add(key)
       move.borrowed = false
@@ -459,6 +477,7 @@ export class GridRead {
   private ask(from: number, to: number, app: boolean) {
     this.arrived.clear()
     this.asksApp = app
+    this.listWithoutEvents = false
     this.changesAsked = this.changes
     this.home.send({ type: "calendar.get", from, to, prep: "later", ...(app && { check_today: true as const, open: true as const }) })
   }
@@ -491,12 +510,14 @@ export class GridRead {
     const part = message.part ?? "brain"
     const cut = part === "brain" && this.asksApp && message.incomplete?.length
     const interrupted = part === "brain" && this.moves.size && message.checks?.some(c => c.status !== "ok")
-    if (cut || interrupted) this.dropBorrowed("brain")
+    const listOnly = part === "brain" && listedWithoutEvents(message)
+    if (part === "brain") this.listWithoutEvents = listOnly
+    if (!listOnly && (cut || interrupted)) this.dropBorrowed("brain")
     const to = Math.min(grid.to, grid.from + MOST_DAYS)
     const needsPlacement = this.reconcile({ ...message, to })
     const pending = this.pendingPlacement(grid.from, to)
     const shown = this.parts[part]
-    if (cut) this.parts[part] = together(message, shown)
+    if (cut || listOnly) this.parts[part] = together(message, shown)
     else if (interrupted && shown) {
       const events = shown.events.filter(e => this.move(e, shown.calendars))
       const calendars = shown.calendars.filter(c => {
@@ -506,15 +527,15 @@ export class GridRead {
       this.parts[part] = together(message, { calendars, events })
     } else this.parts[part] = { calendars: message.calendars, events: message.events }
     this.arrived.add(part)
-    this.borrowed.delete(part)
-    if (part === "brain" && !pending) this.readAt = this.asksApp ? clock() : readAt(message, this.seen.spans.find(span => span.from === grid.from && span.changes === this.changes)?.at)
+    if (!listOnly) this.borrowed.delete(part)
+    if (part === "brain" && !pending && !listOnly) this.readAt = this.asksApp ? clock() : readAt(message, this.seen.spans.find(span => span.from === grid.from && span.changes === this.changes)?.at)
     const whole = !message.part || this.arrived.size > 1
     const { connection } = this.home.state()
     const retry = needsPlacement && !this.asksApp && connection === "online"
     const loading = !whole && connection !== "offline"
     if (!loading || retry) this.home.answered(id)
-    const read = whole && connection === "online" && !pending
-    const now = this.show({ loading: retry || grid.loading && loading, saved: grid.saved?.filter(half => half !== part),
+    const read = whole && connection === "online" && !pending && !this.listWithoutEvents
+    const now = this.show({ loading: retry || grid.loading && loading, ...(listOnly ? {} : { saved: grid.saved?.filter(half => half !== part) }),
       ...(pending ? { unseen: true } : read ? { unseen: false } : {}) })!
     if (retry) {
       this.ask(grid.from, grid.to, true)
@@ -531,7 +552,7 @@ export class GridRead {
       this.pruneMoves()
       this.stay()
     }
-    if (!pending) this.compare(message, now, read)
+    if (!pending && !this.listWithoutEvents) this.compare(message, now, read)
   }
 
   /** Home's days came, so they replace those borrowed from it, and nothing he can change here is older than what Home shows. Other days he had seen stay. */

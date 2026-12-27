@@ -459,6 +459,76 @@ it("expires Home rows on their original deadline after a Brain-only check and a 
   expect(client.shown.calendarGrid).toMatchObject({ events: [], unseen: true })
 })
 
+it.each([true, false])("expires a Home confirmation without retiring an independent Calendar row (checked in Calendar: %s)", independent => {
+  const { client, go, asked, push, pass } = home()
+  const moved = { ...standup, start: at(22, 16), end: at(22, 17) }
+  const sibling = event("Sibling", at(22, 18))
+  const frame = (events: CalEvent[]) => {
+    const now = Date.now()
+    push({ ...asked().at(-1)!, type: "calendar", calendars: [work], events, age: 0, oldest_at: now,
+      checks: [{ slug: work.source, checked_at: now, status: "ok" }],
+      calendar_evidence: { [work.id]: { list_at: now, events_from: now, events_at: now } } })
+  }
+  if (independent) {
+    go(THIS)
+    frame([standup, sibling])
+  }
+  act(() => client.edits.saved(standup, moved))
+  pass(MIN)
+  if (independent) {
+    act(() => client.browseCalendar(...THIS, true))
+    frame([moved, sibling])
+    expect(client.shown.calendarGrid?.events).toEqual([moved, sibling])
+    act(() => client.closeCalendarGrid())
+  }
+  pass(2 * MIN)
+  act(() => client.refreshCalendar())
+  frame([moved])
+  push({ type: "connection", state: "offline" })
+  pass(60 * MIN - 1)
+  go(THIS)
+  expect(client.shown.calendarGrid?.events).toContainEqual(moved)
+  pass(1)
+  expect(client.state.calendar?.events ?? []).not.toContainEqual(moved)
+  go(THIS)
+  expect(client.shown.calendarGrid?.events).toEqual(independent ? [moved, sibling] : [])
+})
+
+it.each([false, true].flatMap(writable => ["Home", "Calendar before Mac", "Calendar after Mac"].map(channel => ({ writable, channel }))))(
+  "takes a dated $channel permission change without fresh event rows (writable: $writable)",
+  ({ writable, channel }) => {
+    const { client, go, asked, push, pass } = home()
+    const source = { ...work, writable: !writable }
+    const grid = () => client.shown.calendarGrid!
+    const held = () => client.grid.held(kickoff, grid().calendars, grid().saved)
+    go(NEXT)
+    const first = asked().at(-1)!, checked = Date.now()
+    push({ ...first, type: "calendar", calendars: [source], events: [kickoff],
+      checks: [{ slug: work.source, status: "ok", checked_at: checked }],
+      calendar_evidence: { [work.id]: { list_at: checked, events_from: checked, events_at: checked } } })
+    expect(grid()).toMatchObject({ events: [kickoff], calendars: [source], unseen: false, loading: false })
+    expect(held()).toBe(false)
+
+    pass(MIN)
+    if (channel !== "Home") act(() => client.browseCalendar(...NEXT, true))
+    const { from, to } = client.state.calendar!
+    const request = channel === "Home" ? { from, to } : { ...asked().at(-1)!, part: "brain" as const }
+    const changed = { ...source, writable }, list_at = Date.now()
+    const mac = () => push({ ...asked().at(-1)!, type: "calendar", part: "mac", calendars: [], events: [] })
+    if (channel === "Calendar after Mac") mac()
+    push({ ...request, type: "calendar", events: [], calendars: [changed], age: 0, oldest_at: list_at,
+      checks: [{ slug: work.source, status: "failed", checked_at: list_at }],
+      calendar_evidence: { [work.id]: { list_at } }, incomplete: ["Google Calendar"] })
+    if (channel === "Calendar before Mac") mac()
+    expect(grid()).toMatchObject({ events: [kickoff], calendars: [changed], unseen: false, loading: false })
+    expect(held()).toBe(false)
+
+    go(NEXT)
+    push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+    expect(grid()).toMatchObject({ events: [kickoff], calendars: [changed], loading: false })
+  },
+)
+
 const authorityCases = [false, true].flatMap(evidence => [false, true].map(revokedInHome => ({ evidence, revokedInHome })))
 
 it.each(authorityCases)(
@@ -618,7 +688,7 @@ it.each(retries)("checks overlapping legacy placement bounds once: %s", result =
   }
 })
 
-it.each(["earlier", "same time", "later", "unrelated"])("only clears a pending placement when a confirmation settles it: %s", result => {
+it.each(["earlier", "same time", "later", "unrelated", "fresh reread", "equal reread", "unrelated reread"])("only clears a pending placement when a confirmation settles it: %s", result => {
   const { client, go, asked, push, pass } = home()
   const later = [at(34), at(41)] as const, third = [at(41), at(48)] as const
   const a = { ...instance, start: at(27, 15), end: at(27, 16) }
@@ -653,11 +723,16 @@ it.each(["earlier", "same time", "later", "unrelated"])("only clears a pending p
   const checked = result === "later" ? Date.now() : result === "same time" ? latest : latest - MIN / 2
   read([c], checked, checked)
   expect(client.shown.calendarGrid).toMatchObject({ events: [c], unseen: false, loading: false })
+  if (result.endsWith("reread")) {
+    act(() => client.browseCalendar(...third, true))
+    const confirmedAt = result === "equal reread" ? latest : Date.now()
+    read([result === "unrelated reread" ? { ...c, id: kickoff.id } : c], confirmedAt, confirmedAt)
+  }
   go(later)
   const next = asked().at(-1)!
   read([], Date.now(), Date.now(), true)
   expect(asked().at(-1)?.id).toBe(next.id)
-  expect(client.shown.calendarGrid).toMatchObject({ events: [], unseen: result !== "later", loading: false })
+  expect(client.shown.calendarGrid).toMatchObject({ events: [], unseen: result !== "later" && result !== "fresh reread", loading: false })
 
   if (result === "earlier") {
     pass(1)
