@@ -514,7 +514,13 @@ export abstract class TurnEngine {
   /** A task may have waited long for its place, so its folder is looked at again right before the engine gets its turn. */
   private checkFolder(turn: Turn) {
     const task = this.harness?.task(turn.threadId);
-    if (task) this.harness!.folder(task);
+    if (!task) return;
+    try {
+      this.harness!.folder(task);
+    } catch (error) {
+      if (error instanceof ProtocolError && error.extra.reason === "workspaceMissing" && this.harness!.needsPin(task, turn.turnId, turn.messageId)) this.core?.pinRefused(turn.threadId);
+      throw error;
+    }
   }
 
   protected async continueThread(

@@ -171,9 +171,11 @@ export class Plans {
   /** `run` ended. A piece is over once nothing else is going in its thread, such as what he added while it finished. */
   ended(run: Run, { id, state, reason }: Pick<Run, "id" | "state" | "reason">): void {
     const { store, work } = this;
-    if (work.activeRuns(run.thread).some((other) => !other.merge)) return;
-    const { plan: name, pin, workspace } = store.need("thread", run.thread);
+    const thread = store.need("thread", run.thread);
+    const { plan: name, pin, workspace } = thread;
+    const busy = work.activeRuns(run.thread).some((other) => !other.merge);
     if (!name) {
+      if (busy) return;
       const plan = this.writtenIn(run.thread);
       if (plan?.state !== "drafting") return;
       return void store.set("plan", plan, plan.pieces.length ? { state: "ready", reason: state === "failed" ? reason : state === "done" ? UNCHANGED : undefined }
@@ -184,6 +186,8 @@ export class Plans {
     if (!plan || piece?.state !== "going") return;
     // It may finish after he pressed Stop, and then nothing goes on from there by itself.
     const blocked = pin && state === "failed" && (!workspace || store.get("run", id)?.pin_refused || unavailable(store, pin, run.runner, plan.project));
+    if (blocked) store.set("thread", thread, { pin: { ...pin!, refused: true } });
+    else if (busy) return;
     const how = run.stopping ? "stopped" : blocked ? "blocked" : state as "done" | "failed" | "stopped";
     if (how === "blocked") reason = `${reason ?? "This couldn't start."} Check the original folder and commit ${pin!.head.slice(0, 12)}, then try again.`;
     this.advance(plan, plan.pieces.map((other) => (other === piece ? { ...piece, state: how, reason: how === "done" ? undefined : reason, finished: how === "done" ? id : undefined } : other)));

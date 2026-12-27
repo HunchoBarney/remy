@@ -319,7 +319,11 @@ export class CoreRuns {
           await this.drive(run);
         } catch (error) {
           this.host.log(`core: ${messageOf(error)}`);
-          if (this.mayGo(run)) await this.fail(run, messageOf(error) || "Remy couldn't go on with this.").catch((failure) => this.host.log(`core: ${messageOf(failure)}`));
+          if (!this.mayGo(run)) continue;
+          if (error instanceof ProtocolError && error.extra.pinRefused) {
+            run.journal.save({ pinRefused: true });
+            this.end(run, "failed", messageOf(error));
+          } else await this.fail(run, messageOf(error) || "Remy couldn't go on with this.").catch((failure) => this.host.log(`core: ${messageOf(failure)}`));
         }
       }
       run.going = undefined;
@@ -346,14 +350,15 @@ export class CoreRuns {
     for (let stuck = 0; this.mayGo(run); ) {
       const at = this.look(run);
       const { saved } = journal;
+      if (saved.pinRefused && !at?.active) return this.end(run, "failed", "The earlier task's exact checkout couldn't be verified.");
       if (!saved.started) {
         if (this.before(run)) return;
         const commandId = nameOf(journal.runId);
         const last = this.newest(run)?.journal;
-        const left = at && at.carries === last?.runId ? undefined : last?.saved.pinnedLeft?.words ?? last?.saved.left;
         const started = () => {
-          journal.save({ started: true, ...(left && { cut: true }) });
-          if (left) last?.save({ left: undefined, pinnedLeft: undefined });
+          const carried = last && at?.carries !== last.runId && this.look(run)?.carries === last.runId;
+          journal.save({ started: true, ...(carried && { cut: true }) });
+          if (carried) last.save({ left: undefined, pinnedLeft: undefined });
         };
         if (this.host.had(commandId)) started();
         else if (at?.active) return;
@@ -362,7 +367,7 @@ export class CoreRuns {
           const prompt = await run.brought.whole(journal.runId, { text: spec.prompt, files: spec.files });
           if (prompt === undefined) continue;
           if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: prompt, ...choice }, spec, this.link.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
-          else begin(started, await this.host.next(at!.threadId, { commandId, text: [...(left ?? []), prompt].join("\n\n"), ...choice }));
+          else begin(started, await this.host.next(at!.threadId, { commandId, text: prompt, ...choice }));
         } else return this.fail(run, "This work's folder isn't on this computer any more.");
         continue;
       }
@@ -380,7 +385,6 @@ export class CoreRuns {
         this.link.report(run);
         continue;
       }
-      if (saved.pinRefused && !at.active) return this.end(run, "failed", "The earlier task's exact checkout couldn't be verified.");
       if (this.closedOn(run, at)) return this.leave(run, at.threadId);
       if (!at.active) {
         if (run.fresh) {

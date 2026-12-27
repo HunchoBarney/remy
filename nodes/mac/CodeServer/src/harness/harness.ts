@@ -347,11 +347,13 @@ export class Harness {
     return task && taskCheckout(this.git, task);
   }
 
+  needsPin(task: Task, turnId: string, messageId?: string) {
+    return task.pinned && task.sent?.some((one) => one.checkPin && one.turnId === turnId && (messageId === undefined || one.messageId === messageId));
+  }
+
   async verifyPin(threadId: string, turnId: string, messageId?: string) {
     const task = this.state.task(threadId);
-    if (!task?.pinned) return;
-    const first = task.sent?.some((one) => one.checkPin && one.turnId === turnId && (messageId === undefined || one.messageId === messageId));
-    if (first && (await taskCheckout(this.git, task))?.head !== task.baseCommit) {
+    if (task && this.needsPin(task, turnId, messageId) && (await taskCheckout(this.git, task))?.head !== task.baseCommit) {
       refuse("unknownBase", "This folder doesn't match the earlier task's commit. Restore the commit and try again.");
     }
   }

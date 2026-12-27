@@ -115,6 +115,53 @@ describe("words that a closed run left", () => {
       assert.deepEqual(mac.sent, []);
     }));
 
+  for (const withdraw of [true, false]) test(`the Brain takes words and pin together after model selection (withdraw: ${withdraw})`, () =>
+    left({ task: { pinned: true, sent: [...pinnedUnread.task.sent, word("Others.", "swift-2")] } }, async (mac) => {
+      const { turnId } = mac.saved().pinnedLeft;
+      const select = mac.adapter.modelSelection;
+      let resume;
+      mac.adapter.modelSelection = () => new Promise((resolve) => { resume = () => resolve(select()); });
+      mac.next("Go on.");
+      await until(() => resume);
+      if (withdraw) assert.equal((await mac.ask("turn.unqueue", { turnId })).result.removed, true);
+      mac.adapter.modelSelection = select;
+      resume();
+      await until(() => mac.saved("run_y").state === (withdraw ? "done" : "failed"));
+      if (withdraw) {
+        assert.equal(mac.sent.length, 1);
+        assert.doesNotMatch(mac.sent[0], /Words\./);
+        assert.match(mac.sent[0], /Others\.\n\nGo on\.$/);
+      } else {
+        assert.equal(mac.saved("run_y").pinRefused, true);
+        assert.deepEqual(mac.sent, []);
+      }
+      assert.equal((await mac.ask("turn.unqueue", { turnId })).result.removed, false);
+    }));
+
+  for (const original of [true, false]) test(`a lost worktree refuses only the unread pinned original (original: ${original})`, () =>
+    left(original ? pinnedUnread : { task: { ...unread.task, pinned: true, firstTurnId: "earlier" } }, async (mac) => {
+      delete mac.adapter.harness.folder;
+      mac.next("Go on.");
+      await until(() => mac.saved("run_y").state === "failed");
+      const state = mac.core.runs.get("run_y").journal.owed.findLast((event) => event.kind === "state").data;
+      assert.match(state.reason, /folder is gone/);
+      assert.equal(state.pinRefused, original ? true : undefined);
+      assert.deepEqual(mac.sent, []);
+    }));
+
+  test("the pinned checkout can also disappear just before the engine receives it", () =>
+    left(pinnedUnread, async (mac) => {
+      const { sending } = mac.adapter.harness;
+      mac.adapter.harness.sending = function (...args) {
+        sending.apply(this, args);
+        delete this.folder;
+      };
+      mac.next("Go on.");
+      await until(() => mac.saved("run_y").state === "failed");
+      assert.equal(mac.saved("run_y").pinRefused, true);
+      assert.deepEqual(mac.sent, []);
+    }));
+
   test("protect a previous helper's saved first-message ancestry when it reopens", () =>
     trial({ task: { pinned: true }, saved: { state: "stopped", left: ["Words."], leftTurns: ["replacement"], leftFrom: { replacement: ["one"] } } }, async (mac) => {
       assert.equal(mac.saved().left, undefined);

@@ -574,14 +574,24 @@ export class Adapter extends TurnEngine {
     const mode = asked.mode ?? task.mode;
     const unmade = harness.unmade(task);
     const plan = unmade && (await harness.stillThere(unmade));
-    if (!plan) harness.folder(task);
+    const waiting = () => asked.run || !this.core?.drives(threadId) ? this.core?.left(threadId) : undefined;
+    const folder = () => {
+      try {
+        return harness.folder(task);
+      } catch (error) {
+        if (error instanceof ProtocolError && error.extra.reason === "workspaceMissing" && still() && task.pinned && (message.checkPin || waiting()?.checkPin)) {
+          throw new ProtocolError(error.code, error.message, { ...error.extra, pinRefused: true });
+        }
+        throw error;
+      }
+    };
+    if (!plan) folder();
     const modelSelection = await this.modelSelection(mode, asked, task);
-    const cwd = plan?.path ?? harness.folder(task);
+    const cwd = plan?.path ?? folder();
     if (!still() || !harness.task(threadId)) fail("stale", "This task was stopped.");
-    // A run has them in its text, and until one that waits has begun they are for that.
-    const left = asked.run || !this.core?.drives(threadId) ? this.core?.left(threadId) : undefined;
-    // He may have said the same again.
-    const prompt = [...((!asked.run && left?.words.filter((text) => text !== message.text)) || []), message.text].join("\n\n");
+    const left = waiting();
+    const words = left?.words.filter((text) => asked.run || text !== message.text) ?? [];
+    const prompt = [...words, message.text].join("\n\n");
     const first = task.pinned && (message.checkPin || left?.checkPin);
     harness.resumed(threadId, { ...(left && { carries: left.run }), turnId: message.turnId, prompt, messageId: message.messageId, from: message.from, ...(first && { checkPin: true }), mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId);
     this.waitNoMore(left);

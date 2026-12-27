@@ -68,7 +68,7 @@ export interface Thread extends Row {
   /** What he had open when he started it, so "this" means that. */
   about?: About;
   workspace?: Workspace;
-  pin?: { project: string; runner: string; folder: string; repo?: string; head: string };
+  pin?: { project: string; runner: string; folder: string; repo?: string; head: string; refused?: true };
   /** Where its runs execute, over its agent's own. */
   runner?: string;
   /** The branch a new workspace starts from; without it, the project's default. */

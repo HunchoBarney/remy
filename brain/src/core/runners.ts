@@ -346,7 +346,7 @@ export class Runners {
         }
         if (report.state === "done" && !run.merge) {
           const thread = store.need("thread", run.thread);
-          if (thread.pin && thread.pin.runner === run.runner && thread.workspace?.runner === run.runner) store.set("thread", thread, { pin: undefined });
+          if (thread.pin && !thread.pin.refused && thread.pin.runner === run.runner && thread.workspace?.runner === run.runner) store.set("thread", thread, { pin: undefined });
         }
         if (report.state === "done" && report.checkout && completedCheckout(store, run, report.checkout)) {
           store.set("run", store.need("run", run.id), { checkout: report.checkout });
@@ -408,6 +408,7 @@ export class Runners {
 
   /** Why `run` may not be handed over, going by the schedules switch, its bot and his yes as they are now. */
   private barred(run: Run): { off?: true; wait: string; ask?: boolean } | undefined {
+    if (this.hub.store.need("thread", run.thread).pin?.refused) return { off: true, wait: "This wasn't sent. Retry the task in the plan, then resend this message in the new thread." };
     if (run.scheduled && !this.hub.agents!.schedules) return { off: true, wait: "Bot schedules are off, so this didn't start." };
     const agent = this.hub.store.need("agent", run.agent);
     if (agent.paused) return { wait: `${agent.name} is paused.` };

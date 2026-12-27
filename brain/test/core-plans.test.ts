@@ -242,6 +242,41 @@ test("a checkout refusal after a cut needs an explicit new pinned attempt, unlik
   assert.equal(mac.started.length, 4);
 });
 
+test("a refused resume blocks its successors and leaves queued words unsent across a fresh retry", async (t) => {
+  const { it, mac, device, plan, states, begin, end, press } = await office(t);
+  const made = await begin(piece("build", device), piece("test", device, ["build"]), piece("after", device, ["test"]));
+  await it.until(() => mac.started.length === 1);
+  end("build");
+  await it.until(() => mac.started.length === 2);
+  const first = mac.started[1], { thread } = first;
+  mac.report(first.run, { type: "workspace", id: first.run }, { type: "state", state: "stopped", cut: true });
+  await it.until(() => plan(made).pieces[1].state === "stopped");
+  await it.change({ op: "thread.send", thread, text: "Go on." });
+  await it.until(() => mac.started.length === 3);
+  const resume = mac.started[2];
+  await it.change({ op: "thread.send", thread, text: "Also check printing.", queue: true });
+  const queued = it.list("run", { thread, state: ["queued"] })[0].id;
+  mac.report(resume.run, { type: "state", state: "failed", pin_refused: true }, { type: "state", state: "done" });
+  await it.until(() => it.object("run", queued).state === "stopped");
+  assert.deepEqual(states(made), ["done", "blocked", "blocked"]);
+  assert.match(it.object("run", queued).reason, /resend/);
+  assert.ok(it.log(thread).some((body) => body.type === "message" && body.text === "Also check printing."));
+  assert.equal(it.object("thread", thread).pin.head, first.base);
+  assert.equal(mac.started.length, 3);
+  await press({ op: "plan.go", plan: made, piece: "test" });
+  await it.until(() => mac.started.length === 4);
+  const retry = mac.started[3];
+  assert.notEqual(retry.thread, thread);
+  assert.deepEqual([retry.pinned, retry.base, retry.workspace, retry.text], [true, first.base, undefined, "Do test"]);
+  assert.deepEqual(states(made), ["done", "going", "waiting"]);
+  mac.link!({ type: "runner.report", run: queued, seq: 1, reports: [{ type: "state", state: "done" }] });
+  complete(mac, retry.run, "b".repeat(40));
+  await it.until(() => mac.started.length === 5);
+  assert.deepEqual([mac.started[4].title, mac.started[4].base], ["after", "b".repeat(40)]);
+  assert.equal(it.object("run", queued).state, "stopped");
+  assert.equal(it.object("thread", thread).pin.head, first.base);
+});
+
 test("a downgrade cannot replace his pending Stop with a blocked tester", async (t) => {
   const { it, mac, device, plan, begin, end } = await office(t);
   const made = await begin(piece("build", device), piece("test", device, ["build"]));
