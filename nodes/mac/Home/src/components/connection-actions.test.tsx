@@ -46,7 +46,7 @@ function mount(node: ReactElement, state: Partial<RemyState> = {}) {
   return { el, send, update, removeAccount, hideNotice, client }
 }
 
-function mountInventory(apps: ConnectedApp[]) {
+function mountInventory(apps: ConnectedApp[], { replyToList = false } = {}) {
   let receive: (message: Inbound) => void = () => {}
   const send = vi.fn()
   const client = new RemyClient({ send, subscribe(listener) { receive = listener; return () => {} } })
@@ -56,11 +56,12 @@ function mountInventory(apps: ConnectedApp[]) {
   unmount = () => { act(() => root.unmount()); client.dispose(); el.remove() }
   client.start()
   push({ type: "connection", state: "online" })
-  push({ type: "apps", apps })
+  const last = (type: string) => send.mock.calls.filter(([message]) => message.type === type).at(-1)![0]
+  push({ type: "apps", ...(replyToList && { id: last("apps.list").id }), apps })
   send.mockClear()
   act(() => root.render(<RemyProvider client={client}><AppConnections uses={() => <span>Permissions</span>} /></RemyProvider>))
   const row = (n: number) => el.children[n].textContent
-  return { client, el, push, send, row }
+  return { client, el, push, send, row, last }
 }
 
 describe("Managing one connection", () => {
@@ -266,10 +267,10 @@ describe("Managing one connection", () => {
         v: 3, key: homeKey()!, apps: { at, items: apps },
         feed: { at, items: [], partial: [], checks: history.map(check => ({ ...check, channel: "feed", last_success: at })) },
       })
-      const { client, el, push, send } = mountInventory(apps)
+      const { client, el, push, last } = mountInventory(apps, { replyToList: true })
       const refresh = () => {
         act(() => client.refreshFeed(true))
-        return send.mock.calls.filter(([message]) => message.type === "feed.get").at(-1)![0].id
+        return last("feed.get").id
       }
       const actions = () => document.querySelector('[aria-label="Actions in Home"]')?.textContent
       const [gmail, sibling, slackManage] = buttons("Manage", el)
@@ -318,6 +319,9 @@ describe("Managing one connection", () => {
       push({ type: "feed", id: refresh(), items: [], checks: [{ ...gmailCheck, status: "ok" }, { ...slackCheck, status: "ok" }] })
       expect(client.state.stale.feed).toBeUndefined()
       expect(client.state.errors["load-feed"]).toBeUndefined()
+      expect(client.state.stale.apps).toBeDefined()
+      push({ type: "apps", id: last("apps.list").id, apps })
+      expect(client.state.stale.apps).toBeUndefined()
       expect(actions()).toContain("Last successful read")
       expect(actions()).not.toMatch(/Waiting for a fresh check|Check result unavailable/)
     } finally {
@@ -330,13 +334,13 @@ describe("Managing one connection", () => {
     const second = { ...work, status: personal.status }
     vi.useFakeTimers()
     try {
-      const { client, el, push, send } = mountInventory([{ ...app, accounts: [personal] }])
-      const last = (type: string) => send.mock.calls.filter(([message]) => message.type === type).at(-1)![0]
+      const { client, el, push, last } = mountInventory([{ ...app, accounts: [personal] }], { replyToList: true })
       const actions = () => document.querySelector('[aria-label="Actions in Home"]')?.textContent
       act(() => client.connectApp("gmail", true))
       push({ type: "apps.connect", id: last("apps.connect").id, url: "https://example.test/connect", connection_key: second.key })
       push({ type: "ok", id: last("open").id })
-      push({ type: "apps", apps: [{ ...app, accounts: [personal, second] }] })
+      act(() => client.checkConnections())
+      push({ type: "apps", id: last("apps.list").id, apps: [{ ...app, accounts: [personal, second] }] })
       const attempt = client.state.connectingApps.gmail
       expect(attempt).toMatchObject({ phase: "reading", key: second.key })
 
@@ -354,6 +358,8 @@ describe("Managing one connection", () => {
       act(() => { vi.advanceTimersByTime(FEED_LATE_MS) })
       const followUp = last("feed.get").id
       expect(followUp).not.toBe(first)
+      expect(client.state.stale.apps).toBeUndefined()
+      expect(client.state.errors["load-apps"]).toBeUndefined()
       expect(client.state.connectingApps.gmail).toBe(attempt)
       expect(actions()).toContain("Checking this account…")
       act(() => { vi.advanceTimersByTime(ANSWER_MS) })
@@ -377,6 +383,7 @@ describe("Managing one connection", () => {
       expect(actions()).toContain("Last successful read")
       expect(actions()).not.toMatch(/Checking this account|Check result unavailable/)
     } finally {
+      localStorage.removeItem(SNAPSHOT_KEY)
       vi.useRealTimers()
     }
   })
