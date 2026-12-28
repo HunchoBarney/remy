@@ -9,7 +9,7 @@ import { firstLine } from "./line.ts";
 import { lastEnd } from "./last-end.ts";
 import { Plans } from "./plans.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, isCallThread, isOpen, neverBegan, NEXT, recordingCall, REMY_AGENT } from "./states.ts";
-import { botProblem, requireRoute, routeProblem, subscriptionWork } from "./subscription.ts";
+import { botProblem, requireRoute, retryFolder, retryPolicy, routeProblem, subscriptionWork } from "./subscription.ts";
 import { dropFolders, expectCoder, expectRepo, folderOn, moveFolders, noCoder, PERSONAL, placeFolder, projectPrefix } from "./project-settings.ts";
 import { planPlace, unavailable } from "./plan-checkout.ts";
 
@@ -314,21 +314,6 @@ export class Work {
     return !thread.read_only && !read_only && (tools === "all" || tools.includes("code"));
   }
 
-  retryPolicy(thread: Thread, agent: Agent): string {
-    return JSON.stringify([thread.agent, thread.plan, thread.base, thread.issue, thread.model, thread.effort, agent.model, agent.effort]);
-  }
-
-  retryFolder(thread: Thread, runner: string): string | undefined {
-    const { workspace, project, pin } = thread;
-    const first = workspace && this.store.get("run", workspace.id);
-    if (!workspace || workspace.runner !== runner || !first || first.thread !== thread.id || first.runner !== runner ||
-        (thread.runner && thread.runner !== runner) || !project) return;
-    const current = this.store.get("project", project);
-    if (!current || current.archived || (pin && (pin.refused || unavailable(this.store, pin, runner, project)))) return;
-    const folder = pin?.folder ?? folderOn(this.store, runner, current, workspace.repo);
-    if (this.store.get("runner", runner)?.folders?.some((one) => one.folder === folder)) return folder;
-  }
-
   /** Hands a queued run to its device. */
   dispatch(run: Run): void {
     const { store } = this;
@@ -342,10 +327,10 @@ export class Work {
     const reviewed = this.reviews.get(run.id);
     if (run.retry) {
       if (!reviewed) return void this.moveRun(run.id, "failed", { reason: "The Mac reconnected. Review the waiting messages again." });
-      if (reviewed.policy !== this.retryPolicy(thread, agent))
+      if (reviewed.policy !== retryPolicy(thread, agent))
         return void this.moveRun(run.id, "failed", { reason: "The task, plan or model changed. Review the waiting messages again." });
       if (!settled || reviewed.runner !== run.runner || reviewed.project !== thread.project || reviewed.workspace !== thread.workspace?.id ||
-          reviewed.folder !== this.retryFolder(thread, reviewed.runner))
+          reviewed.folder !== retryFolder(store, thread, reviewed.runner))
         return void this.moveRun(run.id, "failed", { reason: "Review the waiting messages in their original project folder on the Mac." });
     }
     const repo = settled ? thread.workspace!.repo : run.repo;

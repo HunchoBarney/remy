@@ -4,6 +4,7 @@ import { runNow } from "./agents.ts";
 import { MAX_FILE, MAX_FILES } from "./files.ts";
 import { CoreError } from "./store.ts";
 import { MAX_GOAL, MAX_PIECES, MAX_PIECE_WORDS } from "./plans.ts";
+import { retryFolder, retryPolicy } from "./subscription.ts";
 import { deleteProject } from "./projects.ts";
 import { isOpen, MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
 
@@ -242,7 +243,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       if (run || from !== "me" || !mac?.online || mac.kind !== "mac" || mac.codex !== "managed" || (runner && mac.id !== runner) || work.activeRuns(thread).length)
         throw new CoreError("refused", "Open the idle task on its connected Mac and review the waiting messages again.");
       if (!work.reviewers.has(mac.id)) throw new CoreError("refused", "Update Remy on this Mac and review the waiting messages again.");
-      const folder = work.retryFolder(place, mac.id);
+      const folder = retryFolder(work.store, place, mac.id);
       if (!folder || !project || !workspace) throw new CoreError("refused", "Review the waiting messages in their original project folder on the Mac.");
       const agent = work.agent(place.agent);
       const model = command.model;
@@ -250,7 +251,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       const piece = work.plans.retryPiece(place, folder);
       if (typeof piece === "string") throw new CoreError("refused", piece);
       const made = work.startRun(thread, { runner: mac.id, retry: true, title: "Retry the waiting messages reviewed on this Mac" });
-      work.reviews.set(made.id, { runner: mac.id, review, project, workspace: workspace.id, folder, policy: work.retryPolicy(place, agent), model, piece: !!piece });
+      work.reviews.set(made.id, { runner: mac.id, review, project, workspace: workspace.id, folder, policy: retryPolicy(place, agent), model, piece: !!piece });
       return { made: made.id };
     }
     case "thread.send": {

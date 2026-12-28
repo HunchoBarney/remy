@@ -1,4 +1,5 @@
-import type { AgentDraft, Run, Runner, Thread } from "../core-contract.ts";
+import type { Agent, AgentDraft, Run, Runner, Thread } from "../core-contract.ts";
+import { unavailable } from "./plan-checkout.ts";
 import { folderOn } from "./project-settings.ts";
 import { BRAIN_RUNNER, isCallThread, REMY_AGENT } from "./states.ts";
 import { CoreError, type CoreStore } from "./store.ts";
@@ -20,6 +21,21 @@ export function folderProblem(store: CoreStore, runner: string, projectId?: stri
     if (folder && store.need("runner", runner).folders?.some((offer) => offer.folder === folder)) return;
   }
   return "Open this project's folder in Remy on the chosen Mac, then try again.";
+}
+
+export function retryPolicy(thread: Thread, agent: Agent): string {
+  return JSON.stringify([thread.agent, thread.plan, thread.base, thread.issue, thread.model, thread.effort, agent.model, agent.effort]);
+}
+
+export function retryFolder(store: CoreStore, thread: Thread, runner: string): string | undefined {
+  const { workspace, project, pin } = thread;
+  const first = workspace && store.get("run", workspace.id);
+  if (!workspace || workspace.runner !== runner || !first || first.thread !== thread.id || first.runner !== runner ||
+      (thread.runner && thread.runner !== runner) || !project) return;
+  const current = store.get("project", project);
+  if (!current || current.archived || (pin && (pin.refused || unavailable(store, pin, runner, project)))) return;
+  const folder = pin?.folder ?? folderOn(store, runner, current, workspace.repo);
+  if (store.get("runner", runner)?.folders?.some((one) => one.folder === folder)) return folder;
 }
 
 export function botProblem(store: CoreStore, bot: Partial<AgentDraft>): string | undefined {

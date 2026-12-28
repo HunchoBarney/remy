@@ -51,8 +51,8 @@ const holdNewThreads = (run) => {
   return () => unlinkSync(marker);
 };
 const reached = (run, text) => until(() => inputs(run).includes(text), `${text} at Codex`);
-const until = async (ready, label) => {
-  for (const end = Date.now() + 60_000; Date.now() < end; await sleep(50)) if (ready()) return;
+const until = async (ready, label, interval = 50) => {
+  for (const end = Date.now() + 60_000; Date.now() < end; await sleep(interval)) if (ready()) return;
   throw new Error(`timed out waiting for ${label}`);
 };
 
@@ -636,19 +636,32 @@ describe("adding to a task", { timeout: 900_000 }, () => {
       const { turnId, threadId } = await helper.task("Begin.");
       assert.equal(await helper.ended(turnId), "completed");
       freeze(run);
+      const firstServer = t3Of(helper);
       const { turnId: once } = await helper.say(threadId, "Next.", "steer");
       const file = join(run.base, "harness", "state.json");
-      const crashT3 = async (turn) => {
-        await until(() => JSON.parse(readFileSync(file, "utf8")).tasks[threadId].sent?.some(({ turnId }) => turnId === turn), "the unread message to be recorded");
-        process.kill(t3Of(helper), "SIGKILL");
+      const crashT3 = async (turn, server) => {
+        await until(() => JSON.parse(readFileSync(file, "utf8")).tasks[threadId].sent?.some(({ turnId }) => turnId === turn), "the unread message to be recorded", 1);
+        process.kill(server, "SIGKILL");
         endCodex(run);
         assert.equal(await helper.ended(turn), "crashed");
       };
-      await crashT3(once);
       const release = holdNewThreads(run);
+      await crashT3(once, firstServer);
       const { params } = await helper.event("turn.thread", (event) => event.threadId === threadId && ![turnId, once].includes(event.turnId), 60_000);
-      await until(() => codexFrames(run).some(({ direction }) => direction === "waiting"), "the replay to reach thread setup");
-      await crashT3(params.turnId);
+      try {
+        await until(() => codexFrames(run).some(({ direction }) => direction === "waiting"), "the replay to reach thread setup");
+      } catch (error) {
+        const { tasks, codexBlock } = JSON.parse(readFileSync(file, "utf8"));
+        const { outcome, sent = [], queue = [] } = tasks[threadId];
+        console.error("Replay before second crash", {
+          outcome, blocked: !!codexBlock, sent: sent.length, queued: queue.length,
+          finishes: helper.events("turn.finished").map(({ params }) => params.outcome),
+          codex: codexPids(run).length, starts: inputs(run).length, resumes: received(run, "thread/resume").length,
+          stages: ["T3 start failed", "launch failed", "RpcClientError", "queue:", "Could not read the provider"].filter((stage) => helper.stderr.includes(stage)),
+        });
+        throw error;
+      }
+      await crashT3(params.turnId, t3Of(helper));
       release();
       assert.deepEqual(inputs(run), ["Begin."]);
       await sleep(5_000);
