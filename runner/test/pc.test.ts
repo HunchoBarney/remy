@@ -296,6 +296,56 @@ test("on real Docker it builds, proves itself safe, joins, and says what is miss
   assert.equal(brain.joined.length, 3);
   assert.equal(kept(), "false false local keep");
 
+  assert.equal(compose("stop", "runner").status, 0);
+  const fresh = `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const base = "/data/runner", place = "run_" + "3".repeat(36), key = "fil_" + "4".repeat(36);
+    const target = base + "/files/" + place + "/" + key;
+    const proof = base + "/local-copies/" + place, next = proof + ".next";
+  `;
+  const cut = setup(fresh + `
+    import { download } from "./src/pc-copy.ts";
+    fs.mkdirSync(target, { recursive: true });
+    const copy = download({ dir: base + "/runs/" + place, saved: { spec: { workspace: place } } }, key, target + ".1.2", target + "/new.txt");
+    copy.append(Buffer.from("unpublished"));
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (file, data, options) => {
+      if (file !== next) return write(file, data, options);
+      fs.openSync(file, "wx", 0o600);
+      process.exit(71);
+    };
+    syncBuiltinESMExports();
+    copy.publish();
+  `);
+  assert.equal(cut.status, 71, cut.stderr);
+  const inspect = () => setup(fresh + `
+    const signedIn = ["runner", "gateway"].some(who => fs.existsSync("/secrets/" + who + "/sign-in.json"));
+    console.log([signedIn, fs.existsSync(proof), fs.existsSync(next) ? fs.statSync(next).size : "gone", fs.readFileSync(target + ".1.2", "utf8")].join(" "));
+  `).stdout.trim();
+  assert.equal(inspect(), "true false 0 unpublished");
+  const signOut = `
+    process.argv = ["node", "setup", "forget"];
+    await import("./src/setup.ts");
+  `;
+  const failed = setup(fresh + `
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = (file) => {
+      if (file === next) throw new Error("busy");
+      unlink(file);
+    };
+    syncBuiltinESMExports();
+    ${signOut}
+  `);
+  assert.equal(failed.status, 4);
+  assert.equal(inspect(), "false false 0 unpublished");
+  assert.deepEqual([setup(signOut).status, inspect()], [0, "false false gone unpublished"]);
+  const fifth = await run(`${brain.code}\n`);
+  assert.equal(fifth.code, 0, fifth.said);
+  assert.equal(brain.joined.length, 4);
+  assert.equal(inspect(), "true false gone unpublished");
+  assert.equal(kept(), "false false local keep");
+
   assert.equal((await run("REMOVE\n", "-Do", "remove")).code, 0);
   assert.equal(compose("ps", "-aq").stdout.trim(), "");
   const left = compose("run", "--rm", "-T", "setup", "sh", "-c", "ls /secrets/*/sign-in.json /data/codex/auth.json; true").stdout;
