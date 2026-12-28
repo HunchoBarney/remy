@@ -194,6 +194,7 @@ export const isHeld = (thread: CodeThread) => ["interrupted", "failed"].includes
 
 export type TaskState = { label: string; tone: "needsYou" | "active" | "queued" | "done" | "read" | "failed" | "stopped"; why?: string }
 export function taskState(thread: CodeThread): TaskState {
+  if (thread.queue?.some(m => m.uncertain)) return { label: "Check task", tone: "needsYou" }
   if (thread.status === "waiting") return { label: "Needs you", tone: "needsYou" }
   if (thread.waitingFor) return { label: "Waiting", tone: "queued", why: waitsBecause(thread.waitingFor.position, thread.waitingFor.why) }
   if (thread.status === "starting") return { label: "Starting", tone: "active" }

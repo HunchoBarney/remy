@@ -487,6 +487,26 @@ private func git(_ directory: URL, _ arguments: [String]) throws {
     #expect(await sessions.close())
 }
 
+@Test func interruptedOpeningStaysOutOfDeliveryAfterAListOrAnEvent() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let held: Fields = ["turnId": "q1", "text": "Fix the cart", "uncertain": true]
+    trial.world.record("a", ["status": "stopped", "turnId": NSNull(), "queue": [held]])
+    let sessions = try trial.sessions()
+    _ = try await trial.ready(sessions)
+    try await sessions.until { $0.thread("a")?.queue?.first?.uncertain == true }
+    trial.world.helper.event("turn.waits", held.merging(["threadId": "a"]) { $1 })
+    trial.world.helper.event("turn.waits", ["turnId": "q2", "threadId": "a", "text": "Then docs", "uncertain": true])
+    try await sessions.until { $0.thread("a")?.queue?.count == 2 }
+    await #expect(throws: CodeRefusal.self) { try await sessions.run(["type": "message", "threadId": "a", "text": "Next", "delivery": "steer"]) }
+    try await sessions.run(["type": "unqueue", "threadId": "a", "turnId": "q1"])
+    #expect(await sessions.snapshot.thread("a")?.queue?.first?.uncertain == true)
+    try await sessions.run(["type": "unqueue", "threadId": "a", "turnId": "q2"])
+    #expect(await sessions.snapshot.thread("a")?.queue == nil)
+    #expect(trial.world.calls("turn.start").isEmpty && trial.world.calls("turn.message").isEmpty)
+    #expect(await sessions.close())
+}
+
 @Test func messagesThatWaitedAreThereAfterARestartAndGoOn() async throws {
     let trial = try HarnessTrial()
     defer { trial.remove() }

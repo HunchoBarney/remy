@@ -59,7 +59,7 @@ type HarnessThread = {
   /** Older messages exist. */
   more?: boolean
   waitingFor?: { position: number; why: "memory" | "limit" }
-  queue?: { turnId: string; text: string; reviewTurn?: string }[]
+  queue?: { turnId: string; text: string; reviewTurn?: string; uncertain?: boolean }[]
   setup?: { stage: "worktree" | "uncommitted" | "install"; status: "running" | "done" | "skipped" | "failed"; detail?: string }[]
   questions?: CodeQuestion[]
   changes?: CodeChanges

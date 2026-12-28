@@ -25,6 +25,28 @@ it("keeps the text box while a task runs, steers with Return and queues with Com
   ])
 })
 
+it("checks the interrupted task and never sends a held message", async () => {
+  const queue = [{ turnId: "original", text: "Start.", uncertain: true }, { turnId: "more", text: "And this.", uncertain: true }]
+  mount({ status: "interrupted", queue })
+  expect(v.text()).toContain("may have run")
+  expect(v.text()).not.toContain("after your next one")
+  await v.type("Message", "New work")
+  await v.key("Message", { key: "Enter" })
+  await v.key("Message", { key: "Enter", metaKey: true })
+  expect(v.button("Send").disabled).toBe(true)
+  await v.click("Check task")
+  expect(v.send.mock.calls.map(([c]) => c)).toEqual([{ type: "open", threadId: "cart" }, { type: "changes", threadId: "cart" }])
+  await act(async () => { v.button("Remove held message 1").click(); v.button("Remove held message 1").click() })
+  await act(async () => v.change({ queue: queue.slice(1) }))
+  expect(v.button("Send").disabled).toBe(true)
+  await v.click("Remove held message 1")
+  await act(async () => v.change({ queue: undefined }))
+  expect(v.field("Message").value).toBe("New work")
+  expect(v.asked()).toEqual(queue.map(({ turnId }) => ({ type: "unqueue", threadId: "cart", turnId })))
+  await v.click("Send")
+  expect(v.asked().at(-1)).toEqual({ type: "message", threadId: "cart", text: "New work", delivery: "steer" })
+})
+
 it("offers only Queue while a task is still waiting to start", async () => {
   mount({ status: "starting", waitingFor: { position: 1, why: "limit" } })
   expect(v.find("Steer")).toBeUndefined()

@@ -57,7 +57,7 @@ export interface Task {
   readonly watching?: { readonly autoFix: boolean; readonly pullRequest?: Seen };
   /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
   readonly queue?: readonly Queued[];
-  readonly refused?: readonly Pick<Queued, "turnId" | "text">[];
+  readonly refused?: readonly Pick<Queued, "turnId" | "text" | "from">[];
   /** Messages given to the engine, until the turn they are for has ended. One its agent never got still has to run. */
   readonly sent?: readonly Sent[];
   /** What T3 called messages that Codex never took and that were given to it again under another name. */
