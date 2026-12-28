@@ -7,7 +7,7 @@ import { startRig } from "../rig.mjs"
 const ROOM = { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" }
 const NAMES = ["Dana Wu", "Jordan Lee", "Marcus Bell", "Mom", "Priya Shah"]
 const ALL = [...NAMES, "Greg Hollis", "Lena Ortiz", "Theo Park"].sort()
-const HOME_FALLBACK = [...NAMES, "Greg Hollis", "Theo Park"].sort()
+const HOME_FALLBACK = ["Dana Wu", "Jordan Lee", "Mom"]
 /** Older mail nobody has judged, on pages that load once Needs you is open. None of it waits for an answer. */
 const OLDER = ["Dr. Amari's office", "Maya Chen", "Sam Ortiz"]
 /** Longer than an email waits for Remy's judgment (MAIL_FALLBACK_MS). */
@@ -68,6 +68,18 @@ for (const [how, options, wait, expected, setup] of [
       await eventually(() => pagedIn(rig), OLDER)
       for (const until = Date.now() + GRACE; Date.now() < until; await settle(500)) assert.equal(await badge(me), expected.length, "The number moved after older mail loaded")
       assert.deepEqual(await needsReply(me), expected)
+      const rows = mailRows(rig)
+      for (const [title, asks] of [
+        ["Contract redlines, need your OK", false],
+        ["Dinner Saturday?", true],
+        ["Christmas Eve", true],
+        ["Re: Q4 deck", false],
+        ["Water shutoff Wednesday 9 to 12", false],
+      ]) {
+        const row = rows?.find((one) => one.app === "gmail" && one.title === title)
+        assert.ok(row, `Missing Home mail evidence: ${title}`)
+        assert.equal(row.asks === true, asks, title)
+      }
     }
     const after = await homeNeeds(me)
     const expectedHome = expected === ALL ? HOME_FALLBACK : NAMES
