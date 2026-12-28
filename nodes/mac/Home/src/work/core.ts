@@ -213,7 +213,7 @@ export class CoreSource implements WorkSource {
   read = (): Work => {
     if (this.made) return this.made
     const { copy, client: { state } } = this
-    if (!this.synced && this.revision === undefined) return this.made = { ...emptyWork, adds: this.adds(), offline: state.connection === "offline", loading: true, pendingCount: this.outbox?.count }
+    if (!this.synced && this.revision === undefined) return this.made = { ...emptyWork, subscription: { macs: [], problem: "Checking your ChatGPT plan…" }, adds: this.adds(), offline: state.connection === "offline", loading: true, pendingCount: this.outbox?.count }
     const base = from.projectWork({
       copy, state: this.features === state.features ? state : { ...state, features: this.features },
       syncing: !this.synced && state.connection !== "offline", ended: this.ended, lives: this.lives, shown: this.shown,
@@ -467,7 +467,7 @@ export class CoreSource implements WorkSource {
 
   run = (command: Command, assignOnly = false): Promise<Answer> => {
     if (!this.synced && (command.type.endsWith(".rename") || command.type.endsWith(".delete") ||
-      ["issue.create", "issue.comment", "thread.start", "thread.say", "plan.create", "tell"].includes(command.type))) {
+      ["issue.create", "issue.comment", "thread.start", "thread.say", "thread.retry", "plan.create", "tell"].includes(command.type))) {
       return Promise.reject(new Refused(OFFLINE, "unsent"))
     }
     const { copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, features, outbox } = this

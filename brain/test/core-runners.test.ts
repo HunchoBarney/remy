@@ -643,7 +643,10 @@ test("a thread that moved to another device keeps that device's workspace, and t
   it.change({ op: "thread.update", thread, set: { runner: "dev_pc" } });
   it.change({ op: "thread.send", thread, text: "Go on there" });
   const next = it.runs(thread)[0].id;
-  for (const { command } of it.core.store.orders("dev_pc")) other.hear({ type: "runner.command", command });
+  for (const { command } of it.core.store.orders("dev_pc")) {
+    assert.ok(command.op !== "receipt");
+    other.hear({ type: "runner.command", command });
+  }
   other.report(next, { type: "workspace", id: "new" });
   it.mac.report(run, { type: "workspace", id: "old", branch: "late" });
   it.run();

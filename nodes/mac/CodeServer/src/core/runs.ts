@@ -5,6 +5,7 @@ import { messageTexts, newTurnId } from "../harness/state.ts";
 import { ProtocolError } from "../protocol.ts";
 import { Diffs } from "./diffs.ts";
 import type { Begun, Host, Standing } from "./host.ts";
+import { planRefusal, type CodexRoute } from "../plan.ts";
 import { Journal, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
 import { StaleJournal } from "./journalWrite.ts";
 import { readAll, readOne } from "./printed.ts";
@@ -25,6 +26,7 @@ const STOP_FIRST_MS = 10_000;
 /** T3 takes 120,000 characters in one message. */
 const MESSAGE_CHARS = 115_000;
 const GO_ON = "Go on.";
+const HELD = "Messages are waiting. Check your ChatGPT plan and model, then retry or discard the messages on this Mac.";
 
 const nameOf = (id: string) => `core:${id}`;
 /** The name of the task that `work` has. */
@@ -71,7 +73,9 @@ export class CoreRuns {
         this.host.log("core: Some task files could not be checked.");
       }
       const run = this.add(journal);
-      const { left, leftTurns, leftFrom } = journal.saved;
+      const { left, leftTurns, leftFrom, pinnedLeft } = journal.saved;
+      const missing = (pinnedLeft?.words ?? left ?? []).length - (leftTurns?.length ?? 0);
+      if (missing > 0) run.guard(() => journal.save({ leftTurns: [...(leftTurns ?? []), ...Array.from({ length: missing }, () => newTurnId())] }));
       if (left?.length && leftFrom && leftTurns) {
         const first = this.look(run)?.firstPinnedTurn;
         const turnId = first && leftTurns.find((id) => id === first || leftFrom[id]?.includes(first));
@@ -89,6 +93,7 @@ export class CoreRuns {
 
   /** The Brain can be reached, or his folders changed. */
   connect(name: string, folders: Folder[], publishes = false, merges = false, app?: string) {
+    for (const run of this.runs.values()) run.review = undefined;
     this.app = app;
     if (!merges) for (const run of this.runs.values()) if (run.journal.saved.merge) run.hold?.();
     const before = this.publishes;
@@ -106,7 +111,12 @@ export class CoreRuns {
   }
 
   disconnect() {
+    for (const run of this.runs.values()) run.review = undefined;
     this.link.disconnect();
+  }
+
+  planChanged(route: CodexRoute) {
+    this.link.planChanged(route);
   }
 
   get files() {
@@ -146,11 +156,15 @@ export class CoreRuns {
   private perform(command: Command): unknown {
     switch (command.method) {
       case "run.start": {
-        const spec = command.params as FolderSpec;
+        const { review, resumePiece, ...spec } = command.params as FolderSpec;
         checkFiles(spec.files);
         const there = this.runs.get(spec.runId);
         if (there) return { state: there.journal.saved.state };
         const run = this.add(Journal.create(this.root, spec.runId, spec));
+        if (review && spec.workspace && !this.before(run) && !this.look(run)?.active) {
+          run.review = review;
+          run.resumePiece = resumePiece;
+        }
         this.overrule(run.work);
         return { state: run.journal.saved.state };
       }
@@ -217,6 +231,10 @@ export class CoreRuns {
     this.runs.set(runId, run);
     this.link.sent.set(runId, saved.seen);
     if (!journal.ended) this.look(run);
+    else if (journal.live) {
+      if (saved.state === "done") run.held = this.look(run)?.held === true;
+      if (saved.state === "failed") run.held = this.look(run)?.paused === true;
+    }
     return run;
   }
 
@@ -315,7 +333,7 @@ export class CoreRuns {
       const first = his.find(({ checkPin }) => checkPin);
       journal.save({
         ...(first ? { pinnedLeft: { words, turnId: first.turnId } } : { left: words }),
-        leftTurns: his.map(({ turnId }) => turnId), taken: unread.map(({ turnId }) => turnId),
+        leftTurns: [...his.map(({ turnId }) => turnId), ...more.map(() => newTurnId())], taken: unread.map(({ turnId }) => turnId),
       });
     }
     this.host.take(threadId, journal.saved.taken ?? []);
@@ -335,6 +353,10 @@ export class CoreRuns {
       // `drive` is awaited at least once, so this is never over before it is assigned.
       while (run.again && this.mayGo(run)) {
         run.again = false;
+        if (run.refusal) {
+          await this.park(run, run.refusal).catch((error) => this.host.log(`core: ${messageOf(error)}`));
+          continue;
+        }
         try {
           await this.drive(run);
         } catch (error) {
@@ -345,11 +367,41 @@ export class CoreRuns {
               run.journal.save({ pinRefused: true });
               this.end(run, "failed", messageOf(error));
             });
+          } else if (planRefusal(error) && !this.look(run)?.active) {
+            run.refusal = error;
+            run.again = true;
           } else await this.fail(run, messageOf(error) || "Remy couldn't go on with this.").catch((failure) => this.host.log(`core: ${messageOf(failure)}`));
         }
       }
       run.going = undefined;
     })();
+  }
+
+  private async park(run: Run, error: unknown) {
+    const { journal } = run;
+    const { spec, started } = journal.saved;
+    const at = this.look(run);
+    if (at && spec) {
+      const words: { commandId: string; text: string }[] = [];
+      const { said } = journal.saved;
+      const paused = error instanceof ProtocolError && error.extra.reason === "heldQueue";
+      const first: Said[] = !started && spec.workspace && !paused && (spec.prompt || spec.files?.length) ? [{ key: journal.runId, text: spec.prompt, ...(spec.files && { files: spec.files }) }] : [];
+      for (const word of [...first, ...said]) {
+        const commandId = nameOf(word.queue ? word.key + ":own" : word.key);
+        if (word.given || this.host.had(commandId)) continue;
+        const text = await run.brought.whole(word.key, word);
+        if (!this.mayGo(run)) return;
+        if (text === undefined || said !== journal.saved.said) {
+          run.again = true;
+          return;
+        }
+        words.push({ commandId, text });
+      }
+      if (!this.mayGo(run)) return;
+      if (words.length) this.host.park(at.threadId, words, error);
+      if (waiting(run)) journal.save({ said: journal.saved.said.map((one) => ({ ...one, given: true })) });
+    }
+    this.end(run, "failed", messageOf(error));
   }
 
   /** Goes as far as it can without waiting for the agent. */
@@ -382,14 +434,29 @@ export class CoreRuns {
           journal.save({ started: true, ...(interrupted && { cut: true }) });
           if (interrupted) last.save({ left: undefined, pinnedLeft: undefined });
         };
-        if (this.host.had(commandId)) started();
+        if (this.host.had(commandId)) {
+          if (this.host.parked(commandId)) throw new ProtocolError("invalid", "This message is waiting. Open the conversation on its Mac to retry or discard it.", { reason: "heldQueue" });
+          started();
+        }
         else if (at?.active) return;
         else if (at && (at.queued || at.sent)) stuck = await this.advance(run, at.threadId, stuck);
         else if (!spec.workspace || at) {
           const prompt = await run.brought.whole(journal.runId, { text: spec.prompt, files: spec.files });
           if (prompt === undefined) continue;
           if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: prompt, ...choice }, spec, this.link.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
-          else begin(started, await this.host.next(at!.threadId, { commandId, text: prompt, ...choice }));
+          else {
+            const reviewing = run.review !== undefined || (!spec.prompt && !spec.files?.length);
+            const reviewed = (firstWaiting: boolean) => {
+              if (!this.mayGo(run)) return;
+              const first = this.runs.get(run.work)?.journal.saved.spec;
+              if (firstWaiting && (!first || first.context !== spec.context))
+                throw new ProtocolError("stale", "The original plan or task context changed. Review the task before starting new work.", { reason: "heldQueue" });
+              return run.review;
+            };
+            const begun = await this.host.next(at!.threadId, { commandId, text: prompt, ...choice }, reviewing ? reviewed : undefined, run.resumePiece);
+            run.review = undefined;
+            begin(started, begun);
+          }
         } else return this.fail(run, "This work's folder isn't on this computer any more.");
         continue;
       }
@@ -406,6 +473,10 @@ export class CoreRuns {
         journal.save({ publish: newer ? undefined : { state: "over" } });
         this.link.report(run);
         continue;
+      }
+      if (at.held && !at.sent && (waiting(run) || saved.cut || at.outcome === undefined)) {
+        if (at.active) return;
+        throw new ProtocolError("stale", HELD, { reason: "heldQueue" });
       }
       if (this.closedOn(run, at)) return this.leave(run, at.threadId);
       if (!at.active) {
@@ -426,6 +497,7 @@ export class CoreRuns {
         }
         if (at.outcome === "stopped") return this.end(run, "stopped");
       }
+      if (saved.state !== "queued" && this.link.unmade.has(journal.runId)) return;
       const word = saved.said.find(({ given }) => !given);
       if (word) {
         this.withdraw(run);
@@ -488,7 +560,8 @@ export class CoreRuns {
       }
       this.tell(run, found, true);
       if (at.outcome === "completed") return this.end(run, "done", undefined, true, false, checkout);
-      return this.end(run, "failed", failedOf(at.outcome, at.why, run.why), true);
+      const why = at.paused && saved.state === "queued" ? HELD : at.why;
+      return this.end(run, "failed", failedOf(at.outcome, why, run.why), true);
     }
   }
 
@@ -812,7 +885,11 @@ export class CoreRuns {
   }
 
   private async advance(run: Run, threadId: string, stuck: number): Promise<number> {
-    await this.host.advance(threadId);
+    try {
+      await this.host.advance(threadId);
+    } catch (error) {
+      if (!planRefusal(error) || this.look(run)?.queued) throw error;
+    }
     const at = this.look(run);
     if (!this.mayGo(run) || !at || at.active || !(at.queued || at.sent)) return 0;
     if (stuck + 1 >= STUCK) throw new Error("Remy couldn't go on with this.");
@@ -879,6 +956,7 @@ export class CoreRuns {
   /** `cut` tells the Brain that he can go on with it. */
   private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false, cut = false, checkout?: Awaited<ReturnType<Host["checkout"]>>) {
     if (state === "failed" && run.journal.saved.pinRefused) this.retirePin(run);
+    run.review = undefined;
     run.writing.keep();
     run.journal.endSteps(state === "done");
     this.withdraw(run);
@@ -889,7 +967,15 @@ export class CoreRuns {
     if (publish?.state === "came") this.came(run, publish, reason);
     else if (publish?.state === "yes" && publish.sent) this.came(run, { state: "came", seq: publish.seq, why: UNSURE });
     if (counted) run.journal.save({ counted: true });
+    const at = this.look(run);
+    const { spec, started, state: prior } = run.journal.saved;
+    if (state === "done") run.held = at?.held === true;
+    if (state === "failed" && prior === "queued" && at?.paused) {
+      run.held = true;
+      if (spec && !spec.workspace && started) this.place(run, at);
+    }
     run.journal.add("state", { state, ...(reason !== undefined && { reason }), ...(cut && { cut }), ...(state === "failed" && run.journal.saved.pinRefused && { pinRefused: true }), ...(checkout && { checkout: { ...checkout, workspace: run.work } }) });
+    if (at?.held) this.host.showWaiting?.(at.threadId);
     this.link.report(run);
     this.settle(run);
     // One that waited for its place.
@@ -985,6 +1071,11 @@ export class CoreRuns {
     }
   }
 
+  private place(run: Run, at: Standing) {
+    run.journal.save({ spec: { ...run.journal.saved.spec!, branch: at.branch, base: at.base } });
+    run.journal.add("state", { state: "queued" });
+  }
+
   /** The engine has its message, so the place it works in is settled. `same` when that is the message of a turn that lost the engine. */
   launched(threadId: string, same = false) {
     const run = this.at(threadId);
@@ -994,8 +1085,7 @@ export class CoreRuns {
       if (this.app !== undefined && !run.ending && run.journal.saved.app !== this.app) run.journal.save({ app: this.app });
       if (!same) run.writing.keep();
       if (run.journal.saved.state !== "queued") return this.link.report(run);
-      run.journal.save({ spec: { ...run.journal.saved.spec!, branch: at.branch, base: at.base } });
-      run.journal.add("state", { state: "queued" });
+      this.place(run, at);
       run.journal.add("state", { state: "running" });
       this.link.report(run);
     });

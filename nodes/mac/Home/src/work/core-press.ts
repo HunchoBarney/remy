@@ -72,6 +72,10 @@ export class CorePress {
         return {}
       }
       case "thread.delete": return this.remove({ op: "thread.delete", thread: command.thread, helpers: true }, command.undone)
+      case "thread.retry":
+        this.saved(undefined, copy.get("thread", command.thread)?.issue)
+        await this.host.change({ op: "thread.retry", thread: command.thread, review: command.review, ...(command.model && { model: command.model }) })
+        return {}
       case "thread.say":
         this.saved(undefined, copy.get("thread", command.thread)?.issue)
         await this.host.carrier.send(command.files)
@@ -157,7 +161,10 @@ export class CorePress {
       case "agent.create": {
         const { name, instructions, face, kind, project, schedule, connections } = command.agent
         const grants = this.host.read().connections.flatMap((c) => (connections[c.id] ? [grant(c, connections[c.id])] : []))
-        const { made } = await this.host.change({ op: "agent.create", agent: { name, instructions, avatar: face, tools: toolsFor(kind, grants), connections: grants, project, schedule } }, command.key)
+        const work = this.host.read()
+        const runner = work.subscription && kind === "code" ? from.botMac(work, project) : undefined
+        if (work.subscription && !runner) throw new Refused(work.subscription.problem ?? "Choose a coding bot and a project available on your connected Mac.")
+        const { made } = await this.host.change({ op: "agent.create", agent: { name, instructions, avatar: face, tools: toolsFor(kind, grants), connections: grants, project, schedule, runner } }, command.key)
         return { id: made }
       }
       case "agent.update": {
@@ -411,7 +418,7 @@ export class CorePress {
       if (!who) throw new Refused("That bot is gone.", "not_found")
       const project = at && from.project(at), agent = from.agent(who, copy)
       const coding = from.codes(project, agent)
-      const coder = coding ? from.coderFor(from.coders(copy.all("runner")), project, agent) : undefined
+      const coder = coding ? from.coderFor(from.available(this.host.read(), agent, project?.id), project, agent) : undefined
       const why = coding && from.refusal(coder, project)
       if (why) throw new Refused(why)
       // The issue's own words can be someone else's, so they reach the bot as the issue and never as what he said.

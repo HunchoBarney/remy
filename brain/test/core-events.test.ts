@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GoogleEvents } from "./google-events.ts";
-import { type Ask, type Item, lab, last, say, use } from "./agent-lab.ts";
+import { type Ask, type Item, scriptedLab as lab, last, say, use } from "./agent-lab.ts";
 
 const DAY = 86_400_000;
 /** The first Wednesday at least a week away, so nothing here is in the past. */

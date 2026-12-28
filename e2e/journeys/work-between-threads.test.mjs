@@ -5,7 +5,7 @@ import { startRig } from "../rig.mjs"
 
 let rig, me
 before(async () => {
-  rig = await startRig({ next: true, keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
+  rig = await startRig({ brainVars: { RIG_SCRIPTED_WORK: "on" }, next: true, keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
   me = await person(rig, { width: 1280, height: 860 })
   me.page.setDefaultTimeout(10_000)
 })

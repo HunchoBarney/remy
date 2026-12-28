@@ -33,7 +33,7 @@ export interface Task {
   /** The engine knows its thread. Until then nothing has run in its worktree. */
   readonly launched: boolean;
   readonly updatedAt: string;
-  readonly turnId: string;
+  readonly turnId?: string;
   /** The turn it began with, which a repeated start is told again. */
   readonly firstTurnId: string;
   readonly mode: TurnMode;
@@ -64,6 +64,16 @@ export interface Task {
   readonly replaced?: readonly string[];
   /** The Brain's run whose words that its agent never read one of these turns took along, or he stopped. */
   readonly carries?: string;
+}
+
+export function nextQueued(task: Task) {
+  const next = task.queue?.[0];
+  return task.turnId !== undefined && (task.outcome === "completed" || next?.turnId === task.turnId) ? next : undefined;
+}
+
+export function paused(task: Task) {
+  const { turnId: _, ...held } = task;
+  return held;
 }
 
 export interface Sent {
@@ -127,7 +137,10 @@ interface Command {
   readonly result: Record<string, unknown>;
 }
 
+export type CodexBlock = "refused" | "limited";
+
 interface Saved {
+  codexBlock?: CodexBlock;
   version: 1;
   setups: Record<string, SavedSetup>;
   tasks: Record<string, Task>;
@@ -177,6 +190,38 @@ export class State {
     const next = `${this.file}.next`;
     writeFileSync(next, JSON.stringify(this.saved), { mode: 0o600 });
     renameSync(next, this.file);
+  }
+
+  get codexBlock() {
+    return this.saved.codexBlock;
+  }
+
+  blockCodex(block: CodexBlock) {
+    this.saved.codexBlock = block;
+    this.write();
+  }
+
+  pauseQueue(threadId: string) {
+    const task = this.task(threadId);
+    if (task && nextQueued(task)) this.saveTask(paused(task));
+  }
+
+  clearCodexBlock() {
+    const before = this.saved.codexBlock;
+    if (!before) return;
+    const tasks = this.saved.tasks;
+    this.saved.tasks = { ...tasks };
+    for (const task of this.tasks) {
+      if (nextQueued(task)) this.saved.tasks[task.threadId] = paused(task);
+    }
+    delete this.saved.codexBlock;
+    try {
+      this.write();
+    } catch (error) {
+      this.saved.tasks = tasks;
+      this.saved.codexBlock = before;
+      throw error;
+    }
   }
 
   setup(projectId: string): SavedSetup {

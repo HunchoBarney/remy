@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { connectMac } from "../lib/runner.mjs"
 
 export const name = "resilience"
 export const description = "Offline -> reconnect sync, window reopen state retention, and People, Bots, Notes & Settings flows"
@@ -66,9 +67,10 @@ export async function run({ createSession, checkState }) {
   await checkState(session, "people-contact-created", { expectArea: "contacts" })
 
   // 3. Bots flow: create a bot, verify its page
+  await connectMac(session.mac)
   await session.area("Bots")
   await page.getByText("New bot").first().click()
-  await page.getByRole("textbox", { name: "What should it do?" }).fill("Summarize my morning schedule")
+  await page.getByRole("textbox", { name: "What should it do?" }).fill("Check the notes-api build")
   await page.getByRole("button", { name: /^Create / }).click()
   await page.getByRole("main").getByRole("button", { name: "Run now" }).waitFor({ state: "visible", timeout: 10_000 })
   const botName = (await page.getByRole("main").getByRole("heading", { level: 2 }).innerText()).trim()

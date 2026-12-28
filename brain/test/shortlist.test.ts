@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { hisWords, namesStore, shortlist, shortlistTool, wanted, type Wanted } from "../src/shortlist.ts";
-import { lab, last, say, tools, use } from "./agent-lab.ts";
+import { scriptedLab as lab, last, say, tools, use } from "./agent-lab.ts";
 
 const NOW = Date.parse("2026-12-22T18:00:00Z");
 const DP = "https://www.amazon.ca/Anker-Charger/dp/B0C6DX66TN/ref=sr_1_1?keywords=charger";

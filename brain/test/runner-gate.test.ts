@@ -10,7 +10,8 @@ registerHooks({
     ? { url: "data:text/javascript,export class DurableObject { constructor(ctx,env){this.ctx=ctx;this.env=env} } export class WorkerEntrypoint {}", shortCircuit: true }
     : next(specifier, context),
 });
-const { default: worker, Home } = await import("../src/index.ts");
+const { default: worker } = await import("../src/index.ts");
+const { UnbilledHome: Home } = await import("./unbilled-home.ts");
 const { CODE_MS, RunnerGate, RunnerSignIns } = await import("../src/runner-gate.ts");
 
 const home = (env: object = {}) => runnerHome(Home, env);
@@ -19,6 +20,64 @@ const code = async (signIns: InstanceType<typeof RunnerSignIns>, home = HOME, no
   assert.ok("code" in made, JSON.stringify(made));
   return made.code;
 };
+
+test("an updated PC can clear old work but cannot start subscription work", async () => {
+  Object.assign(globalThis, { WebSocketRequestResponsePair: class {} });
+  const sent: any[] = [];
+  const connect = () => ({
+    readyState: WebSocket.OPEN,
+    deserializeAttachment: () => ({ id: RUNNER, home: HOME, kind: "pc" }),
+    send: (data: string) => sent.push(JSON.parse(data)),
+  }) as unknown as WebSocket;
+  let socket = connect();
+  const it = runnerHome((await import("../src/index.ts")).Home, { RUNNER_GATE: { idFromName: String, get: () => gate } });
+  const gate = new RunnerGate({ storage: { sql: memorySql() }, setWebSocketAutoResponse() {}, getWebSockets: () => [socket] } as never, {
+    HOME: { idFromName: String, get: () => ({ runnerSays: (...args: any[]) => it.home.runnerSays(...args) }) },
+  } as never);
+  const say = async (message: object) => {
+    await gate.webSocketMessage(socket, JSON.stringify(message));
+    await it.settle();
+  };
+  const hello = (checkedRemoval?: true) => say({
+    type: "runner.hello", name: "Laptop", engines: ["codex"], codex: "managed", parallel: 2, folders: [], files: true, runs: [], checkedRemoval,
+  });
+  const delivered = () => sent.splice(0).flatMap((m) => m.commands ?? (m.command ? [m.command] : []));
+  const refused = () => {
+    const pc = it.core().store.need("runner", RUNNER);
+    assert.deepEqual([pc.kind, pc.online, pc.codex], ["pc", true, undefined]);
+    assert.throws(() => it.core().change((work: any) => work.startRun("thr_new", { text: "Task", runner: RUNNER })), /connect ChatGPT/);
+    assert.deepEqual(it.core().store.all("run"), []);
+  };
+  const close = { op: "close", command: "one", run: "run_1", thread: "thr_plain", workspace: { runner: RUNNER, id: "run_1" } };
+  const no = { op: "answer", command: "two", run: "run_2", request: "permission", yes: false };
+  const stop = { op: "stop", command: "three", run: "run_2" };
+  const forget = { op: "forget", command: "four", run: "fil_1", files: ["fil_1"] };
+  await it.home.runnerAdded(RUNNER, "Laptop", "pc");
+  it.core().change((work: any) => {
+    work.createThread({ id: "thr_new", title: "Task", runner: RUNNER });
+    for (const order of [close, no, stop]) work.store.order(RUNNER, order);
+  });
+  await hello();
+  refused();
+  assert.deepEqual(delivered(), [no, stop]);
+  for (const { command } of [no, stop]) await say({ type: "runner.accept", command });
+  it.core().change((work: any) => work.store.order(RUNNER, forget));
+  await hello(true);
+  assert.deepEqual(delivered(), []);
+  socket = connect();
+  await hello(true);
+  refused();
+  assert.deepEqual(delivered(), [close, forget]);
+  await say({ type: "runner.accept", command: close.command });
+  await say({ type: "runner.accept", command: forget.command, error: "Busy" });
+  it.restart();
+  socket = connect();
+  await hello(true);
+  refused();
+  assert.deepEqual(delivered(), [forget]);
+  await say({ type: "runner.accept", command: forget.command });
+  assert.deepEqual(it.core().store.orders(RUNNER), []);
+});
 
 test("a code adds one computer to the home that made it, for ten minutes", async () => {
   const signIns = new RunnerSignIns(memorySql());

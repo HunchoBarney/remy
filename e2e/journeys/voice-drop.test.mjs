@@ -198,8 +198,10 @@ test("a conversation he moved on from while the connection was down doesn't take
 
 test("a Stop he says as the connection drops, for work on a PC that is offline, is never called done", async () => {
   const pc = await addPc(rig, "Studio PC")
-  const { made } = await rig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "thread.create", title: "Rename the seed job", text: "Rename the seed job", runner: pc.id } })
-  await until("the PC never got it", () => pc.started.find(({ thread }) => thread === made))
+  const refused = await rig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "thread.create", title: "Rename the seed job", text: "Rename the seed job", runner: pc.id } })
+  assert.equal(refused.code, "refused")
+  assert.equal(pc.started.length, 0)
+  const made = await rig.cloud.priorRun(rig.account, pc.id, "Rename the seed job")
   const run = async () => (await get({ op: "list", kind: "run" })).changes.map(({ object }) => object).find(({ thread }) => thread === made)
   await until("it never started", async () => (await run()).state === "running")
   await area("Home")

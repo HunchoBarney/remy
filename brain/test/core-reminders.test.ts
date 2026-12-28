@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RunContext } from "@openai/agents";
-import { lab, last, say, tools, use } from "./agent-lab.ts";
+import { scriptedLab as lab, last, say, tools, use } from "./agent-lab.ts";
 import { instant } from "../src/calendar.ts";
 import { remindTools, workTools } from "../src/tools/work.ts";
 

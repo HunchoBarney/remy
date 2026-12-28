@@ -74,7 +74,7 @@ function applyConnectionFrame(host: ClientHost, message: Extract<Inbound, { type
   const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" || failedLate ? "offline" : "connecting"
   const stale = session.freshAt.apps === undefined ? s.stale : { ...s.stale, apps: session.freshAt.apps }
   clearTimeout(session.feedTimer)
-  host.set({ connection, featuresCurrent: false, feedCurrent: false, stale, hosted: null, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+  host.set({ connection, featuresCurrent: false, feedCurrent: false, loaded: { ...s.loaded, usage: false }, stale, hosted: null, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
   if (s.connection === "online" && client.state.calendarGrid && !hello) client.browseCalendar(client.state.calendarGrid.from, client.state.calendarGrid.to, true)
   const year = client.state.calendarYear
   if (s.connection === "online" && year && !hello) host.year.open(year.from, year.to, true)
@@ -385,7 +385,7 @@ function applyBillingOrUsageFrame(
     const billing = message.billing === undefined ? s.billing : message.billing
     if (s.features.includes("billing.test") && message.billing === undefined && message.usage && message.usage.plan !== s.usage?.plan) return
     const usage = message.usage ? { ...message.usage, live: message.live ?? message.usage.live } : null
-    return host.set({ usage, billing, ...(!usage || usage.plan !== s.usage?.plan || billing?.state !== s.billing?.state ? { planEvent: null } : {}) })
+    return host.set({ usage, billing, loaded: { ...s.loaded, usage: true }, ...(!usage || usage.plan !== s.usage?.plan || billing?.state !== s.billing?.state ? { planEvent: null } : {}) })
   }
   if (message.type === "billing.url") {
     const target = session.pending.get(message.id)

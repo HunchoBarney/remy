@@ -1,11 +1,12 @@
 // The Brain's real core gives the built helper its runs, through a stand-in for Swift that only passes frames on.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, afterEach, before, describe, test } from "node:test";
+import { after, before, describe } from "node:test";
+import { isolated } from "./isolated.mjs";
 import { coreBrain, hasCore } from "../../../../runner/test/core-brain.ts";
 import { bundle } from "../build.mjs";
 import { agentTools, codexFrames, codexPids, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
@@ -22,7 +23,6 @@ const picture = () => Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), ran
 const pathsIn = (words) => [...words.matchAll(/^- (".+") \(/gm)].map(([, path]) => JSON.parse(path));
 const skip = !hasCore && "the Brain's core isn't here: install brain's and runner's packages";
 
-const cleanup = [];
 let brainCore;
 let folder;
 before(async () => {
@@ -33,8 +33,8 @@ before(async () => {
 });
 after(() => folder && rmSync(folder, { recursive: true, force: true }));
 // After each test, because every helper has a T3 of its own, and all of them together fill a computer's memory.
-afterEach(async () => {
-  for (const run of cleanup.splice(0).reverse()) await run();
+const { test, fixture } = isolated(() => [], async (cleanup) => {
+  for (const run of cleanup.reverse()) await run();
 });
 
 /** Passes the frames between a helper and the Brain, and saves, answers and repeats nothing. `lose` picks frames that get lost. */
@@ -81,10 +81,10 @@ const link = (helper, url, folders, { publish, merge, access, app } = {}) => {
 };
 
 /** A Mac with one open project, on the Brain's list. A `local` one has no GitHub repository, and `hub` is a stand-in for GitHub that has it. */
-const setUp = async ({ env = {}, args = [], hub = false, local = hub, tools, publish = hub, merge = false } = {}) => {
+const setUp = async ({ subscription = false, env = {}, args = [], hub = false, local = hub, tools, publish = hub, merge = false } = {}) => {
   const run = makeScratch();
   const server = tools && serverAllowing(run, tools);
-  const core = await coreBrain(brainCore, "mac");
+  const core = await coreBrain(brainCore, "mac", subscription);
   run.worktrees = join(run.root, "worktrees");
   run.repo = plainRepo(run.root, "app");
   if (hub) {
@@ -123,7 +123,7 @@ const setUp = async ({ env = {}, args = [], hub = false, local = hub, tools, pub
     mac.swift.close();
     mac.app = "opening-2";
   };
-  cleanup.push(async () => {
+  fixture().push(async () => {
     await mac.kill();
     await core.down();
     run.server?.close();
@@ -225,6 +225,35 @@ const steady = async (read, ms = 1_500) => {
   assert.equal(JSON.stringify(read()), before);
 };
 
+const retryWaiting = async (mac, thread, expected, reply) => {
+  const { core } = mac;
+  await core.wait("managed Mac back", () => core.get("runner", "dev_test").codex === "managed");
+  const waiting = async () => (await mac.tasks()).find((task) => task.core === thread).queue;
+  const queue = await waiting();
+  assert.equal(queue.length, 1);
+  assert.match(queue[0].text, expected);
+  const before = mac.given();
+  mac.send(thread, reply);
+  const blocked = await core.ended(core.runs(thread)[1].id);
+  assert.equal(blocked.state, "failed");
+  assert.match(blocked.reason, /waiting/i);
+  assert.deepEqual(await waiting(), queue);
+  assert.deepEqual(mac.given(), before);
+  const review = createHash("sha256").update(JSON.stringify(queue.map(({ turnId }) => turnId))).digest("hex");
+  const { made } = core.change({ op: "thread.retry", thread, review });
+  const { state, reason } = await core.ended(made);
+  assert.deepEqual({ state, reason }, { state: "done", reason: undefined });
+  assert.equal(mac.given().length, before.length + 1);
+  assert.equal(mac.times(reply), 0);
+  assert.equal(await waiting(), undefined);
+};
+
+const managedMac = async () => {
+  const mac = await setUp({ subscription: true, env: { FAKE_CODEX_CATALOG: "managed" } });
+  await mac.core.wait("managed Mac", () => mac.core.get("runner", "dev_test").codex === "managed");
+  return mac;
+};
+
 const firstOrder = (mac, thread) => mac.swift.down.find(({ type, command }) => type === "runner.command" && command.op === "start" && command.run === mac.first(thread))?.command;
 
 const firstTurn = (mac, task) => {
@@ -238,9 +267,29 @@ const firstTurn = (mac, task) => {
   return turns[0].params;
 };
 
-describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
+describe("runs of the Brain's core", { skip, timeout: 900_000, concurrency: 2 }, () => {
+  test("a managed Mac must offer the matching folder before CoreWire can start the first turn", async () => {
+    const mac = await managedMac();
+    const { core } = mac;
+    const [offer] = mac.listed();
+    assert.equal(offer.repo, "owner/app");
+    await mac.helper.ok("runner.connect", { name: "Studio Mac", folders: [] });
+    await core.wait("missing folder", () => !mac.listed().length && core.get("runner", "dev_test").codex === "managed");
+    assert.throws(() => mac.thread(SIMPLE), /Open this project.*folder/);
+    assert.equal(mac.given().length, 0);
+    assert.equal(core.all("run").length, 0);
+    await mac.helper.ok("runner.connect", { name: "Studio Mac", folders: [mac.opened] });
+    await core.wait("folder back", () => mac.listed()[0]?.folder === offer.folder);
+    const thread = mac.thread(SIMPLE);
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    const start = mac.swift.down.find(({ command }) => command?.op === "start").command;
+    assert.deepEqual([start.folder, start.repo], [offer.folder, offer.repo]);
+    assert.equal(core.get("thread", thread).workspace.repo, "owner/app");
+    assert.equal(mac.given().length, 1);
+  });
+
   test("a task runs in the folder of its repository, and the next message goes on in the same place", async () => {
-    const mac = await setUp();
+    const mac = await managedMac();
     const { core } = mac;
     git(mac.repo, "switch", "-qc", "selected");
     writeFileSync(join(mac.repo, "src/a.txt"), "on the selected branch\n");
@@ -276,7 +325,7 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
   });
 
   test("a first read-only run copies requested edits without changing the original checkout", async () => {
-    const mac = await setUp();
+    const mac = await managedMac();
     const { core } = mac;
     const head = git(mac.repo, "rev-parse", "HEAD");
     const file = join("src", "a.txt");
@@ -305,7 +354,7 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
   });
 
   test("a first run with its Mac folder gone doesn't use the same project on another computer", async () => {
-    const mac = await setUp();
+    const mac = await managedMac();
     const { core } = mac;
     const folder = mac.listed()[0].folder;
     const pc = core.standInPC("dev_other", [{ folder: "pc-app", name: "app", repo: "owner/app" }]);
@@ -670,10 +719,11 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     kept(mac, dies);
   });
 
-  test("a run that waits to go on after its helper died stays stopped once Remy closes too", async () => {
+  test("a run that waits to go on after its helper died stays stopped once Remy closes too", async (t) => {
     const mac = await setUp();
     const { core } = mac;
-    const threads = [mac.thread(LONG), mac.thread(`${LONG} Too.`)];
+    const prompts = [LONG, `${LONG} Too.`];
+    const threads = prompts.map((prompt) => mac.thread(prompt));
     await core.wait("Codex works on both", () => mac.begun().length === 2);
     await mac.kill();
     await mac.start({ FAKE_CODEX_SCENARIOS: `turn_interrupt,${SCENARIOS}` }, ["--max-running", "1"]);
@@ -682,17 +732,32 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     await mac.quit();
     await mac.start();
     for (const thread of threads) {
-      const { state, cut } = await core.ended(mac.first(thread));
+      const { state, cut, reason } = await core.ended(mac.first(thread));
+      t.diagnostic("App exit while resuming: " + JSON.stringify({ state, cut, reason }));
       assert.deepEqual({ state, cut }, { state: "stopped", cut: true });
     }
-    await mac.tasks();
+    const tasks = await mac.tasks();
     await steady(() => mac.given().length, 4_000);
     assert.equal(mac.begun().length, 3);
-    for (const thread of threads) {
+    for (const [i, thread] of threads.entries()) {
+      const { queue } = tasks.find((task) => task.core === thread);
+      t.diagnostic("App exit unread before reply: " + JSON.stringify(queue?.map(({ text }) => text) ?? []));
+      if (queue) {
+        assert.deepEqual(queue.map(({ text }) => text), [prompts[i]]);
+        const before = mac.given();
+        const { removed } = await mac.helper.ok("turn.unqueue", { turnId: queue[0].turnId });
+        assert.equal(removed, true);
+        assert.deepEqual(mac.given(), before);
+      }
+      assert.equal((await mac.tasks()).find((task) => task.core === thread).queue, undefined);
       mac.send(thread, SIMPLE);
-      assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+      const { state, reason } = await core.ended(core.runs(thread)[1].id);
+      t.diagnostic("App exit new reply: " + JSON.stringify({ state, reason }));
+      assert.deepEqual({ state, reason }, { state: "done", reason: undefined });
     }
     assert.equal(mac.begun().length, 5);
+    assert.equal(mac.times(SIMPLE), 2);
+    assert.ok(mac.begun().slice(3).every((text) => !text.includes(LONG)));
   });
 
   test("what he writes to a run while Remy is closed carries it on", async () => {
@@ -742,7 +807,7 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
 
   for (const cut of [false, true]) {
     test(`words that Codex hadn't read when Remy ${cut ? "lost its power" : "closed"} wait for him, and run once when he goes on`, async () => {
-      const mac = await setUp();
+      const mac = await managedMac();
       const { core } = mac;
       const { thread, say, had } = await unreadIn(mac);
       say();
@@ -754,15 +819,14 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
       await mac.tasks();
       await steady(() => mac.given().length, 3_000);
       const before = mac.begun().length;
-      mac.send(thread, "[replay:simple] Go on.");
-      assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+      await retryWaiting(mac, thread, /^One more thing\.$/, "[replay:simple] Go on.");
       await mac.tasks();
       await steady(() => mac.given().length, 3_000);
       assert.equal(mac.begun().length, before + 1);
-      assert.match(mac.begun().at(-1), /One more thing\.[\s\S]*Go on\.$/);
+      assert.match(mac.begun().at(-1), /One more thing\.$/);
       assert.equal(mac.begun().filter((text) => text.includes("One more thing.")).length, 1);
       assert.equal(mac.times(LONG), 1);
-      assert.equal(core.runs(thread).length, 2);
+      assert.equal(core.runs(thread).length, 3);
     });
   }
 
@@ -1656,7 +1720,7 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
   });
 
   test("a file that was still on its way when Remy closed goes along once he goes on", async () => {
-    const mac = await setUp();
+    const mac = await managedMac();
     const { core } = mac;
     const thread = mac.thread(LONG);
     await mac.working(thread);
@@ -1668,8 +1732,7 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     await mac.start();
     assert.equal((await core.ended(mac.first(thread))).state, "stopped");
     assert.equal(mac.pictures().flat().length, 0);
-    mac.send(thread, SIMPLE);
-    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+    await retryWaiting(mac, thread, /Look at this\./, SIMPLE);
     assert.deepEqual(mac.pictures().flat(), [shot]);
     assert.equal(mac.times("Look at this."), 1);
   });

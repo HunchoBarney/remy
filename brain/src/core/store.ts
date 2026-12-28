@@ -2,6 +2,8 @@ import { Refusal } from "../calendar.ts";
 import type { CoreChange, CoreErrorCode, CoreEvent, CoreKind, CoreObjects, EventBody, RunnerCommand } from "../core-contract.ts";
 import type { Sql } from "../memory.ts";
 
+export type StoredOrder = RunnerCommand | { op: "receipt"; run: string; command: string; instruction?: string };
+
 /** A refused change, in the sentence the person reads; `current` is the newer copy a conflict lost to. */
 export class CoreError extends Refusal {
   constructor(readonly code: CoreErrorCode, message: string, readonly current?: CoreChange) { super(message); }
@@ -459,26 +461,32 @@ export class CoreStore {
   }
 
   /** Keeps a command for `runner` until it accepts it. */
-  order(runner: string, command: RunnerCommand): void {
+  order(runner: string, command: StoredOrder): void {
     this.open.ordered = true;
     this.sql.exec("INSERT INTO core_commands (id, runner, run, op, data) VALUES (?, ?, ?, ?, ?)", command.command, runner, command.run, command.op, JSON.stringify(command));
   }
 
   /** The commands `runner` hasn't accepted, oldest first, after the `n`th. */
-  orders(runner: string, after = 0): { n: number; command: RunnerCommand }[] {
+  orders(runner: string, after = 0): { n: number; command: StoredOrder }[] {
     return this.sql.exec("SELECT n, data FROM core_commands WHERE runner = ? AND n > ? ORDER BY n", runner, after).toArray()
       .map((row) => ({ n: Number(row.n), command: JSON.parse(String(row.data)) }));
   }
 
-  ordersFor(run: string): RunnerCommand[] {
+  ordersFor(run: string): StoredOrder[] {
     return this.sql.exec("SELECT data FROM core_commands WHERE run = ? ORDER BY n", run).toArray().map((row) => JSON.parse(String(row.data)));
   }
 
+  receiptOnly({ run, command, instruction }: Extract<RunnerCommand, { op: "message" }>): void {
+    void this.open;
+    const receipt: StoredOrder = { op: "receipt", run, command, ...(instruction && { instruction }) };
+    this.sql.exec("UPDATE core_commands SET op = 'receipt', data = ? WHERE id = ? AND op = 'message'", JSON.stringify(receipt), command);
+  }
+
   /** Drops `runner`'s command and returns it, or undefined when it was already dropped. */
-  accepted(runner: string, command: string, keepForget = false): RunnerCommand | undefined {
+  accepted(runner: string, command: string, keepForget = false): StoredOrder | undefined {
     const batch = this.open;
     const [row] = this.sql.exec("DELETE FROM core_commands WHERE id = ? AND runner = ? AND (? = 0 OR op != 'forget') RETURNING data", command, runner, Number(keepForget)).toArray();
-    const taken: RunnerCommand | undefined = row && JSON.parse(String(row.data));
+    const taken: StoredOrder | undefined = row && JSON.parse(String(row.data));
     if (taken?.op === "forget") batch.forgotten = true;
     return taken;
   }

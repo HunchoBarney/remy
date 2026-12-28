@@ -16,7 +16,7 @@ import { useWhoopApp } from "@/components/whoop"
 import { AppConnections, taughtIn, type Uses } from "@/components/connection-notice"
 import { PlacePicker } from "@/components/place-picker"
 import { FeedbackDialog } from "@/components/feedback"
-import type { SettingKey, Settings, SuggestionKind } from "@/bridge/types"
+import type { PlanUsage, SettingKey, Settings, SuggestionKind } from "@/bridge/types"
 import { InlineError } from "@/components/inline-error"
 import { morphId, openDetail } from "@/lib/detail"
 import { PLANS, TRIAL, accessUntil, daysLeft, isPaused, planName, planPercent, renewsOn, resetsAt } from "@/lib/plans"
@@ -139,11 +139,51 @@ function HostedAI() {
   )
 }
 
-function Plan() {
-  const { usage, billing, features, connection, appOnly } = useRemyState()
+function hostedDollars(cents: number) {
+  const belowCent = cents > 0 && cents < 1
+  const amount = ((belowCent ? 1 : cents) / 100).toLocaleString(undefined, { style: "currency", currency: "USD" })
+  return belowCent ? "<" + amount : amount
+}
+
+function liveMinutes({ seconds, limit }: NonNullable<PlanUsage["live"]>) {
+  const cap = limit / 60
+  const allowance = cap.toLocaleString()
+  const whole = Math.floor(seconds / 60)
+  const used = (seconds >= limit ? Math.max(whole, cap) : whole).toLocaleString()
+  if (seconds > 0 && seconds < limit && used === allowance) return "Less than 1 min left"
+  return `${seconds > 0 && seconds < 60 && seconds < limit ? "<1" : used} of ${allowance} min`
+}
+
+function HostedUsage({ usage }: { usage: PlanUsage | null }) {
+  const monthEnd = usage ? resetsAt(usage.month) - 1 : NaN
+  const period = usage?.plan === TRIAL.id ? "this trial" : Number.isFinite(monthEnd)
+    ? new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric", timeZone: "UTC" }).format(monthEnd)
+    : null
+  const amount = "shrink-0 text-body tabular text-muted-foreground"
+  return (
+    <Group title="Hosted usage">
+      {usage ? <>
+        <Row label="Estimated cost" hint="Recorded AI and connected-service usage can be incomplete.">
+          <span className={amount}>{hostedDollars(usage.budget.cents)}</span>
+        </Row>
+        <Row label="Plan allowance" hint={period ? "For " + period + "." : undefined}>
+          <span className={amount}>{hostedDollars(usage.budget.limit)}</span>
+        </Row>
+      </> : (
+        <Row label="Estimate and allowance" hint="No hosted usage data to show. That doesn’t mean there was no usage.">
+          <span className="shrink-0 text-small text-muted-foreground">Unavailable</span>
+        </Row>
+      )}
+      <p className="px-3.5 py-2.5 text-small text-muted-foreground">Billed amounts aren’t shown. Signing in to a coding plan doesn’t change Remy’s hosted allowance.</p>
+    </Group>
+  )
+}
+
+function Plan({ personal = false }: { personal?: boolean }) {
+  const { usage, billing, features, featuresCurrent, connection, appOnly, loaded } = useRemyState()
   const testBilling = features.includes("billing.test")
   const open = () => openDetail({ kind: "plan", id: "change" })
-  if (!usage && !testBilling && features.includes("hosted.settings")) return null
+  if (!usage && !testBilling && (features.includes("hosted.settings") || (personal && (!featuresCurrent || !loaded.usage)))) return null
   if (!usage) return testBilling ? (
     <Group title="Plan">
       <Row label={billing?.grant_source === "beta" ? "Beta access" : billing?.state === "free" ? "Free" : "Test billing"}
@@ -156,7 +196,7 @@ function Plan() {
       <Row label="Remy Beta" hint="Free while Remy is in beta. Your beta limits still apply.">
         <span className="shrink-0 rounded-full bg-blue/12 px-2 py-0.5 text-small font-medium text-blue">Beta</span>
       </Row>
-      <Row label="Usage this month" hint={connection === "offline" ? "Shows again when Remy reconnects." : "Shows here once your home is on a plan."}><span className="shrink-0 text-small text-faint">Not tracked</span></Row>
+      {!personal && <Row label="Usage this month" hint={connection === "offline" ? "Shows again when Remy reconnects." : "Shows here once your home is on a plan."}><span className="shrink-0 text-small text-faint">Not tracked</span></Row>}
     </Group>
   )
   const percent = planPercent(usage)
@@ -177,26 +217,30 @@ function Plan() {
               <p className="truncate text-body font-medium">{planName(usage.plan)}</p>
               <p className="mt-0.5 text-small text-muted-foreground tabular">{status}</p>
             </div>
-            <NumberFlow value={percent} suffix="%" className="text-lead font-semibold tracking-[-0.01em] tabular" aria-label={percent + "% used"} />
+            {!personal && <NumberFlow value={percent} suffix="%" className="text-lead font-semibold tracking-[-0.01em] tabular" aria-label={percent + "% used"} />}
             <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={open}>{testBilling ? "Manage plan" : upgrade ? "Upgrade" : "Change plan"}</Button>
           </div>
-          <div className="mt-3 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
+          {!personal && <div className="mt-3 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
             <motion.div
               className={cn("h-full origin-left rounded-full transition-colors duration-200", paused ? "bg-coral" : percent >= 80 ? "bg-amber-500" : "bg-blue")}
               initial={false}
               animate={{ scaleX: percent / 100 }}
               transition={spring}
             />
-          </div>
+          </div>}
         </div>
       </Group>
       <Group title="This month">
         <Row label="Tasks Remy did"><span className="shrink-0 text-body tabular text-muted-foreground">{usage.tasks.toLocaleString()}</span></Row>
-        {!appOnly && usage.live && (
-          <Row label="Live voice" hint={trial ? "In this trial" : undefined}>
-            <span className="shrink-0 text-body tabular text-muted-foreground">{Math.round(usage.live.seconds / 60).toLocaleString()} of {Math.floor(usage.live.limit / 60).toLocaleString()} min</span>
+        {(personal || !appOnly) && (usage.live ? (
+          <Row label="Live voice" hint={personal ? (trial ? "In this trial. Separate from hosted cost." : "Separate from hosted cost.") : trial ? "In this trial" : undefined}>
+            <span className="shrink-0 text-body tabular text-muted-foreground">{personal ? liveMinutes(usage.live) : `${Math.round(usage.live.seconds / 60).toLocaleString()} of ${Math.floor(usage.live.limit / 60).toLocaleString()} min`}</span>
           </Row>
-        )}
+        ) : personal && (
+          <Row label="Live voice" hint="Missing minutes don’t mean there was no use.">
+            <span className="shrink-0 text-small text-muted-foreground">Unavailable</span>
+          </Row>
+        ))}
       </Group>
     </>
   )
@@ -567,7 +611,7 @@ function About() {
 
 export function SettingsView({ go, section, uses, glance }: { go?: (view: View) => void; section?: SettingsSection; /** Which bots may use an account. With it, each account has one button to manage it. */ uses?: Uses; /** Shown on Account: how the home stands. With it, Settings uses a wide window. */ glance?: (pick: (section: SettingsSection) => void) => ReactNode }) {
   const client = useClient()
-  const { settings, errors, features, appOnly } = useRemyState()
+  const { settings, errors, features, featuresCurrent, appOnly, usage } = useRemyState()
   const [selected, setCurrent] = useState<SettingsSection>(section ?? "account")
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => { if (section) setCurrent(section) }, [section])
@@ -575,9 +619,10 @@ export function SettingsView({ go, section, uses, glance }: { go?: (view: View) 
     client.send({ type: "feed.mutes" })
     client.send({ type: "suggestions.settings" })
   }, [client])
-  const usageReady = features.includes("usage.get")
+  const usageReady = (!glance || featuresCurrent) && features.includes("usage.get")
   const testBilling = features.includes("billing.test")
   useEffect(() => {
+    if (!usageReady) return
     client.loadUsage()
     if (!testBilling) return
     const refresh = () => { if (document.visibilityState === "visible") client.loadUsage() }
@@ -621,7 +666,7 @@ export function SettingsView({ go, section, uses, glance }: { go?: (view: View) 
           ) : (
             <div className={cn(glance && (halves.has(current) ? "@[940px]:columns-2 @[940px]:gap-6 [&>*]:break-inside-avoid" : "max-w-[720px]"))}>
               {current === "account" && <><Account />{glance?.(pick)}</>}
-              {current === "plan" && <><HostedAI /><Plan /></>}
+              {current === "plan" && <><HostedAI />{glance && <HostedUsage usage={usage} />}<Plan personal={Boolean(glance)} /></>}
               {current === "voice" && <Voice />}
               {current === "phone" && <PhoneSettings />}
               {current === "permissions" && <Permissions />}

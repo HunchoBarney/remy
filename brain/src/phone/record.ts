@@ -1,6 +1,6 @@
 import type { Request, Run } from "../core-contract.ts";
 import type { Core, Listener } from "../core/core.ts";
-import { BRAIN_RUNNER, isActive, REMY_AGENT } from "../core/work.ts";
+import { BRAIN_RUNNER, CALL_THREAD as THREAD, isActive, isCallThread, REMY_AGENT } from "../core/work.ts";
 import { shown } from "./numbers.ts";
 import type { Call, Line as Said } from "./store.ts";
 
@@ -20,10 +20,9 @@ export interface RecordLine {
   look(call: string): Promise<{ call: Call; lines?: Said[] } | undefined>;
 }
 
-const THREAD = "thr_call_", APPROVAL = "call_", QUESTION = "call_q_";
-/** The thread that keeps a call. */
+export { isCallThread };
 export const callThread = (call: string) => THREAD + call;
-export const isCallThread = (thread: string) => thread.startsWith(THREAD);
+const APPROVAL = "call_", QUESTION = "call_q_";
 /** What the other side of a call asks is for him alone: they may still say no, and then nothing they said is kept. */
 export const isCallQuestion = (request: string) => request.startsWith(QUESTION);
 const FROM: Partial<Record<Said["who"], "me" | "agent" | "other">> = { them: "other", remy: "agent", you: "me" };
@@ -59,7 +58,7 @@ export class CallRecord implements Listener {
         const asking = call.run ? store.get("run", call.run) : undefined;
         const above = asking && isActive(asking) && !asking.stopping ? asking : undefined;
         work.createThread({ id: thread, title, parent: above?.thread });
-        const { id } = work.startRun(thread, { title, text: call.purpose, parent: above?.id });
+        const { id } = work.startRun(thread, { title, text: call.purpose, parent: above?.id, callRecord: true });
         const run = work.moveRun(id, "running")!;
         work.say(thread, `Call ${call.who} at ${shown(call.number)}, to ${call.purpose}.`, "agent", run);
       }
