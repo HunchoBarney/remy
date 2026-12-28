@@ -52,6 +52,47 @@ test("Create, Bots and Chat delegation fail closed without a route; ordinary Cha
   assert.equal(h.asks.length, 1);
 });
 
+test("manual plans validate the whole team, never draft on the server and start only the reviewed copy", async (t) => {
+  const { h, mac, project, runner, bot, plan, refused } = await setup(t);
+  const a = { id: "a", title: "Build", text: "Build the page", agent: "remy", runner, after: [] };
+  const manual = { op: "plan.manual" as const, project, goal: "Launch the page", pieces: [a] };
+  const send = (command: CoreCommand, key = crypto.randomUUID()) => h.core.handle({ type: "core.change", id: crypto.randomUUID(), key, command }, "test");
+  refused(manual);
+  await plan("managed");
+  refused({ ...manual, pieces: [{ ...a, runner: "brain" }] });
+  assert.equal(send({ ...manual, pieces: [{ ...a, text: "  " }] }).code, "invalid");
+  const { made: agent } = await h.change({ op: "agent.create", agent: bot });
+  const b = { ...a, id: "b", title: "Test", text: "Check the page", agent, after: ["a"] };
+  const cycle = [{ ...a, after: ["b"] }, b];
+  assert.equal(send({ ...manual, pieces: cycle }).code, "invalid");
+  assert.equal(h.list("plan").length, 0);
+  const key = crypto.randomUUID();
+  const draft = send(manual, key);
+  assert.equal(draft.type, "core");
+  const id = draft.made!;
+  assert.equal(send(manual, key).made, id);
+  assert.equal(h.list("plan").length, 1);
+  const read = () => h.object("plan", id);
+  const first = read().revision;
+  assert.equal(read().thread, undefined);
+  refused({ op: "plan.draft", plan: id, expect: first });
+  assert.equal(send({ op: "plan.update", plan: id, expect: first, pieces: cycle }).code, "invalid");
+  await h.change({ op: "plan.update", plan: id, expect: first, pieces: [a, b] });
+  assert.equal(send({ op: "plan.start", plan: id, expect: first }).code, "conflict");
+  assert.equal(send({ op: "plan.update", plan: id, expect: first, pieces: [a] }).code, "conflict");
+  const start = { op: "plan.start" as const, plan: id, expect: read().revision };
+  await plan("limited");
+  refused(start, /limit/);
+  await plan("refused");
+  refused(start, /declined/);
+  await plan("managed");
+  h.core.runners.gone(runner);
+  refused(start);
+  assert.deepEqual(read().pieces, [a, b]);
+  assert.equal(read().state, "ready");
+  assert.deepEqual([h.list("thread").length, h.list("run").length, mac.started.length, h.asks.length], [0, 0, 0, 0]);
+});
+
 test("a managed Mac only unlocks that device; revocation stops queued starts and keeps Stop and history", async (t) => {
   const { h, mac, runner, project, plan, refused, invoke, bot } = await setup(t);
   await plan("managed");

@@ -217,7 +217,7 @@ export function thread(t: CoreThread, every: Run[], results: Result[], live: Rea
 
 export const told = (i: Instruction): Told => ({ id: i.id, project: i.project, at: i.created_at, text: i.title, targets: i.targets })
 export const file = ({ id, name, type, size, text }: CoreFile): FileInfo => ({ id, name, type, size, ...(text && { text }) })
-export const plan = ({ id, created_at: at, title, goal, project, state, reason, thread, pieces }: CorePlan, files: CoreFile[] = []): Plan => ({ id, at, title, goal, project, state, reason, thread, ...(files.length && { files: files.map(file) }), pieces })
+export const plan = ({ id, revision, created_at: at, title, goal, project, state, reason, thread, pieces }: CorePlan, files: CoreFile[] = []): Plan => ({ id, revision, at, title, goal, project, state, reason, thread, ...(files.length && { files: files.map(file) }), pieces })
 
 const kinds: Partial<Record<string, RequestKind>> = { send: "send", merge: "merge", delete: "delete", remove: "delete", buy: "spend", pay: "spend", call: "call", run: "command" }
 const ends: Record<Exclude<CoreRequest["state"], "open">, string> = { approved: "Approved without your changes", declined: "You said no", answered: "Already answered", expired: "No answer in time", canceled: "No longer needed" }
@@ -478,6 +478,7 @@ export function projectWork({ copy, state, syncing, ended, lives, shown, unread,
     reminds,
     contacts: state.features.includes(CONTACTS) && people ? contacts() : undefined,
     told: copy.all("instruction").sort((a, b) => b.created_at - a.created_at).map(told),
+    manualPlans: state.features.includes("plan.manual"),
     plans: state.features.includes(PLAN) ? copy.all("plan").sort((a, b) => b.created_at - a.created_at)
       .map((p) => plan({ ...p, pieces: p.pieces.map((piece) => (piece.state === "going" && over.get(piece.thread ?? "") === "stopped" ? { ...piece, state: "stopped" } : piece)) }, sent.get(p.id))) : undefined,
     files: state.features.includes(FILES),
