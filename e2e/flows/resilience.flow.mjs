@@ -92,7 +92,6 @@ export async function run({ createSession, checkState }) {
   await checkState(session, "settings-apps", { expectArea: "settings" })
 
   // 6. Window reopen state retention: verify Contact, Bot, Note, and To-do all survive reopen
-  const didReopen = session.mac.pageFrames.length
   await session.reopen()
   page = session.page
 
@@ -114,30 +113,7 @@ export async function run({ createSession, checkState }) {
 
   await session.area("Bots")
   await page.getByRole("main").getByText(botName).first().waitFor({ state: "visible" })
-  const captureStart = session.mac.pageFrames.length
-  try {
-    await checkState(session, "reopen-bot-retained", { expectArea: "bots" })
-  } finally {
-    if (process.env.CI) {
-      const frames = session.mac.pageFrames
-      const captureEnd = frames.length
-      const lastDid = frames.slice(0, didReopen).findLast(({ to, message }) => to === "page" && message.type === "did" && message.id)?.message
-      const receipts = (items) => items?.map(({ id, at, text, about }) => ({ id, at, text, about }))
-      const arrivals = frames.slice(didReopen, captureEnd).flatMap(({ at, to, message }, index) => {
-        const phase = index + didReopen < captureStart ? "before check" : "during check"
-        if (to === "mac" && message.type === "did.get") return [{ phase, at, request: message.id }]
-        if (to === "page" && message.type === "did") return [{ phase, at, reply: message.id, items: receipts(message.items), gone: message.gone }]
-        if (to === "page" && message.type === "activity" && /^(mac-|notice:|joined:|screen-pair:|remote:)/.test(message.item?.id)) {
-          return [{ phase, at, activity: receipts([message.item]) }]
-        }
-        return []
-      })
-      const rows = await page.getByRole("region", { name: "Lately", exact: true })
-        .locator("button[aria-expanded], button:disabled").evaluateAll((buttons) =>
-          buttons.map((row) => Array.from(row.children, (span) => span.textContent.trim()))).catch(() => null)
-      console.log("[bots reopen receipts]", JSON.stringify({ lastDid: receipts(lastDid?.items), arrivals, rows }))
-    }
-  }
+  await checkState(session, "reopen-bot-retained", { expectArea: "bots" })
 
   await session.area("Notes")
   await session.sees("Q4 launch checklist", 10_000)
