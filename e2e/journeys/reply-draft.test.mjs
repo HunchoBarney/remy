@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { setClockAt } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -30,6 +31,8 @@ const holdFeed = (mac) => {
   }
 }
 
+setClockAt(Date.parse("2026-12-28T00:08:00-08:00"))
+
 const choose = async (t, scenario, cached) => {
   const { rig, me, outbox } = await start(t, { next: true })
   const { page } = me, dana = mail(rig, "Dana Wu", "Contract")
@@ -58,7 +61,11 @@ const choose = async (t, scenario, cached) => {
       await page.getByRole("button", { name: /^Inbox/ }).first().click()
     }
     const name = cached === "subjectless" ? /No subject|Contract redlines/ : /Contract redlines/
-    await page.locator("[aria-label=Conversations] [role=list]:not([aria-busy])").getByRole("button", { name }).first().click()
+    const inbox = page.locator("[aria-label=Conversations] [data-mail-list]")
+    const list = inbox.locator("[role=list]:not([aria-busy])")
+    await inbox.evaluate(el => el.scrollTo(0, 0))
+    await list.getByRole("heading", { name: "Needs you", exact: true }).waitFor()
+    await list.locator(`[data-key$=":${dana.thread}"]`).getByRole("button", { name }).click()
     await reader.getByRole("heading", { name: cached === "subjectless" ? /No subject/ : name }).waitFor()
   }
   const reader = page.locator("[data-mail-reader]"), writer = reader.locator("[data-mail-writer]"), box = writer.locator("textarea")
