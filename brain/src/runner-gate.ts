@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { Runner, RunnerInbound, RunnerOutbound } from "./core-contract.ts";
+import type { Runner, RunnerCommand, RunnerInbound, RunnerOutbound } from "./core-contract.ts";
 import { bearer, sha256 } from "./homes.ts";
 import { LINK_ALPHABET } from "./links.ts";
 import type { Sql } from "./memory.ts";
@@ -103,11 +103,13 @@ const respond = (body: object, status: number) => Response.json(body, { status, 
 const REPLACED = 4000;
 export const REMOVED = 4001;
 const AGAIN = 1013;
+const cleanup = ({ op }: RunnerCommand) => op === "forget" || op === "close";
 const STATUS = { invalid: 400, unknown_code: 404, used_up: 410 };
 
 /** One object for every home's runners, so nothing from an unknown computer reaches a home. */
 export class RunnerGate extends DurableObject<Env> {
   private readonly signIns = new RunnerSignIns(this.ctx.storage.sql as unknown as Sql);
+  private readonly checkedRemoval = new WeakMap<WebSocket, boolean | "asked">();
   private readonly homes = new Map<string, RunnerHome>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -175,7 +177,21 @@ export class RunnerGate extends DurableObject<Env> {
   async send(runner: string, message: RunnerOutbound): Promise<boolean> {
     const socket = this.open(runner);
     if (!socket) return false;
-    try { socket.send(JSON.stringify(message)); return true; } catch { return false; }
+    try {
+      if ((message.type === "runner.ready" && message.commands.some(cleanup)) ||
+          (message.type === "runner.command" && cleanup(message.command))) {
+        if ((socket.deserializeAttachment() as Known).kind === "pc" && this.checkedRemoval.get(socket) !== true) {
+          if (!this.checkedRemoval.has(socket)) {
+            this.checkedRemoval.set(socket, "asked");
+            socket.send(JSON.stringify({ type: "runner.ask" }));
+          }
+          if (message.type === "runner.command") return true;
+          message = { ...message, commands: message.commands.filter((c) => !cleanup(c)) };
+        }
+      }
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch { return false; }
   }
 
   async remove(home: string, runner: string): Promise<void> { if (this.signIns.remove(home, runner)) this.close(runner); }
@@ -191,9 +207,12 @@ export class RunnerGate extends DurableObject<Env> {
     if (socket.readyState !== WebSocket.OPEN) return;
     const { id, home, kind } = socket.deserializeAttachment() as Known;
     if (typeof data !== "string" || data.length > MAX_MESSAGE) return socket.close(1009, "too big");
-    let message: { type?: unknown } | null;
+    let message: { type?: unknown; checkedRemoval?: unknown } | null;
     try { message = JSON.parse(data); } catch { return; }
     if (typeof message?.type !== "string" || !message.type.startsWith("runner.")) return;
+    if (kind === "pc" && message.type === "runner.hello" && this.checkedRemoval.get(socket) !== false) {
+      this.checkedRemoval.set(socket, message.checkedRemoval === true);
+    }
     const taken = await this.tell(home, (it) => it.runnerSays(id, kind, message as RunnerInbound)).catch(() => false);
     // It keeps what nobody confirmed and says it again on its next connection.
     if (!taken) socket.close(AGAIN, "try again");

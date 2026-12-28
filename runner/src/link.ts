@@ -119,6 +119,7 @@ export class Link {
         this.opens++;
         waiting?.refresh();
         this.socket = socket;
+        this.options.wire?.opened();
         this.hello();
         this.beat();
       };

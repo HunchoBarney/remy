@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Command as Began, Engine } from "./engine.ts";
 import { FileStore } from "./files.ts";
+import { PcFiles } from "./pc-files.ts";
 import { Journal, replace, type Words } from "./journal.ts";
 import { CoreWire, type CoreWireOptions } from "./core-wire.ts";
 import { Link, type LinkOptions } from "./link.ts";
@@ -95,7 +96,9 @@ export class Runner {
     mkdirSync(options.root, { recursive: true });
     chmodSync(options.root, options.users ? 0o711 : 0o700);
     this.workspaces = new Workspaces({ root: join(options.root, "work"), remote: options.remote, remoteEnv: options.remoteEnv, author: options.author, env: options.env, users: options.users });
-    this.files = new FileStore(join(options.root, "files"), (message) => this.link.send(message));
+    const files = join(options.root, "files");
+    const ask: ConstructorParameters<typeof FileStore>[1] = (message) => this.link.send(message);
+    this.files = options.core && options.info.kind === "pc" ? new PcFiles(files, ask, this.runs) : new FileStore(files, ask);
     const kept = (name: string) => (existsSync(join(options.root, name)) ? JSON.parse(readFileSync(join(options.root, name), "utf8")) : []);
     this.closedRuns = kept("closed.json");
     this.answers = new Map(kept("answers.json"));
@@ -175,7 +178,12 @@ export class Runner {
   private async answer(command: Command): Promise<void> {
     const { key } = command;
     if (typeof key !== "string" || !key || key.length > 200) return;
+    const removal = command.method === "files.forget" && this.files instanceof PcFiles;
     let answer = this.answers.get(key);
+    if (removal && answer && "error" in answer) {
+      this.answers.delete(key);
+      answer = undefined;
+    }
     if (!answer) {
       // A repeat that arrives while the first is still working waits for the same answer.
       let working = this.answering.get(key);
@@ -187,7 +195,7 @@ export class Runner {
       }
       answer = await working;
       this.answering.delete(key);
-      if (command.method !== "run.read" && !this.answers.has(key)) this.remember(key, answer);
+      if (command.method !== "run.read" && !(removal && "error" in answer) && !this.answers.has(key)) this.remember(key, answer);
     }
     this.link.send({ type: "reply", key, ...answer });
   }
@@ -371,7 +379,7 @@ export class Runner {
       await this.sweep(spec);
       this.workspaces.remove(spec);
       this.files.clear(basename(this.workspaces.tree(spec)));
-    }
+    } else if (this.files instanceof PcFiles) this.files.pruneRun(journal);
     this.shut(journal.id);
     this.runs.delete(journal.id);
     journal.delete();

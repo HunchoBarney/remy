@@ -33,9 +33,10 @@ if (state.fail && line.startsWith(state.fail)) end(1);
 if (args[0] === "info") state.off ? end(1) : end(0, state.info ?? "linux 20 33554432000 29.1.0");
 if (line.startsWith("build")) end(state.build ?? 0, "step one\\nno space left on device");
 if (line.endsWith("check.ts apart")) end(state.apart ?? 0, state.apart ? "  NO   An agent could reach the gateway's key" : "  OK   apart");
-if (line.endsWith("setup.ts known")) end(state.joined ? 0 : 1);
+if (line.endsWith("setup.ts known")) end(state.known ?? (state.joined ? 0 : 1));
+if (line.endsWith("setup.ts retire")) end(state.retire ?? 0);
 if (line.includes("setup.ts join")) { if (!line.endsWith("GOOD-CODE-0001")) end(1, "That code isn't right."); state.joined = true; save(); end(0); }
-if (line.endsWith("setup.ts forget")) { state.joined = false; save(); end(0); }
+if (line.endsWith("setup.ts forget")) { state.joined = false; save(); end(state.cleanup ?? 0); }
 if (line.endsWith("login status")) end(state.codex ? 0 : 1);
 if (line.endsWith("login --device-auth")) { console.log("Open https://auth.example.invalid and enter ABCD"); state.codex = !state.refuse; save(); end(state.refuse ? 1 : 0); }
 if (line.endsWith("logout")) { if (state.stuck) end(1, "Error logging out"); state.codex = false; save(); }
@@ -192,9 +193,158 @@ test("on real Docker it builds, proves itself safe, joins, and says what is miss
   brain.remove(brain.joined[0]!.runner);
   const removed = await run("", "-Do", "check");
   assert.match(removed.said, /NO {3}This computer was removed in Remy[\s\S]*Something needs you/);
+  assert.equal(compose("stop", "runner").status, 0);
+  const setup = (script: string) => compose("run", "--rm", "-T", "setup", "node", "--input-type=module", "-e", script);
+  const files = `
+    import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+    const root = "/data/runner", work = "run_" + "1".repeat(36), id = "fil_" + "2".repeat(36);
+    const record = root + "/local-copies/" + work;
+    const dir = root + "/files/" + work + "/" + id, path = dir + "/file.txt";
+  `;
+  const stored = setup(files + `
+    import { download } from "./src/pc-copy.ts";
+    mkdirSync(dir, { recursive: true });
+    const copy = download({ dir: root + "/runs/" + work, saved: { spec: { workspace: work } } }, id, dir + ".1.2", path);
+    copy.append(Buffer.from("local"));
+    copy.publish();
+    copy.close();
+    writeFileSync(record + ".next", "{}");
+    writeFileSync(dir + "/other.txt", "keep");
+  `);
+  assert.equal(stored.status, 0, stored.stderr);
+  const kept = () => setup(files + `
+    console.log([existsSync(record), existsSync(record + ".next"), readFileSync(path, "utf8"), readFileSync(dir + "/other.txt", "utf8")].join(" "));
+  `).stdout.trim();
+  assert.equal(kept(), "true true local keep");
+  for (const status of [426, 503, 0]) {
+    const uncertain = setup(`
+      globalThis.fetch = async () => { if (!${status}) throw new Error("offline"); return new Response(null, { status: ${status} }); };
+      process.argv = ["node", "setup", "retire"];
+      await import("./src/setup.ts");
+    `);
+    assert.notEqual(uncertain.status, 0);
+    assert.equal(kept(), "true true local keep");
+  }
+  const guarded = setup(`
+    globalThis.fetch = async () => process.exit(99);
+    process.argv = ["node", "setup", "join", "http://example.invalid", "PC", "unused"];
+    await import("./src/setup.ts");
+  `);
+  assert.equal(guarded.status, 2);
+  assert.equal(kept(), "true true local keep");
+  const refused = `
+    globalThis.fetch = async () => new Response(null, { status: 401 });
+    process.argv = ["node", "setup", "retire"];
+    await import("./src/setup.ts");
+  `;
+  const split = setup(`
+    import { renameSync } from "node:fs";
+    const gateway = "/secrets/gateway/sign-in.json";
+    renameSync(gateway, gateway + ".away");
+    try { ${refused} } finally { renameSync(gateway + ".away", gateway); }
+  `);
+  assert.equal(split.status, 2);
+  assert.equal(kept(), "true true local keep");
+  const malformed = setup(files + `
+    writeFileSync(record + ".next", "{");
+    ${refused}
+    if (readFileSync(record + ".next", "utf8") !== "{") process.exit(99);
+    writeFileSync(record + ".next", "{}");
+  `);
+  assert.equal(malformed.status, 2);
+  assert.equal(kept(), "true true local keep");
   const third = await run(`${brain.code}\n`);
   assert.equal(third.code, 0, third.said);
   assert.equal(brain.joined.length, 2, "a removed PC is asked for a new code");
+  assert.equal(kept(), "false false local keep");
+
+  assert.equal(compose("stop", "runner").status, 0);
+  const interrupted = setup(files + `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { download } from "./src/pc-copy.ts";
+    const copy = download({ dir: root + "/runs/" + work, saved: { spec: { workspace: work } } }, id, dir + ".3.4", path + ".new");
+    copy.append(Buffer.from("new"));
+    copy.publish();
+    copy.close();
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = (file) => {
+      if (file === record) throw new Error("busy");
+      unlink(file);
+    };
+    syncBuiltinESMExports();
+    process.argv = ["node", "setup", "forget"];
+    await import("./src/setup.ts");
+  `);
+  const signedOut = () => setup(files + `
+    const signedIn = ["runner", "gateway"].some(who => ["sign-in.json", "joining"].some(name => existsSync("/secrets/" + who + "/" + name)));
+    console.log([signedIn, existsSync(record), readFileSync(path + ".new", "utf8")].join(" "));
+  `).stdout.trim();
+  assert.equal(signedOut(), "false true new");
+  assert.equal(setup(`
+    process.argv = ["node", "setup", "known"];
+    await import("./src/setup.ts");
+  `).status, 4);
+  assert.equal(signedOut(), "false true new");
+  const retried = setup(`
+    process.argv = ["node", "setup", "forget"];
+    await import("./src/setup.ts");
+  `);
+  assert.deepEqual([interrupted.status, retried.status, signedOut(), kept()], [4, 0, "false false new", "false false local keep"]);
+  const fourth = await run(`${brain.code}\n`);
+  assert.equal(fourth.code, 0, fourth.said);
+  assert.equal(brain.joined.length, 3);
+  assert.equal(kept(), "false false local keep");
+
+  assert.equal(compose("stop", "runner").status, 0);
+  const fresh = `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const base = "/data/runner", place = "run_" + "3".repeat(36), key = "fil_" + "4".repeat(36);
+    const target = base + "/files/" + place + "/" + key;
+    const proof = base + "/local-copies/" + place, next = proof + ".next";
+  `;
+  const cut = setup(fresh + `
+    import { download } from "./src/pc-copy.ts";
+    fs.mkdirSync(target, { recursive: true });
+    const copy = download({ dir: base + "/runs/" + place, saved: { spec: { workspace: place } } }, key, target + ".1.2", target + "/new.txt");
+    copy.append(Buffer.from("unpublished"));
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (file, data, options) => {
+      if (file !== next) return write(file, data, options);
+      fs.openSync(file, "wx", 0o600);
+      process.exit(71);
+    };
+    syncBuiltinESMExports();
+    copy.publish();
+  `);
+  assert.equal(cut.status, 71, cut.stderr);
+  const inspect = () => setup(fresh + `
+    const signedIn = ["runner", "gateway"].some(who => fs.existsSync("/secrets/" + who + "/sign-in.json"));
+    console.log([signedIn, fs.existsSync(proof), fs.existsSync(next) ? fs.statSync(next).size : "gone", fs.readFileSync(target + ".1.2", "utf8")].join(" "));
+  `).stdout.trim();
+  assert.equal(inspect(), "true false 0 unpublished");
+  const signOut = `
+    process.argv = ["node", "setup", "forget"];
+    await import("./src/setup.ts");
+  `;
+  const failed = setup(fresh + `
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = (file) => {
+      if (file === next) throw new Error("busy");
+      unlink(file);
+    };
+    syncBuiltinESMExports();
+    ${signOut}
+  `);
+  assert.equal(failed.status, 4);
+  assert.equal(inspect(), "false false 0 unpublished");
+  assert.deepEqual([setup(signOut).status, inspect()], [0, "false false gone unpublished"]);
+  const fifth = await run(`${brain.code}\n`);
+  assert.equal(fifth.code, 0, fifth.said);
+  assert.equal(brain.joined.length, 4);
+  assert.equal(inspect(), "true false gone unpublished");
+  assert.equal(kept(), "false false local keep");
 
   assert.equal((await run("REMOVE\n", "-Do", "remove")).code, 0);
   assert.equal(compose("ps", "-aq").stdout.trim(), "");
@@ -256,4 +406,42 @@ test("it can be checked, and taken away with its sign-ins but not its work", { s
   assert.doesNotMatch((await run("", ["-Do", "check"])).said, /Everything works/);
   set({ off: true });
   assert.equal((await run("", ["-Do", "check"])).code, 1);
+});
+
+test("PC setup stops before retiring records and cannot join on uncertainty", { skip }, async (t) => {
+  const { set, run } = pc(t);
+  for (const state of [{ known: 2 }, { known: 3, fail: "stop" }, { known: 3, retire: 2 }]) {
+    set(state);
+    const blocked = await run("GOOD-CODE-0001\n");
+    assert.equal(blocked.code, 1, blocked.said);
+    assert.ok(!blocked.calls.some((line) => /setup.ts join|up -d/.test(line)));
+    assert.equal(blocked.calls.some((line) => line.endsWith("setup.ts retire")), state.retire === 2);
+  }
+  set({ known: 3, codex: true });
+  const added = await run("GOOD-CODE-0001\n");
+  assert.equal(added.code, 0, added.said);
+  const at = (what: string) => added.calls.findIndex((line) => line.includes(what));
+  assert.ok(at("stop runner") >= 0 && at("stop runner") < at("setup.ts retire") && at("setup.ts retire") < at("setup.ts join"));
+});
+
+test("incomplete local retirement asks for another removal, not another sign-in", { skip }, async (t) => {
+  const { run, set } = pc(t);
+  assert.equal((await run("GOOD-CODE-0001\n")).code, 0);
+  set({ cleanup: 4 });
+  const stopped = await run("REMOVE\n", ["-Do", "remove"]);
+  assert.equal(stopped.code, 1, stopped.said);
+  assert.match(stopped.said, /signed out.*task file records.*Run removal again/);
+  assert.doesNotMatch(stopped.said, /Done\./);
+  assert.ok(!stopped.calls.some((line) => line.includes("down --remove-orphans")));
+  set({ known: 4 });
+  const blocked = await run();
+  assert.equal(blocked.code, 1);
+  assert.match(blocked.said, /Run Remove Remy from this PC again/);
+  assert.ok(!blocked.calls.some((line) => line.includes("setup.ts join")));
+  set({});
+  const again = await run("REMOVE\n", ["-Do", "remove"]);
+  assert.equal(again.code, 0, again.said);
+  const at = (what: string) => again.calls.findIndex((line) => line.includes(what));
+  assert.ok(at("stop runner") >= 0 && at("stop runner") < at("setup.ts forget"));
+  assert.ok(at("setup.ts join") < 0);
 });

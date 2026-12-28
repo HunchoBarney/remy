@@ -195,3 +195,183 @@ test("with `CORE` set to `owner`, computers join the owner's home and no other",
   const reply = await worker.fetch(new Request("https://brain/v1/runner"), { RUNNERS: "on", CORE: "owner", RUNNER_GATE: gate, DIRECTORY: { idFromName: String, get: () => ({}) } } as never);
   assert.equal(await reply.text(), "the gate");
 });
+
+test("task file removal needs this PC socket's own hello, not an earlier version's", async () => {
+  Object.assign(globalThis, { WebSocketRequestResponsePair: class {} });
+  const sent: { type: string; commands?: unknown[] }[] = [];
+  const connect = (kind = "pc") => ({
+    readyState: WebSocket.OPEN,
+    deserializeAttachment: () => ({ id: RUNNER, home: HOME, kind }),
+    send: (data: string) => sent.push(JSON.parse(data)),
+  }) as unknown as WebSocket;
+  let socket = connect();
+  const gate = new RunnerGate({ storage: { sql: memorySql() }, setWebSocketAutoResponse() {}, getWebSockets: () => [socket] } as never, {
+    HOME: { idFromName: String, get: () => ({ runnerSays: async () => true }) },
+  } as never);
+  const hello = (checkedRemoval?: true) => gate.webSocketMessage(socket, JSON.stringify({
+    type: "runner.hello", name: "Laptop", engines: ["engine"], parallel: 1, folders: [], runs: [], files: true, checkedRemoval,
+  }));
+  const forget = { op: "forget" as const, run: "fil_1", command: "one", files: ["fil_1"] };
+  const stop = { op: "stop" as const, run: "run_2", command: "two" };
+  const live = () => gate.send(RUNNER, { type: "runner.command", command: forget });
+  const ready = () => gate.send(RUNNER, { type: "runner.ready", runner: RUNNER, commands: [forget, stop], acked: {}, live: true });
+  await hello(true);
+  await live();
+  assert.equal(sent.pop()?.type, "runner.command");
+  socket = connect();
+  await live();
+  assert.equal(sent.pop()?.type, "runner.ask");
+  await hello();
+  await live();
+  await ready();
+  assert.deepEqual(sent.pop()?.commands, [stop]);
+  assert.equal(sent.length, 0);
+  socket = connect();
+  await hello(true);
+  await ready();
+  assert.deepEqual(sent.pop()?.commands, [forget, stop]);
+  await hello();
+  await live();
+  assert.equal(sent.length, 0);
+  socket = connect("cloud");
+  await hello();
+  await live();
+  assert.equal(sent.pop()?.type, "runner.command");
+});
+
+test("only a checked PC connection takes workspace closes and file removals, in order", async () => {
+  Object.assign(globalThis, { WebSocketRequestResponsePair: class {} });
+  const sent: any[] = [];
+  const sockets = new Map<string, WebSocket>();
+  const connect = (id: string, kind = "pc") => {
+    sockets.set(id, {
+      readyState: WebSocket.OPEN,
+      deserializeAttachment: () => ({ id, home: HOME, kind }),
+      send: (data: string) => sent.push([id, JSON.parse(data)]),
+    } as unknown as WebSocket);
+  };
+  const sql = memorySql();
+  const start = () => new RunnerGate({
+    storage: { sql }, setWebSocketAutoResponse() {},
+    getWebSockets: (id: string) => sockets.has(id) ? [sockets.get(id)] : [],
+  } as never, { HOME: { idFromName: String, get: () => ({ runnerSays: async () => true }) } } as never);
+  let gate = start();
+  const hello = (id: string, checkedRemoval?: true) => gate.webSocketMessage(sockets.get(id)!, JSON.stringify({
+    type: "runner.hello", name: "Laptop", engines: ["engine"], parallel: 1, folders: [], runs: [], files: true, checkedRemoval,
+  }));
+  const close = (runner: string) => ({ op: "close" as const, command: "one", run: "run_1", thread: "thr_1", workspace: { runner, id: "run_1" } });
+  const stop = { op: "stop" as const, run: "run_2", command: "two" };
+  const forget = { op: "forget" as const, run: "fil_1", command: "three", files: ["fil_1"] };
+  const direct = (runner: string) => ({ type: "runner.command" as const, command: close(runner) });
+  const batch = { type: "runner.ready" as const, runner: RUNNER, commands: [close(RUNNER), stop, forget], acked: { run_2: 4 }, live: true as const };
+  const held = async () => {
+    assert.equal(await gate.send(RUNNER, direct(RUNNER)), true);
+    assert.equal(await gate.send(RUNNER, batch), true);
+    assert.deepEqual(sent.splice(0), [[RUNNER, { ...batch, commands: [stop] }]]);
+  };
+  connect(RUNNER);
+  await hello(RUNNER);
+  await held();
+  await hello(RUNNER, true);
+  await held();
+  for (const [id, kind] of [["other", "pc"], ["remote", "cloud"]] as const) {
+    connect(id, kind);
+    await hello(id, kind === "pc" ? true : undefined);
+    await gate.send(id, direct(id));
+    assert.deepEqual(sent.splice(0), [[id, direct(id)]]);
+  }
+  await held();
+  connect(RUNNER);
+  await hello(RUNNER, true);
+  await gate.send(RUNNER, direct(RUNNER));
+  await gate.send(RUNNER, batch);
+  assert.deepEqual(sent.splice(0), [[RUNNER, direct(RUNNER)], [RUNNER, batch]]);
+  await hello(RUNNER);
+  await hello(RUNNER, true);
+  await held();
+  gate = start();
+  assert.equal(await gate.send(RUNNER, direct(RUNNER)), true);
+  assert.deepEqual(sent.splice(0), [[RUNNER, { type: "runner.ask" }]]);
+  await hello(RUNNER);
+  await held();
+  connect(RUNNER);
+  await hello(RUNNER, true);
+  await gate.send(RUNNER, batch);
+  assert.deepEqual(sent.splice(0), [[RUNNER, batch]]);
+});
+
+test("deleting threads leaves only existing orders until the PC reconnects and answers", async () => {
+  Object.assign(globalThis, { WebSocketRequestResponsePair: class {} });
+  const sent: any[] = [];
+  const connect = () => ({
+    readyState: WebSocket.OPEN,
+    deserializeAttachment: () => ({ id: RUNNER, home: HOME, kind: "pc" }),
+    send: (data: string) => sent.push(JSON.parse(data)),
+  }) as unknown as WebSocket;
+  let socket = connect();
+  const it = home({ RUNNER_GATE: { idFromName: String, get: () => gate } });
+  const gate = new RunnerGate({ storage: { sql: memorySql() }, setWebSocketAutoResponse() {}, getWebSockets: () => [socket] } as never, {
+    HOME: { idFromName: String, get: () => ({ runnerSays: (...args: any[]) => it.home.runnerSays(...args) }) },
+  } as never);
+  const say = async (message: object) => {
+    await gate.webSocketMessage(socket, JSON.stringify(message));
+    await it.settle();
+  };
+  const hello = (checkedRemoval?: true) => say({
+    type: "runner.hello", name: "Laptop", engines: ["codex"], parallel: 2, folders: [], files: true, runs: [], checkedRemoval,
+  });
+  const orders = () => it.core().store.orders(RUNNER);
+  const delivered = () => sent.splice(0).flatMap((m) => m.commands ?? (m.command ? [m.command] : []));
+  await it.home.runnerAdded(RUNNER, "Laptop", "pc");
+  await hello();
+  const file = "fil_" + crypto.randomUUID();
+  for (const thread of ["thr_plain", "thr_file"]) {
+    const run = it.core().change((work: any) => {
+      work.createThread({ id: thread, title: "Task", runner: RUNNER });
+      if (thread === "thr_plain") return work.startRun(thread, { text: "Task", runner: RUNNER });
+      work.files.put({ file, name: "task.txt", type: "text/plain", size: 1, at: 0, data: "YQ==" });
+      const files = work.files.claim([file], thread);
+      const said = work.say(thread, "Task", "me", undefined, undefined, false, undefined, files);
+      return work.startRun(thread, { text: "Task", runner: RUNNER, said });
+    }).value.id;
+    assert.deepEqual(delivered().map((c) => c.op), ["start"]);
+    if (thread === "thr_file") {
+      await say({ type: "runner.read", run, file, read: "read", offset: 0 });
+      assert.equal(sent.at(-1)?.data, "YQ==");
+    }
+    await say({ type: "runner.report", run, seq: 1, reports: [
+      { type: "workspace", id: run }, { type: "state", state: "running" }, { type: "state", state: "done" },
+    ] });
+    it.core().change((work: any) => work.deleteThread(thread));
+    await it.settle();
+    assert.equal(it.core().store.get("thread", thread), undefined);
+    assert.equal(it.core().store.get("run", run), undefined);
+    assert.equal(it.core().store.body(run), "");
+    assert.deepEqual(it.core().store.events(thread).events, []);
+  }
+  const pending = orders();
+  const commands = pending.map(({ command }: any) => command);
+  assert.deepEqual(commands.map((c: any) => c.op), ["close", "close", "forget"]);
+  assert.equal(it.core().store.get("file", file), undefined);
+  assert.deepEqual(it.sql.exec("SELECT * FROM core_file_parts").toArray(), []);
+  assert.deepEqual(delivered(), []);
+  it.restart();
+  it.core();
+  await hello();
+  await hello(true);
+  assert.deepEqual(delivered(), []);
+  assert.deepEqual(orders(), pending);
+  socket = connect();
+  await hello(true);
+  assert.deepEqual(delivered(), commands);
+  assert.deepEqual(orders(), pending);
+  socket = connect();
+  await hello();
+  assert.deepEqual(delivered(), []);
+  assert.deepEqual(orders(), pending);
+  socket = connect();
+  await hello(true);
+  assert.deepEqual(delivered(), commands);
+  for (const { command } of commands) await say({ type: "runner.accept", command });
+  assert.deepEqual(orders(), []);
+});

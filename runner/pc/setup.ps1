@@ -106,12 +106,22 @@ function Build-Image {
 function Join-Remy {
     Invoke-Once setup node src/setup.ts known
     if ($LASTEXITCODE -eq 0) { Write-Host 'This PC is already in Remy.'; return }
+    if ($LASTEXITCODE -eq 3) {
+        Stop-Runner
+        Invoke-Once setup node src/setup.ts retire
+        if ($LASTEXITCODE -ne 0) { Quit "Remy couldn't confirm removal and clear this PC's old task file records. Run setup again." }
+    } elseif ($LASTEXITCODE -eq 4) {
+        Quit "Local task file records remain. Run Remove Remy from this PC again before setup."
+    } elseif ($LASTEXITCODE -ne 1) {
+        Quit "Remy couldn't check this PC's sign-in. Check the connection and run setup again."
+    }
     Write-Host 'The code is in Remy: open Devices, then Add a device. It works for ten minutes.'
     for (;;) {
         $code = Read-Host 'Code, like ABCD-EFGH-JKLM (empty to stop)'
         if (-not "$code".Trim()) { Quit 'Nothing was added. Run this again when you have a code.' }
         Invoke-Once setup node src/setup.ts join $Brain $Name "$code"
         if ($LASTEXITCODE -eq 0) { break }
+        if ($LASTEXITCODE -ne 1) { Quit "Remy couldn't confirm that this PC's old task file records were cleared. Run setup again." }
     }
     Write-Host 'Added.'
     # One that is still running from before would go on with the old sign-in for a while.
@@ -150,6 +160,10 @@ if ($Do -eq 'remove') {
     Invoke-Codex logout
     $codexLeft = $LASTEXITCODE -ne 0
     Invoke-Once setup node src/setup.ts forget
+    if ($LASTEXITCODE -eq 4) {
+        if ($codexLeft) { Quit "Remy signed out, but the Codex sign-in and some local task file records may remain. Run removal again." }
+        Quit "Remy signed out, but some local task file records couldn't be cleared. Run removal again."
+    }
     if ($LASTEXITCODE -ne 0) { Quit "The sign-ins couldn't be deleted. Run this again." }
     if ($codexLeft) { Quit "The Codex sign-in is still on this PC: it couldn't be deleted. Run this again." }
     Invoke-Compose down --remove-orphans
