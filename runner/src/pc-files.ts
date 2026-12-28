@@ -15,6 +15,7 @@ function entries(path: string): string[] {
 }
 
 const place = (run: Journal) => run.saved.spec.workspace ?? run.id;
+const partOf = (name: string, id: string) => name.startsWith(id + ".") && /^\.\d+\.\d+$/.test(name.slice(id.length));
 
 export class PcFiles extends FileStore {
   private readonly proofs: Proofs;
@@ -101,6 +102,7 @@ export class PcFiles extends FileStore {
       if (this.active.has(dir)) return;
       const before = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
       if (before?.isDirectory() && !readdirSync(dir).length) {
+        if (readdirSync(folder).some((name) => partOf(name, id))) return;
         try { rmdirSync(dir); } catch (error) {
           if (!retryChild || ![this.root, folder].every((path) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory())) throw error;
           const now = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
@@ -130,7 +132,7 @@ export class PcFiles extends FileStore {
     const folder = join(this.root, work);
     const dir = join(folder, id);
     const names = entries(folder);
-    const parts = names.filter((name) => name.startsWith(id + ".") && /^\.\d+\.\d+$/.test(name.slice(id.length)));
+    const parts = names.filter((name) => partOf(name, id));
     const found = names.includes(id) || parts.length > 0;
     const paths = [...parts.map((name) => join(folder, name)), ...entries(dir).map((name) => join(dir, name))];
     if (!proof && mode !== "retire") this.proofs.discardStage(work, paths.length ? undefined : id);
