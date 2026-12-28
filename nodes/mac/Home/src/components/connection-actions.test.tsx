@@ -139,6 +139,65 @@ describe("Managing one connection", () => {
     expect(el.textContent).not.toMatch(/Invalid Date|Last mail read/)
   })
 
+  it("shows supported Gmail actions without lending one inbox's read result to another", () => {
+    const second = { ...work, status: personal.status }
+    const { el, push, send } = mountInventory([{ ...app, accounts: [personal, second] }])
+    const [first, next] = buttons("Manage", el)
+    const checked_at = Date.now() - 60_000
+    const ok = { slug: "gmail", checked_at, status: "ok" as const }
+    const actions = () => document.querySelector('[aria-label="Actions in Home"]')?.textContent
+    click(first)
+    expect(actions()).toContain("Read mailNot checked for this account")
+    expect(actions()).toContain("Draft and send repliesNot verified for this account")
+    expect(send).not.toHaveBeenCalled()
+    push({ type: "feed", items: [], checks: [ok, { ...ok, key: personal.key }] })
+    expect(actions()).toContain("Last successful read")
+    click(first)
+    click(next)
+    expect(actions()).toContain("App read checked, not this account")
+    expect(actions()).not.toContain("Last successful read")
+    click(next)
+    click(first)
+    push({ type: "feed", items: [], partial: ["gmail"], checks: [
+      { ...ok, key: personal.key, status: "partial" },
+    ] })
+    expect(actions()).toContain("Latest read incomplete")
+    expect(actions()).toContain("Last successful read")
+    expect(actions()).toContain("Check again from Mail")
+    click(first)
+    click(next)
+    expect(actions()).toContain("Not checked for this account")
+    expect(actions()).not.toContain("Last successful read")
+    push({ type: "apps", apps: [{ ...app, accounts: [personal] }] })
+    expect(actions()).toBeUndefined()
+    expect(el.textContent).not.toContain(second.account)
+  })
+
+  it("keeps pending, saved and read-only connections distinct", () => {
+    const outlook = { slug: "outlook", name: "Outlook", status: personal.status, accounts: [{ key: personal.key, status: personal.status }] }
+    const at = Date.now() - 60_000
+    const check = { slug: "outlook", key: personal.key, status: "ok" as const, checked_at: at, last_success: at, channel: "feed" as const }
+    const { el, update, send } = mount(<AppConnections uses={() => null} />, {
+      apps: [outlook], features: ["mail.outlook.v1"], featuresCurrent: true, checks: [check], reading: ["outlook"],
+    })
+    click(buttons("Manage", el)[0])
+    const actions = () => document.querySelector('[aria-label="Actions in Home"]')?.textContent
+    expect(actions()).toContain("Checking app…")
+    expect(actions()).toContain("Last successful read")
+    expect(actions()).toContain("Reply in Outlook")
+    expect(actions()).not.toMatch(/send|draft/i)
+    update({ reading: [], stale: { feed: at } })
+    expect(actions()).toContain("Waiting for a fresh check")
+    expect(actions()).toContain("Last successful read")
+    update({ stale: { apps: at } })
+    expect(actions()).toContain("Read status unavailable")
+    expect(actions()).not.toContain("Last successful read")
+    update({ stale: {}, featuresCurrent: false })
+    expect(actions()).toContain("Outlook Mail action details aren’t available.")
+    expect(actions()).not.toContain("Last successful read")
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it("shows an unconfirmed removal without offering Remove or Reconnect again", () => {
     const pending = { ...personal, removal: "unconfirmed" as const }
     const { el } = mount(settings, { apps: [{ ...app, accounts: [pending, { ...work, status: "connected" as const }] }] })
