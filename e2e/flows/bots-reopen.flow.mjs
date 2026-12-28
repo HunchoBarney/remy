@@ -15,6 +15,24 @@ export async function run({ createSession, step }) {
   const enabled = (name) => button(name).and(main().locator("button:enabled"))
   const disabled = (name) => button(name).and(main().locator("button:disabled"))
   const runnerReady = () => main().getByText(/Runs on your ChatGPT plan/)
+  const setPaused = async (action, botId, paused) => {
+    const from = session.mac.pageFrames.length
+    const [request] = await Promise.all([
+      session.page.waitForRequest((request) => {
+        if (request.method() !== "POST" || new URL(request.url()).pathname !== "/native/remy") return false
+        const message = request.postDataJSON()
+        const command = message?.command
+        return message?.type === "core.change" && command?.op === "agent.update" &&
+          command.agent === botId && command.set?.paused === paused
+      }, { timeout: 10_000 }),
+      enabled(action).click(),
+    ])
+    const { id } = request.postDataJSON()
+    assert.ok(typeof id === "string" && id, action + " did not send a request ID")
+    const reply = await session.mac.waitForPageReply(id, from)
+    assert.equal(reply.type, "core", action + " failed: " + (reply.error ?? reply.type))
+    assert.equal(reply.made, botId, action + " acknowledged a different bot")
+  }
   const readAgent = async (id) => {
     const reply = await session.get({ op: "read", kind: "agent", id })
     assert.equal(reply.type, "core", reply.error)
@@ -87,19 +105,97 @@ export async function run({ createSession, step }) {
     await enabled("Run now").waitFor()
   })
 
+  const mac = session.mac
+  const originalGet = session.get
+  const originalForward = mac.forward.bind(mac)
+  const originalWait = mac.waitForPageReply.bind(mac)
+  const exerciseWrite = async (action, paused, denied, verify) => {
+    const before = paused !== true
+    const newButton = before ? "Pause" : "Resume"
+    const from = mac.pageFrames.length
+    const matches = (message) => message?.type === "core.change" && message.command?.op === "agent.update" &&
+      message.command.agent === target.id && message.command.set?.paused === paused
+    const findReply = (id) => mac.pageFrames.slice(from).find(({ to, message }) => to === "page" && message.id === id)?.message
+    const waiting = Promise.withResolvers()
+    let held
+    const accepted = session.page.waitForResponse((response) => {
+      const request = response.request()
+      return request.method() === "POST" && new URL(request.url()).pathname === "/native/remy" && matches(request.postDataJSON())
+    }, { timeout: 5_000 })
+    session.get = (query) => {
+      if (query.kind === "agent" && [target.id, other.id].includes(query.id)) {
+        const reply = findReply(held?.id)
+        assert.ok(!denied && reply?.type === "core" && reply.made === target.id, action + " read before matching success")
+      }
+      return originalGet(query)
+    }
+    mac.forward = (message) => {
+      if (!matches(message)) return originalForward(message)
+      assert.equal(held, undefined)
+      held = message
+      return !denied
+    }
+    mac.waitForPageReply = (id, ...args) => {
+      const reply = originalWait(id, ...args)
+      waiting.resolve(id)
+      return reply
+    }
+    const checkOld = async () => {
+      const result = await originalGet({ op: "read", kind: "agent", id: target.id })
+      assert.equal(result.type, "core", result.error)
+      const saved = result.changes.find(({ object }) => object.id === target.id)?.object
+      assert.ok(saved)
+      assert.equal(Boolean(saved.paused), before)
+    }
+    try {
+      await Promise.all([
+        denied ? assert.rejects(verify(), { name: "AssertionError", message: new RegExp("^" + action + " failed: Remy can't reach its home right now") }) : verify(),
+        (async () => {
+          const http = await accepted
+          assert.equal(http.status(), 200)
+          assert.equal(http.request().postDataJSON().id, held.id)
+          assert.equal(await waiting.promise, held.id)
+          if (denied) {
+            assert.equal(findReply(held.id)?.type, "error")
+            await enabled(action).waitFor()
+            await checkOld()
+          } else {
+            await enabled(newButton).waitFor()
+            await (paused ? disabled("Run now") : enabled("Run now")).waitFor()
+            assert.equal(findReply(held.id), undefined)
+            await checkOld()
+            assert.equal(findReply(held.id), undefined)
+            assert.ok(originalForward(held))
+          }
+        })(),
+      ])
+      console.log("ack probe: " + action + (denied ? " HTTP 200 with matching error; rejected before either persistence read; old value kept" :
+        " HTTP 200 and optimistic controls with old value; both persistence reads waited for matching success"))
+    } finally {
+      mac.forward = originalForward
+      mac.waitForPageReply = originalWait
+      session.get = originalGet
+    }
+  }
+
   await step("Pause and resume only the reopened bot, without starting a run", async () => {
     const frames = session.mac.pageFrames.length
-    await enabled("Pause").click()
-    await enabled("Resume").waitFor()
-    await disabled("Run now").waitFor()
-    assert.equal((await readAgent(target.id)).paused, true)
-    assert.deepEqual(await readAgent(other.id), other, "Pausing the saved bot changed the other bot")
-
-    await enabled("Resume").click()
-    await enabled("Pause").waitFor()
-    await enabled("Run now").waitFor()
-    assert.ok(!(await readAgent(target.id)).paused, "Core still has the saved bot paused")
-    assert.deepEqual(await readAgent(other.id), other, "Resuming the saved bot changed the other bot")
+    const pause = async () => {
+      await setPaused("Pause", target.id, true)
+      await enabled("Resume").waitFor()
+      await disabled("Run now").waitFor()
+      assert.equal((await readAgent(target.id)).paused, true)
+      assert.deepEqual(await readAgent(other.id), other, "Pausing the saved bot changed the other bot")
+    }
+    const resume = async () => {
+      await setPaused("Resume", target.id, null)
+      await enabled("Pause").waitFor()
+      await enabled("Run now").waitFor()
+      assert.ok(!(await readAgent(target.id)).paused, "Core still has the saved bot paused")
+      assert.deepEqual(await readAgent(other.id), other, "Resuming the saved bot changed the other bot")
+    }
+    await exerciseWrite("Pause", true, false, pause)
+    await exerciseWrite("Resume", null, false, resume)
 
     const commands = session.mac.pageFrames.slice(frames)
       .filter(({ to, message }) => to === "mac" && message.type === "core.change")
@@ -110,6 +206,23 @@ export async function run({ createSession, step }) {
     ])
     assert.ok(!commands.some(({ op }) => op === "agent.run"), "The browser tried to start a bot")
     assert.equal(runner.started.length, 0, "The test unexpectedly started work on the mock Mac")
+  })
+  await step("Reject matching Pause and Resume failures without treating HTTP 200 as a save", async () => {
+    const frames = mac.pageFrames.length
+    await exerciseWrite("Pause", true, true, async () => {
+      await setPaused("Pause", target.id, true)
+      await readAgent(target.id)
+      await readAgent(other.id)
+    })
+    await setPaused("Pause", target.id, true)
+    await enabled("Resume").waitFor()
+    await exerciseWrite("Resume", null, true, async () => {
+      await setPaused("Resume", target.id, null)
+      await readAgent(target.id)
+      await readAgent(other.id)
+    })
+    assert.ok(!mac.pageFrames.slice(frames).some(({ to, message }) => to === "mac" && message.command?.op === "agent.run"))
+    assert.equal(runner.started.length, 0)
   })
   assert.deepEqual(session.errors, [])
 }

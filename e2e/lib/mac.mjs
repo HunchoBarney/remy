@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import { createHash, generateKeyPairSync, createPrivateKey, createPublicKey, sign, randomUUID } from "node:crypto"
+import { EventEmitter, once } from "node:events"
 import { createServer } from "node:http"
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { extname, join } from "node:path"
@@ -60,6 +61,7 @@ export class Mac {
     this.frames = []
     this.notices = []
     this.pageFrames = []
+    this.pageReplies = new EventEmitter()
     /** What Live would have read out, with when each request went and its answer came. */
     this.said = []
   }
@@ -232,6 +234,7 @@ export class Mac {
   send(message) {
     this.pageFrames.push({ at: Date.now(), to: "page", message })
     this.emit("remy", message)
+    if (message.id) this.pageReplies.emit("reply:" + message.id, message)
   }
 
   async serve(request, response) {
@@ -514,6 +517,18 @@ export class Mac {
       const turns = [{ id, conversation, at: request.at, who: "you", text: request.text, via: "typed" }, { id: id + ".remy", conversation, at: Date.now(), who: "remy", text }]
       this.sessionChat.push({ conversation, turns })
       for (const turn of turns) this.send({ type: "turn", turn })
+    }
+  }
+
+  async waitForPageReply(id, from, timeout = 5_000) {
+    const recorded = this.pageFrames.slice(from).find(({ to, message }) => to === "page" && message.id === id)
+    if (recorded) return recorded.message
+    try {
+      const [reply] = await once(this.pageReplies, "reply:" + id, { signal: AbortSignal.timeout(timeout) })
+      return reply
+    } catch (error) {
+      if (error.name !== "AbortError") throw error
+      throw new Error("No page reply for " + id, { cause: error })
     }
   }
 
