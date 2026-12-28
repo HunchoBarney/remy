@@ -12,8 +12,7 @@ import { useWork } from "@/work/store"
 import { atWork, live } from "@/work/model"
 import { agentOf, Dot, Face, Since, statusOf } from "./bits"
 import { threadPlace, usePlace, type Route } from "./route"
-import { OpenMicrophone } from "./talk"
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { ordered } from "./side"
 
 const pill = "btn-frost flex h-[24px] items-center gap-1.5 rounded-full px-2.5 text-small font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60"
@@ -87,13 +86,13 @@ function StopAll({ stop }: { stop: () => void }) {
 }
 
 /** What comes and goes is left of what is always there, so Search never moves under his pointer. */
-export function Bar({ route, search, stop, dock, setDock }: { route: Route; search: () => void; stop: () => void; dock: boolean; setDock: (on: boolean) => void }) {
+export function Bar({ route, microphone, search, stop, dock, setDock }: { route: Route; microphone?: ReactNode; search: () => void; stop: () => void; dock: boolean; setDock: (on: boolean) => void }) {
   const create = usePlace(route).area === "code"
   return (
     <div className="flex items-center gap-1.5">
       <div data-passing className="contents">
         <Offline />
-        <OpenMicrophone route={route} />
+        {microphone}
         <Broken />
         {create ? <StopAll stop={stop} /> : <Working route={route} stop={stop} />}
       </div>

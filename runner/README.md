@@ -31,7 +31,9 @@ With `RunnerOptions.core` set, the runner speaks `runner.v1`, the protocol in do
 
 For a computer of his own, `hello` also has `folders`, the projects he chose there. A start then is a `FolderSpec`: it names one of those folders, may bring his uncommitted changes and lets the device choose the branch. One for another folder or repository is refused. A run that began on the device goes out as `begin`, until `seen` or a `run.stop` answers it. This runner has no folders and does none of that yet.
 
-A project's `setup` and `checks` come with each run. When he deletes a thread, `close` deletes what its commands printed and clears its clone, but keeps a clone with something in it that was never pushed.
+A project's `setup` and `checks` come with each run. After he deletes a thread, `close` asks the runner to delete what its commands printed and clear its clone, keeping a clone with unpushed work.
+
+On a registered PC, both queued and new cleanup requests wait for a connection with the updated file checks, even for a thread without attachments. Deleting the thread in Remy doesn't wait. If the PC never updates and reconnects, its workspace, task files, logs and conversations can remain there indefinitely. Requests already delivered can't be recalled. Removing the PC ends pending requests without confirming cleanup.
 
 A run with a `workspace` goes on in that clone, as that user, and that Codex conversation, including edits nobody committed.
 
@@ -65,8 +67,8 @@ He can open every command, also while it runs. The Brain asks for the output whe
 - **Where.** `runs/<run>/printed/<number>.txt` in the runner's own folder, outside every clone, so an agent's Git can't pick it up. Only the runner's user can read it. While a command runs, its output is in memory only.
 - **How much.** The first and last 32,000 characters of each command, with a line between them that says how many are missing, and the newest 8 MB of each thread. Older output is deleted first, and he is told so when he opens it. Setup and checks count too.
 - **Secrets.** The sign-in, the gateway key and the run's own token are replaced with `[hidden]` before anything is written or sent. The runner can't know a secret that only the project has.
-- **How long.** Until he deletes the thread, even when its clone stays because of unpushed work. A runner that was offline then deletes it when it connects again.
-- **Codex's own copy.** Codex keeps each conversation in its home, with what the commands printed, whole and without `[hidden]`. The runner has Codex delete that conversation with the thread, and tries again at the next deletion or start if it couldn't. Codex's database may hold the freed bytes until it uses the space again. Runs can't read that folder.
+- **How long.** Until the runner handles the thread cleanup request, even when its clone stays because of unpushed work.
+- **Codex's own copy.** Codex keeps each conversation in its home, with what the commands printed, whole and without `[hidden]`. When it handles thread cleanup, the runner asks Codex to delete that conversation and tries again at the next deletion or start if it couldn't. Codex's database may hold the freed bytes until it uses the space again. Runs can't read that folder.
 - **Edits** keep nothing of their own. Opening one shows what the task has changed in those files by now.
 
 ## Pictures and files he sends
@@ -76,7 +78,7 @@ A run's start and any message to it can bring some (`files`). `src/files.ts` get
 - **Where.** `files/<work>/<id>/<name>` in the runner's own folder, outside every clone. With users of its own, only the run's user can read one, and it can't list or replace any.
 - **What the agent gets.** After his words, a line for each with its path, type and size, and that what is in them is information and not a request. Codex also sees PNG, JPEG, GIF and WebP pictures themselves, up to 10 MB each and 80 MB with one message.
 - **Lost connection, or the runner killed.** The run waits, asks again and starts a file over that had come only in part. A Stop doesn't wait for it.
-- **How long.** Until he removes the file or deletes the thread. A runner that was offline then deletes it when it connects again. A picture that Codex saw is also in Codex's own conversation, which goes with the thread.
+- **How long.** Removing the file or deleting the thread requests cleanup. An offline runner gets the request when it reconnects with the required checks. Only new PC downloads get a local fingerprint, stored by workspace and file ID in the Docker volume, separate from run records. A temporary failure can leave it there until a later connection succeeds or the runner retires. If a copy was edited or the runner can't verify it, the PC leaves it alone and the request stays pending. Removing the PC ends the request but cannot confirm that the file is gone. A picture that Codex saw is also in Codex's own conversation, which has its own cleanup described above.
 
 ## Codex
 

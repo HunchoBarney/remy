@@ -116,7 +116,7 @@ export class Journal {
 }
 
 /** Never leaves half a file behind. */
-export function replace(file: string, text: string): void {
-  writeFileSync(`${file}.next`, text, { mode: 0o600 });
+export function replace(file: string, text: string, flush = false): void {
+  writeFileSync(`${file}.next`, text, { mode: 0o600, flush });
   renameSync(`${file}.next`, file);
 }

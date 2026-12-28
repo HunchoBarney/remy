@@ -29,6 +29,7 @@ const same = (one: string | undefined, other: string | undefined) => one?.toLowe
 
 export class CoreWire {
   private readonly options: CoreWireOptions;
+  private failedRemovals: Set<string> | undefined;
   /** How a reply to each command goes back. */
   private readonly replies = new Map<string, (reply: Extract<Up, { type: "reply" }>) => Json[]>();
   /** Runs too old to list, with the last event the Brain said it has. */
@@ -37,6 +38,8 @@ export class CoreWire {
   private folders: Folder[] | undefined;
 
   constructor(options: CoreWireOptions) { this.options = options; }
+
+  opened(): void { this.failedRemovals = undefined; }
 
   up(message: Up): Json[] {
     if (message.type === "event") return [{ type: "runner.report", run: message.event.runId, seq: message.event.seq, reports: [this.report(message.event)] }];
@@ -52,8 +55,9 @@ export class CoreWire {
     const runs = [...message.runs].sort((a, b) => Number(owed(a)) - Number(owed(b)));
     this.unlisted = Object.fromEntries(runs.splice(0, Math.max(0, runs.length - HELD)).map(({ runId, seen }) => [runId, seen]));
     const { name, engines, parallel }: RunnerInfo = message.runner;
+    if (message.runner.kind === "pc" && message.files) this.failedRemovals ??= new Set();
     this.folders = message.folders?.slice(0, FOLDERS).map(({ folder, name, repo, branch }) => ({ folder, name: line(name) || folder, ...(repo && { repo }), ...(branch && { branch: line(branch) }) }));
-    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(this.folders && { pins: true }), ...(message.merges && { merges: true }), ...(message.files && { files: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
+    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(this.folders && { pins: true }), ...(message.merges && { merges: true }), ...(message.files && { files: true }), ...(message.runner.kind === "pc" && message.files && { checkedRemoval: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
   }
 
   /** The Brain drops one with a field that doesn't fit, and with it everything the run reports, so each is made to fit. */
@@ -72,6 +76,7 @@ export class CoreWire {
     const down: Down[] = [];
     const up: Json[] = [];
     const take = (command: RunnerCommand): Command[] => {
+      if (command.op === "forget" && this.failedRemovals?.has(command.command)) return [];
       const { made, error } = this.command(command);
       if (!made) up.push({ type: "runner.accept", command: command.command, error });
       return made ? [made] : [];
@@ -128,7 +133,14 @@ export class CoreWire {
         });
         return { made: { type: "command", key, method: "run.stop", params: { runId } } };
       }
-      case "forget": return send({ type: "command", key, method: "files.forget", params: { files: command.files } }, () => undefined);
+      case "forget": {
+        this.replies.set(key, (reply) => {
+          if (!("error" in reply)) return accept();
+          this.failedRemovals?.add(key);
+          return accept(reply.error.message);
+        });
+        return { made: { type: "command", key, method: "files.forget", params: { files: command.files } } };
+      }
       // A thread was deleted, and with it the need for its copy, which has the name of the first run in it.
       case "close": {
         this.replies.set(key, (reply) => {
