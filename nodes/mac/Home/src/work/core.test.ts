@@ -25,7 +25,8 @@ vi.mock("@openai/agents", () => ({ Agent: class {}, Runner: class {}, OpenAIResp
 
 /** The parts of the brain's core this test drives. It is loaded by path, so Home's types never have to cover the brain's. */
 interface Work {
-  createProject(draft: { name: string; repos?: { repo: string }[] }): { id: string }
+  createProject(draft: { name: string; repos?: { repo: string }[]; folders?: CoreObjects["project"]["folders"] }): { id: string }
+  placeFolder(runner: string, place: { folder: string; name: string; repo?: string }): void
   createThread(draft: { issue?: string; title?: string; parent?: string; project?: string; runner?: string }): { id: string }
   createIssue(draft: { title: string }): { id: string }
   startRun(thread: string, draft: { text: string; parent?: string }): Run
@@ -745,11 +746,12 @@ it("starts the bot he gives an issue to, and leaves the issue alone when the bot
   const h = await open()
   await h.connect()
   const project = h.core.change((work) => work.createProject({ name: "remy", repos: [{ repo: "HunchoBarney/remy" }] })).value.id
+  h.core.change(() => h.core.store.add("runner", { id: "dev_mac", name: "MacBook", kind: "mac", folders: [{ folder: "here", name: "remy" }], codex: "managed", engines: ["codex"], parallel: 4, online: true }))
+  h.core.change((work) => work.placeFolder("dev_mac", { folder: "here", name: "remy", repo: "HunchoBarney/remy" }))
+  await vi.waitFor(() => expect(h.read().coders).toHaveLength(1))
   const bot = (await h.store.run({ type: "agent.create", agent: { name: "Patch", face: 3, kind: "code", role: "", instructions: "Fix bugs", project, connections: {} } }))!.id!
   expect(h.read().agents.find((a) => a.id === bot)).toMatchObject({ kind: "code", face: 3, role: "Codes in remy" })
   const issue = (await h.store.run({ type: "issue.create", title: "Fix reconnect", patch: { project, body: "Back off after each drop." } }))!.id!
-  h.core.change(() => h.core.store.add("runner", { id: "dev_mac", name: "MacBook", kind: "mac", engines: ["codex"], parallel: 4, online: true }))
-  await vi.waitFor(() => expect(h.read().coders).toHaveLength(1))
   await h.store.run({ type: "agent.update", agent: bot, patch: { paused: true } })
   await h.store.run({ type: "issue.update", issue, patch: { assignee: bot, state: "doing" } })
   expect(h.error).toHaveBeenCalledWith("Patch is paused. Resume it first.")
@@ -926,7 +928,8 @@ it("starts an issue on the same computer a message would, and not at all while n
   expect(h.error).toHaveBeenLastCalledWith("None of your computers is set up for coding yet.")
   expect(h.core.store.all("thread")).toEqual([])
   expect(h.read().issues.find((i) => i.id === issue)).toMatchObject({ state: "todo" })
-  h.core.change(() => { for (const id of ["dev_mac", "rnr_away"]) h.core.store.add("runner", { id, name: id, kind: "pc", engines: ["codex"], parallel: 4, online: id === "dev_mac" }) })
+  h.core.change(() => { for (const id of ["dev_mac", "rnr_away"]) h.core.store.add("runner", { id, name: id, kind: id === "dev_mac" ? "mac" : "pc", folders: [{ folder: "here", name: "remy" }], codex: id === "dev_mac" ? "managed" : undefined, engines: ["codex"], parallel: 4, online: id === "dev_mac" }) })
+  h.core.change((work) => work.placeFolder("dev_mac", { folder: "here", name: "remy", repo: "HunchoBarney/remy" }))
   await vi.waitFor(() => expect(h.read().coders).toHaveLength(2))
   expect(h.runOf((await h.store.run(press))!.id!).runner).toBe("dev_mac")
 })
@@ -1146,7 +1149,8 @@ it("changes who may use an account without undoing a change made a moment before
   const h = await open()
   await h.connect()
   h.push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected", accounts: [{ key: "home", account: "me@x.com", status: "connected" }, { key: "work", account: "work@x.com", status: "connected" }] }, { slug: "slack", name: "Slack", status: "connected" }] })
-  const bot = (await h.store.run({ type: "agent.create", agent: { name: "Juno", face: 0, kind: "mail", role: "", instructions: "Read mail", connections: { "gmail:home": "act" } } }))!.id!
+  const bot = h.elsewhere({ op: "agent.create", agent: { name: "Juno", instructions: "Read mail", tools: ["mail", "memory", "web"], connections: [{ app: "gmail", key: "home", access: "write" }] } }).made!
+  await vi.waitFor(() => expect(h.read().agents.some((a) => a.id === bot)).toBe(true))
   await Promise.all([
     h.store.run({ type: "connection.allow", connection: "gmail:work", agent: bot, access: "read" }),
     h.store.run({ type: "connection.allow", connection: "slack", agent: bot, access: "act" }),
@@ -1181,7 +1185,7 @@ it("asks him again when someone else changed the same account first", async () =
   const h = await open()
   await h.connect()
   h.push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
-  const agent = (await h.store.run({ type: "agent.create", agent: { name: "Juno", face: 1, kind: "mail", role: "", instructions: "Read", connections: { gmail: "read" } } }))!.id!
+  const agent = h.elsewhere({ op: "agent.create", agent: { name: "Juno", instructions: "Read", tools: ["mail", "memory", "web"], connections: [{ app: "gmail", access: "read" }] } }).made!
   await settle()
   h.hold()
   const late = h.store.run({ type: "connection.allow", connection: "gmail", agent, access: "act" })
@@ -1244,9 +1248,9 @@ it("makes one edit to a project's repositories after the other, so a quick chang
 async function coding() {
   const h = await open()
   await h.connect()
-  h.core.change(() => { h.core.store.add("runner", { id: "dev_pc", name: "PC", kind: "pc", engines: ["codex"], parallel: 4, online: false }) })
+  h.core.change(() => { h.core.store.add("runner", { id: "dev_pc", name: "Mac", kind: "mac", folders: [{ folder: "bare", name: "Bare" }], codex: "managed", engines: ["codex"], parallel: 4, online: true }) })
   const project = h.core.change((work) => work.createProject({ name: "App", repos: [{ repo: "him/old" }] })).value.id
-  const bare = h.core.change((work) => work.createProject({ name: "Bare" })).value.id
+  const bare = h.core.change((work) => work.createProject({ name: "Bare", folders: [{ runner: "dev_pc", folder: "bare", name: "Bare" }] })).value.id
   const issue = (await h.store.run({ type: "issue.create", title: "Fix reconnect", patch: { project: bare } }))!.id!
   await vi.waitFor(() => { expect(h.read().coders).toHaveLength(1); expect(h.read().projects.map((p) => p.id)).toEqual(expect.arrayContaining([project, bare])) })
   const edit = (repo: string, remove?: boolean, at = project) => h.store.run({ type: "project.repo", project: at, repo, remove })
@@ -3090,7 +3094,7 @@ it("takes no follow-up on an issue while his edit to it is on its way, not even 
 
 it("says which bots can't code, and starts none of them on a project's issue", async () => {
   const h = await coding()
-  const bot = (await h.store.run({ type: "agent.create", agent: { name: "Day planner", face: 1, kind: "plan", role: "", instructions: "Plan", connections: {} } }))!.id!
+  const bot = h.elsewhere({ op: "agent.create", agent: { name: "Day planner", instructions: "Plan", tools: ["calendar", "tasks", "mail", "memory"] } }).made!
   await vi.waitFor(() => expect(h.read().agents.find((a) => a.id === bot)).toMatchObject({ no_code: true }))
   expect(h.read().agents.find((a) => a.id === "remy")?.no_code).toBeUndefined()
   const issue = (await h.store.run({ type: "issue.create", title: "Fix it", patch: { project: h.project } }))!.id!

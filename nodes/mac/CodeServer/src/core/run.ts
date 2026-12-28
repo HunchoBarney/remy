@@ -38,6 +38,7 @@ export class Run {
   /** What goes on now, one step after another. */
   going?: Promise<void> | undefined;
   again?: boolean;
+  refusal?: unknown;
   halting?: Promise<boolean> | undefined;
   /** It takes no more words. */
   ending?: boolean;
@@ -54,6 +55,9 @@ export class Run {
   recheck?: boolean;
   /** Its turn ended, or its helper did, and nobody has looked how yet. */
   fresh = false;
+  held = false;
+  review?: string | undefined;
+  resumePiece?: string | undefined;
   /** Why its folder couldn't be made. */
   why?: string;
   /** What the agent is being told ahead of his words. */

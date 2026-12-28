@@ -1,0 +1,308 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { RunContext } from "@openai/agents";
+import type { CoreCommand, Runner } from "../src/core-contract.ts";
+import { workTools } from "../src/tools/work.ts";
+import { lab, say } from "./agent-lab.ts";
+import { RunnerStandIn } from "./runner-standin.ts";
+
+async function setup(t: TestContext) {
+  const h = lab(t, () => say("Ordinary answer"), { BOT_SCHEDULES: "on" });
+  await h.open();
+  const mac = new RunnerStandIn("Mac", 1);
+  const runner = await h.mac(mac);
+  const project = h.list("project").find((p) => p.folders.some((f) => f.runner === runner))!.id;
+  const hello = mac.link!;
+  const plan = async (codex?: Runner["codex"]) => {
+    mac.link = (message) => hello({ ...message, codex });
+    mac.hello();
+    await h.until(() => h.object("runner", runner).codex === codex);
+    mac.link = hello;
+  };
+  const refused = (command: CoreCommand, reason = /ChatGPT|subscription|coding bot/i) => {
+    const result = h.core.handle({ type: "core.change", id: crypto.randomUUID(), key: crypto.randomUUID(), command }, "test");
+    assert.equal(result.code, "refused", JSON.stringify(result));
+    assert.match(result.error, reason);
+  };
+  const invoke = (name: string, args: object) => {
+    const tool = workTools(h.core, { agent: h.object("agent", "remy") }, () => assert.fail("unsupported work asked for approval")).find((tool: any) => tool.name === name) as any;
+    return tool.invoke(new RunContext(), JSON.stringify(args));
+  };
+  const bot = { name: "Builder", instructions: "Check the build.", tools: ["code"] as ["code"], runner, project };
+  return { h, mac, runner, project, plan, refused, invoke, bot };
+}
+
+test("Create, Bots and Chat delegation fail closed without a route; ordinary Chat still answers", async (t) => {
+  const { h, runner, project, refused, invoke, bot } = await setup(t);
+  refused({ op: "thread.create", project, runner, text: "Build" });
+  refused({ op: "thread.create", project, text: "Build" });
+  refused({ op: "plan.create", project, goal: "Split this" });
+  refused({ op: "agent.create", agent: bot });
+  refused({ op: "agent.create", agent: { name: "Other", instructions: "Run a bot" } });
+  assert.throws(() => h.home.bots.change({ op: "run", bot: "writer", version: 1 }, {}), /subscription/);
+  assert.equal(h.home.bots.nextDue(Date.now(), "UTC"), undefined);
+  for (const code of [false, true]) assert.match(await invoke("start_work", { work: [{ title: "Job", text: "Build", code, project }] }), /Not done:.*(subscription|ChatGPT)/);
+  assert.match(await invoke("manage", { change: { op: "agent.create", agent: bot } }), /Not done:.*ChatGPT/);
+  assert.equal(h.list("run").length, 0);
+  assert.equal(h.asks.length, 0);
+  const { made } = await h.change({ op: "thread.create", text: "Hello" });
+  await h.ended(made);
+  assert.deepEqual(h.said(made), ["Ordinary answer"]);
+  assert.match(await invoke("tell_work", { thread: made, text: "Build" }), /Not done:.*subscription/);
+  assert.equal(h.asks.length, 1);
+});
+
+test("a managed Mac only unlocks that device; revocation stops queued starts and keeps Stop and history", async (t) => {
+  const { h, mac, runner, project, plan, refused, invoke, bot } = await setup(t);
+  await plan("managed");
+  refused({ op: "plan.create", project, goal: "Split this" });
+  refused({ op: "thread.create", project, text: "Do it on the server" });
+  refused({ op: "agent.create", agent: { ...bot, tools: [] } });
+  const { made: agent } = await h.change({ op: "agent.create", agent: bot });
+  const { made: thread } = await h.change({ op: "agent.run", agent });
+  await h.until(() => h.object("thread", thread).state === "running");
+  assert.equal(mac.started[0].agent.id, agent);
+  assert.match(await invoke("start_work", { work: [{ title: "Check", text: "Check", code: true, project }] }), /Started/);
+  const queued = h.list("run").find((run) => !run.sent)!;
+  assert.equal(queued.runner, runner);
+  await plan("limited");
+  await h.until(() => h.object("run", queued.id).state === "stopped");
+  assert.match(h.object("run", queued.id).reason!, /limit/);
+  refused({ op: "thread.send", thread, text: "Continue" }, /limit/);
+  await h.change({ op: "run.stop", thread });
+  await h.ended(thread);
+  assert.ok(h.log(thread).length);
+  await plan("refused");
+  refused({ op: "agent.run", agent }, /declined/);
+  await plan();
+  refused({ op: "thread.send", thread, text: "Continue" });
+  assert.equal(mac.started.length, 1);
+  assert.equal(h.asks.length, 0);
+});
+
+test("a Mac disconnect holds accepted work until managed access returns; new work stays blocked", async (t) => {
+  const { h, mac, runner, project, plan, refused } = await setup(t);
+  await plan("managed");
+  const start = { op: "thread.create", project, runner, text: "Build" } as const;
+  const { made: first } = await h.change(start);
+  await h.until(() => h.object("thread", first).state === "running");
+  const { made: next } = await h.change(start);
+  h.core.runners.gone(runner);
+  refused(start);
+  assert.equal(h.object("thread", next).state, "queued");
+  assert.equal(mac.started.length, 1);
+  await plan("managed");
+  mac.report(mac.started[0].run, { type: "state", state: "done" });
+  await h.until(() => h.object("thread", next).state === "running");
+  assert.equal(mac.started.length, 2);
+  assert.equal(h.asks.length, 0);
+});
+
+test("on Brain wake queued work waits for a fresh Mac hello, not the stored route", async (t) => {
+  const { h, mac, runner, project, plan, refused } = await setup(t);
+  await plan("managed");
+  const start = { op: "thread.create", project, runner, text: "Build" } as const;
+  const { made: first } = await h.change(start);
+  await h.until(() => h.object("thread", first).state === "running");
+  const { made: next } = await h.change(start);
+  const link = mac.link!;
+  let checking = false;
+  mac.link = (message) => { if ("type" in message && message.type === "runner.hello") checking = true; };
+  h.restart();
+  assert.equal(h.object("runner", runner).codex, undefined);
+  refused(start);
+  mac.report(mac.started[0].run, { type: "state", state: "done" });
+  await h.until(() => checking);
+  assert.equal(h.object("thread", next).state, "queued");
+  assert.equal(mac.started.length, 1);
+  mac.link = link;
+  await plan("managed");
+  await h.until(() => h.object("thread", next).state === "running");
+  assert.equal(mac.started.length, 2);
+  assert.equal(h.asks.length, 0);
+});
+
+test("a schedule due on wake waits for the connected Mac to confirm access and fires once", async (t) => {
+  const { h, mac, runner, plan, bot } = await setup(t);
+  await plan("managed");
+  const now = new Date();
+  const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
+  const { made: agent } = await h.change({ op: "agent.create", agent: { ...bot, schedule } });
+  h.core.change(() => h.core.store.setFired(agent, 0));
+  mac.link = undefined;
+  h.restart();
+  await h.home.alarm();
+  assert.equal(h.object("runner", runner).codex, undefined);
+  assert.equal(h.list("run").length, 0);
+  await plan("managed");
+  await h.until(() => mac.started.length > 0);
+  await h.home.alarm();
+  assert.equal(h.list("run").length, 1);
+  assert.equal(mac.started[0].agent.id, agent);
+  assert.equal(h.asks.length, 0);
+});
+
+test("a previously dispatched API project run cannot resume after an upgrade", async (t) => {
+  const { h, project } = await setup(t);
+  const { made: thread } = await h.change({ op: "thread.create", title: "Before upgrade", project });
+  const id = `run_${crypto.randomUUID()}`;
+  h.core.store.change(() => {
+    h.core.store.add("run", { id, root: id, thread, agent: "remy", title: "Old work", runner: "brain", state: "running", sent: true, access: "read", depth: 0 });
+    h.core.store.setBody(id, "Continue");
+  });
+  h.restart();
+  await h.until(() => h.object("run", id).state === "failed");
+  assert.match(h.object("run", id).reason!, /subscription/);
+  assert.equal(h.asks.length, 0);
+});
+
+test("old API work, due schedules and pending bot approvals cannot escape after loss or restart", async (t) => {
+  const { h, mac, project, plan, refused, bot } = await setup(t);
+  await plan("managed");
+  const now = new Date();
+  const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
+  const { made: agent } = await h.change({ op: "agent.create", agent: { ...bot, schedule, ask_first: true } });
+  h.core.change(() => h.core.store.setFired(agent, 0));
+  await h.home.alarm();
+  const [ask] = await h.asked();
+  await plan();
+  refused({ op: "request.answer", request: ask.id, yes: true });
+  await h.change({ op: "request.answer", request: ask.id, yes: false });
+  const { made: thread } = await h.change({ op: "thread.create", project, title: "History" });
+  await h.change({ op: "thread.update", thread, set: { project: null } });
+  refused({ op: "thread.send", thread, text: "Resume" });
+  h.core.change(() => h.core.store.setFired(agent, 0));
+  h.restart();
+  await h.home.alarm();
+  assert.equal(h.list("request", { state: ["open"] }).length, 0);
+  assert.equal(h.list("run").length, 0);
+  assert.equal(mac.started.length, 0);
+  assert.equal(h.asks.length, 0);
+});
+
+test("missing and mismatched offers block a fresh start until the matching folder is open", async (t) => {
+  const { h, mac, project, runner, bot, plan, refused } = await setup(t);
+  const hello = mac.link!;
+  const start = { op: "thread.create", project, runner, text: "Build" } as const;
+  for (const folders of [[], [{ folder: "f1", name: "remy", repo: "other/app" }]]) {
+    mac.link = (message) => hello({ ...message, codex: "managed", folders });
+    mac.hello();
+    await h.until(() => h.object("runner", runner).folders?.[0]?.repo === folders[0]?.repo);
+    refused(start, /folder/);
+    refused({ op: "agent.create", agent: bot }, /folder/);
+  }
+  assert.equal(mac.started.length, 0);
+  mac.link = hello;
+  await plan("managed");
+  await h.until(() => h.object("runner", runner).folders?.[0]?.repo === "HunchoBarney/remy");
+  await h.change(start);
+  await h.until(() => mac.started.length === 1);
+  assert.equal(mac.started[0].folder, "f1");
+  assert.equal(h.asks.length, 0);
+});
+
+test("another eligible Mac cannot take a saved bot's issue, delegated work or schedule consent", async (t) => {
+  const { h, mac, project, bot, plan, refused, invoke } = await setup(t);
+  await plan("managed");
+  const other = new RunnerStandIn("Studio");
+  const runner = await h.mac(other, "c".repeat(64));
+  const send = other.link!;
+  other.link = (message) => send({ ...message, codex: "managed", folders: [{ folder: "f1", name: "remy", repo: "HunchoBarney/remy" }, { folder: "f2", name: "other" }] });
+  other.hello();
+  await h.until(() => h.object("runner", runner).codex === "managed");
+  const now = new Date();
+  const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
+  const { made: agent } = await h.change({ op: "agent.create", agent: { ...bot, schedule, ask_first: true } });
+  const { made: issue } = await h.change({ op: "issue.create", issue: { project, title: "Check the build" } });
+  h.core.change(() => h.core.store.setFired(agent, 0));
+  await h.home.alarm();
+  const [ask] = await h.asked();
+  await plan("limited");
+  refused({ op: "thread.create", issue, runner, agent, text: "Work on it" }, /saved project/);
+  assert.match(await invoke("start_work", { work: [{ title: "Check", text: "Check", code: true, agent, project }] }), /Not done:.*limit/);
+  await h.change({ op: "agent.update", agent, set: { runner } });
+  assert.equal(h.object("request", ask.id).state, "canceled");
+  assert.equal(h.list("run").length, 0);
+  assert.equal(mac.started.length + other.started.length, 0);
+  h.core.change(() => h.core.store.setFired(agent, 0));
+  await h.home.alarm();
+  const [next] = await h.asked();
+  const otherProject = h.list("project").find((p) => p.folders.some((f) => f.folder === "f2"))!.id;
+  await h.change({ op: "agent.update", agent, set: { project: otherProject } });
+  assert.equal(h.object("request", next.id).state, "canceled");
+  assert.equal(h.list("run").length, 0);
+  await h.change({ op: "agent.run", agent });
+  await h.until(() => other.started.length === 1);
+  assert.equal(other.started[0].folder, "f2");
+  assert.equal(h.asks.length, 0);
+});
+
+test("issue Start checks the saved description and plan on first arrival, not on accepted replay", async (t) => {
+  const { h, mac, project, runner, plan, bot, refused } = await setup(t);
+  await plan("managed");
+  const { made: agent } = await h.change({ op: "agent.create", agent: bot });
+  const title = "Repair the build";
+  const { made: issue } = await h.change({ op: "issue.create", issue: { project, title, body: "Before" } });
+  const command = () => ({
+    op: "thread.create", agent, issue, runner, text: "Work on this issue.", repo: "HunchoBarney/remy",
+    expect_issue: { title, body_revision: h.object("issue", issue).body_revision ?? null, assignee: null, instructions: bot.instructions },
+  } as const);
+  const before = command();
+  await h.change({ op: "issue.update", issue, set: { body: "After" } });
+  refused(before, /issue changed/);
+  const after = command();
+  await plan("limited");
+  refused(after, /limit/);
+  assert.equal(h.list("run").length, 0);
+  await plan("managed");
+  const key = crypto.randomUUID();
+  const press = () => h.core.handle({ type: "core.change", id: crypto.randomUUID(), key, command: after }, "test");
+  const accepted = press();
+  assert.ok(accepted.made);
+  await h.until(() => mac.started.length === 1);
+  await plan("refused");
+  assert.equal(press().made, accepted.made);
+  assert.equal(h.list("run").length, 1);
+  assert.equal(mac.started[0].folder, "f1");
+  assert.equal(h.asks.length, 0);
+});
+
+test("a changed bot blocks its dependent piece without rolling back the worker's checkout or receipt", async (t) => {
+  const { h, mac, project, runner, bot, plan, refused } = await setup(t);
+  mac.pins = true;
+  await plan("managed");
+  const other = new RunnerStandIn("Studio");
+  const studio = await h.mac(other, "c".repeat(64));
+  const send = other.link!;
+  other.link = (message) => send({ ...message, codex: "managed" });
+  other.hello();
+  await h.until(() => h.object("runner", studio).codex === "managed");
+  const { made: agent } = await h.change({ op: "agent.create", agent: bot });
+  const id = "pln_" + crypto.randomUUID();
+  h.core.change(({ store }) => store.add("plan", { id, title: "Fix", goal: "Fix", project, state: "ready", pieces: [
+    { id: "build", title: "Build", text: "Build it", runner, agent: "remy", after: [] },
+    { id: "verify", title: "Verify", text: "Check it", runner, agent, after: ["build"] },
+  ] }));
+  const read = () => h.object("plan", id);
+  await h.change({ op: "plan.start", plan: id, expect: read().revision });
+  await h.until(() => mac.started.length === 1);
+  const { run, folder, repo } = mac.started[0];
+  await h.until(() => h.core.store.reported(run) === 1);
+  await h.change({ op: "agent.update", agent, set: { runner: studio } });
+  const checkout = { workspace: run, folder: folder!, head: "c".repeat(40) };
+  const reports = [{ type: "workspace", id: run, repo: repo ?? undefined }, { type: "state", state: "done", checkout }] as const;
+  mac.report(run, ...reports);
+  await h.until(() => h.core.store.reported(run) === 3 && !mac.runs.get(run)!.unacked.length);
+  assert.equal(h.object("run", run).state, "done");
+  assert.deepEqual(h.object("run", run).checkout, checkout);
+  assert.deepEqual(read().pieces.map((p) => p.state), ["done", "blocked"]);
+  assert.equal(read().pieces[0].finished, run);
+  assert.match(read().pieces[1].reason!, /saved project and Mac/);
+  mac.link!({ type: "runner.report", run, seq: 2, reports });
+  refused({ op: "plan.go", plan: id, piece: "verify" }, /saved project and Mac/);
+  assert.deepEqual([mac.started.length, other.started.length, h.list("run").length, h.core.store.reported(run)], [1, 0, 1, 3]);
+  await h.change({ op: "agent.update", agent, set: { runner } });
+  await h.change({ op: "plan.go", plan: id, piece: "verify" });
+  await h.until(() => mac.started.length === 2);
+  assert.deepEqual([mac.started[1].base, mac.started[1].folder, other.started.length, h.asks.length], [checkout.head, folder, 0, 0]);
+});

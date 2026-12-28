@@ -2,7 +2,7 @@
 // Stands in for `codex app-server`: replays T3's recorded Codex transcripts over
 // stdio JSON-RPC, so the real T3 server runs turns without a model or an account.
 // T3 shares one app-server between threads, so each native thread keeps its own cursor.
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { execFile, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -218,8 +218,14 @@ const handle = (message) => {
   }
   if (message.id === undefined) return;
   switch (message.method) {
+    case "account/read":
+      return send({ id: message.id, result: { account: null, requiresOpenaiAuth: false } });
+    case "model/list":
+    case "skills/list":
+      return send({ id: message.id, result: { data: [] } });
     case "thread/start":
     case "thread/resume":
+      if (log && existsSync(log + ".hold-threads")) return trace("waiting", { method: message.method });
       return startThread(message);
     case "turn/start":
       return startTurn(message);

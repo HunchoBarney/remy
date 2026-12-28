@@ -4,6 +4,7 @@ import { signInLink } from "./signInLink.ts";
 import type { T3Client } from "./t3client.ts";
 import { authFrom, tagOf, unchecked } from "./t3results.ts";
 import { within } from "./within.ts";
+import type { CodexPlan } from "./plan.ts";
 
 const SIGN_IN_URL_WAIT_MS = 30_000;
 const SIGN_IN_HOLD_MS = 10 * 60_000;
@@ -21,6 +22,7 @@ interface SignInHold {
 }
 
 interface Context {
+  plan?: CodexPlan;
   call<A>(run: (client: T3Client) => Promise<A>, message: string): Promise<A>;
   log(message: string): void;
   changed(auth: AuthState, first: boolean): void;
@@ -30,7 +32,7 @@ interface Context {
 
 export class Auth {
   private readonly context: Context;
-  private lastAuth: string | undefined;
+  private lastAuth: AuthState | undefined;
   private authRefresh: Promise<void> | undefined;
   signIn: SignInHold | undefined;
   /** T3's last sign-in succeeded; its account may not have reached Swift yet. */
@@ -60,26 +62,46 @@ export class Auth {
       for (const end = Date.now() + AUTH_LOOK_MS; unchecked(read) && Date.now() < end; read = await known()) await new Promise((resolve) => setTimeout(resolve, 100));
       return read;
     }, "Could not read the sign-in state.");
+    this.context.plan?.observe(providers.find((provider) => provider.instanceId === CODEX));
     return authFrom(providers);
   }
 
   private noteAuth(auth: AuthState) {
-    const key = JSON.stringify(auth);
-    if (key === this.lastAuth) return;
+    if (JSON.stringify(auth) === JSON.stringify(this.lastAuth)) return;
     const first = this.lastAuth === undefined;
-    this.lastAuth = key;
+    this.lastAuth = auth;
     this.context.changed(auth, first);
+  }
+
+  planChanged() {
+    if (this.lastAuth?.state !== "connected" || this.lastAuth.disconnectRequired || this.context.plan?.needsSignOut) return;
+    const { planUnavailable, ...account } = this.lastAuth;
+    const next = this.display(account);
+    if (next.planUnavailable === planUnavailable) return;
+    this.lastAuth = next;
+    return next;
+  }
+
+  blocked() {
+    const { planUnavailable: _, ...account } = this.lastAuth ?? { state: "signedOut" };
+    this.noteAuth({ ...account, disconnectRequired: true });
+  }
+
+  private display(auth: AuthState): AuthState {
+    if (this.context.plan?.needsSignOut) return { ...auth, disconnectRequired: true };
+    if (this.context.plan?.needsSignIn) return { state: "signedOut" };
+    return auth.state === "connected" && this.context.plan?.planUnavailable ? { ...auth, planUnavailable: true } : auth;
   }
 
   private refreshAuth() {
     this.authRefresh ??= this.readAuth()
-      .then((auth) => this.noteAuth(auth))
-      .catch(() => {})
+      .then((auth) => this.noteAuth(this.display(auth)))
+      .catch(() => this.context.plan?.observe())
       .finally(() => (this.authRefresh = undefined));
   }
 
   async status(fresh = false): Promise<AuthState> {
-    const auth = await this.readAuth(fresh);
+    const auth = this.display(await this.readAuth(fresh));
     this.noteAuth(auth);
     return auth;
   }
@@ -90,8 +112,15 @@ export class Auth {
    * loopback callback must outlive idle exit. A sign-in he has already finished has no page to open.
    */
   async connect() {
-    const finishing = this.signIn?.phase === "verifying" || (this.signedIn && (await this.status(true)).state !== "signedOut");
-    if (finishing) fail("stale", "ChatGPT sign-in is already finishing.");
+    if (this.signIn?.phase === "verifying") fail("stale", "ChatGPT sign-in is already finishing.");
+    if (this.signedIn || this.context.plan?.needsSignOut) {
+      const current = await this.status(true);
+      if (this.context.plan?.needsSignOut) {
+        this.context.changed(current, false);
+        fail("authRequired", "Disconnect ChatGPT on this Mac before signing in again.");
+      }
+      if (current.state !== "signedOut") fail("stale", "ChatGPT sign-in is already finishing.");
+    }
     const url = await this.context.call(async (client) => {
       const hold = this.signIn ?? (await this.startSignIn(client));
       const relayed = await within(hold.link, SIGN_IN_URL_WAIT_MS);
@@ -132,7 +161,13 @@ export class Auth {
       const candidate = signInLink(state);
       if (candidate !== undefined) found(candidate);
       if (SIGN_IN_IN_PROGRESS.has(state.phase)) return;
-      if (state.phase === "succeeded" && this.signIn === hold) this.signedIn = true;
+      if (state.phase === "succeeded" && this.signIn === hold) {
+        this.signedIn = true;
+        if (this.context.plan?.needsSignIn) {
+          this.context.plan.signedIn();
+          void this.status(true).catch(() => this.context.plan?.observe());
+        }
+      }
       ended();
     };
     this.signIn = hold;
@@ -154,11 +189,19 @@ export class Auth {
   }
 
   async disconnect(): Promise<AuthState> {
+    this.releaseSignIn();
     this.signedIn = false;
-    await this.context.call(
+    const plan = this.context.plan;
+    const version = plan?.refusalVersion ?? 0;
+    const result = await this.context.call(
       (client) => client.call(client.rpc["provider.auth.logout"]({ instanceId: CODEX })),
       "Could not sign out.",
     );
-    return this.status(true);
+    if (result.phase !== "idle") return fail("unavailable", "Could not sign out. Try disconnecting again.");
+    const auth = await this.readAuth(true);
+    if (auth.state !== "signedOut") return fail("unavailable", "Could not confirm sign-out. Try disconnecting again.");
+    plan?.signedOut(version);
+    this.noteAuth(auth);
+    return auth;
   }
 }

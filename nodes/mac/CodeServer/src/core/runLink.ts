@@ -1,8 +1,10 @@
 import { join } from "node:path";
+import type { RunnerCommand, RunnerOutbound } from "../../../../../brain/src/core-contract.ts";
 import { CoreWire } from "../../../../../runner/src/core-wire.ts";
 import { PROTOCOL, RunnerError, type Command, type Down, type Folder } from "../../../../../runner/src/protocol.ts";
 import { SentFiles } from "./files.ts";
 import type { Host } from "./host.ts";
+import type { CodexRoute } from "../plan.ts";
 import { messageOf, type Run } from "./run.ts";
 
 const ENGINE = "codex";
@@ -35,6 +37,8 @@ export class RunLink {
   linked = false;
   /** The Brain has answered hello, so reports may go. */
   private welcomed = false;
+  private continuing = false;
+  private codex: CodexRoute;
   /** The Brain puts live words where they belong. An older one would add all of a message each time it is sent again. */
   private places = false;
   readonly sent = new Map<string, number>();
@@ -43,6 +47,8 @@ export class RunLink {
   private greeted = 0;
   /** Runs that took words since the Brain last said which of its orders nobody has answered. */
   readonly unsure = new Set<string>();
+  private readonly missed = new Set<string>();
+  readonly unmade = new Set<string>();
   private parts = "";
 
   constructor(context: Context) {
@@ -62,6 +68,7 @@ export class RunLink {
     this.info = { name, folders };
     this.merges = merges;
     this.linked = true;
+    this.continuing = false;
     this.parts = "";
     this.patience = ANSWER_MS;
     this.hello();
@@ -69,8 +76,15 @@ export class RunLink {
 
   disconnect() {
     this.linked = false;
+    this.missed.clear();
+    this.unmade.clear();
     this.welcomed = false;
     clearTimeout(this.timer);
+  }
+
+  planChanged(route: CodexRoute) {
+    this.codex = route;
+    this.hello();
   }
 
   live(runId: string, part: { readonly from: number; readonly text: string }) {
@@ -91,14 +105,41 @@ export class RunLink {
       this.context.host.log("core: dropped a message that isn't JSON");
       return false;
     }
+    const frame = message as RunnerOutbound;
+    const receipts = frame.type === "runner.ready" ? frame.receipts ?? [] : [];
+    const deliver = (order: RunnerCommand) => {
+      if (order.op !== "message") return true;
+      const { run, command } = order;
+      const owner = this.context.runs.get(run);
+      const journal = owner?.journal;
+      const spec = journal?.saved.spec;
+      const newFolder = spec && !spec.workspace;
+      if (this.missed.has(command) || journal?.saved.state === "failed" || owner?.held) {
+        receipts.push({ run, command });
+        return false;
+      }
+      const fresh = journal ? newFolder && journal.saved.state === "queued"
+        : frame.type === "runner.ready" && frame.commands.some((one) => one.op === "start" && one.run === run && !one.workspace);
+      if (!fresh) return true;
+      this.unmade.add(run);
+      return false;
+    };
+    if (frame.type === "runner.command" && !deliver(frame.command)) {
+      for (const { run, command } of receipts) this.receipt(run, command);
+      return true;
+    }
+    if (frame.type === "runner.ready") {
+      this.unmade.clear();
+      frame.commands = frame.commands.filter(deliver);
+    }
     const { down, up } = this.wire.down(message);
     for (const said of up) this.send(said);
-    for (const one of down) this.hear(one);
+    for (const one of down) this.hear(one, receipts);
     this.arm();
     return true;
   }
 
-  private hear(message: Down) {
+  private hear(message: Down, receipts: { run: string; command: string }[]) {
     switch (message.type) {
       case "again":
         return this.hello();
@@ -118,7 +159,9 @@ export class RunLink {
         this.unsure.clear();
         const stops = commands.filter(({ method }) => method === "run.stop");
         for (const command of [...stops, ...commands.filter((one) => !stops.includes(one))]) this.take(command);
+        for (const { run, command } of receipts) this.receipt(run, command);
         this.welcomed = true;
+        this.continuing = true;
         this.places = message.live === true;
         this.context.ready();
         this.patience = ANSWER_MS;
@@ -139,7 +182,7 @@ export class RunLink {
     const { name, folders } = this.info;
     const runs = [...this.context.runs.values()].flatMap(({ journal }) => (journal.live ? [{ runId: journal.runId, state: journal.saved.state, seq: journal.seq, seen: journal.saved.seen }] : []));
     const runner = { id: "", kind: "mac" as const, name, os: "", arch: "", cpus: 0, memoryMb: 0, parallel: this.context.host.parallel, engines: [ENGINE] };
-    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), files: true, runs })) this.send(said);
+    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), files: true, runs })) this.send({ ...said, codex: this.codex, receipts: true, queue_review: true, ...(this.continuing && { queue_continues: true }) });
     this.arm();
   }
 
@@ -180,6 +223,7 @@ export class RunLink {
   /** Sends what the Brain hasn't been sent of a run, each report on disk already. */
   report(run: Run) {
     if (!this.welcomed) return;
+    if (run.journal.saved.state !== "queued" && this.unmade.has(run.journal.runId)) return this.hello();
     if (this.holds(run)) return this.arm();
     const { journal } = run;
     const { runId } = journal;
@@ -189,6 +233,9 @@ export class RunLink {
     const flush = () => batch && this.send({ type: "runner.report", run: runId, seq: batch.seq, reports: batch.reports });
     for (const event of events) {
       for (const { reports } of this.wire.up({ type: "event", event })) {
+        if (run.held && event.kind === "state" && (event.data.state === "done" || event.data.state === "failed")) {
+          for (const report of reports as Record<string, unknown>[]) report.held = true;
+        }
         const size = JSON.stringify(reports).length;
         if (batch && (batch.reports.length >= REPORTS || batch.size + size > REPORTS_CHARS)) {
           flush();
@@ -202,6 +249,13 @@ export class RunLink {
     }
     flush();
     this.arm();
+  }
+
+  private receipt(run: string, command: string) {
+    const taken = this.context.runs.get(run)?.journal.saved.said.some(({ key }) => key === command);
+    this.unsure.add(run);
+    if (!taken) this.missed.add(command);
+    this.send({ type: "runner.accept", command, ...(!taken && { missed: true, error: "This didn't reach the task. Reconnect ChatGPT in Create and send it again." }) });
   }
 
   // ---- what the Brain asks
@@ -218,6 +272,8 @@ export class RunLink {
       reply({ error: { code: known ? error.code : "failed", message: messageOf(error) || "Remy couldn't do that on this computer." } });
     };
     try {
+      if (!this.continuing && command.method === "run.start" && "review" in command.params && !this.context.runs.has(command.params.runId))
+        throw new RunnerError("refused", "The Mac reconnected. Review the waiting messages again.");
       const result = this.context.perform(command);
       if (result instanceof Promise) result.then((value) => reply({ result: value }), refuse);
       else reply({ result });

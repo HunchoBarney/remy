@@ -156,6 +156,17 @@ export class CoreWire {
 
   private spec(start: Start): RunSpec | FolderSpec | string {
     const { workspace } = start;
+    if (start.review !== undefined && (!workspace || !this.folders || start.parent || start.files?.length || start.text)) return "Review the waiting messages on their original Mac.";
+    if (start.review !== undefined && workspace) {
+      const first = this.options.spec(workspace.id);
+      if (!first || !("thread" in first) || first.thread !== start.thread || first.workspace || !first.folder || first.folder !== start.folder)
+        return "Review the waiting messages in their original project folder on this Mac.";
+      if (start.resume_piece && (!first.context || first.context !== start.context || first.reportCheckout !== start.report_checkout ||
+          (first.pinned && (!start.base || first.base !== start.base))))
+        return "The original plan or its exact checkout changed. Check the plan before starting new work.";
+      const why = this.misplaced(start, this.folders?.find((one) => one.folder === first.folder));
+      if (why) return why;
+    }
     if (start.pinned && (!this.folders || workspace || start.include_uncommitted || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(start.base ?? ""))) return "This task needs the exact commit in its original folder.";
     const repos = start.project?.repos ?? [];
     const folder = workspace ? undefined : this.folders?.find((one) => one.folder === start.folder);
@@ -179,6 +190,7 @@ export class CoreWire {
       const base = workspace?.base ?? start.base;
       return {
         ...run, thread: start.thread, title: start.title,
+        ...(start.review !== undefined && { review: start.review, prompt: "", ...(start.resume_piece && { resumePiece: start.base ?? "" }) }),
         ...(!workspace && { folder: start.folder }), ...(repo && { repo }), ...(base && { base }), ...(workspace?.branch && { branch: workspace.branch }),
         ...(start.include_uncommitted && { includeUncommitted: true }),
         ...(start.pinned && { pinned: true }), ...(start.report_checkout && { reportCheckout: true }),

@@ -26,6 +26,8 @@ export interface Standing {
   readonly active: boolean;
   /** A message waits for its turn, which can begin. */
   readonly queued: boolean;
+  readonly held: boolean;
+  readonly paused: boolean;
   /** The engine was given a message, and what became of it isn't settled. */
   readonly sent: boolean;
   /** Agents it started still work. */
@@ -63,10 +65,13 @@ export interface Host {
   look(work: string): Standing | undefined;
   /** Whether this message is with its task already. */
   had(commandId: string): boolean;
+  showWaiting?(threadId: string): void;
+  parked(commandId: string): boolean;
+  park(threadId: string, words: readonly { commandId: string; text: string }[], error: unknown): void;
   /** `listed` is the repository that the Brain was told its folder has. */
   begin(message: Message & { readonly commandId: string }, place: Pick<FolderSpec, "folder" | "title" | "repo" | "base" | "pinned" | "includeUncommitted">, listed: string | undefined): Promise<Begun>;
   /** A turn of its own in a task that has none now. */
-  next(threadId: string, message: Message): Promise<Begun>;
+  next(threadId: string, message: Message, review?: (firstWaiting: boolean) => string | undefined, resumePiece?: string): Promise<Begun>;
   /** Adds to the turn that works now. */
   steer(threadId: string, commandId: string, text: string): Promise<void>;
   /** Settles what the engine was given and goes on with what waits. */

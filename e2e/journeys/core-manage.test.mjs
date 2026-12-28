@@ -133,6 +133,9 @@ test("nothing can be renamed or deleted offline, and a chat he was deleting come
 
 test("he renames a goal in Create with the keyboard, and deletes it once the work he stops has ended", async () => {
   const id = await elsewhere({ op: "project.create", project: { name: "Reading room", prefix: "READ", repos: [{ repo: "acme/room" }] } })
+  runner.folders.push({ folder: "room", name: "Reading room", repo: "acme/room" })
+  runner.hello()
+  await until("Reading room never opened", async () => (await all("project")).find((p) => p.id === id)?.folders.some((f) => f.folder === "room"))
   const thread = await elsewhere({ op: "thread.create", project: id, runner: mac, text: "Paint the reading corner" })
   const kept = await elsewhere({ op: "thread.create", project: id, runner: mac, text: "Oil the hinges" })
   await until("the work never started", () => runner.started.find((run) => run.thread === thread))
@@ -172,7 +175,7 @@ test("a goal stays, and says so, when the link goes while its work is being stop
 
 test("a goal with a plan takes a new name, and its chat goes with it", async () => {
   const project = (await all("project")).find(({ name }) => name === "Reading room").id
-  const plan = await elsewhere({ op: "plan.create", project, goal: "Open the garden door" })
+  const plan = await rig.cloud.priorPlan(rig.account, project, "Open the garden door", [{ id: "door", title: "Open it", text: "Open it", agent: "remy", runner: mac, after: [] }])
   const { thread } = await until("the plan never came to rest", async () => { const it = await one("plan", plan); return it.state !== "drafting" && !(await one("thread", it.thread))?.active && it })
   await goal("Reading room", /Open the garden door/)
   await pick("Goal options", "Delete")
@@ -192,10 +195,13 @@ test("a goal with a plan takes a new name, and its chat goes with it", async () 
 
 test("deleting a project says what goes, stops its work first, and keeps its bots, paused", async () => {
   const id = await elsewhere({ op: "project.create", project: { name: "Harbour Books shop", prefix: "SHOP", repos: [{ repo: "acme/shop" }] } })
+  runner.folders.push({ folder: "shop", name: "Harbour Books shop", repo: "acme/shop" })
+  runner.hello()
+  await until("The shop never opened", async () => (await all("project")).find((p) => p.id === id)?.folders.some((f) => f.folder === "shop"))
   const other = await elsewhere({ op: "project.create", project: { name: "Garden", prefix: "GARD", repos: [] } })
   const issue = await elsewhere({ op: "issue.create", issue: { title: "Sort the picture books", project: id } })
   const spared = await elsewhere({ op: "issue.create", issue: { title: "Plant the bulbs", project: other } })
-  const bot = await elsewhere({ op: "agent.create", agent: { name: "Shelver", instructions: "Keep the shelves in order.", tools: ["code"], project: id } })
+  const bot = await elsewhere({ op: "agent.create", agent: { name: "Shelver", instructions: "Keep the shelves in order.", tools: ["code"], project: id, runner: mac } })
   const thread = await elsewhere({ op: "thread.create", project: id, runner: mac, text: "Add a page for picture books" })
   await until("the work never started", () => runner.started.find((run) => run.thread === thread))
   await project("Harbour Books shop")

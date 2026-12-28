@@ -10,6 +10,8 @@ import { untrusted } from "../untrusted.ts";
 import { sum } from "../core/agents.ts";
 import { type Home as AgentHome, usageOf } from "../core/body.ts";
 import { GrantedApps, may, usesApps } from "../core/grants.ts";
+import { requireRoute, routeProblem } from "../core/subscription.ts";
+import { BRAIN_RUNNER } from "../core/states.ts";
 import type { Agent as CoreAgent, CoreCommand, Run as CoreRun } from "../core-contract.ts";
 import type { CallRecord } from "../phone/record.ts";
 import { ASKED_MS } from "../phone/store.ts";
@@ -78,6 +80,8 @@ export function agentHome(host: AgentHost, state: AgentState): AgentHome {
   };
   const client: AgentHome["client"] = async ({ run, scheduled, his }, waiting) => {
     const { home, install } = await state.coreSeat();
+    const { store, work } = host.core();
+    if (work.billing) requireRoute(routeProblem(store, store.need("thread", run.thread), { ...run, runner: BRAIN_RUNNER }));
     const watched = () => host.core().shown(run.thread);
     return keysClient(host.homeEnv, install, undefined, undefined, host.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
       { ...host.inLine(install, () => (his || watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core", work: run.root });

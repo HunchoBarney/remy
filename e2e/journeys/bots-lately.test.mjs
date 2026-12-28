@@ -1,11 +1,15 @@
 import assert from "node:assert/strict"
 import { EventEmitter, once } from "node:events"
 import { after, before, test } from "node:test"
+import { connectMac } from "../lib/runner.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
 let rig
-before(async () => { rig = await startRig({ next: true }) })
+before(async () => {
+  rig = await startRig({ next: true, brainVars: { RUNNERS: "on" } })
+  await connectMac(rig.mac)
+})
 after(async () => { await rig?.stop() })
 
 const macNames = ["Moved the design review", "Added the release reminder"]

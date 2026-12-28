@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { test } from "node:test"
 import { person } from "../lib/person.mjs"
-import { addPc } from "../lib/runner.mjs"
+import { addPc, connectMac, Runner } from "../lib/runner.mjs"
 import { startRig } from "../rig.mjs"
 
 const until = async (what, look) => { for (let tries = 0; tries < 200; tries++) { const found = await look(); if (found) return found; await new Promise((done) => setTimeout(done, 50)) } assert.fail(what) }
@@ -14,33 +14,43 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
   const second = "点検" + "AnotherUnbrokenTaskTitle".repeat(7)
   const third = "Check the archive"
   const reason = "The test fixture is missing."
-  const devicesRig = await startRig({ core: true, brainVars: { RUNNERS: "on" } })
+  const devicesRig = await startRig({ core: true, owner: true, brainVars: { RUNNERS: "on" } })
+  const deviceMac = devicesRig.makeMac("layout")
   let pc, who
   try {
+    await connectMac(devicesRig.mac)
+    const get = (query) => devicesRig.mac.ask({ type: "core.get", query })
+    await deviceMac.signIn((await devicesRig.invite()).code)
+    const write = deviceMac.write.bind(deviceMac)
+    deviceMac.write = (message) => write(message.type === "hello" ? { ...message, device: { kind: "mac", name: "Mac", computer: name } } : message)
+    const helper = deviceMac.runner = Object.assign(new Runner(deviceMac), { name, folders: [{ folder: "layout-fixture", name: folder }] })
+    await deviceMac.start()
+    await until("layout Mac never joined", () => deviceMac.features?.includes("runner.v1"))
+    helper.hello()
+    const id = await until("no managed route", async () => (await get({ op: "list", kind: "runner" })).changes.find(({ object }) => object.name === name && object.codex === "managed")?.object.id)
+    const project = await until("no layout project", async () => (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.folders.some((f) => f.runner === id && f.folder === "layout-fixture"))?.object.id)
     who = await person(devicesRig, { width: 1263, height: 686, dark: true })
     const page = who.page
     await who.go("Devices")
     await page.getByRole("button", { name: "Add a device", exact: true }).and(page.locator(":enabled")).waitFor()
-    pc = await addPc(devicesRig, name)
-    pc.folders = [{ folder: "layout-fixture", name: folder }]
-    pc.hello()
+    pc = await addPc(devicesRig, "Studio PC")
     const device = page.getByRole("navigation", { name: "Your devices" }).getByRole("button").filter({ hasText: name })
     await device.click()
     const group = (label) => page.getByRole("region", { name: label, exact: true })
     const active = (title) => group("Active tasks").getByRole("button").filter({ hasText: title })
     const recent = (title) => group("Recent tasks").getByRole("button").filter({ hasText: title })
     const focused = (row) => row.and(page.locator(":focus"))
-    const heading = page.getByRole("heading", { name, exact: true })
+    const heading = page.getByRole("heading", { name: "Mac (" + name + ")", exact: true })
     const folderLabel = group("Folders").getByText(folder, { exact: true })
     await folderLabel.waitFor()
     assert.ok(await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches))
 
     const begin = async (title) => {
-      const { made, error } = await devicesRig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "thread.create", runner: pc.id, title, text: title } })
+      const { made, error } = await devicesRig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "thread.create", runner: id, project, title, text: title } })
       assert.ok(made, error)
       return made
     }
-    const started = (id) => until("the PC never started " + id, () => pc.started.find((run) => run.thread === id))
+    const started = (id) => until("the Mac never started " + id, () => helper.started.find((run) => run.thread === id))
     const one = await started(await begin(first))
     const two = await started(await begin(second))
     const three = await begin(third)
@@ -49,7 +59,7 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     const working = (title) => active(title).getByText("Working", { exact: true })
     await working(first).waitFor()
     await working(second).waitFor()
-    assert.equal(pc.started.length, 2)
+    assert.equal(helper.started.length, 2)
 
     await who.go("Chat")
     const main = page.getByRole("main")
@@ -63,7 +73,7 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     await working(first).waitFor()
     await working(second).waitFor()
     await waiting.waitFor()
-    assert.equal(pc.started.length, 2, "the queued task must not start before a slot opens")
+    assert.equal(helper.started.length, 2, "the queued task must not start before a slot opens")
 
     const fits = async (label, width) => {
       await label.waitFor()
@@ -116,7 +126,7 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
         return scheduled
       }
     })
-    pc.report(one.run, { type: "state", state: "failed", reason })
+    helper.report(one.run, { type: "state", state: "failed", reason })
     const outcome = "Failed · " + reason
     const failed = group("Recent tasks").getByRole("button", { name: first + " " + outcome, exact: true })
     await failed.getByText(outcome, { exact: true }).waitFor()
@@ -151,7 +161,8 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
       assert.ok(before.listHeight >= before.rowHeight, "Your devices must have room for a complete device row while notices are up.")
       assert.ok(before.visible >= before.rowHeight - 1, "the focused or selected device remains visible when notices arrive")
       const other = list.getByRole("button").filter({ has: page.getByText("This Mac", { exact: true }) })
-      for (const row of [other, device]) {
+      const windows = list.getByRole("button").filter({ hasText: pc.name })
+      for (const row of [other, windows, device]) {
         await row.click()
         await row.and(page.locator('[aria-current="true"]')).waitFor()
         const picked = await measure(row)
@@ -176,13 +187,13 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     await failed.getByText(outcome, { exact: true }).waitFor()
     await active(second).focus()
     await focused(active(second)).waitFor()
-    pc.report(two.run, { type: "state", state: "done" })
+    helper.report(two.run, { type: "state", state: "done" })
     await recent(second).getByText("Done", { exact: true }).waitFor()
     await focused(recent(second)).waitFor()
 
     await device.focus()
     await focused(device).waitFor()
-    pc.report(last.run, { type: "message", text: "Archive checked." }, { type: "state", state: "done" })
+    helper.report(last.run, { type: "message", text: "Archive checked." }, { type: "state", state: "done" })
     await recent(third).getByText("Done", { exact: true }).waitFor()
     await focused(device).waitFor()
     await group("Active tasks").waitFor({ state: "hidden" })
@@ -198,8 +209,10 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     assert.equal(await notices.count(), 3, "all three notices stay live while the recent task opens")
     assert.ok(await releaseNotices.evaluate((release) => release()) >= 3, "hold Sonner's auto-close callbacks")
     await page.locator("[data-sonner-toast]").first().waitFor({ state: "detached" })
+    assert.equal(pc.started.length, 0)
   } finally {
     pc?.close()
+    await deviceMac.stop()
     await who?.close()
     await devicesRig.stop()
   }

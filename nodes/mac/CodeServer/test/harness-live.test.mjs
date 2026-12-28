@@ -1,9 +1,10 @@
 // Tasks while they run: adding to one, answering its questions, waiting for a place, and the agents it starts.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, test } from "node:test";
+import { describe } from "node:test";
+import { isolated } from "./isolated.mjs";
 import { agentTools, codexFrames, codexPids, descendants, isAlive, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
 import { plainRepo } from "./repos.mjs";
 
@@ -11,24 +12,22 @@ const RUNS_ON = "[replay:turn_interrupt] Run sleep 30, then answer.";
 const APPROVAL = "[replay:tool_call_read_only_on_request] Create .codex-probe-write-action.txt.";
 const SCENARIOS = "simple,turn_interrupt,tool_call_read_only_on_request,message_steering,plan_questions,subagent_v2,subagent_v2_approval";
 
-const scratches = [];
-const helpers = [];
 // Each test's engines go with it: together they take more memory than a computer has.
-afterEach(async () => {
+const { test, fixture } = isolated(() => ({ helpers: [], scratches: [] }), async ({ helpers, scratches }) => {
   for (const helper of helpers) helper.child.stdin.end();
-  await Promise.all(helpers.splice(0).map((helper) => helper.exited));
-  scratches.splice(0).forEach(removeScratch);
+  await Promise.all(helpers.map((helper) => helper.exited));
+  scratches.forEach(removeScratch);
 });
 const scratch = () => {
   const run = makeScratch();
-  scratches.push(run);
+  fixture().scratches.push(run);
   run.repo = plainRepo(run.root, "project");
   run.worktrees = join(run.root, "worktrees");
   return run;
 };
 const start = async (run, args = [], options = {}) => {
   const helper = startHelper(run, { ...options, env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...options.env }, args: ["--worktrees", run.worktrees, "--user-home", run.home, ...args] });
-  helpers.push(helper);
+  fixture().helpers.push(helper);
   await helper.ok("hello", { protocol: 1 }, 60_000);
   const { projectId } = await helper.ok("project.open", { path: run.repo });
   helper.task = (prompt, params = {}) => helper.ok("turn.start", { prompt, mode: "workspaceWrite", workspace: { projectId }, ...params }, 60_000);
@@ -45,13 +44,18 @@ const underWay = async (run) => {
   await until(() => codexFrames(run).some(({ direction, frame }) => direction === "out" && frame.method === "turn/started"), "the turn to begin");
   await sleep(1_000);
 };
+const holdNewThreads = (run) => {
+  const marker = join(run.root, "codex.ndjson.hold-threads");
+  writeFileSync(marker, "");
+  return () => unlinkSync(marker);
+};
 const reached = (run, text) => until(() => inputs(run).includes(text), `${text} at Codex`);
-const until = async (ready, label) => {
-  for (const end = Date.now() + 60_000; Date.now() < end; await sleep(50)) if (ready()) return;
+const until = async (ready, label, interval = 50) => {
+  for (const end = Date.now() + 60_000; Date.now() < end; await sleep(interval)) if (ready()) return;
   throw new Error(`timed out waiting for ${label}`);
 };
 
-describe("adding to a task", { timeout: 900_000 }, () => {
+describe("adding to a task", { timeout: 900_000, concurrency: 2 }, () => {
   test("a message for a task that is still being made joins its first one", async () => {
     const run = scratch();
     const helper = await start(run);
@@ -99,6 +103,15 @@ describe("adding to a task", { timeout: 900_000 }, () => {
         assert.notEqual(next, turnId);
         const again = await say("unread", "And this.");
         // Closing may still have answered it.
+        if (again.turnId !== next && again.turnId !== turnId) {
+          const { queue = [], sent = [], turnId: current } = saved().tasks[threadId];
+          console.error("Unread receipt after restart", {
+            listedCurrent: next === current, replyCurrent: again.turnId === current,
+            listedQueue: queue.findIndex((one) => one.turnId === next), replyQueue: queue.findIndex((one) => one.turnId === again.turnId),
+            listedSent: sent.some((one) => one.turnId === next), replySent: sent.some((one) => one.turnId === again.turnId),
+            starts: inputs(run).length,
+          });
+        }
         assert.ok(again.turnId === next || again.turnId === turnId);
         if (answered) assert.equal(again.turnId, turnId, "the first answer stays");
         assert.equal(await helper.ended(next), "completed");
@@ -128,9 +141,10 @@ describe("adding to a task", { timeout: 900_000 }, () => {
 
   test("what is revoked before the first list after a crash never runs, and neither does what comes later", async () => {
     const run = scratch();
-    let helper = await start(run, [], { env: { FAKE_CODEX_START_MS: "10000" } });
+    let helper = await start(run);
     const { threadId } = await helper.task(RUNS_ON);
     await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+    const release = holdNewThreads(run);
     const file = join(run.base, "harness", "state.json");
     const sends = [
       [() => helper.request("turn.message", { threadId, text: "Queue.", delivery: "queue", commandId: "queue" }, 60_000), ({ tasks }) => tasks[threadId].queue?.length === 1],
@@ -149,6 +163,8 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     process.kill(t3, "SIGKILL");
     endCodex(run);
     await helper.exited;
+    release();
+    assert.deepEqual(inputs(run), [RUNS_ON]);
 
     helper = await start(run);
     assert.deepEqual(await helper.ok("turn.revoke", { commandIds: ["steer", "queue", "launched", "making", "never"] }, 60_000), { stopped: true });
@@ -568,13 +584,31 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     const { turnId, threadId } = await helper.task("Begin.");
     assert.equal(await helper.ended(turnId), "completed");
     freeze(run);
+    const requestedAt = Date.now();
     const { turnId: cut } = await helper.say(threadId, "Next.", "steer");
     const file = join(run.base, "harness", "state.json");
     while (!JSON.parse(readFileSync(file, "utf8")).tasks[threadId].sent?.some((message) => message.turnId === cut)) await sleep(1);
     process.kill(t3Of(helper), "SIGKILL");
     endCodex(run);
     assert.equal(await helper.ended(cut), "crashed");
-    await reached(run, "Next.");
+    const crashedAt = Date.now();
+    try {
+      await reached(run, "Next.");
+    } catch (error) {
+      const { tasks, codexBlock } = JSON.parse(readFileSync(file, "utf8"));
+      const { turnId: current, outcome, sent = [], queue = [] } = tasks[threadId];
+      const stages = ["T3 exited unexpectedly", "T3 start failed", "launch failed", "RpcClientError", "queue:", "thread stream ended", "Could not read the provider"];
+      console.error("Unanswered T3 turn", {
+        crashMs: crashedAt - requestedAt, replayMs: Date.now() - crashedAt,
+        outcome, blocked: !!codexBlock, current: !current ? "none" : current === cut ? "original" : "other",
+        sent: sent.length, over: sent.filter((one) => one.over).length, queued: queue.length,
+        waiting: helper.events("turn.waits").length, turns: helper.events("turn.thread").length,
+        finishes: helper.events("turn.finished").map(({ params }) => params.outcome),
+        starts: inputs(run).length, codex: codexPids(run).length, alive: codexOf(run).length,
+        stages: stages.filter((stage) => helper.stderr.includes(stage)),
+      });
+      throw error;
+    }
     const { turnId: later } = await helper.say(threadId, "Go on.", "queue");
     assert.equal(await helper.ended(later), "completed");
     assert.deepEqual(inputs(run), ["Begin.", "Next.", "Go on."]);
@@ -597,23 +631,38 @@ describe("adding to a task", { timeout: 900_000 }, () => {
   for (const [stops, reopened] of [[undefined, false], ["first", false], ["second", false], ["first", true]]) {
     test(`a message T3 crashes on twice waits for him${stops ? `, who can stop it by its ${stops} turn` : ""}${reopened ? ", also after Remy was opened again" : ""}`, async () => {
       const run = scratch();
-      // Codex is still starting each time, so it never has the message.
-      const slow = { env: { FAKE_CODEX_START_MS: "4000" } };
-      let helper = await start(run, [], slow);
+      let helper = await start(run);
       const { turnId, threadId } = await helper.task("Begin.");
       assert.equal(await helper.ended(turnId), "completed");
       freeze(run);
+      const firstServer = t3Of(helper);
       const { turnId: once } = await helper.say(threadId, "Next.", "steer");
-      await sleep(1_000);
-      const crashT3 = async (turn) => {
-        process.kill(t3Of(helper), "SIGKILL");
+      const file = join(run.base, "harness", "state.json");
+      const crashT3 = async (turn, server) => {
+        await until(() => JSON.parse(readFileSync(file, "utf8")).tasks[threadId].sent?.some(({ turnId }) => turnId === turn), "the unread message to be recorded", 1);
+        process.kill(server, "SIGKILL");
         endCodex(run);
         assert.equal(await helper.ended(turn), "crashed");
       };
-      await crashT3(once);
+      const release = holdNewThreads(run);
+      await crashT3(once, firstServer);
       const { params } = await helper.event("turn.thread", (event) => event.threadId === threadId && ![turnId, once].includes(event.turnId), 60_000);
-      await sleep(1_000);
-      await crashT3(params.turnId);
+      try {
+        await until(() => codexFrames(run).some(({ direction }) => direction === "waiting"), "the replay to reach thread setup");
+      } catch (error) {
+        const { tasks, codexBlock } = JSON.parse(readFileSync(file, "utf8"));
+        const { outcome, sent = [], queue = [] } = tasks[threadId];
+        console.error("Replay before second crash", {
+          outcome, blocked: !!codexBlock, sent: sent.length, queued: queue.length,
+          finishes: helper.events("turn.finished").map(({ params }) => params.outcome),
+          codex: codexPids(run).length, starts: inputs(run).length, resumes: received(run, "thread/resume").length,
+          stages: ["T3 start failed", "launch failed", "RpcClientError", "queue:", "Could not read the provider"].filter((stage) => helper.stderr.includes(stage)),
+        });
+        throw error;
+      }
+      await crashT3(params.turnId, t3Of(helper));
+      release();
+      assert.deepEqual(inputs(run), ["Begin."]);
       await sleep(5_000);
       const { status, queue } = await helper.thread(threadId);
       assert.deepEqual([status, queue.map(({ text }) => text)], ["failed", ["Next."]]);
@@ -623,7 +672,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
       if (reopened) {
         await helper.ok("shutdown", {}, 60_000);
         await helper.exited;
-        helper = await start(run, [], slow);
+        helper = await start(run);
         assert.deepEqual((await helper.thread(threadId)).queue, queue);
       }
       if (stops) assert.equal((await helper.ok("turn.stop", { turnId: stops === "first" ? once : params.turnId }, 60_000)).stopped, true);
@@ -908,7 +957,7 @@ test("a helper started while a crashed one's engine still ends waits for that to
   earlier.child.kill("SIGKILL");
   await earlier.exited;
   const helper = startHelper(run, { args: ["--worktrees", run.worktrees] });
-  helpers.push(helper);
+  fixture().helpers.push(helper);
   const greeting = helper.ok("hello", { protocol: 1 }, 60_000);
   await until(() => helper.stderr.includes("already owns"), "the engine to be refused");
   signal("SIGCONT");

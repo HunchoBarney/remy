@@ -268,7 +268,7 @@ function answer({ store, agents, work }: Core, { thread, from, old }: Extract<Di
   const run = store.get("run", name);
   if (!run) return { state: "done", text: GONE };
   // It hasn't read everything he added yet, and that takes back what it asked before.
-  if (isActive(run) && !run.stopping && store.ordersFor(name).some(({ op }) => op === "message")) return undefined;
+  if (isActive(run) && !run.stopping && store.ordersFor(name).some(({ op }) => op === "message" || op === "receipt")) return undefined;
   const asked = store.all("request", { state: ["open"], thread }).find((request) => !old.includes(request.id) && (request.run ?? name) === name);
   if (asked) return asks(asked);
   if (run.stopping) return work.goesOn(name) ? undefined : { state: "done", text: "It's stopping." };

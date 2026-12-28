@@ -54,7 +54,7 @@ enum HarnessEvent: Sendable, Equatable {
     /// Waiting for a place, or nil once it has one.
     case queued(String, HarnessWait?)
     /// A message of the thread that went back to its queue, first there, and the turn it has now.
-    case waits(String, thread: String, text: String)
+    case waits(String, thread: String, text: String, model: String?)
     case workspace(String, HarnessWorkspace)
     case setup(String, HarnessStage)
     case child(HarnessChild)
@@ -75,7 +75,7 @@ enum HarnessEvent: Sendable, Equatable {
     /// The turn an event belongs to, for the events of one turn.
     var turn: String? {
         switch self {
-        case .turn(let turn, _), .step(let turn, _, _), .output(let turn, _, _), .question(let turn, _, _), .queued(let turn, _), .workspace(let turn, _), .setup(let turn, _), .waits(let turn, _, _): turn
+        case .turn(let turn, _), .step(let turn, _, _), .output(let turn, _, _), .question(let turn, _, _), .queued(let turn, _), .workspace(let turn, _), .setup(let turn, _), .waits(let turn, _, _, _): turn
         default: nil
         }
     }
@@ -101,7 +101,7 @@ enum HarnessEvent: Sendable, Equatable {
             }
         case "turn.waits":
             guard let turn = field("turnId"), let thread = field("threadId"), let text = params["text"]?.string else { return nil }
-            self = .waits(turn, thread: thread, text: text)
+            self = .waits(turn, thread: thread, text: text, model: field("model"))
         case "turn.step", "turn.output":
             guard let turn = field("turnId"), let text = params["text"]?.string else { return nil }
             self = name == "turn.step" ? .step(turn, field("id"), text) : .output(turn, field("id"), text)
