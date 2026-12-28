@@ -101,7 +101,7 @@ test("from a bot's page he asks it, runs it, gives it a time, renames it and del
   await page.getByRole("option", { name: "Every day" }).click()
   await main.getByLabel("Time").fill("06:15")
   await main.getByLabel("Time").press("Enter")
-  await me.sees(/Next run (today|tomorrow) at 6:15/)
+  await main.getByRole("region", { name: "Runs" }).getByText(/^Next on the schedule: (today|tomorrow) at 6:15\b/).waitFor({ state: "visible" })
 
   const manual = main.getByRole("button", { name: "Run now" })
   runner.codex = "limited"
