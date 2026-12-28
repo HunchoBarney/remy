@@ -386,7 +386,8 @@ function AskOptions({ props, composer, buttons }: {
 
 function WaitingMessages({ client, task, thread, blocked, policy }: { policy?: Thread["retryPolicy"]; client: CodeClient; task: CodeThread; thread: string; blocked: boolean }) {
   const offline = useCode(client, (state) => state.offline)
-  const run = useRun()
+  const store = useStore()
+  const retrying = useSyncExternalStore(store.subscribe, () => store.retrying(thread))
   const actions = useActions(client)
   const queue = task.queue!
   const models = useCode(client, (state) => state.models)
@@ -399,7 +400,7 @@ function WaitingMessages({ client, task, thread, blocked, policy }: { policy?: T
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const key = task.id + ":discard"
-  const pending = busy || actions.pending(key) || offline
+  const pending = busy || retrying || actions.pending(key) || offline
   const retry = async () => {
     if (blocked || pending || (missing && !model)) return
     setBusy(true)
@@ -412,7 +413,7 @@ function WaitingMessages({ client, task, thread, blocked, policy }: { policy?: T
           JSON.stringify(client.getSnapshot().models) !== JSON.stringify(models) || JSON.stringify(now.queue) !== JSON.stringify(queue))
         return setError("The waiting messages changed. Check them again.")
       const review = Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, "0")).join("")
-      await run({ type: "thread.retry", thread, review, ...(model && { model }) }, setError)
+      await store.run({ type: "thread.retry", thread, review, ...(model && { model }) }, setError)
     } catch {
       setError("Couldn’t confirm the retry. Check the task before trying again.")
     } finally { setBusy(false) }

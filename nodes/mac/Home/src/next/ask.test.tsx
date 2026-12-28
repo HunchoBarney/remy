@@ -375,7 +375,7 @@ it("keeps a reply private while reviewing or discarding the exact messages waiti
   let snapshot = { ...codeClient.getSnapshot(), offline: false, threads: [{ ...task, id: "other", core: "else", queue: [other] }, task] }
   const local: CodeClient = { getSnapshot: () => snapshot, send, subscribe: (notify) => { listeners.add(notify); return () => { listeners.delete(notify) } }, consumeOpen: () => {} }
   const threads: Work["threads"] = [{ id: "t", title: "Reader", agent: "patch", at: 1, runner_id: "mac", project: "app", state: "failed" }]
-  const { el, run, button, press, enter, type } = await open({ thread: "t", bar: "Mac" }, { threads, subscription: { macs: ["mac"] } }, [], local)
+  const { el, run, now, button, press, enter, type } = await open({ thread: "t", bar: "Mac" }, { threads, subscription: { macs: ["mac"] } }, [], local)
   const held = el.querySelector('[aria-label="Waiting messages"]')!
   expect([...held.querySelectorAll("li span")].map((one) => one.textContent)).toEqual([first.text, second.text])
   expect(el.textContent).not.toContain(other.text)
@@ -395,9 +395,18 @@ it("keeps a reply private while reviewing or discarding the exact messages waiti
     await act(async () => { for (const show of listeners) show() })
   }
   await replace([first])
+  let answer!: () => void
+  run.mockImplementationOnce(() => new Promise(resolve => { answer = () => resolve({}) }))
   await press("Retry this message")
   await act(() => vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2)))
   await replace([{ ...first, turnId: "replacement" }])
+  expect(button("Retry this message")!.disabled).toBe(true)
+  await now({ threads: [{ ...threads[0]!, state: "queued" }] })
+  await act(async () => answer())
+  expect(button("Retry this message")!.disabled).toBe(true)
+  await now({ threads })
+  expect(button("Retry this message")!.disabled).toBe(false)
+  expect(run).toHaveBeenCalledTimes(2)
   await press("Retry this message")
   await act(() => vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3)))
   expect(run.mock.calls[2]![0]).not.toEqual(run.mock.calls[1]![0])
