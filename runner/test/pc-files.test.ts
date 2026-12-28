@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs, { existsSync, readdirSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -696,3 +697,82 @@ test("a truncated duplicate of verified entries leaves no retired fingerprint", 
   assert.equal(retireProofs(root), true);
   assert.deepEqual(readdirSync(join(root, "local-copies")), []);
 });
+
+function interruptFirstWrite(t: TestContext) {
+  const one = fixture(t);
+  const { run, work, id, record, coming, path } = one;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const [source, dir, work, id, record, coming, path] = process.argv.slice(1);
+    const { download } = await import(source);
+    const copy = download({ dir, saved: { spec: { workspace: work } } }, id, coming, path);
+    copy.append(Buffer.from("first"));
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (file, data, options) => {
+      if (file !== record + ".next") return write(file, data, options);
+      fs.openSync(file, "wx", 0o600);
+      process.exit(71);
+    };
+    syncBuiltinESMExports();
+    copy.publish();
+  `, new URL("../src/pc-copy.ts", import.meta.url).href, run.dir, work, id, record, coming, path], { encoding: "utf8" });
+  assert.equal(child.status, 71, child.stderr);
+  assert.equal(existsSync(record), false);
+  assert.equal(existsSync(path), false);
+  assert.equal(readFileSync(coming, "utf8"), "first");
+  const info = statSync(record + ".next");
+  assert.ok(info.isFile() && info.size === 0 && info.nlink === 1);
+  return one;
+}
+
+for (const same of [false, true]) {
+  test(`a stopped first proof write allows another download of ${same ? "the same" : "a different"} file after restart`, async (t) => {
+    const { root, work, run, id, record, saved, coming, restart } = interruptFirstWrite(t);
+    const key = same ? id : "fil_" + randomUUID();
+    const next = new PcFiles(join(root, "files"), ({ read }) => {
+      next.got({ type: "file", read, data: Buffer.from("fresh").toString("base64") });
+    }, new Map([[work, run]]));
+    await next.bring({
+      work, runId: work, text: "Read", files: [{ id: key, name: "task.txt", type: "text/plain", size: 5 }],
+      signal: new AbortController().signal,
+    });
+    const published = join(root, "files", work, key, "task.txt");
+    assert.equal(readFileSync(published, "utf8"), "fresh");
+    assert.deepEqual(Object.keys(saved()), [key]);
+    assert.equal(existsSync(record + ".next"), false);
+    if (same) assert.throws(() => restart().forget([key]), /confirm/);
+    else restart().forget([key]);
+    assert.equal(existsSync(published), false);
+    assert.equal(existsSync(record), false);
+    assert.equal(readFileSync(coming, "utf8"), "first");
+    assert.throws(() => restart().forget([id]), /confirm/);
+    rmSync(coming);
+    restart().forget([id]);
+    assert.deepEqual(readdirSync(join(root, "files")), []);
+  });
+}
+
+for (const live of [true, false]) {
+  test(`an empty first stage can retire through ${live ? "runner removal" : "stopped sign-out retry"}`, (t) => {
+    const { root, record, coming, restart } = interruptFirstWrite(t);
+    const next = record + ".next";
+    if (live) restart().clear();
+    else {
+      const unlink = fs.unlinkSync;
+      const stop = t.mock.method(fs, "unlinkSync", (file: string) => {
+        if (file === next) throw new Error("busy");
+        unlink(file);
+      });
+      syncBuiltinESMExports();
+      try { assert.equal(retireProofs(root), false); } finally {
+        stop.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.equal(statSync(next).size, 0);
+      assert.equal(retireProofs(root), true);
+    }
+    assert.equal(existsSync(next), false);
+    assert.equal(readFileSync(coming, "utf8"), "first");
+  });
+}
