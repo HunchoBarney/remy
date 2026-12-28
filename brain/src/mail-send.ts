@@ -55,6 +55,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
   for (const id of [from.thread, from.forward]) if (id !== undefined && !gmailId(id)) throw new Refusal("That conversation is gone");
   for (const ids of [from.seen, from.shown]) if (ids !== undefined && (!Array.isArray(ids) || !ids.every(gmailId))) throw new Refusal("That message couldn't be read");
   if (from.draft !== undefined && (typeof from.draft !== "string" || !/^[\w-]{1,128}$/.test(from.draft))) throw new Refusal("That draft is gone");
+  if (draft && from.thread && !from.forward && from.opened !== undefined && (!from.draft || !gmailId(from.opened))) throw new Refusal("Open this draft again and check who it goes to");
   const to = emails(from.to, "To");
   const cc = emails(from.cc, "Cc").filter((one) => !to.includes(one));
   const bcc = emails(from.bcc, "Bcc").filter((one) => !to.includes(one) && !cc.includes(one));

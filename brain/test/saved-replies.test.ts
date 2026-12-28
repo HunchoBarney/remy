@@ -234,8 +234,8 @@ for (const change of ["none", "mapping", "revision", "duplicate", "copied", "inc
   for (const tool of ["GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_SEND_DRAFT"]) assert.equal(composio.of(tool).length, 0);
 });
 
-for (const cold of [false, true]) for (const action of ["save", "bound save", "send"]) for (const change of ["to", "cc", "bcc", "revision", "mapping", "incoming", "base", "missing", "wrong revision", "wrong draft"]) {
-  if (action === "send" && ["missing", "wrong revision", "wrong draft"].includes(change)) continue;
+for (const cold of [false, true]) for (const action of ["save", "bound save", "send"]) for (const change of ["to", "cc", "bcc", "revision", "mapping", "incoming", "base", "missing", "wrong revision", "invalid revision", "wrong draft"]) {
+  if (action === "send" && ["missing", "wrong revision", "invalid revision", "wrong draft"].includes(change)) continue;
   test(`a plain Mail reply chosen on Home, ${action} with edited recipients: ${change}, restarted: ${cold}`, async (t) => {
     const { say, compose, open, mine, composio, restart, mailed, out, sent } = await both(t);
     const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
@@ -261,6 +261,7 @@ for (const cold of [false, true]) for (const action of ["save", "bound save", "s
     const before = writes(), save = action !== "send", allowed = ["to", "cc", "bcc"].includes(change);
     const mail = compose(NEW, { key, ...edit, ...(change !== "missing" && { shown: ["a1"] }),
       ...(action === "bound save" && { draft }), ...(change === "wrong revision" && { opened: "a1" }),
+      ...(change === "invalid revision" && { opened: "?" }),
       ...(change === "wrong draft" && { draft: "another" }) });
     if (save) {
       const saved = await say({ type: "mail.draft.save", compose: mail, base });

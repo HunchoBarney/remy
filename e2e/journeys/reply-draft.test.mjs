@@ -37,8 +37,13 @@ const choose = async (t, scenario) => {
   if (deferred) {
     await page.addInitScript(() => {
       const idle = window.requestIdleCallback.bind(window)
-      window.waitingForMail = 0
-      window.requestIdleCallback = (run, options) => options?.timeout === 2000 ? --window.waitingForMail : idle(run, options)
+      const waiting = []
+      window.requestIdleCallback = (run, options) => options?.timeout === 2000 ? -waiting.push(run) : idle(run, options)
+      window.startMail = () => {
+        window.requestIdleCallback = idle
+        for (const run of waiting) idle(run, { timeout: 2000 })
+        return waiting.length
+      }
     })
     await page.reload()
   }
@@ -52,7 +57,7 @@ const choose = async (t, scenario) => {
       await page.getByRole("button", { name: /^Drafts/ }).first().click()
       await page.getByRole("button", { name: /^Inbox/ }).first().click()
     }
-    await page.locator("[aria-label=Conversations] [role=listitem]").filter({ hasText: "Contract redlines" }).first().click()
+    await page.locator("[aria-label=Conversations] [role=list]:not([aria-busy])").getByRole("button", { name: /Contract redlines/ }).first().click()
     await reader.getByRole("heading", { name: /Contract redlines/ }).waitFor()
   }
   const reader = page.locator("[data-mail-reader]"), writer = reader.locator("[data-mail-writer]"), box = writer.locator("textarea")
@@ -121,7 +126,6 @@ const choose = async (t, scenario) => {
   if (copy) assert.equal(choice.version, previous.saved)
   if (!bound && !copy) assert.equal(reads().length, 0)
   await dialog.getByRole("button", { name: "Keep this one" }).click()
-  if (deferred) assert.ok(await page.evaluate(() => window.waitingForMail < 0))
   if (release) release()
   await page.keyboard.press("Escape")
   await dialog.waitFor({ state: "hidden" })
@@ -164,6 +168,7 @@ for (const scenario of ["incoming", "deferred"]) test(`Keep this one on Home: re
   const before = reads().at(-1)?.seen ?? frames("feed.detail").findLast(({ item }) => item?.saved_reply?.gmail === BEGUN).item.seen
   assert.ok(before.length)
   const next = rig.services.deliver({ from: "Dana Wu <" + dana.to + ">", thread: dana.thread, subject: "Re: Contract redlines, need your OK", body: "Wait, can we set a new date?" })
+  if (scenario === "deferred") assert.ok(await page.evaluate(() => window.startMail()) > 0)
   await open()
   await resume(page)
   await reader.getByText(next.body).first().waitFor()
