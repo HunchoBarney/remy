@@ -116,6 +116,7 @@ test("People keeps the place in a long list when another area covers it", async 
       const top = el.getBoundingClientRect().top + el.clientTop
       return {
         offset: el.scrollTop,
+        max: el.scrollHeight - el.clientHeight,
         name: selected?.getAttribute("aria-label") ?? null,
         active: active !== null && active === selected?.id,
         inView: !!row && row.top >= top - 1 && row.bottom <= top + el.clientHeight + 1,
@@ -162,10 +163,30 @@ test("People keeps the place in a long list when another area covers it", async 
     await details.getByText("Quay buyer", { exact: true }).waitFor()
     const hiddenRename = await selection()
 
+    await list.evaluate(el => { el.scrollTop = 17_800 })
+    await paints(page)
+    const retained = list.getByRole("option", { name: /^Sample Rivera 450(?:,|$)/ })
+    await retained.click()
+    await details.getByText("Sample Rivera 450", { exact: true }).waitFor()
+    await paints(page)
+    const beforeShrink = await selection()
+    assert.ok(chosenInView(beforeShrink))
+    assert.match(beforeShrink.name, /^Sample Rivera 450(?:,|$)/)
+
+    await refreshReply(secondRename.slice(300))
+    await page.waitForFunction(max => {
+      const el = document.querySelector("[data-shell=contacts] [data-contact-list]")
+      return el && el.scrollHeight - el.clientHeight < max
+    }, beforeShrink.max)
+    await details.getByText("Sample Rivera 450", { exact: true }).waitFor()
+    await paints(page)
+    const shrunk = await selection()
+
     t.diagnostic(JSON.stringify({ first, before, returned, reused, plain, searched, unchanged, updated, reads: reads.length }))
     t.diagnostic(JSON.stringify({ beforeRename, visibleRename, visibleSamePlace, keyboard, beforeHiddenRename, hiddenRename }))
+    t.diagnostic(JSON.stringify({ beforeShrink, shrunk }))
 
-    assert.ok(await page.evaluate(key => localStorage.getItem(key)?.includes("Zzz Sample"), cache))
+    assert.ok(await page.evaluate(key => localStorage.getItem(key)?.includes("Sample Rivera 450"), cache))
     await away()
     entries = []
     mac.send({ type: "snapshot.clear" })
@@ -185,5 +206,9 @@ test("People keeps the place in a long list when another area covers it", async 
     assert.ok(chosenInView(visibleRename), "a visible selected row must stay in view and remain the active descendant after a same-ID rename")
     assert.match(visibleRename.name, /^Zulu Sample/)
     assert.ok(visibleRename.offset > beforeRename.offset + 5_500)
+    assert.ok(beforeShrink.offset > shrunk.max, "the roster shrinks past the old viewport")
+    assert.ok(chosenInView(shrunk), "a selected row that was in view must be revealed after the list clamps")
+    assert.match(shrunk.name, /^Sample Rivera 450(?:,|$)/)
+    assert.ok(shrunk.offset < shrunk.max)
   } finally { await me?.close(); await rig.stop() }
 })
