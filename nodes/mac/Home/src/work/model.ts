@@ -394,7 +394,7 @@ export type Command =
   /** Has Remy write it again, with what he wants different from `was`, the pieces he saw. */
   | { type: "plan.draft"; plan: string; text?: string; was: PlanDraftPiece[] }
   /** `was` is what he started from: a change made to it meanwhile is never written over. */
-  | { type: "plan.update"; plan: string; pieces: PlanDraftPiece[]; was: PlanDraftPiece[] }
+  | { type: "plan.update"; plan: string; expect?: number; pieces: PlanDraftPiece[]; was: PlanDraftPiece[] }
   /** Starts exactly these `pieces`, the ones he saw, and never twice. */
   | { type: "plan.start"; plan: string; expect?: number; pieces: PlanDraftPiece[] }
   /** Starts a blocked piece without what it waits for. */

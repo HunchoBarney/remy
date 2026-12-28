@@ -103,7 +103,7 @@ export class CorePress {
         return {}
       }
       case "plan.update": {
-        await this.inTurn(command.plan, () => this.host.change({ op: "plan.update", plan: command.plan, expect: this.seenPlan(command.plan, command.was).revision, pieces: command.pieces.map(draftOf) }))
+        await this.inTurn(command.plan, () => this.host.change({ op: "plan.update", plan: command.plan, expect: this.seenPlan(command.plan, command.was, command.expect).revision, pieces: command.pieces.map(draftOf) }))
         return {}
       }
       case "plan.start": {
