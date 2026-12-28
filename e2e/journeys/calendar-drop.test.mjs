@@ -153,7 +153,7 @@ test("a read already on its way when he drops it never puts it back", async () =
   assert.ok(behind, "no read was on its way")
   const places = await seen()
   assert.equal(places.length, 1, places.join(" | "))
-  assert.ok(places[0].includes(says(was + HOUR)), places[0])
+  assert.ok(places[0].startsWith(`Morning swim, ${says(was + HOUR)} to ${says(was + 2 * HOUR)}, `), places[0])
 })
 
 for (const pause of [0, 500, 1_000, 1_500]) test(`two moves ${pause} ms apart leave one true message, and its Undo works`, async () => {
