@@ -89,7 +89,9 @@ const choose = async (t, scenario, cached) => {
     assert.ok(seed.opened && seed.version)
     if (cached === "subjectless") for (const one of rig.services.world.gmail.all) if (one.threadId === dana.thread) one.subject = ""
     await open()
-    const held = reads().at(-1)
+    const held = await until("Mail didn't read the saved thread", () => reads().at(-1))
+    await reader.getByRole("status", { name: "Loading conversation" }).waitFor({ state: "hidden" })
+    assert.ok(held.messages.some((one) => one.id === seed.opened && one.draft === seed.draft))
     assert.deepEqual([held.saved, held.saved_draft, held.saved_opened, await box.count()], [seed.version, seed.draft, undefined, 0])
     if (cached === "subjectless") assert.equal(held.subject, "")
     await me.go("Home")
