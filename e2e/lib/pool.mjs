@@ -205,6 +205,7 @@ export async function startPool({
     reducedMotion = "reduce",
     thinks = 30,
     streamMs = 8,
+    setUpModel,
     mailbox = "usual",
     calendarRole,
     waitForNext = true,
@@ -222,6 +223,7 @@ export async function startPool({
     mkdirSync(sessionDir, { recursive: true })
 
     const model = makeModel({ thinks })
+    setUpModel?.(model)
     const [services, inviteRes] = await Promise.all([
       makeServices({ model, mailbox, prefix: `s${id}_`, streamMs, cachedWorld: true, log: (line) => log(`net[${id}] ${line}`) }),
       owner ? cloud.admin("/admin/owner-code", { method: "POST" }) : cloud.admin("/admin/invites", { method: "POST", body: { name } }),
