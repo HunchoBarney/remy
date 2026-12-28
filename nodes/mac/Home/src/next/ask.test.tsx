@@ -665,3 +665,15 @@ it("does not guess the saved checkout after reopening New chat even when it stil
   expect(h.button("Send")!.disabled).toBe(false)
   await confirmMac(await reopenNewChat(h, checkout(folderId), codeClient))
 })
+
+it("keeps a bot’s saved project and Mac separate from New chat selection", async () => {
+  const h = await open({ place: "bot:builder", agent: "builder", quiet: true }, {
+    ...checkout(folderId),
+    agents: [{ id: "builder", name: "Builder", kind: "code", role: "Build", face: 1, instructions: "Check the build", project: "demo", runner_id: "mac" }],
+  })
+  await h.type(review)
+  expect(h.button("Runs on Studio")).toBeDefined()
+  await h.enter()
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.start", agent: "builder", project: "demo", runner: "mac", text: review })
+})

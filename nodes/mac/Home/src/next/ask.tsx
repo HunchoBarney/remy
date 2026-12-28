@@ -225,10 +225,10 @@ function choice(id: string, coder?: Coder, project?: Project, agent?: Agent) {
   return runner
 }
 
-function chosen(work: Work, draft: Kept, patch: Partial<Kept>, given?: string) {
+function chosen(work: Work, draft: Kept, patch: Partial<Kept>) {
   if (!("agent" in patch || "project" in patch)) return patch
   const next = { ...draft, ...patch }
-  const who = work.agents.find((a) => a.id === (next.agent ?? given))
+  const who = work.agents.find((a) => a.id === next.agent)
   const project = work.projects.find((p) => p.id === (next.project === undefined ? who?.project : next.project))
   const agent = who ?? taker(work, project?.id)
   if (!work.subscription || !project || !isCoding(project, agent)) return { ...patch, runner: undefined }
@@ -286,7 +286,7 @@ function targets(work: Work, draft: Kept, { thread, about, agent: given, project
   const devices = available(work, agent, project?.id)
   const on = (id: string) => choice(id, devices.find((c) => c.id === id), project, agent)
   const current = picked ? devices.find((c) => c.id === picked.id) : codes ? coderFor(devices, project, agent) : undefined
-  const direct = !thread && !about && !home && !team && !onProject
+  const direct = !thread && !about && !given && !home && !team && !onProject
   const unverified = direct && !draft.sent && project && current?.offered && !refusal(current, project) &&
     (!picked || checkouts.get(picked) !== checkout(current, project))
   const coder = unverified ? undefined : current
@@ -297,7 +297,7 @@ function targets(work: Work, draft: Kept, { thread, about, agent: given, project
 }
 
 function useAskComposer(props: AskProps) {
-  const { place, thread, agent: given, about, running, team, bar, onStarted, onPlanned, onProject } = props
+  const { place, thread, about, running, team, bar, onStarted, onPlanned, onProject } = props
   const work = useWork()
   const run = useRun()
   const store = useStore()
@@ -333,7 +333,7 @@ function useAskComposer(props: AskProps) {
       : codes ? refusal(coder, project) : project ? OPEN_FOLDER : "Choose a coding agent and a project open on your Mac.")
     : !codes || (coder ? sent : work.coders.length > 0) ? undefined : refusal(coder, project)
   const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, sent: undefined, pressed: undefined,
-    ...(direct ? chosen(work, d, patch, given) : patch) }))
+    ...(direct ? chosen(work, d, patch) : patch) }))
   /** Picking what is already there leaves the press as it was. */
   const pick = (patch: Partial<Kept>, same: boolean) => (same && (!stale || unverified) ? setDraft((d) => ({ ...d, ...patch })) : edit(patch))
   /** An issue brings its own project, so it doesn't stay in another. */
