@@ -70,8 +70,8 @@ export interface Thread extends Row {
   about?: About;
   workspace?: Workspace;
   pin?: { project: string; runner: string; folder: string; repo?: string; refused?: true } & (
-    | { head: string; pair?: never }
-    | { pair: PlanPair; head?: never }
+    | { head: string; pair?: never; partial?: { run: string; failed: string } }
+    | { pair: PlanPair; head?: never; partial?: never }
   );
   /** Where its runs execute, over its agent's own. */
   runner?: string;

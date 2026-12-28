@@ -1,4 +1,5 @@
 import type { FolderCheckout, Plan, PlanInput, PlanPiece, Run, Thread } from "../core-contract.ts";
+import { lastEnd } from "./last-end.ts";
 import { BRAIN_RUNNER } from "./states.ts";
 import type { CoreStore } from "./store.ts";
 
@@ -23,10 +24,14 @@ export function completedCheckout(store: CoreStore, run: Run, checkout: FolderCh
     && (!run.repo || run.repo.toLowerCase() === thread.workspace.repo?.toLowerCase()));
 }
 
-export function planInput(store: CoreStore, plan: Plan, piece: PlanPiece): Pin | string | undefined {
+export function planInput(store: CoreStore, plan: Plan, piece: PlanPiece, manual = false): Pin | string | undefined {
   if (piece.runner === BRAIN_RUNNER) return;
   const parents = [...new Set(piece.after)].flatMap((id) => plan.pieces.find((one) => one.id === id && one.runner !== BRAIN_RUNNER) ?? []);
-  if (parents.length > 1 && parents.some((one) => one.state !== "done")) return "Finish all the coding tasks first. A partial checkout can't be tested together.";
+  if (piece.after.some((id) => !plan.pieces.some((one) => one.id === id))) return "An earlier task is missing. Check the plan before starting new work.";
+  const failed = parents.find((one) => one.state === "failed");
+  if (parents.length > 1 && parents.some((one) => one.state !== "done") &&
+      !(manual && failed && parents.length === 2 && piece.after.length === 2 && parents.some((one) => one.state === "done")))
+    return "Finish all the coding tasks first. A partial checkout can't be tested together.";
   const inputs: PlanInput[] = [];
   const different = "These tasks finished on different revisions. Combine their changes in one commit and start a new plan from it.";
   let pin: Pin | undefined;
@@ -45,28 +50,36 @@ export function planInput(store: CoreStore, plan: Plan, piece: PlanPiece): Pin |
     pin = { project: plan.project, runner: piece.runner, folder, repo, head };
   }
   const [a, b] = inputs;
-  if (!pin || !a || inputs.every(({ head }) => head === a.head)) return pin;
-  if (!b || inputs.length !== 2 || a.run === b.run || piece.after.length !== 2) return different;
+  if (!pin || !a || (!failed && inputs.every(({ head }) => head === a.head))) return pin;
+  if (piece.after.length !== 2 || parents.length !== 2) return different;
+  const changed = "The earlier tasks changed. Check their original plan and folder.";
+  let failure: string | undefined;
   for (const parent of parents) {
-    const run = store.need("run", parent.finished!);
-    const thread = store.get("thread", run.thread);
-    if (!thread || thread.plan !== plan.id || thread.project !== plan.project || thread.runner !== piece.runner ||
-        thread.agent !== parent.agent || run.agent !== parent.agent || run.state !== "done" || run.stopping ||
-        !completedCheckout(store, run, run.checkout!)) return "The earlier tasks changed. Check their original plan and folder.";
+    const thread = parent.thread && store.get("thread", parent.thread);
+    if (!thread || thread.plan !== plan.id || thread.project !== plan.project || parent.runner !== piece.runner || thread.runner !== piece.runner || thread.agent !== parent.agent) return changed;
+    const id = parent === failed ? lastEnd(store, thread.id)?.id : parent.finished;
+    const run = id && store.get("run", id);
+    if (!run || run.thread !== thread.id || run.runner !== piece.runner || run.agent !== parent.agent || run.state !== parent.state ||
+        run.stopping || !run.sent || run.started_at === undefined || run.planPlace?.folder !== pin.folder) return changed;
+    if (parent === failed) failure = run.id;
+    else if (!run.checkout || !completedCheckout(store, run, run.checkout)) return changed;
   }
-  return { project: plan.project, runner: piece.runner, folder: pin.folder, repo: pin.repo, pair: [a, b] };
+  const place = { project: plan.project, runner: piece.runner, folder: pin.folder, repo: pin.repo };
+  if (failure) return { ...place, head: a.head, partial: { run: a.run, failed: failure } };
+  if (!b || a.run === b.run) return different;
+  return { ...place, pair: [a, b] };
 }
 
 export function pairChanged(store: CoreStore, thread: Thread, run: Run): string | undefined {
   const pin = thread.pin;
-  if (!pin?.pair) return;
+  if (!pin?.pair && !pin?.partial) return;
   const plan = thread.plan && store.get("plan", thread.plan);
   const piece = plan && plan.pieces.find((one) => one.thread === thread.id);
-  const current = plan && piece && planInput(store, plan, piece);
+  const current = plan && piece && planInput(store, plan, piece, !!pin.partial);
   if (!plan || !piece || plan.state !== "started" || plan.project !== thread.project || thread.agent !== run.agent ||
-      piece.agent !== run.agent || thread.runner !== run.runner || piece.runner !== run.runner || thread.base ||
+      piece.agent !== run.agent || thread.runner !== run.runner || piece.runner !== run.runner || thread.base !== pin.head ||
       !current || typeof current === "string" || current.folder !== pin.folder || current.repo !== pin.repo ||
-      JSON.stringify(current.pair) !== JSON.stringify(pin.pair)) return "The original plan or its two checkouts changed. Check the plan before starting new work.";
+      current.head !== pin.head || JSON.stringify(current.partial) !== JSON.stringify(pin.partial) || JSON.stringify(current.pair) !== JSON.stringify(pin.pair)) return "The original plan or its inputs changed. Check the plan before starting new work.";
 }
 
 export function unavailable(store: CoreStore, pin: Pin, runner?: string, project?: string): string | undefined {

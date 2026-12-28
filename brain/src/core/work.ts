@@ -354,6 +354,9 @@ export class Work {
     // What he asked for himself follows what he allows by now. What an agent asked for never gets more than that agent had.
     const access = this.mayWrite(thread, agent) && (run.access === "write" || !run.parent) ? "write" : "read";
     const files = this.files.of(run);
+    if (thread.pin?.partial && (!settled || run.retry)) {
+      store.append(thread.id, { type: "step", step: "partial:" + run.id, title: this.plans.partial(thread), state: "done" }, run.id);
+    }
     const context = [issue ? this.brief(issue) : "", this.plans.brief(thread)].filter(Boolean).join("\n\n");
     this.order(store.set("run", run, { sent: true, reason: undefined, access, planPlace: place }), {
       op: "start", thread: thread.id, title: run.title, text: this.files.words(run, store.body(run.id)), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
