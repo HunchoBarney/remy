@@ -1,7 +1,7 @@
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { RunnerError, checkFiles, type Command, type Folder, type FolderSpec } from "../../../../../runner/src/protocol.ts";
 import type { MergeOffer } from "../harness/merge.ts";
-import { messageTexts, newTurnId } from "../harness/state.ts";
+import { messageTexts, newTurnId, type Sent, type State } from "../harness/state.ts";
 import { ProtocolError } from "../protocol.ts";
 import { Diffs } from "./diffs.ts";
 import type { Begun, Host, Standing } from "./host.ts";
@@ -1081,9 +1081,19 @@ export class CoreRuns {
     run.journal.add("state", { state: "queued" });
   }
 
+  replayTurn(threadId: string, state: State, message: Sent) {
+    return this.at(threadId)?.replayTurn(state, message);
+  }
+
+  dispatching(threadId: string, pending: boolean) {
+    const run = this.at(threadId);
+    if (run) run.inFlight = pending;
+  }
+
   /** The engine has its message, so the place it works in is settled. `same` when that is the message of a turn that lost the engine. */
   launched(threadId: string, same = false) {
     const run = this.at(threadId);
+    if (run) run.inFlight = false;
     const at = run && this.look(run);
     if (!run || !at) return;
     run.guard(() => {

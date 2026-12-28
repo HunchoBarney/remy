@@ -345,7 +345,11 @@ export abstract class TurnEngine {
       return rejected(error);
     }
     this.checkFolder(turn);
-    return send();
+    const task = this.harness?.task(turn.threadId);
+    const pinned = task && this.harness?.needsPin(task, turn.turnId, turn.messageId);
+    const reply = send();
+    if (pinned) this.core?.dispatching(turn.threadId, true);
+    return reply;
   }
 
   protected async launchThread(client: T3Client, turn: Turn, projectId: ProjectId, modelSelection: ModelSelection, prompt: string, title: string) {
@@ -485,6 +489,7 @@ export abstract class TurnEngine {
       return turn.finish("failed");
     }
     turn.sent = true;
+    this.core?.dispatching(threadId, false);
     // Without an answer T3 may have the message or not. It is settled like after any crash, never dropped.
     let unanswered = false;
     try {
@@ -502,6 +507,7 @@ export abstract class TurnEngine {
       }, "Could not start the turn.");
     } catch (error) {
       this.diagnostics.log(`launch failed: ${messageOf(error)}`);
+      if (!unanswered) this.core?.dispatching(threadId, false);
       if (!this.shutdownResult && !unanswered) this.note(() => harness.overSent(threadId, { messageId: turn.messageId }));
       turn.preparing = undefined;
       if (turn.stopRequested || signal.aborted) return turn.finish("stopped");

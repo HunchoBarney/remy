@@ -353,7 +353,8 @@ export class Harness {
           !last || last.revoked || last.threadId !== task.threadId || typeof last.turnId !== "string" || task.queue?.length || task.sent?.length) {
         return refuse("unknownBase", "Check both completed tasks in their original folder.");
       }
-      const turnId = task.turnId === recoveryTurn ? recoveryTurn : last.turnId;
+      const replayed = task.turnId?.startsWith(recoveryTurn + "-") && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(task.turnId.slice(recoveryTurn.length + 1));
+      const turnId = task.turnId === recoveryTurn || replayed ? task.turnId! : last.turnId;
       const ended = head === null ? task.outcome && task.outcome !== "completed" && task.outcome !== "stopped" : task.outcome === "completed";
       if (task.turnId !== turnId || !ended || !task.ready || !task.launched ||
           task.projectId + "." + task.repository !== folder)

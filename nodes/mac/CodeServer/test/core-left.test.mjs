@@ -887,6 +887,7 @@ function checkedMac(mac) {
       "orchestration.getThreadProjection": ({ threadId }) => ({ type: "read", threadId }),
       "orchestration.dispatchCommand": (command) => command,
       "orchestration.launchThread": (command) => command,
+      "orchestration.forceStopThread": ({ threadId }) => ({ type: "force", threadId }),
       "server.getConfig": () => gate.config ? gate.config() : catalog(gate.cached),
       "server.refreshProviders": () => { gate.checking = true; return gate.pending ?? catalog(gate.fresh); },
       "provider.auth.logout": () => { account = { status: "unauthenticated" }; return { phase: "idle" }; },
@@ -897,11 +898,16 @@ function checkedMac(mac) {
     call: async (command) => {
       if (command.type === "read" && gate.unknown?.(command.threadId)) throw new Error("No orchestration projection exists for thread " + command.threadId + ".");
       if (command.type === "read") return { thread: { projectId: "p", runtimeMode: "approval-required" }, runs: [] };
+      if (command.type === "force") {
+        gate.stopped = command.threadId;
+        return gate.active.finish("stopped");
+      }
       if (command.type === "run.interrupt") return gate.active.finish("stopped");
       if (command.dispatchMode?.type === "steer_active") actual.push(["steer", command.text]);
       if (!command.modelSelection) return command;
       actual.push([command.initialMessage?.text ?? command.text, command.modelSelection.model, git(mac.state.task(command.threadId).path, "rev-parse", "HEAD")]);
       gate.onSend?.(command);
+      return gate.reply?.(command);
     },
   };
   adapter.call = (go) => go(client);
@@ -1168,7 +1174,8 @@ const linkedReview = (check) => trial({ task: undefined }, async (mac, again) =>
 for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "stop", "one stopped", "unsupported", "partial", "follow-up",
   "automatic recovery", "later work before Retry", "later work before Start anyway", "changed during Retry",
   "partial during setup", "partial during Retry", "partial after launch", "partial unsupported",
-  "pair after launch", "pair before running report"]) {
+  "pair after launch", "pair before running report", "launch pending", "dispatch pending", "stop pending",
+  "unread replay", "adopt running", "partial then stopped", "partial then failed"]) {
   test("two builders feed one pinned tester: " + scenario, (t) =>
     linkedReview(async ({ brain, project, agent, mac, folder, starts, actual, gate, restart }) => {
       const assertion = [
@@ -1255,6 +1262,32 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         };
       }
       const follow = scenario === "follow-up", recover = scenario === "automatic recovery";
+      const pending = scenario.endsWith(" pending"), stopping = scenario === "stop pending";
+      const unread = scenario === "unread replay", adopt = scenario === "adopt running";
+      let interrupted, received, release;
+      if (pending) {
+        gate.unknown = (id) => scenario !== "dispatch pending" || mac.state.task(id)?.title !== "Task C";
+        gate.reply = (command) => {
+          if (mac.state.task(command.threadId).title !== "Task C") return;
+          received = command;
+          return new Promise((resolve) => { release = resolve; });
+        };
+      }
+      if (unread || adopt) {
+        const interrupt = (task) => {
+          interrupted = task;
+          return new Promise(() => {});
+        };
+        const project = mac.adapter.ensureProject;
+        if (unread) mac.adapter.ensureProject = (...args) => {
+          const task = mac.state.tasks.find((one) => one.path === args[1] && one.title === "Task B");
+          return task ? interrupt(task) : project(...args);
+        };
+        else gate.reply = ({ threadId }) => {
+          const task = mac.state.task(threadId);
+          if (task.title === "Task B") return interrupt(task);
+        };
+      }
       if (follow || recover) {
         const launch = gate.onLaunch;
         mac.core.host.steer = async () => { throw new Error("This turn cannot take a message."); };
@@ -1272,6 +1305,29 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         await brain.wait("no pair support", () => !brain.get("runner", pieces()[0].runner).plan_pairs);
       }
       brain.change({ op: "plan.start", plan: plan.id, expect: current().revision });
+      if (unread || adopt) {
+        await until(() => interrupted);
+        await brain.wait("A finished before helper exit", () => pieces()[0].state === "done");
+        const thread = pieces()[1].thread;
+        const [run] = brain.runs(thread);
+        const [{ messageId, turnId }] = interrupted.sent;
+        assert.deepEqual([mac.saved(run.id).started, mac.saved(run.id).state, actual.length], [true, "queued", unread ? 1 : 2]);
+        const recovered = await restart((next, probe) => {
+          if (adopt) next.adapter.conversation = async () => ({ ...NOTHING, runs: [{ id: "already", userMessageId: messageId, status: "running" }] });
+          install(next, probe.gate);
+          next.core.host.combine = combiningOn(next.core.host.combine);
+        });
+        mac = recovered.helper;
+        assert.equal((await brain.ended(run.id)).state, "done");
+        assert.equal(brain.runs(thread).length, 1);
+        assert.deepEqual(mac.saved(run.id).said, []);
+        assert.equal(mac.state.command("core:" + run.id).turnId, turnId);
+        assert.notEqual(builders.B.turnId, turnId);
+        assert.equal(builders.B.sent[0].messageId, messageId);
+        assert.ok(builders.B.sent[0].from.includes(turnId));
+        assert.ok(!recovered.actual.some(([text]) => text.endsWith("Go on.")));
+        actual = recovered.actual;
+      }
       if (recover) {
         await until(() => gate.active);
         const thread = pieces()[1].thread;
@@ -1360,6 +1416,34 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         assert.equal(head(tester.path), evidence.C.revision);
         turn.finish("completed");
       };
+      if (pending) {
+        await until(() => received);
+        const [run] = brain.runs(pieces()[2].thread);
+        assert.equal(received.type ?? "launch", scenario === "dispatch pending" ? "message.dispatch" : "launch");
+        const launch = gate.onLaunch;
+        const revision = actual.at(-1)[2];
+        await laterWork(pieces()[1], mac, gate);
+        const link = mac.core.link, count = brain.heard.length;
+        link.hello();
+        await until(() => link.welcomed && brain.heard.length > count);
+        const hello = brain.heard.slice(count).find((one) => one.type === "runner.hello");
+        const held = hello.runs.find((one) => one.run === run.id);
+        assert.deepEqual([held.active, held.in_flight, held.launched], [true, true, undefined]);
+        assert.deepEqual([brain.get("run", run.id).state, brain.get("run", run.id).started_at, mac.saved(run.id).state, mac.saved(run.id).stopping], ["queued", undefined, "queued", undefined]);
+        if (stopping) {
+          gate.hold = true;
+          brain.change({ op: "run.stop", run: run.id });
+          await until(() => mac.saved(run.id).stopping);
+        } else gate.onLaunch = launch;
+        release();
+        assert.equal((await brain.ended(run.id)).state, stopping ? "stopped" : "done");
+        assert.equal(head(mac.state.task(received.threadId).path), revision);
+        assert.equal(gate.stopped, stopping ? received.threadId : undefined);
+        if (stopping) {
+          assert.deepEqual([actual.length, evidence.C, pieces()[2].state], [4, undefined, "stopped"]);
+          return;
+        }
+      }
       if (afterLaunch && !partial) await whileRunning(mac, gate, pieces()[1]);
       await brain.wait("dependent settled", () => ["done", "blocked", "stopped", "failed"].includes(pieces()[2].state));
       let sent = actual, helper = mac;
@@ -1376,6 +1460,36 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         if (scenario === "partial unsupported") {
           assert.throws(() => brain.change({ op: "plan.go", plan: plan.id, piece: "C" }), /Update Remy/);
           assert.equal(pieces()[2].thread, undefined);
+          return;
+        }
+        if (scenario.startsWith("partial then ")) {
+          gate.hold = true;
+          brain.change({ op: "plan.go", plan: plan.id, piece: "C" });
+          const thread = pieces()[2].thread;
+          const [first] = brain.runs(thread);
+          await brain.wait("partial running", () => brain.get("run", first.id).state === "running" && gate.active);
+          const outcome = scenario.split(" ").at(-1);
+          if (outcome === "stopped") brain.change({ op: "run.stop", run: first.id });
+          else gate.active.finish("failed");
+          assert.equal((await brain.ended(first.id)).state, outcome);
+          const { pin, workspace } = brain.get("thread", thread);
+          assert.deepEqual([actual.length, pin.head, workspace.base, evidence.C.exit], [3, evidence.A.revision, evidence.A.revision, 1]);
+          assert.ok(pin.partial && !pin.pair);
+          assert.equal(pieces()[2].state, outcome);
+          gate.hold = false;
+          gate.onLaunch = undefined;
+          const text = "Explain the previous result without running anything.";
+          brain.change({ op: "thread.send", thread, text });
+          const next = brain.runs(thread).find((one) => one.id !== first.id);
+          assert.equal((await brain.ended(next.id)).state, "done");
+          const order = starts.find((one) => one.run === next.id);
+          assert.deepEqual([order.workspace.id, order.workspace.base, order.partial, order.pair, order.context], [workspace.id, pin.head, undefined, undefined, undefined]);
+          const [prompt, model, revision] = actual.at(-1);
+          assert.deepEqual([actual.length, model, revision], [4, "m", pin.head]);
+          assert.ok(prompt.endsWith(text) && !prompt.includes("Run node verify.cjs") && !prompt.includes("combined starting commit"));
+          assert.equal(mac.state.command("core:" + next.id).threadId, tester.threadId);
+          assert.equal(pieces()[2].state, outcome);
+          assert.ok(!brain.log(thread).some((one) => one.title?.startsWith("Started at ")));
           return;
         }
         let checks = 0, changed = false;
@@ -1510,9 +1624,9 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         assert.equal(tester.threadId, task.threadId);
         assert.equal(tester.baseCommit, task.baseCommit);
         assert.equal(sent.length, 1);
-      } else assert.equal(actual.length, recover ? 2 : follow || afterLaunch ? 4 : 3);
+      } else assert.equal(actual.length, adopt ? 1 : unread || recover ? 2 : pending || follow || afterLaunch ? 4 : 3);
       assert.equal(current().state, "done");
-      const [prompt, model, revision] = sent.at(afterLaunch ? -2 : -1);
+      const [prompt, model, revision] = sent.at(pending || afterLaunch ? -2 : -1);
       const parents = [evidence.B.revision, evidence.A.revision];
       assert.deepEqual([model, revision, tester.baseCommit, tester.pinned, tester.installs], ["m", evidence.C.revision, revision, true, false]);
       assert.equal(brain.get("thread", c.thread).workspace.base, revision);
@@ -1534,13 +1648,13 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
       assert.equal((await brain.read(pieces()[2].finished, command.step)).text, "11\n");
       helper.core.receive(JSON.stringify({ type: "runner.command", command: start }), false);
       assert.equal(helper.state.tasks.length, 3);
-      assert.equal(sent.length, held ? 1 : recover ? 2 : follow || afterLaunch ? 4 : 3);
+      assert.equal(sent.length, adopt || held ? 1 : unread || recover ? 2 : pending || follow || afterLaunch ? 4 : 3);
       assert.deepEqual(fingerprint(folder), original);
       const paths = Object.values(builders).map(({ path }) => path);
       assert.deepEqual(paths.map(fingerprint), before);
       assert.deepEqual(paths.map(head), moved);
       assert.ok(moved.every((id) => !parents.includes(id)));
-      if (follow || recover) {
+      if (follow || recover || unread || adopt) {
         assert.ok(!prompt.includes("Not the final answer."));
         const later = await restart();
         const { runs } = later.helper.core;

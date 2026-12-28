@@ -904,7 +904,8 @@ export class Adapter extends TurnEngine {
       if (settled.some((one) => one === undefined)) continue;
       const answers = settled.map((one) => {
         const { message, read, id } = one!;
-        const next = { turnId: newTurnId(), text: message.text, from: [...(message.from ?? []), message.turnId], ...(id === undefined ? {} : { messageId: id }) };
+        const turnId = this.core?.replayTurn(threadId, harness.state, message) ?? newTurnId();
+        const next = { turnId, text: message.text, from: [...(message.from ?? []), message.turnId], ...(id === undefined ? {} : { messageId: id }) };
         return { ...message, ...(read ? {} : { next }) };
       });
       const waits = harness.settle(threadId, answers, hold || this.plan.needsSignOut);
@@ -949,11 +950,12 @@ export class Adapter extends TurnEngine {
   }
 
   /** Makes a run T3 began by itself for a message the task's turn. The message stays noted until that turn ends. */
-  private takeOver(harness: Harness, threadId: string, { messageId, commandId }: Sent): () => void {
+  private takeOver(harness: Harness, threadId: string, message: Sent): () => void {
+    const { messageId, commandId } = message;
     const task = harness.task(threadId)!;
     // Otherwise T3 went on to another message of his, and what the lost turn was writing ends there.
     const same = [...this.turns.values()].some((one) => one.messageId === messageId);
-    const turn = this.newTurn(threadId, task.path, task.mode, undefined, messageId);
+    const turn = this.newTurn(threadId, task.path, task.mode, this.core?.replayTurn(threadId, harness.state, message), messageId);
     this.given.delete(messageId);
     harness.resumed(threadId, { turnId: turn.turnId, messageId, mode: task.mode, model: task.model, effort: task.effort }, commandId);
     this.activeByThread.set(threadId, turn);

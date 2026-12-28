@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import type { Sent, State } from "../harness/state.ts";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { ProtocolError } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
@@ -60,6 +61,7 @@ export class Run {
   recheck?: boolean;
   /** Its turn ended, or its helper did, and nobody has looked how yet. */
   fresh = false;
+  inFlight = false;
   held = false;
   review?: string | undefined;
   resumePiece?: string | undefined;
@@ -92,11 +94,23 @@ export class Run {
     return [ahead !== "" && ahead !== before ? fits : "", cut ? CUT : ""].filter(Boolean).join("\n\n") || undefined;
   }
 
-  recoveryTurn() {
+  recoveryTurn(attempt = this.journal.saved.attempts) {
     const { runId, saved } = this.journal;
     const last = saved.said.findLast(({ given }) => given);
-    const identity = [runId, saved.attempts, last && saidCommand(last)];
+    const identity = [runId, attempt, last && saidCommand(last)];
     return "turn-" + createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  }
+
+  replayTurn(state: State, message: Sent) {
+    const { runId, saved } = this.journal;
+    if (!saved.spec?.reportCheckout || saved.stopping || message.over) return;
+    const last = saved.said.findLast(({ given }) => given);
+    const receipt = state.command(last ? saidCommand(last) : "core:" + runId);
+    if (!receipt || receipt.revoked || receipt.threadId !== this.threadId || typeof receipt.turnId !== "string") return;
+    const turns = [message.turnId, ...(message.from ?? [])];
+    if (turns.includes(receipt.turnId) || turns.includes(this.recoveryTurn()) ||
+        (saved.attempts > 0 && turns.includes(this.recoveryTurn(saved.attempts - 1))))
+      return this.recoveryTurn() + "-" + randomUUID();
   }
 
   builders(runs: ReadonlyMap<string, Run>) {

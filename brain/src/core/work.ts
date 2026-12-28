@@ -354,7 +354,8 @@ export class Work {
     // What he asked for himself follows what he allows by now. What an agent asked for never gets more than that agent had.
     const access = this.mayWrite(thread, agent) && (run.access === "write" || !run.parent) ? "write" : "read";
     const files = this.files.of(run);
-    if (thread.pin?.partial && (!settled || run.retry)) {
+    const partial = (!settled || reviewed?.piece) && thread.pin?.partial;
+    if (partial) {
       store.append(thread.id, { type: "step", step: "partial:" + run.id, title: this.plans.partial(thread), state: "done" }, run.id);
     }
     const context = [issue ? this.brief(issue) : "", this.plans.brief(thread)].filter(Boolean).join("\n\n");
@@ -363,7 +364,7 @@ export class Work {
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access,
       project: project && { id: project.id, name: project.name, repos: repos! }, folder, repo: repo ?? null,
       ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.pin?.pair ? thread.workspace?.base : pin?.head ?? thread.base, issue: run.issue, ...(context ? { context } : {}), ...(files.length ? { files } : {}), parent: run.parent,
-      ...(pin && { pinned: true, pair: pin.pair }), ...(thread.pin?.partial && { partial: thread.pin.partial }), ...(place && { report_checkout: true }),
+      ...(pin && { pinned: true, pair: pin.pair }), ...(partial && { partial }), ...(place && { report_checkout: true }),
     });
   }
 
