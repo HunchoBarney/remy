@@ -863,7 +863,8 @@ export class MailDesk {
   private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" | "mail.label" }>, send: (answer: MailAnswer) => void, live: () => boolean): Promise<void> {
     const { id } = message;
     const session = this.sessions.get(message);
-    const outbox = (keys?: unknown, writing?: unknown, checked?: string) => send({ type: "mail.outbox", id, items: this.outbox.items(), ...(checked && { checked }), ...(keys ? { spent: this.outbox.spent(keys) } : {}),
+    let undo: MailCompose | undefined;
+    const outbox = (keys?: unknown, writing?: unknown, checked?: string) => send({ type: "mail.outbox", id, items: this.outbox.items(undo), ...(checked && { checked }), ...(keys ? { spent: this.outbox.spent(keys) } : {}),
       ...(Array.isArray(writing) ? { over: writing.slice(0, WRITING_MAX).filter((one) => typeof one === "string" && this.replies.ended(one)) } : {}) });
     switch (message.type) {
       case "mail.change": {
@@ -917,7 +918,7 @@ export class MailDesk {
         }
         try {
           if (mail.draft_files && permit?.checkOnly) throw new Refusal(REVIEW_REPLY);
-          this.drafts.bind(mail, this.replies, mailbox, () => this.outbox.knows(mail));
+          undo = this.drafts.bind(mail, this.replies, mailbox, () => this.outbox.knows(mail));
           await this.drafts.forOutbox(mail);
           if (connected !== this.revision) throw new Refusal("Check your mailbox before sending");
           this.outbox.hold(mail, message.hold, permit);

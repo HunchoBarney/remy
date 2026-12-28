@@ -95,8 +95,7 @@ export function savedSource(row: SavedReply, mail: MailCompose, base?: number, p
     || !mail.shown?.length || mail.seen || mail.draft_files || mail.files?.length || mail.opened_files !== undefined
     || mail.opened_people !== undefined || mail.opened_cc !== undefined || mail.opened_uploads !== undefined) return;
   if (mail.draft && mail.draft !== row.draft) return;
-  if (mail.opened !== undefined && (!mail.draft || mail.opened !== first.id)) return;
-  if (purpose === "send" && mail.draft && !mail.opened) return;
+  if (mail.opened !== (mail.draft && purpose === "send" ? first.id : undefined)) return;
   return { ...mail, to: [row.to], cc: [], bcc: [] };
 }
 export function reviewable(row: SavedReply, to?: string): string | undefined {

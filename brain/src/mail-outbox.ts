@@ -159,11 +159,16 @@ export class MailOutbox {
   }
 
   /** Everything in it, newest first. What he wrote is left out of the older ones, marked `more`, when all of it is too big for one answer. */
-  items(): MailOut[] {
+  items(undo?: MailCompose): MailOut[] {
     const items = this.whole();
     let left = FRAME_BYTES - jsonBytes(items.map(({ compose: _, ...item }) => item));
     return items.map(({ compose, ...item }) => {
       if (!compose) return item;
+      if (undo && item.state === "held" && item.key === undo.key && compose.account === undo.account && compose.thread === undo.thread
+        && compose.draft === undo.draft && compose.opened === undo.opened && compose.base === undo.base
+        && compose.opened_people === undefined && compose.opened_cc === undefined) {
+        compose = { ...compose, opened_people: { to: undo.to, bcc: [] }, opened_cc: [] };
+      }
       left -= jsonBytes(compose);
       return left > 0 ? { ...item, compose } : { ...item, more: true };
     });

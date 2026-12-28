@@ -235,7 +235,6 @@ for (const change of ["none", "mapping", "revision", "duplicate", "copied", "inc
 });
 
 for (const cold of [false, true]) for (const action of ["save", "bound save", "restored save", "send"]) for (const change of ["to", "cc", "bcc", "revision", "mapping", "incoming", "base", "missing", "wrong revision", "invalid revision", "wrong draft"]) {
-  if (action === "restored save" && change === "missing") continue;
   if (action === "send" && ["missing", "wrong revision", "invalid revision", "wrong draft"].includes(change)) continue;
   test(`a plain Mail reply chosen on Home, ${action} with edited recipients: ${change}, restarted: ${cold}`, async (t) => {
     const { say, compose, open, mine, composio, restart, mailed, out, sent } = await both(t);
@@ -261,7 +260,7 @@ for (const cold of [false, true]) for (const action of ["save", "bound save", "r
     const writes = () => [...mutations(composio), composio.of("GMAIL_CREATE_EMAIL_DRAFT").length];
     const before = writes(), save = action !== "send", allowed = ["to", "cc", "bcc"].includes(change);
     const mail = compose(NEW, { key, ...edit, ...(change !== "missing" && { shown: ["a1"] }),
-      ...(action === "bound save" && { draft }), ...(action === "restored save" && { draft, opened }),
+      ...(action === "bound save" && { draft }), ...(action === "restored save" && { draft, opened, opened_people: { to: [to], bcc: [] }, opened_cc: [] }),
       ...(change === "wrong revision" && { opened: "a1" }),
       ...(change === "invalid revision" && { opened: "?" }),
       ...(change === "wrong draft" && { draft: "another" }) });

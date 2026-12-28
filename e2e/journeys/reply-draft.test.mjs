@@ -302,6 +302,7 @@ for (const bound of [false, true]) for (const after of ["warm", "cold", "incomin
   assert.deepEqual([press.compose.base, press.compose.opened, ...payload(press.compose)], [choice.version, undefined, ...recipients, mine, choice.draft, shown])
   const held = await until("no held acknowledgment", () => frames("mail.outbox").find((one) => one.id === press.id)?.items.find((one) => one.key === key && one.state === "held"))
   assert.deepEqual([held.compose.base, held.compose.opened, ...payload(held.compose)], [choice.version, choice.opened, ...payload(press.compose)])
+  assert.deepEqual([held.compose.opened_people, held.compose.opened_cc], [{ to: [dana.to], bcc: [] }, []])
   await page.getByRole("button", { name: "Undo", exact: true }).first().click()
   const undo = await until("Undo didn't reach Brain", () => frames("mail.unsend").find((one) => one.key === key))
   const taken = await until("Undo wasn't confirmed", () => frames("mail.outbox").find((one) => one.id === undo.id))
@@ -313,6 +314,7 @@ for (const bound of [false, true]) for (const after of ["warm", "cold", "incomin
   const request = await until("no autosave after Undo", () => attempts()[0])
   assert.notEqual(request.compose.key, key)
   assert.deepEqual([request.base, request.compose.opened, ...payload(request.compose)], [choice.version, choice.opened, ...payload(press.compose)])
+  assert.deepEqual([request.compose.opened_people, request.compose.opened_cc], [{ to: [dana.to], bcc: [] }, []])
   const ack = await until("no answer after Undo", () => [...frames("mail.draft"), ...frames("error")].find((one) => one.id === request.id))
   if (after === "warm" || after === "cold") {
     assert.ok(ack.version > choice.version && ack.draft === choice.draft && ack.opened && ack.opened !== choice.opened)

@@ -318,9 +318,11 @@ export class DraftSaves extends Map<string, { id: Promise<string>; files: boolea
       const saved = mail.base === undefined && own && (mail.draft === row.draft
         || (!mail.draft && row.copies[0] === mail.text && row.to && mail.to.length === 1 && row.to === mail.to[0].toLowerCase()));
       if ((approved || saved) && (!mail.opened || mail.opened === revision) && replies.messageIn(row.draft) === revision) {
+        const undo = approved && !mail.opened;
         mail.base = row.version;
         mail.draft = row.draft;
         mail.opened = revision;
+        if (undo) return savedSource(row, mail, mail.base);
       }
     }
   }
