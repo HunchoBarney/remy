@@ -171,10 +171,10 @@ function HostedUsage({ usage }: { usage: PlanUsage | null }) {
 }
 
 function Plan({ personal = false }: { personal?: boolean }) {
-  const { usage, billing, features, connection, appOnly } = useRemyState()
+  const { usage, billing, features, featuresCurrent, connection, appOnly, loaded } = useRemyState()
   const testBilling = features.includes("billing.test")
   const open = () => openDetail({ kind: "plan", id: "change" })
-  if (!usage && !testBilling && (personal || features.includes("hosted.settings"))) return null
+  if (!usage && !testBilling && (features.includes("hosted.settings") || (personal && (!featuresCurrent || !loaded.usage)))) return null
   if (!usage) return testBilling ? (
     <Group title="Plan">
       <Row label={billing?.grant_source === "beta" ? "Beta access" : billing?.state === "free" ? "Free" : "Test billing"}
@@ -187,7 +187,7 @@ function Plan({ personal = false }: { personal?: boolean }) {
       <Row label="Remy Beta" hint="Free while Remy is in beta. Your beta limits still apply.">
         <span className="shrink-0 rounded-full bg-blue/12 px-2 py-0.5 text-small font-medium text-blue">Beta</span>
       </Row>
-      <Row label="Usage this month" hint={connection === "offline" ? "Shows again when Remy reconnects." : "Shows here once your home is on a plan."}><span className="shrink-0 text-small text-faint">Not tracked</span></Row>
+      {!personal && <Row label="Usage this month" hint={connection === "offline" ? "Shows again when Remy reconnects." : "Shows here once your home is on a plan."}><span className="shrink-0 text-small text-faint">Not tracked</span></Row>}
     </Group>
   )
   const percent = planPercent(usage)
@@ -224,11 +224,11 @@ function Plan({ personal = false }: { personal?: boolean }) {
       <Group title="This month">
         <Row label="Tasks Remy did"><span className="shrink-0 text-body tabular text-muted-foreground">{usage.tasks.toLocaleString()}</span></Row>
         {(personal || !appOnly) && (usage.live ? (
-          <Row label="Live voice" hint={personal ? (trial ? "On this device in this trial. Separate from hosted cost." : "On this device. Separate from hosted cost.") : trial ? "In this trial" : undefined}>
+          <Row label="Live voice" hint={personal ? (trial ? "In this trial. Separate from hosted cost." : "Separate from hosted cost.") : trial ? "In this trial" : undefined}>
             <span className="shrink-0 text-body tabular text-muted-foreground">{personal && usage.live.seconds > 0 && usage.live.seconds < 60 ? "<1" : Math.round(usage.live.seconds / 60).toLocaleString()} of {Math.floor(usage.live.limit / 60).toLocaleString()} min</span>
           </Row>
         ) : personal && (
-          <Row label="Live voice" hint="No minutes reported for this device.">
+          <Row label="Live voice" hint="Missing minutes don’t mean there was no use.">
             <span className="shrink-0 text-small text-muted-foreground">Unavailable</span>
           </Row>
         ))}
@@ -602,7 +602,7 @@ function About() {
 
 export function SettingsView({ go, section, uses, glance }: { go?: (view: View) => void; section?: SettingsSection; /** Which bots may use an account. With it, each account has one button to manage it. */ uses?: Uses; /** Shown on Account: how the home stands. With it, Settings uses a wide window. */ glance?: (pick: (section: SettingsSection) => void) => ReactNode }) {
   const client = useClient()
-  const { settings, errors, features, appOnly, usage } = useRemyState()
+  const { settings, errors, features, featuresCurrent, appOnly, usage } = useRemyState()
   const [selected, setCurrent] = useState<SettingsSection>(section ?? "account")
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => { if (section) setCurrent(section) }, [section])
@@ -610,9 +610,10 @@ export function SettingsView({ go, section, uses, glance }: { go?: (view: View) 
     client.send({ type: "feed.mutes" })
     client.send({ type: "suggestions.settings" })
   }, [client])
-  const usageReady = features.includes("usage.get")
+  const usageReady = (!glance || featuresCurrent) && features.includes("usage.get")
   const testBilling = features.includes("billing.test")
   useEffect(() => {
+    if (!usageReady) return
     client.loadUsage()
     if (!testBilling) return
     const refresh = () => { if (document.visibilityState === "visible") client.loadUsage() }
