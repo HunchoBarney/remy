@@ -1,4 +1,4 @@
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { existsSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -28,6 +28,7 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc") {
   let socket: WebSocket | undefined;
   let pc: { id: string; heard: Json[] } | undefined;
   const heard: Json[] = [];
+  let holdRead: ((message: Json, respond: () => void) => boolean) | undefined;
   const open = () => new Core(sql, transaction, () => [], {
     online: () => [...(socket ? [RUNNER] : []), ...(pc ? [pc.id] : [])],
     send: (runner: string, message: object) => {
@@ -48,6 +49,9 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc") {
         if (brainEnd.deaf) return;
         const message = JSON.parse(raw.toString());
         heard.push(message);
+        if (message.type === "runner.read" && holdRead?.(message, () => {
+          if (socket === ws) it.runners.handle(RUNNER, kind, message);
+        })) return;
         it.runners.handle(RUNNER, kind, message);
       });
       ws.on("close", () => { if (socket === ws) { socket = undefined; it.runners.gone(RUNNER); } });
@@ -79,6 +83,26 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc") {
       pc = { id, heard };
       it.runners.handle(id, "pc", { type: "runner.hello", name: "Stand-in PC", engines: ["codex"], parallel: 1, folders, runs: [] });
       return heard;
+    },
+    offline: () => wait("offline", () => it.store.get("runner", RUNNER)?.online === false),
+    holdFileRead(file: string, offset: number) {
+      const arrived = new EventEmitter();
+      let pending: { read: string; respond: () => void } | undefined;
+      holdRead = (message, respond) => {
+        if (message.file !== file || message.offset !== offset) return false;
+        pending = { read: message.read, respond };
+        arrived.emit("read", pending.read);
+        return true;
+      };
+      return {
+        async reached(): Promise<string> {
+          return pending?.read ?? (await once(arrived, "read", { signal: AbortSignal.timeout(30_000) }))[0];
+        },
+        release() {
+          holdRead = undefined;
+          pending?.respond();
+        },
+      };
     },
     async down() {
       const gone = once(server, "close");

@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import { Codex } from "../src/codex.ts";
 import type { Engine, EngineRun } from "../src/engine.ts";
 import { FileStore, nameOnDisk } from "../src/files.ts";
@@ -95,25 +94,41 @@ test("a file arrives whole through a lost connection and a restarted runner, and
   await core.online();
   const bytes = randomBytes(PART * 6 + 11);
   const file = put("big.bin", bytes);
-  const reads = () => core.heard.filter((message) => message.type === "runner.read").length;
+  const interrupted = core.holdFileRead(file, PART);
   core.thread(core.project({ checks: [] }), "once this is here", { files: [file] });
-  await core.wait("a part", () => reads() > 1);
+  const read = await interrupted.reached();
   await core.down();
-  await sleep(300);
+  await core.offline();
   assert.equal(given.length, 0);
+  interrupted.release();
+
+  const reconnected = core.holdFileRead(file, PART);
   await core.listen();
-  await core.wait("another part", () => reads() > 3);
+  assert.equal(await reconnected.reached(), read);
   await before.close();
+  await core.offline();
+  assert.equal(given.length, 0);
+  reconnected.release();
+
+  const restarted = core.holdFileRead(file, 0);
   start(engine);
+  assert.notEqual(await restarted.reached(), read);
+  restarted.release();
   await core.wait("the words", () => given.length);
   assert.deepEqual(readFileSync(paths(given.at(-1)!)[0]!), bytes);
 
   const [small, gone] = [put("small.txt", Buffer.from("small")), put("gone.bin", randomBytes(PART * 8))];
   given.length = 0;
-  const seen = reads();
+  const removing = core.holdFileRead(gone, PART);
   core.thread(core.project({ checks: [] }), "once more", { files: [small, gone] });
-  await core.wait("a part of the second", () => reads() > seen + 2);
+  await removing.reached();
   core.change({ op: "file.delete", file: gone });
+  const order = core.orders().find(({ command }) => command.op === "forget" && command.files.includes(gone));
+  assert.ok(order);
+  const reply = await core.wait("the removal reply", () => core.heard.find((message) => message.type === "runner.accept" && message.command === order.command.command));
+  assert.equal(reply.error, undefined);
+  assert.equal(given.length, 0);
+  removing.release();
   await core.wait("the words", () => given.length);
   assert.match(given[0]!, /small\.txt" \(.+\)\n- A file that he removed again\.$/);
   await core.wait("the order", () => !core.orders().length);
