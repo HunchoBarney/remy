@@ -94,6 +94,7 @@ test("People keeps the place in a long list when another area covers it", async 
       const id = reads.at(-1)
       reply(id)
       await page.waitForFunction(id => window.peopleRefresh === id, id)
+      await page.waitForFunction(() => document.querySelector("[data-shell=contacts] [aria-label='Refresh Mac Contacts']")?.disabled === false)
       if (hidden) await back()
       assert.equal(reads.length, count + 1)
       return scroll(list)
@@ -160,8 +161,11 @@ test("People keeps the place in a long list when another area covers it", async 
     await details.getByText("Quay buyer", { exact: true }).waitFor()
     const hiddenRename = await selection()
 
+    t.diagnostic(JSON.stringify({ first, before, returned, reused, plain, searched, unchanged, updated, reads: reads.length }))
+    t.diagnostic(JSON.stringify({ beforeRename, visibleRename, visibleSamePlace, keyboard, beforeHiddenRename, hiddenRename }))
+
     const cache = "remy.home.people"
-    assert.ok(await page.evaluate(key => localStorage.getItem(key)?.includes("Zzz Sample"), cache))
+    await page.waitForFunction(key => localStorage.getItem(key)?.includes("Zzz Sample"), cache)
     await away()
     entries = []
     mac.send({ type: "snapshot.clear" })
@@ -170,9 +174,6 @@ test("People keeps the place in a long list when another area covers it", async 
     await area.waitFor()
     assert.equal(await area.getByRole("option", { name: /Sample(?: Rivera)?|Zzz Sample/ }).count(), 0)
     assert.deepEqual(me.errors, [])
-
-    t.diagnostic(JSON.stringify({ first, before, returned, reused, plain, searched, unchanged, updated, reads: reads.length }))
-    t.diagnostic(JSON.stringify({ beforeRename, visibleRename, visibleSamePlace, keyboard, beforeHiddenRename, hiddenRename }))
     assert.deepEqual({ plain, searched, unchanged, updated }, { plain: 5_500, searched: 5_500, unchanged: 5_500, updated: 5_500 })
     assert.equal(visibleSamePlace.offset, 5_500)
     assert.equal(visibleSamePlace.active, false)
