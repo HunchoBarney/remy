@@ -112,6 +112,65 @@ test("with the window closed, each talk is a new conversation, which opens with 
   assert.deepEqual(errors, [])
 })
 
+test("Close microphone works on the first press inside Search without losing the query or conversation", async () => {
+  const { page } = me
+  const chat = aim()
+  assert.ok(chat)
+  const from = rig.mac.pageFrames.length
+  const voice = () => rig.mac.pageFrames.slice(from).flatMap(({ to, message }) => to === "mac" && /^voice\./.test(message.type) ? [message.type] : [])
+  const input = page.getByPlaceholder("Search or ask Remy")
+  const close = page.locator('button[aria-label="Close microphone"]:visible')
+  const focused = (element) => element.evaluate((el) => document.activeElement === el)
+  const query = "Northwest quarterly planning"
+  const search = async (width) => {
+    await page.setViewportSize({ width, height: 686 })
+    rig.mac.talk("listening", "Find the most recent presentation from the Northwest quarterly planning meeting")
+    await pill().waitFor()
+    await page.keyboard.press("Meta+k")
+    await input.waitFor()
+    await until("Search never took focus", () => focused(input))
+    await input.fill(query)
+  }
+
+  await page.emulateMedia({ colorScheme: "dark" })
+  await search(1263)
+  const { x, y, width, height } = await close.boundingBox()
+  const press = () => page.mouse.click(x + width / 2, y + height / 2)
+  const send = rig.mac.send.bind(rig.mac), held = []
+  rig.mac.send = (message) => message.type === "voice" && message.state === "standby" ? held.push(message) : send(message)
+  try {
+    await press()
+    await until("the first click did nothing", async () => held.length || !(await input.isVisible()))
+    assert.deepEqual(voice(), ["voice.stop"])
+    await press()
+    assert.ok(await focused(input))
+    await page.keyboard.type(" notes")
+  } finally {
+    rig.mac.send = send
+    held.forEach(send)
+  }
+  await pill().waitFor({ state: "detached" })
+  assert.equal(await input.inputValue(), query + " notes")
+  assert.ok(await focused(input))
+  await page.keyboard.press("Escape")
+  await input.waitFor({ state: "detached" })
+  assert.deepEqual(voice(), ["voice.stop"])
+  assert.equal(aim(), chat)
+
+  await search(540)
+  await page.keyboard.press("Tab")
+  assert.ok(await focused(close))
+  await page.keyboard.press("Enter")
+  await pill().waitFor({ state: "detached" })
+  assert.ok(await focused(input))
+  assert.equal(await input.inputValue(), query)
+  await page.keyboard.press("Escape")
+  await input.waitFor({ state: "detached" })
+  assert.deepEqual(voice(), ["voice.stop", "voice.stop"])
+  assert.equal(aim(), chat)
+  assert.equal(rig.mac.talking, false)
+})
+
 test("a talk that starts as the window opens doesn't go on in the last one", async () => {
   for (const first of ["the talk", "the page"]) {
     const errors = [...me.errors]
@@ -144,5 +203,65 @@ test("a talk that starts as the window opens doesn't go on in the last one", asy
     assert.deepEqual(errors, [])
   }
 })
+
+for (const delayed of [false, true]) for (const [modifier, onRepeat] of [[""], ["Meta"], ["Control"], ["Meta", true], ["Control", true]]) {
+  test(`holding ${modifier && !onRepeat ? modifier + "+" : ""}Enter on Close${onRepeat ? " then adding " + modifier : ""} never runs a Search command (${delayed ? "delayed" : "immediate"} standby)`, async (t) => {
+    const { page } = me
+    const { keyboard } = page
+    const input = page.getByPlaceholder("Search or ask Remy")
+    t.after(async () => {
+      if (await input.isVisible()) await keyboard.press("Escape")
+      await input.waitFor({ state: "detached" })
+      rig.mac.talk("standby")
+      await pill().waitFor({ state: "detached" })
+    })
+    const talk = page.getByRole("option", { name: "Talk to Remy", exact: true })
+    const selected = () => talk.getAttribute("aria-selected").then((value) => value === "true")
+    const close = page.getByRole("button", { name: "Close microphone" })
+    const from = rig.mac.pageFrames.length
+    const actions = () => rig.mac.pageFrames.slice(from).flatMap(({ to, message }) => {
+      if (to !== "mac") return []
+      if (message.type === "core.change") return [message.command.op]
+      return message.type.startsWith("voice.") ? [message.type] : []
+    })
+    rig.mac.talk("listening")
+    await pill().waitFor()
+    await keyboard.press("Meta+k")
+    await input.fill("Talk to Remy")
+    await until("Talk to Remy was not selected", selected)
+    await keyboard.press("Tab")
+    assert.ok(await close.evaluate((el) => document.activeElement === el))
+    const send = rig.mac.send.bind(rig.mac), held = []
+    if (delayed) rig.mac.send = (message) => message.type === "voice" && message.state === "standby" ? held.push(message) : send(message)
+    try {
+      if (modifier && !onRepeat) await keyboard.down(modifier)
+      await keyboard.down("Enter")
+      if (delayed) await until("no stop to confirm", () => held.length)
+      else await close.waitFor({ state: "detached" })
+      assert.ok(await input.evaluate((el) => document.activeElement === el))
+      if (onRepeat) await keyboard.down(modifier)
+      await keyboard.down("Enter")
+    } finally {
+      await keyboard.up("Enter")
+      if (modifier) await keyboard.up(modifier)
+      rig.mac.send = send
+      held.forEach(send)
+    }
+    await until("the microphone stayed open", async () => actions().length > 1 || !(await close.isVisible()))
+    assert.deepEqual(actions(), ["voice.stop"])
+    assert.equal(await input.inputValue(), "Talk to Remy")
+    await keyboard.press("ArrowDown")
+    await until("the next result was not selected", async () => actions().length > 1 || !(await talk.isVisible()) || !(await selected()))
+    assert.deepEqual(actions(), ["voice.stop"])
+    assert.ok(await talk.isVisible())
+    await keyboard.press("ArrowUp")
+    await until("Talk to Remy was not selected again", selected)
+    assert.deepEqual(actions(), ["voice.stop"])
+    await keyboard.press("Enter")
+    await input.waitFor({ state: "detached" })
+    await pill().waitFor()
+    assert.deepEqual(actions(), ["voice.stop", "voice.start"])
+  })
+}
 
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))

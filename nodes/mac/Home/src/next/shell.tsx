@@ -54,6 +54,7 @@ import { Palette } from "./palette"
 import { Rail } from "./rail"
 import { addDevice, newChat, Route, threadPlace, useAreaPlace, usePlace, type Area, type Place } from "./route"
 import { unstopped, useStoppedHere } from "./stop"
+import { useOpenMicrophone } from "./talk"
 import "./next.css"
 
 const TodayCode = retryableLazy<ComponentProps<typeof import("@/views/code").CodeView>>(() => import("@/views/code").then((m) => ({ default: m.CodeView })))
@@ -281,6 +282,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const { adjustable, width, title, wide, narrow, peek, setPeek, dither, sides, hasSide, sideOpen, toggleSide, sideX, pageX, titleX } =
     useShellSidebar(route, place, native, mail, root)
   const { palette, setPalette, dock, setDock, stop, toBox } = useShellCommands(route, native, mail, toggleSide)
+  const microphone = useOpenMicrophone(route)
   const openMail = useAsked(slot?.useOpen(), dock)
   const waiting = slot?.useWaiting() ?? 0
   const about = onScreen(place, work, openMail)
@@ -340,7 +342,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         <Button variant="ghost" size="icon-sm" aria-label="Back" title="Back (⌘[)" onClick={() => route.step(-1)} className="text-muted-foreground"><ChevronLeft /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Forward" title="Forward (⌘])" onClick={() => route.step(1)} className="-ml-2 text-muted-foreground"><ChevronRight /></Button>
         <motion.div style={{ x: titleX, marginLeft: 4 + (sideOpen && !narrow ? title : 0) }} data-title className="pointer-events-none min-w-0 flex-1"><Title route={route} /></motion.div>
-        <Bar route={route} search={() => setPalette(true)} stop={stop} dock={panel} setDock={(on) => { if (!on || !toBox()) setDock(on) }} />
+        <Bar route={route} microphone={!palette && microphone} search={() => setPalette(true)} stop={stop} dock={panel} setDock={(on) => { if (!on || !toBox()) setDock(on) }} />
       </header>
       <ConnectionProgress />
       {!showsCalls(place) && <LiveCalls view={place.page ?? place.area} />}
@@ -371,7 +373,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       <DetailHost container={root} go={go} uber prep />
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
-      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (toBox()) return; setDock(true); beside.current?.querySelector("textarea")?.focus() }} land={() => land(store.read(), route.read())} feedback={() => setFeedback(true)} />
+      <Palette microphone={palette && microphone} open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (toBox()) return; setDock(true); beside.current?.querySelector("textarea")?.focus() }} land={() => land(store.read(), route.read())} feedback={() => setFeedback(true)} />
     </div>
     </NewKeys></NewRows></FaceOnce>
   )
