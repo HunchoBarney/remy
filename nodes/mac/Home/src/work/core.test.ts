@@ -848,9 +848,9 @@ it("reads archived history and earlier messages without opening a live log or ch
     const archived = work.createThread({ project, title: "Return slots" }).id
     const active = work.createThread({ project, title: "Return slots" }).id
     for (let i = 1; i <= 52; i++) work.say(archived, "Note " + i, "me")
-    work.updateThread(archived, { archived: true })
     return { archived, active }
   }).value
+  h.elsewhere({ op: "thread.update", thread: archived, set: { archived: true } })
   await h.connect()
   await h.source.away()
   await settle()
