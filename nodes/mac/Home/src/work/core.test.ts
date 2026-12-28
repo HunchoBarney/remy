@@ -138,7 +138,7 @@ it("loads a saved hosted receipt beyond the newest 50 runs with its own Earlier 
   }).value
   let clock = Date.now()
   const now = vi.spyOn(Date, "now").mockImplementation(() => ++clock)
-  const runs = []
+  const runs: string[] = []
   let unrelated: string
   try {
     for (let n = 0; n <= 50; n++) runs.push(complete(id, n))
