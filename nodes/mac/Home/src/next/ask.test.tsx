@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
+import { Words } from "@/bridge/words"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { Refused } from "@/work/core"
@@ -51,7 +52,7 @@ async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Part
     area.dispatchEvent(new Event("input", { bubbles: true }))
   })
   const enter = () => act(async () => { el.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
-  return { el, run, now, button, press, choose, type, enter }
+  return { el, client, run, now, button, press, choose, type, enter }
 }
 
 it("sends an Enter pressed while the app was opening, once, when it is ready", async () => {
@@ -418,4 +419,169 @@ it("keeps a reply private while reviewing or discarding the exact messages waiti
   expect(run).toHaveBeenCalledTimes(3)
   await enter()
   expect(run.mock.calls.at(-1)![0]).toMatchObject({ type: "thread.say", text: first.text })
+})
+
+const review = "Review the retry logic and propose a patch."
+const chat = { id: "personal", agent: "remy", title: "History sentinel", at: 1, state: "done" as const }
+const reply = { place: "thread:personal", thread: chat.id, onStarted: vi.fn() }
+function connected(): Partial<Work> {
+  return {
+    threads: [chat], requests: [],
+    projects: [{ id: "demo", key: "DEMO", name: "Demo", branch: "main", repo: "demo/site", repos: [{ repo: "demo/site" }],
+      folders: [{ runner: "mac", name: "site", folder: "f" }] }],
+    coders: [{ id: "mac", name: "Studio", kind: "mac", online: true }],
+    subscription: { macs: ["mac"], offers: { mac: [{ folder: "f", repo: "demo/site" }] } },
+  }
+}
+const startButton = () => [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find((b) => b.textContent === "Start")!
+async function prepare(h: Awaited<ReturnType<typeof open>>) {
+  await h.type(review)
+  await h.press("Start in Create")
+  expect(document.querySelector("[role=dialog]")!.textContent).toContain(review)
+  expect(startButton().disabled).toBe(true)
+  await h.press("Choose project")
+  await h.choose("Demo")
+  expect(startButton().disabled).toBe(true)
+  await h.press("Choose Mac")
+  await h.choose("Studio")
+  expect(startButton().disabled).toBe(false)
+  expect(h.run).not.toHaveBeenCalled()
+}
+
+it("never turns a picked project into hosted Chat when it disappears before Send", async () => {
+  const h = await open({}, connected())
+  await h.type(review)
+  await h.press("Project")
+  await h.choose("Demo")
+  await h.now({ projects: [] })
+  await h.enter()
+  expect(h.button("Send")!.disabled).toBe(true)
+  await h.now(connected())
+  await h.enter()
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  await h.press("Choose a computer")
+  await h.choose("Studio")
+  await h.press("Send")
+  expect(h.run.mock.lastCall![0]).toMatchObject({ type: "thread.start", project: "demo", runner: "mac" })
+})
+
+it("does not replace a chosen Mac with a new default", async () => {
+  const h = await open({}, connected())
+  await h.type(review)
+  await h.press("Project")
+  await h.choose("Demo")
+  await h.now({
+    coders: [{ id: "other", name: "Studio", kind: "mac", online: true }],
+    subscription: { macs: ["other"], offers: { other: [{ folder: "f" }] } },
+    projects: [{ ...connected().projects![0], folders: [{ runner: "other", name: "site", folder: "f" }] }],
+  })
+  await h.enter()
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.button("Choose a computer")).toBeDefined()
+})
+
+it.each([false, true])("keeps hosted Reply separate, including after Cancel (connected: %s)", async (signedIn) => {
+  const h = await open(reply, { ...connected(), ...(!signedIn && { subscription: { macs: [], problem: "Sign in" } }) })
+  if (signedIn) {
+    await prepare(h)
+    await h.press("Cancel")
+  } else {
+    await h.type(review)
+    expect(h.button("Start in Create")).toBeUndefined()
+  }
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  await h.enter()
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.say", thread: chat.id, text: review })
+})
+
+it("starts just one read-only root on the reviewed Mac with no Chat context", async () => {
+  const onStarted = vi.fn()
+  const h = await open({ ...reply, onStarted }, connected())
+  await prepare(h)
+  const button = startButton()
+  await act(async () => { button.click(); button.click() })
+  expect(h.run.mock.calls).toEqual([[{ type: "thread.start", agent: "remy", project: "demo", repo: "demo/site", runner: "mac",
+    looks: true, text: review, key: expect.any(String), at: expect.any(Number) }]])
+  expect(onStarted.mock.calls).toEqual([[{ id: "made", project: "demo" }]])
+  expect(h.el.querySelector("textarea")!.value).toBe("")
+})
+
+it("drops review on loss of eligibility and does not start on reconnect", async () => {
+  const h = await open(reply, connected())
+  await prepare(h)
+  await h.now({ subscription: { macs: [], problem: "Limit" } })
+  await h.now(connected())
+  expect(startButton()).toBeUndefined()
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  await h.press("Start in Create")
+  expect(startButton().disabled).toBe(true)
+})
+
+it("requires a new selection when a reviewed folder changes", async () => {
+  const h = await open(reply, connected())
+  await prepare(h)
+  await h.now({
+    subscription: { macs: ["mac"], offers: { mac: [{ folder: "g" }] } },
+    projects: [{ ...connected().projects![0], folders: [{ runner: "mac", name: "site", folder: "g" }] }],
+  })
+  expect(startButton().disabled).toBe(true)
+  await act(async () => startButton().click())
+  expect(h.run).not.toHaveBeenCalled()
+})
+
+it("keeps refused words, but never resends an uncertain start as a reply", async () => {
+  const h = await open(reply, connected())
+  h.run.mockRejectedValueOnce(new Refused("Limit", "refused")).mockRejectedValueOnce(new Error("No answer"))
+  await prepare(h)
+  await act(async () => startButton().click())
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  h.run.mockClear()
+  await prepare(h)
+  await act(async () => startButton().click())
+  await h.now({ offline: true })
+  await h.now({ offline: false })
+  expect(h.el.textContent).toContain("Check Create")
+  expect(h.button("Start in Create")).toBeUndefined()
+  await h.enter()
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+})
+
+it("does not offer Create for work in progress, held messages or non-personal conversations", async () => {
+  const h = await open(reply, connected())
+  await h.type(review)
+  for (const patch of [
+    { state: "running" as const }, { state: "needs_you" as const }, { state: "queued" as const }, { held: [{ run: "r", text: review }] },
+    { parent: "p" }, { issue: "i" }, { agent: "helper" }, { project: "demo" }, { about: { kind: "mail" as const, id: "m", label: "Mail" } },
+  ]) {
+    await h.now({ threads: [{ ...chat, ...patch }] })
+    expect(h.button("Start in Create")).toBeUndefined()
+  }
+  await h.now(connected())
+  h.run.mockRejectedValueOnce(new Error("Unconfirmed"))
+  await h.enter()
+  expect(h.button("Start in Create")).toBeUndefined()
+})
+
+it("leaves another draft alone and ignores confirmation after the home changes", async () => {
+  let finish!: (answer: { id: string }) => void
+  const onStarted = vi.fn()
+  const h = await open({ ...reply, onStarted }, connected())
+  h.client.words.set("ask:new", { text: "Other draft" })
+  h.run.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+  await prepare(h)
+  await act(async () => startButton().click())
+  expect(h.client.words.get("ask:new")).toEqual({ text: "Other draft" })
+  expect(h.button("Start in Create")).toBeUndefined()
+  await h.enter()
+  expect(h.run).toHaveBeenCalledTimes(1)
+  h.client.words = new Words()
+  h.client.words.set("ask:thread:personal", { text: "New home" })
+  await act(async () => finish({ id: "task" }))
+  expect(onStarted).not.toHaveBeenCalled()
+  expect(h.client.words.get("ask:thread:personal")).toEqual({ text: "New home" })
 })
