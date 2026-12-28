@@ -14,6 +14,12 @@ function entries(path: string): string[] {
   return readdirSync(path);
 }
 
+function sameDirectory(path: string, before: BigIntStats) {
+  const now = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return now?.isDirectory() && before.dev > 0n && before.ino > 0n && before.birthtimeNs > 0n &&
+    now.dev === before.dev && now.ino === before.ino && now.birthtimeNs === before.birthtimeNs;
+}
+
 const place = (run: Journal) => run.saved.spec.workspace ?? run.id;
 const partOf = (name: string, id: string) => name.startsWith(id + ".") && /^\.\d+\.\d+$/.test(name.slice(id.length));
 
@@ -91,12 +97,13 @@ export class PcFiles extends FileStore {
     };
   };
 
-  private prune(work: string, id?: string, retryChild = false): void {
+  private prune(work: string, id?: string, retry?: "child" | "both"): void {
     if (!/^run_[0-9a-f-]{36}$/.test(work) || (id !== undefined && !/^fil_[0-9a-f-]{36}$/.test(id))) return;
     const folder = join(this.root, work);
-    for (const path of [this.root, folder]) {
-      if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return;
-    }
+    const root = lstatSync(this.root, { bigint: true, throwIfNoEntry: false });
+    if (!root?.isDirectory()) return;
+    const parent = lstatSync(folder, { bigint: true, throwIfNoEntry: false });
+    if (!parent?.isDirectory()) return;
     if (id) {
       const dir = join(folder, id);
       if (this.active.has(dir)) return;
@@ -104,14 +111,19 @@ export class PcFiles extends FileStore {
       if (before?.isDirectory() && !readdirSync(dir).length) {
         if (readdirSync(folder).some((name) => partOf(name, id))) return;
         try { rmdirSync(dir); } catch (error) {
-          if (!retryChild || ![this.root, folder].every((path) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory())) throw error;
-          const now = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
-          if (!now?.isDirectory() || now.dev !== before.dev || now.ino !== before.ino || now.birthtimeNs !== before.birthtimeNs || readdirSync(dir).length) throw error;
+          if (!retry || this.active.has(dir) || !sameDirectory(this.root, root) || !sameDirectory(folder, parent) ||
+            !sameDirectory(dir, before) || readdirSync(dir).length) throw error;
           rmdirSync(dir);
         }
       }
     }
-    if (!readdirSync(folder).length && ![...this.active.keys()].some((path) => dirname(path) === folder)) rmdirSync(folder);
+    const active = () => [...this.active.keys()].some((path) => dirname(path) === folder);
+    if (active() || readdirSync(folder).length) return;
+    try { rmdirSync(folder); } catch (error) {
+      if (retry !== "both" || active() || !sameDirectory(this.root, root) || !sameDirectory(folder, parent) ||
+        readdirSync(folder).length) throw error;
+      rmdirSync(folder);
+    }
   }
 
   private checkProof(work: string, id: string): void {
@@ -145,9 +157,9 @@ export class PcFiles extends FileStore {
       } else outstanding = true;
     }
     if (proof && mode !== "retire") {
-      this.proofs.set(work, id, undefined, mode === "restart" ? undefined : () => this.prune(work, id, true));
+      this.proofs.set(work, id, undefined, mode === "restart" ? undefined : () => this.prune(work, id, "child"));
     } else if (remove) {
-      if (proof || found) this.prune(work, id, true);
+      if (proof || found) this.prune(work, id, proof ? "child" : "both");
       this.proofs.finishEmpty(work, () => this.prune(work));
     }
     if (remove && outstanding) throw unconfirmed();
