@@ -6,6 +6,7 @@ import type { Journal } from "./journal.ts";
 import { download, identity, inspect, unconfirmed, type LocalCopy } from "./pc-copy.ts";
 import { Proofs } from "./retire-proofs.ts";
 import type { Identity } from "./proc.ts";
+import { checkRunId } from "./protocol.ts";
 
 function entries(path: string): string[] {
   const info = lstatSync(path, { throwIfNoEntry: false });
@@ -20,6 +21,7 @@ function sameDirectory(path: string, before: BigIntStats) {
     now.dev === before.dev && now.ino === before.ino && now.birthtimeNs === before.birthtimeNs;
 }
 
+const proofWorkspace = /^run_[0-9a-f-]{36}$/;
 const place = (run: Journal) => run.saved.spec.workspace ?? run.id;
 const partOf = (name: string, id: string) => name.startsWith(id + ".") && /^\.\d+\.\d+$/.test(name.slice(id.length));
 
@@ -98,7 +100,7 @@ export class PcFiles extends FileStore {
   };
 
   private prune(work: string, id?: string, retry?: "child" | "both"): void {
-    if (!/^run_[0-9a-f-]{36}$/.test(work) || (id !== undefined && !/^fil_[0-9a-f-]{36}$/.test(id))) return;
+    if (!proofWorkspace.test(work) || (id !== undefined && !/^fil_[0-9a-f-]{36}$/.test(id))) return;
     const folder = join(this.root, work);
     const root = lstatSync(this.root, { bigint: true, throwIfNoEntry: false });
     if (!root?.isDirectory()) return;
@@ -136,6 +138,11 @@ export class PcFiles extends FileStore {
   private reconcile(work: string, id: string, mode: "check" | "restart" | "remove" | "retire") {
     const remove = mode === "remove" || mode === "retire";
     if (!/^[\w-]+$/.test(work) || !/^fil_[0-9a-f-]{36}$/.test(id)) throw unconfirmed();
+    if (mode === "remove" && !proofWorkspace.test(work)) {
+      const legacy = join(this.root, checkRunId(work));
+      if (!lstatSync(legacy).isDirectory() || readdirSync(legacy).some((name) => name.toLowerCase().split(".", 1)[0] === id)) throw unconfirmed();
+      return;
+    }
     const proof = this.proofs.read(work)[id];
     if (!proof && mode === "check") {
       this.proofs.discardStage(work);
