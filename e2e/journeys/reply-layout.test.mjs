@@ -16,13 +16,13 @@ function holdReviews(mac) {
     const message = await next.promise
     next = Promise.withResolvers()
     return {
-      ready: () => { saved = false; send(message) },
+      ready: (details) => { saved = false; send(details ? { ...message, review: { ...message.review, ...details } } : message) },
       fail: () => send({ type: "error", id: message.id, error: "Could not check the latest messages in this conversation. Reconnect to Gmail and try again." }),
     }
   }
 }
 
-async function measure(box, stage) {
+async function measure(box, stage, enabled) {
   const row = await box.evaluate((el) => {
     const rect = (node) => {
       const { x, y, width, height } = node.getBoundingClientRect()
@@ -35,12 +35,19 @@ async function measure(box, stage) {
       attach: rect(el.querySelector('[aria-label="Attach"]')),
       discard: rect(el.querySelector('[aria-label="Discard"]')),
       draft: rect(el.querySelector('[aria-label="Draft"]')),
+      note: rect(el.querySelector('input[aria-label="What Remy’s draft should say"]')),
       words: rect(el.querySelector("textarea")),
       overflow: el.scrollWidth - el.clientWidth,
       scroll: el.closest("[data-mail-scroll]").scrollTop,
     }
   })
   console.log(stage, JSON.stringify(row))
+  assert.equal(row.overflow, 0, stage)
+  for (const key of ["send", "attach", "discard", "draft", "note", "words"]) {
+    const hit = row[key].pop()
+    assert.ok(row[key][2] > 0, stage + " " + key)
+    assert.equal(hit, key !== "send" || enabled, stage + " " + key)
+  }
   return row
 }
 
@@ -65,35 +72,55 @@ for (const width of [1263, 420, 320]) test("Mail reply targets while checking at
   const first = await hold()
   await pending.waitFor()
   assert.ok(await send.isDisabled())
-  await measure(box, width + " pending")
+  await words.press("Meta+Enter")
+  const start = await measure(box, width + " pending", false)
+  const steady = async (stage, enabled = false) => {
+    assert.equal(await send.isEnabled(), enabled)
+    assert.deepEqual(await measure(box, width + " " + stage, enabled), start, stage)
+  }
   first.ready()
   await review.waitFor()
-  assert.ok(await send.isEnabled())
-  await measure(box, width + " ready")
+  await steady("ready", true)
+  await words.press("Tab")
+  assert.ok(await review.evaluate((el) => el.contains(document.activeElement)))
+  await page.keyboard.press("Tab")
+  assert.ok(await send.evaluate((el) => el === document.activeElement))
 
   const text = "Yes, count both of us in for Saturday at 8!"
   await words.fill(text)
   await pending.waitFor()
-  assert.ok(await send.isDisabled())
   assert.equal(await review.count(), 0)
-  await measure(box, width + " changed")
+  await steady("changed")
   await saved.waitFor()
   const second = await hold()
   await pending.waitFor()
-  await measure(box, width + " rechecking")
+  await steady("rechecking")
   second.fail()
   const retry = box.getByRole("button", { name: "Check again" })
   await retry.waitFor()
-  assert.ok(await send.isDisabled())
-  await measure(box, width + " failed")
-  await retry.press("Enter")
+  await steady("failed")
+  await words.press("Tab")
+  assert.ok(await retry.evaluate((el) => el === document.activeElement))
+  await page.keyboard.press("Enter")
   await pending.waitFor()
   const third = await hold()
-  await measure(box, width + " retry")
-  third.ready()
+  await steady("retry")
+  const subject = "Updated venue and final guest list for Saturday’s neighbourhood dinner"
+  const signature = "Jordan Lee\nCommunity partnerships\nNorthwind Industries\nbartholomew.fitzgerald@northwind-industries-holdings.example.com"
+  third.ready({ subject, signature })
   await review.waitFor()
-  assert.ok(await send.isEnabled())
-  await measure(box, width + " recovered")
+  await steady("recovered", true)
+  assert.ok((await review.textContent()).includes(subject))
+  assert.ok((await review.textContent()).includes(signature))
+  await words.press("Tab")
+  const details = review.locator(":focus")
+  assert.ok(await details.evaluate((el) => el.scrollTop === 0 && el.scrollWidth === el.clientWidth && el.scrollHeight > el.clientHeight))
+  await page.keyboard.press("End")
+  await page.waitForFunction(() => {
+    const el = document.activeElement
+    return el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+  })
+  await steady("scrolled", true)
   assert.equal(await words.inputValue(), text)
   assert.deepEqual(rig.services.outbox, [])
   assert.deepEqual(me.errors, [])
