@@ -198,7 +198,7 @@ function ActionReadout({ row, state, saved }: { row: Connection; state: RemyStat
     state.stale[channel] !== undefined ? "Waiting for a fresh check" :
     account?.status === "failed" ? "Latest read failed" : account?.status === "partial" ? "Latest read incomplete" :
     !account && provider?.status === "failed" ? "App read failed" : !account && provider?.status === "partial" ? "App read incomplete" :
-    !account && provider?.status === "ok" ? "App read checked, not this account" :
+    (!account || account.status === "unchecked") && provider?.status === "ok" ? "App read checked, not this account" :
     state.errors[`load-${channel}`] ? "Check result unavailable" :
     account?.status === "unchecked" || !when ? "Not checked for this account" : undefined
   return (
@@ -242,7 +242,7 @@ function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?
   const who = connected && uses?.(app.slug, key)
   const read = connected && !saved ? readHistory(row, state) : undefined
   const manage = connected && !!uses
-  const details = [accountName(row), description, !manage && (!key || row.ambiguous) && "Removal unavailable", read?.issue].filter(Boolean).join(" · ")
+  const details = [accountName(row), description, !who && (!key || row.ambiguous) && "Removal unavailable", read?.issue].filter(Boolean).join(" · ")
   return (
     <div className="px-3.5 py-2.5 wrap-anywhere">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
