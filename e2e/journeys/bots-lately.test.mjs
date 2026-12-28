@@ -17,9 +17,10 @@ function history(first) {
   const send = mac.send
   const received = new EventEmitter()
   const clock = (newer, index) => now - (newer ? 1 : 4) * 60_000 - index * 10_000
-  mac.activity = macNames.map((text, i) => ({
+  const activity = macNames.map((text, i) => ({
     id: "mac-lately-" + i, text, at: clock(first === "did", i), app: "Calendar", verified: true, undoable: true,
   }))
+  mac.activity = activity
   const did = brainNames.map((text, i) => ({
     id: "lately-" + i, text, at: clock(first === "activity", i), state: "done", agent: "remy", why: "This was part of the weekly review.",
   }))
@@ -39,6 +40,10 @@ function history(first) {
       if (!held) await once(received, "held", { signal: AbortSignal.timeout(15_000) })
       send.call(mac, held)
     },
+    markDelivered(text) {
+      if (first === "activity") send.call(mac, { type: "activity", item: { ...activity[1], text } })
+      else send.call(mac, { type: "did", items: [{ ...did[1], text }] })
+    },
     stop() { mac.send = send; mac.activity = [] },
   }
 }
@@ -46,7 +51,6 @@ function history(first) {
 const lately = (page) => page.getByRole("region", { name: "Lately" })
 const names = (region) => region.locator("button[aria-expanded], button:disabled").allInnerTexts()
 const bot = (page) => page.getByRole("list", { name: "Everyone" }).getByRole("button", { name: "Remy", exact: true }).last()
-const activity = (page) => page.locator('[data-shell="home"]')
 const px = (value) => Math.round(value * 100) / 100
 
 const push = (id, text) => rig.mac.send({ type: "did", items: [
@@ -57,8 +61,6 @@ async function measure(me, frames, first) {
   const { page } = me
   const start = first === "activity" ? macNames : brainNames
   const added = first === "activity" ? brainNames : macNames
-  await me.go("Activity")
-  await activity(page).getByText(start[1], { exact: true }).waitFor()
   await me.go("Bots")
   const region = lately(page)
   await region.getByText(start[1], { exact: true }).waitFor()
@@ -80,7 +82,9 @@ async function measure(me, frames, first) {
   })
   await page.mouse.down()
   await frames.release()
-  await activity(page).getByText(added[1], { exact: true }).waitFor({ state: "attached" })
+  const marker = first === "activity" ? "Added the launch reminder" : "Filed the meeting notes"
+  frames.markDelivered(marker)
+  await region.getByText(marker, { exact: true }).waitFor()
   const whilePressed = await names(region)
   const after = await target.boundingBox(), botAfter = await bot(page).boundingBox()
   const underPointer = await target.evaluate((node, [x, y]) => node.contains(document.elementFromPoint(x, y)), [x, y])
@@ -91,14 +95,14 @@ async function measure(me, frames, first) {
   const receiptDx = px(after.x - before.x), receiptDy = px(after.y - before.y), botDy = px(botAfter.y - botBefore.y)
   console.log("Lately", JSON.stringify({ first, viewport: page.viewportSize(), receiptDx, receiptDy, botDy,
     underPointer, pointerClick, focusKept }))
-  assert.deepEqual(whilePressed, start)
+  assert.deepEqual(whilePressed, [start[0], marker])
   assert.ok(Math.abs(receiptDx) <= 0.5 && Math.abs(receiptDy) <= 0.5)
   assert.ok(Math.abs(botDy) <= 0.5)
   assert.equal(underPointer, true)
   assert.equal(pointerClick, true)
   assert.equal(focusKept, true)
   await region.getByText(added[1], { exact: true }).waitFor()
-  const sorted = [...added, ...start]
+  const sorted = [...added, start[0], marker]
   assert.deepEqual(await names(region), sorted)
   if (first === "did") {
     await region.getByText("This was part of the weekly review.", { exact: true }).waitFor()
@@ -122,13 +126,16 @@ async function measure(me, frames, first) {
     await page.mouse.down()
     const arrived = "Sent the launch summary"
     push("lately-cancelled", arrived)
-    await activity(page).getByText(arrived, { exact: true }).waitFor({ state: "attached" })
-    assert.deepEqual(await names(region), [live, ...sorted])
+    const cancelledMarker = "Filed the launch notes"
+    frames.markDelivered(cancelledMarker)
+    await region.getByText(cancelledMarker, { exact: true }).waitFor()
+    const updated = [live, ...added, start[0], cancelledMarker]
+    assert.deepEqual(await names(region), updated)
     const pointerId = Number(await target.getAttribute("data-pressed-pointer"))
     assert.ok(pointerId > 0)
     await target.dispatchEvent("pointercancel", { pointerId, bubbles: true })
     await region.getByText(arrived, { exact: true }).waitFor()
-    assert.deepEqual(await names(region), [arrived, live, ...sorted])
+    assert.deepEqual(await names(region), [arrived, ...updated])
     await page.mouse.move(1, 1)
     await page.mouse.up()
     assert.equal(await target.getAttribute("aria-expanded"), "false")
