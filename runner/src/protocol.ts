@@ -71,6 +71,7 @@ export interface FolderSpec extends Omit<RunSpec, "repo" | "base" | "branch"> {
   base?: string;
   pinned?: true;
   pair?: { run: string; head: string }[];
+  partial?: { run: string; failed: string };
   reportCheckout?: true;
   review?: string;
   resumePiece?: string;

@@ -610,6 +610,7 @@ export type RunnerCommand = { command: string; run: string } & (
       base?: string;
       pinned?: true;
       pair?: PlanPair;
+      partial?: { run: string; failed: string };
       report_checkout?: true;
       /** Copy his uncommitted changes into a new workspace. The runner refuses when `base` isn't what he has checked out. */
       include_uncommitted?: true;
@@ -649,7 +650,7 @@ export type RunnerReport =
 /** Runner → brain. */
 export type RunnerInbound =
   /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `files`: it takes files and `forget`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; plan_pairs?: true; merges?: true; files?: true; codex?: Runner["codex"]; receipts?: true; queue_review?: true; queue_continues?: true; runs: { run: string; active: boolean; begun?: string }[] }
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; plan_pairs?: true; merges?: true; files?: true; codex?: Runner["codex"]; receipts?: true; queue_review?: true; queue_continues?: true; runs: { run: string; active: boolean; begun?: string; launched?: true }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
   | { type: "runner.accept"; command: string; missed?: true; waiting?: string; error?: string }
   /**

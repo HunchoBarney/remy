@@ -58,7 +58,9 @@ export class CoreWire {
     const { name, engines, parallel }: RunnerInfo = message.runner;
     if (message.runner.kind === "pc" && message.files) this.failedRemovals ??= new Set();
     this.folders = message.folders?.slice(0, FOLDERS).map(({ folder, name, repo, branch }) => ({ folder, name: line(name) || folder, ...(repo && { repo }), ...(branch && { branch: line(branch) }) }));
-    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(this.folders && { pins: true }), ...(message.runner.kind === "mac" && this.folders && this.options.planPairs && { plan_pairs: true }), ...(message.merges && { merges: true }), ...(message.files && { files: true }), ...(message.runner.kind === "pc" && message.files && { checkedRemoval: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
+    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(this.folders && { pins: true }), ...(message.runner.kind === "mac" && this.folders && this.options.planPairs && { plan_pairs: true }), ...(message.merges && { merges: true }), ...(message.files && { files: true }), ...(message.runner.kind === "pc" && message.files && { checkedRemoval: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run),
+      ...(this.options.planPairs && message.runner.kind === "mac" && (run.state === "running" || run.state === "needs_you") && { launched: true }),
+      ...(run.begun !== undefined && { begun: run.begun }) })) }];
   }
 
   /** The Brain drops one with a field that doesn't fit, and with it everything the run reports, so each is made to fit. */
@@ -168,6 +170,15 @@ export class CoreWire {
       const why = this.misplaced(start, this.folders?.find((one) => one.folder === first.folder));
       if (why) return why;
     }
+    if (start.partial !== undefined) {
+      const partial = start.partial;
+      const first = workspace && this.options.spec(workspace.id);
+      if (!this.options.planPairs || !this.folders || !start.context || !start.base || start.include_uncommitted || start.pair !== undefined ||
+          !partial?.run || !partial.failed || partial.run === partial.failed ||
+          (workspace ? !first || !("thread" in first) || !first.pinned || first.base !== start.base ||
+            first.partial?.run !== partial.run || first.partial.failed !== partial.failed : !start.pinned || !start.folder))
+        return "Check the original tasks before starting a partial run.";
+    }
     if (start.pair !== undefined) {
       const pair = start.pair;
       if (!this.options.planPairs || !this.folders || !start.pinned || !start.folder || workspace || start.base !== undefined ||
@@ -200,7 +211,7 @@ export class CoreWire {
         ...(start.review !== undefined && { review: start.review, prompt: "", ...(start.resume_piece && { resumePiece: start.base ?? "" }) }),
         ...(!workspace && { folder: start.folder }), ...(repo && { repo }), ...(base && { base }), ...(workspace?.branch && { branch: workspace.branch }),
         ...(start.include_uncommitted && { includeUncommitted: true }),
-        ...(start.pinned && { pinned: true }), ...(start.pair && { pair: start.pair }), ...(start.report_checkout && { reportCheckout: true }),
+        ...(start.pinned && { pinned: true }), ...(start.pair && { pair: start.pair }), ...(!workspace && start.partial && { partial: start.partial }), ...(start.report_checkout && { reportCheckout: true }),
       };
     }
     if (!repo) return "This work has no repository.";

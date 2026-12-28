@@ -51,7 +51,7 @@ const inbound = z.discriminatedUnion("type", [
     merges: on.optional(), pins: on.optional(), plan_pairs: on.optional(), receipts: on.optional(), queue_review: on.optional(), queue_continues: on.optional(),
     codex: z.enum(["managed", "refused", "limited"]).optional(),
     files: on.optional(),
-    runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
+    runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional(), launched: on.optional() })).max(1000),
   }),
   z.object({ type: z.literal("runner.accept"), command: name, waiting: line.optional(), error: line.optional(), missed: on.optional() }),
   z.object({
@@ -175,6 +175,7 @@ export class Runners {
     if (!queue_continues || !queue_review || kind !== "mac" || codex !== "managed" || !engines.includes("codex") || !this.sent.has(runner)) this.expireReviews(runner);
     const rechecking = this.checking.delete(runner);
     if (kind === "mac" && queue_review) this.hub.work.reviewers.add(runner);
+    const launched = new Set(runs.filter((one) => one.active && one.launched).map((one) => one.run));
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
     this.hub.change((work) => {
@@ -188,7 +189,8 @@ export class Runners {
         const start = held.has(run.id) ? undefined : work.unanswered(run);
         if (!run.stopping && !run.merge && (held.get(run.id) || start)) {
           const thread = store.need("thread", run.thread);
-          const blocked = thread.pin && (unavailable(store, thread.pin, runner, thread.project) ?? pairChanged(store, thread, run));
+          const preparing = !run.started_at && !launched.has(run.id);
+          const blocked = thread.pin && (unavailable(store, thread.pin, runner, thread.project) ?? (preparing && pairChanged(store, thread, run)));
           if (blocked) {
             work.moveRun(run.id, "failed", { reason: blocked });
             continue;

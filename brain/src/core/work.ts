@@ -363,7 +363,7 @@ export class Work {
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access,
       project: project && { id: project.id, name: project.name, repos: repos! }, folder, repo: repo ?? null,
       ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.pin?.pair ? thread.workspace?.base : pin?.head ?? thread.base, issue: run.issue, ...(context ? { context } : {}), ...(files.length ? { files } : {}), parent: run.parent,
-      ...(pin && { pinned: true, pair: pin.pair }), ...(place && { report_checkout: true }),
+      ...(pin && { pinned: true, pair: pin.pair }), ...(thread.pin?.partial && { partial: thread.pin.partial }), ...(place && { report_checkout: true }),
     });
   }
 
@@ -380,7 +380,8 @@ export class Work {
     if (this.billing && !start.workspace && run.runner !== BRAIN_RUNNER) {
       const project = thread.project ? this.store.get("project", thread.project) : undefined;
       if (!start.folder || !this.store.need("runner", run.runner!).folders?.some(({ folder }) => folder === start.folder) ||
-          (thread.pin ? !start.pinned || start.folder !== thread.pin.folder || start.base !== thread.pin.head || JSON.stringify(start.pair) !== JSON.stringify(thread.pin.pair) : start.folder !== folderOn(this.store, run.runner!, project, run.repo))) return true;
+          (thread.pin ? !start.pinned || start.folder !== thread.pin.folder || start.base !== thread.pin.head || JSON.stringify(start.pair) !== JSON.stringify(thread.pin.pair) ||
+            JSON.stringify(start.partial) !== JSON.stringify(thread.pin.partial) : start.folder !== folderOn(this.store, run.runner!, project, run.repo))) return true;
     }
     return start.agent.instructions !== agent.instructions || (start.access === "write" && !this.mayWrite(this.store.need("thread", run.thread), agent));
   }

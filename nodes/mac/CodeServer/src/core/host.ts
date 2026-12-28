@@ -45,7 +45,7 @@ export interface Standing {
 export interface BuilderInput {
   readonly workspace: string;
   readonly run: string;
-  readonly head: string;
+  readonly head: string | null;
   readonly finalCommand: string;
   readonly recoveryTurn: string;
 }

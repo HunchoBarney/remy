@@ -1107,7 +1107,7 @@ export class CoreRuns {
 
   builders(commandId: string | undefined) {
     const first = commandId?.startsWith("core:") && this.runs.get(commandId.slice(5));
-    if (first && first.journal.saved.spec?.pair) return first.builders(this.runs);
+    if (first && (first.journal.saved.spec?.pair || first.journal.saved.spec?.partial)) return first.builders(this.runs);
   }
 
   helped(taskId: string, params: Record<string, unknown>) {

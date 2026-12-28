@@ -89,6 +89,8 @@ export function pairChanged(store: CoreStore, thread: Thread, run: Run): string 
 export function unavailable(store: CoreStore, pin: Pin, runner?: string, project?: string): string | undefined {
   const device = store.get("runner", pin.runner);
   if (device && device.kind !== "mac") return "Use the same local Mac folder for both coding tasks in a new plan.";
+  if (pin.partial && (!device?.plan_pairs || device.codex !== "managed" || !device.engines.includes("codex")))
+    return "Update Remy and connect ChatGPT on the original Mac to check the partial run.";
   if (pin.pair && (!device?.plan_pairs || device.codex !== "managed" || !device.engines.includes("codex"))) {
     return "These tasks finished on different revisions. Update Remy and connect ChatGPT on their Mac to combine them.";
   }

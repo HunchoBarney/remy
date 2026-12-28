@@ -1166,7 +1166,9 @@ const linkedReview = (check) => trial({ task: undefined }, async (mac, again) =>
 });
 
 for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "stop", "one stopped", "unsupported", "partial", "follow-up",
-  "automatic recovery", "later work before Retry", "later work before Start anyway", "changed during Retry"]) {
+  "automatic recovery", "later work before Retry", "later work before Start anyway", "changed during Retry",
+  "partial during setup", "partial during Retry", "partial after launch", "partial unsupported",
+  "pair after launch", "pair before running report"]) {
   test("two builders feed one pinned tester: " + scenario, (t) =>
     linkedReview(async ({ brain, project, agent, mac, folder, starts, actual, gate, restart }) => {
       const assertion = [
@@ -1198,6 +1200,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         ...piece, after: i === 2 ? ["B", "A"] : [], text: i === 2 ? "Run node verify.cjs on both edits." : piece.text,
       })) });
       const builders = {};
+      const afterLaunch = scenario.endsWith("after launch") || scenario === "pair before running report";
       let tester, before, moved, resume, combining, step;
       const install = (helper, probe) => {
         probe.unknown = () => true;
@@ -1208,6 +1211,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
           const piece = task.title.at(-1);
           if (piece === "C") {
             tester = task;
+            if (afterLaunch) probe.hold = true;
             const { command, stdout, exit } = check(piece, path);
             step = { type: "command_execution", id: "verify", nativeItemRef: "verify", status: exit ? "failed" : "completed", input: command, output: stdout, exitCode: exit };
             helper.core.did(threadId, step, path);
@@ -1242,7 +1246,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         const checkout = mac.core.host.checkout;
         mac.core.host.checkout = async (id) => mac.state.task(id).title === "Task B" ? undefined : checkout(id);
       }
-      const partial = scenario === "partial" || scenario === "later work before Start anyway";
+      const partial = scenario.startsWith("partial") || scenario === "later work before Start anyway";
       if (scenario === "one stopped" || partial) {
         const launch = gate.onLaunch;
         gate.onLaunch = (turn) => {
@@ -1262,7 +1266,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
           } else launch(turn);
         };
       }
-      if (scenario === "unsupported") {
+      if (scenario.endsWith("unsupported")) {
         mac.core.link.wire.options.planPairs = false;
         mac.core.link.hello();
         await brain.wait("no pair support", () => !brain.get("runner", pieces()[0].runner).plan_pairs);
@@ -1307,6 +1311,17 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         assert.equal(final.turnId, builders.B.turnId);
         assert.notEqual(final.turnId, mac.state.command("core:" + run.id).turnId);
       }
+      let releaseReports;
+      if (scenario === "pair before running report") {
+        const link = mac.core.link;
+        const send = link.context.send;
+        releaseReports = () => { link.context.send = send; };
+        link.context.send = (data) => {
+          const frame = JSON.parse(data);
+          if (frame.type === "runner.report" && brain.get("run", frame.run)?.thread === pieces()[2].thread) return;
+          send(data);
+        };
+      }
       if (scenario === "stop") {
         await until(() => combining);
         const [run] = brain.runs(pieces()[2].thread);
@@ -1314,10 +1329,8 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         await until(() => mac.saved(run.id).stopping);
         resume();
       }
-      await brain.wait("dependent settled", () => ["done", "blocked", "stopped", "failed"].includes(pieces()[2].state));
-      let sent = actual, helper = mac;
-      const [a, b, c] = pieces();
       const laterWork = async (piece, target, probe) => {
+        probe.hold = false;
         probe.unknown = () => true;
         probe.onLaunch = undefined;
         brain.change({ op: "thread.send", thread: piece.thread, text: "Separate later work." });
@@ -1328,6 +1341,29 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         assert.notEqual(command.turnId, builders[piece.id].turnId);
         assert.equal(pieces().find((one) => one.id === piece.id).finished, piece.finished);
       };
+      const whileRunning = async (target, probe, piece) => {
+        await until(() => probe.active);
+        const turn = probe.active, link = target.core.link;
+        const [run] = brain.runs(pieces()[2].thread).filter((one) => one.state === "queued" || one.state === "running");
+        assert.equal(target.saved(run.id).state, "running");
+        if (scenario === "pair before running report") assert.equal(run.state, "queued");
+        else await brain.wait("tester running", () => brain.get("run", run.id).state === "running");
+        await laterWork(pieces().find((one) => one.id === piece.id), target, probe);
+        releaseReports?.();
+        const count = brain.heard.length;
+        link.hello();
+        await until(() => link.welcomed && brain.heard.length > count);
+        const hello = brain.heard.slice(count).find((one) => one.type === "runner.hello");
+        assert.equal(hello.runs.find((one) => one.run === run.id).launched, true);
+        await brain.wait("tester still running", () => brain.get("run", run.id).state === "running");
+        assert.equal(target.saved(run.id).stopping, undefined);
+        assert.equal(head(tester.path), evidence.C.revision);
+        turn.finish("completed");
+      };
+      if (afterLaunch && !partial) await whileRunning(mac, gate, pieces()[1]);
+      await brain.wait("dependent settled", () => ["done", "blocked", "stopped", "failed"].includes(pieces()[2].state));
+      let sent = actual, helper = mac;
+      const [a, b, c] = pieces();
       if (partial) {
         await brain.wait("only A finished", () => pieces()[0].state === "done" && pieces()[1].state === "failed");
         assert.deepEqual([c.state, c.thread, actual.length], ["blocked", undefined, 2]);
@@ -1337,11 +1373,36 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
           assert.deepEqual([pieces()[2].thread, pieces()[2].state, actual.length], [undefined, "blocked", 3]);
           return;
         }
-        gate.fresh = "unavailable";
+        if (scenario === "partial unsupported") {
+          assert.throws(() => brain.change({ op: "plan.go", plan: plan.id, piece: "C" }), /Update Remy/);
+          assert.equal(pieces()[2].thread, undefined);
+          return;
+        }
+        let checks = 0, changed = false;
+        const changeDuringSend = (target, probe) => {
+          const h = target.adapter.harness;
+          const verify = h.verifyPin.bind(h);
+          h.verifyPin = async (...args) => {
+            await verify(...args);
+            if (h.task(args[0]).title === "Task C" && ++checks === 2) {
+              const count = brain.heard.filter((one) => one.type === "runner.hello").length;
+              await laterWork(pieces()[0], target, probe);
+              assert.equal(brain.heard.filter((one) => one.type === "runner.hello").length, count);
+              changed = true;
+            }
+          };
+        };
+        if (scenario === "partial during setup") changeDuringSend(mac, gate);
+        else gate.fresh = "unavailable";
         brain.change({ op: "plan.go", plan: plan.id, piece: "C" });
         const thread = pieces()[2].thread;
         const [first] = brain.runs(thread);
         assert.equal((await brain.ended(first.id)).state, "failed");
+        if (scenario === "partial during setup") {
+          assert.equal(changed, true);
+          assert.deepEqual([checks, actual.length, tester, pieces()[2].state, mac.saved(first.id).pinRefused], [2, 3, undefined, "blocked", true]);
+          return;
+        }
         assert.equal(actual.length, 2);
         const start = starts.find((one) => one.run === first.id);
         const revision = evidence.A.revision;
@@ -1354,8 +1415,17 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         assert.deepEqual([pin.head, pin.pair, pin.partial], [revision, undefined, {
           run: pieces()[0].finished, failed: brain.runs(pieces()[1].thread)[0].id,
         }]);
+        assert.deepEqual(start.partial, pin.partial);
         const review = reviewOn(later.helper, task.threadId);
+        if (scenario === "partial during Retry") changeDuringSend(later.helper, later.gate);
         const retry = brain.change({ op: "thread.retry", thread, review }).made;
+        if (scenario === "partial during Retry") {
+          assert.equal((await brain.ended(retry)).state, "failed");
+          assert.equal(changed, true);
+          assert.deepEqual([checks, later.actual.length, tester, pieces()[2].state, later.helper.saved(retry).pinRefused], [2, 1, undefined, "blocked", true]);
+          return;
+        }
+        if (afterLaunch) await whileRunning(later.helper, later.gate, pieces()[0]);
         assert.equal((await brain.ended(retry)).state, "done");
         assert.equal(tester.threadId, task.threadId);
         const [prompt, model, checkout] = later.actual[0];
@@ -1377,7 +1447,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         assert.equal(retryStart.pair, undefined);
         later.helper.core.receive(JSON.stringify({ type: "runner.command", command: retryStart }), false);
         await later.helper.rests();
-        assert.equal(later.actual.length, 1);
+        assert.equal(later.actual.length, afterLaunch ? 2 : 1);
         assert.deepEqual(fingerprint(folder), original);
         t.diagnostic(JSON.stringify({ scenario, label, evidence, outputs: ["A"] }));
         return;
@@ -1440,9 +1510,9 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         assert.equal(tester.threadId, task.threadId);
         assert.equal(tester.baseCommit, task.baseCommit);
         assert.equal(sent.length, 1);
-      } else assert.equal(actual.length, recover ? 2 : follow ? 4 : 3);
+      } else assert.equal(actual.length, recover ? 2 : follow || afterLaunch ? 4 : 3);
       assert.equal(current().state, "done");
-      const [prompt, model, revision] = sent.at(-1);
+      const [prompt, model, revision] = sent.at(afterLaunch ? -2 : -1);
       const parents = [evidence.B.revision, evidence.A.revision];
       assert.deepEqual([model, revision, tester.baseCommit, tester.pinned, tester.installs], ["m", evidence.C.revision, revision, true, false]);
       assert.equal(brain.get("thread", c.thread).workspace.base, revision);
@@ -1464,7 +1534,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
       assert.equal((await brain.read(pieces()[2].finished, command.step)).text, "11\n");
       helper.core.receive(JSON.stringify({ type: "runner.command", command: start }), false);
       assert.equal(helper.state.tasks.length, 3);
-      assert.equal(sent.length, held ? 1 : recover ? 2 : follow ? 4 : 3);
+      assert.equal(sent.length, held ? 1 : recover ? 2 : follow || afterLaunch ? 4 : 3);
       assert.deepEqual(fingerprint(folder), original);
       const paths = Object.values(builders).map(({ path }) => path);
       assert.deepEqual(paths.map(fingerprint), before);

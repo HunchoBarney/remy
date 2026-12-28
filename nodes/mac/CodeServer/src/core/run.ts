@@ -101,18 +101,21 @@ export class Run {
 
   builders(runs: ReadonlyMap<string, Run>) {
     const spec = this.journal.saved.spec!;
-    const { pair, folder } = spec;
-    if (!spec.pinned || !folder || pair?.length !== 2 || spec.workspace || spec.includeUncommitted)
+    const { pair, partial, folder, base } = spec;
+    const sources = partial && base && !pair ? [{ run: partial.run, head: base }, { run: partial.failed, head: null }] : pair;
+    if (!spec.pinned || !folder || sources?.length !== 2 || spec.workspace || spec.includeUncommitted)
       throw new ProtocolError("stale", missing, { pinRefused: true });
-    const inputs = pair.map(({ run, head }) => {
+    const inputs = sources.map(({ run, head }) => {
       const source = runs.get(run);
       const receipt = source?.journal.checkout;
       const saved = source?.journal.saved;
       const first = source && runs.get(source.work)?.journal.saved.spec;
       const last = saved?.said.at(-1);
-      if (!source || !first || !saved?.spec?.reportCheckout || saved.state !== "done" || saved.stopping || !saved.started ||
+      if (!source || !first || !saved?.spec?.reportCheckout || saved.stopping || !saved.started ||
           saved.spec.runId !== run || (last && !last.given) || first.thread !== saved.spec.thread || first.folder !== folder ||
-          receipt?.workspace !== source.work || receipt.folder !== folder || !receipt.head || receipt.head !== head)
+          [...runs.values()].some((other) => other.work === source.work && !other.journal.saved.merge && !other.journal.ended) ||
+          (head === null ? saved.state !== "failed" : saved.state !== "done" || receipt?.workspace !== source.work ||
+            receipt.folder !== folder || !receipt.head || receipt.head !== head))
         throw new ProtocolError("stale", missing, { pinRefused: true });
       return { run, head, workspace: source.work, finalCommand: last ? saidCommand(last) : "core:" + run, recoveryTurn: source.recoveryTurn() };
     });
@@ -122,7 +125,7 @@ export class Run {
   async integrated(runs: ReadonlyMap<string, Run>): Promise<string> {
     const { host } = this.context;
     const { folder, inputs } = this.builders(runs);
-    if (!host.combine) throw new ProtocolError("stale", missing, { pinRefused: true });
+    if (!host.combine || !this.journal.saved.spec?.pair || this.journal.saved.spec.partial) throw new ProtocolError("stale", missing, { pinRefused: true });
     try {
       return await host.combine(folder, inputs);
     } catch (error) {

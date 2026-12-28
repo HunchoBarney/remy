@@ -354,7 +354,8 @@ export class Harness {
         return refuse("unknownBase", "Check both completed tasks in their original folder.");
       }
       const turnId = task.turnId === recoveryTurn ? recoveryTurn : last.turnId;
-      if (task.turnId !== turnId || task.outcome !== "completed" || !task.ready || !task.launched ||
+      const ended = head === null ? task.outcome && task.outcome !== "completed" && task.outcome !== "stopped" : task.outcome === "completed";
+      if (task.turnId !== turnId || !ended || !task.ready || !task.launched ||
           task.projectId + "." + task.repository !== folder)
         return refuse("unknownBase", "Both finished tasks and their original commits must be available in the same project.");
       return { task, checkout: { threadId: task.threadId, turnId, head, folder } };
