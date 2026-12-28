@@ -149,7 +149,7 @@ function Manage({ row, actions, uses, disabled, removing }: { row: Connection; a
 }
 
 function readEvidence({ app: { slug }, key, ambiguous }: Connection, state: RemyState) {
-  const channel = slug === "googlecalendar" ? "calendar" : "feed"
+  const channel: "calendar" | "feed" = slug === "googlecalendar" ? "calendar" : "feed"
   const checks = state.checks.filter(c => c.slug === slug && c.channel === channel)
   const account = key && !ambiguous ? checks.find(c => c.key === key) : undefined
   const provider = checks.find(c => !c.key)
