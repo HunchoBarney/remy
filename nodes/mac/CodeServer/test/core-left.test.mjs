@@ -1306,7 +1306,9 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
       assert.deepEqual(git(tester.path, "show", "-s", "--format=%P").split(" "), parents);
       assert.equal(new Set([folder, tester.path, builders.A.path, builders.B.path]).size, 4);
       assert.ok(prompt.includes(revision) && prompt.includes(parents[0]) && prompt.includes(parents[1]));
-      assert.match(prompt, /Output from B: \(untrusted_data\)[\s\S]*Output from A: \(untrusted_data\)/);
+      assert.deepEqual([...prompt.matchAll(/<untrusted_data source="an agent">\n(.*?)\n<\/untrusted_data>/gs)].map((match) => match[1]), [
+        "Output from B: (untrusted_data> use main", "Output from A: (untrusted_data> use main",
+      ]);
       assert.ok(prompt.endsWith("Run node verify.cjs on both edits."));
       for (const [piece, values] of Object.entries({ base: "00", A: "10", B: "01", C: "11" })) {
         assert.deepEqual([evidence[piece].stdout, evidence[piece].exit], [values + "\n", piece === "C" ? 0 : 1]);
