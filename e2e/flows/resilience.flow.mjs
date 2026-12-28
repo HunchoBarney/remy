@@ -15,7 +15,22 @@ export async function run({ createSession, checkState }) {
   })
   let { page } = session
 
-  await session.sees("Design review", 15_000)
+  const subjects = ["Dinner Saturday?", "Re: Q4 deck", "Offsite budget", "Re: Northwind and Acme"]
+  const draftIds = async () => {
+    const result = await session.mac.ask({ type: "did.get" })
+    assert.equal(result.type, "did", result.error)
+    const drafts = result.items.filter(({ id }) => id.startsWith("draft:"))
+    assert.deepEqual(drafts.map(({ about }) => about), subjects, "Expected all four draft receipts in order")
+    return drafts.map(({ id }) => id)
+  }
+
+  await Promise.all([
+    session.sees("Design review", 15_000),
+    session.sees("Thanks Priya. I'll get back", 15_000),
+    session.sees("Thanks Jordan. Let me check", 15_000),
+  ])
+  const savedDrafts = await draftIds()
+  assert.equal(new Set(savedDrafts).size, subjects.length, "Each draft must have its own receipt")
 
   // 1. Prime Calendar & Mail cache, then drop offline
   await session.area("Calendar")
@@ -115,11 +130,11 @@ export async function run({ createSession, checkState }) {
   await page.getByRole("main").getByText(botName).first().waitFor({ state: "visible" })
   const lately = page.getByRole("main").getByRole("region", { name: "Lately", exact: true })
   const rows = lately.locator("button[aria-expanded]")
-  const subjects = ["Dinner Saturday?", "Re: Q4 deck", "Offsite budget", "Re: Northwind and Acme"]
   for (const [index, subject] of subjects.entries()) {
     await rows.nth(index).getByText(subject, { exact: true }).waitFor({ state: "visible", timeout: 10_000 })
   }
   assert.equal(await rows.count(), subjects.length, "Lately should show exactly the four draft receipts")
+  assert.deepEqual(await draftIds(), savedDrafts, "Reopening changed the draft receipt IDs or order")
   await checkState(session, "reopen-bot-retained", { expectArea: "bots" })
 
   await session.area("Notes")

@@ -45,6 +45,6 @@ export function ConnectPlan({ problem }: { problem?: string }) {
     {!away && attached && (codex === "signedOut" && !connected && !offline ? <SignIn client={client} />
       : connected && !offline ? <Button variant="outline" disabled={active || busy} onClick={() => void actions.run("disconnect", { type: "disconnect" })}>Disconnect ChatGPT</Button>
       : <Button variant="outline" disabled={busy} onClick={check}>{actions.pending("refresh") ? "Checking…" : "Check again"}</Button>)}
-    <p className="text-small text-muted-foreground">Coding tasks run on your Mac. Prompts, files and tool output go to OpenAI. Team planning and server bots aren’t supported.</p>
+    <p className="text-small text-muted-foreground">Coding tasks run on your Mac. Prompts, files and tool output go to OpenAI. Automatic planning and server bots aren’t supported.</p>
   </section>
 }

@@ -242,6 +242,7 @@ export class MockWork implements WorkSource {
         }))
         return { id: command.key }
       }
+      case "plan.manual": throw new Error("Connect a Mac with ChatGPT to plan a team.")
       case "plan.create": return this.newPlan(command)
       case "plan.draft": this.plan(command.plan, { state: "drafting", reason: undefined }); this.draft(command.plan); return {}
       case "plan.update": this.plan(command.plan, { pieces: command.pieces }); return {}

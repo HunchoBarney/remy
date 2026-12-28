@@ -95,7 +95,7 @@ function Say({ goal, tell, alone: only, stop }: { goal: Goal; tell: ReturnType<t
     if (typing.current && tell.to === "lead") { typing.current = false; focusAsk(place) }
   }, [tell.to, place])
   if (plan && drafted(goal)) {
-    if (work.subscription) return <p role="status" className="px-4 py-2 text-small text-muted-foreground">ChatGPT can run coding tasks on your Mac, but can’t draft team plans. Start a new goal with one coding agent.</p>
+    if (work.subscription) return plan.state === "ready" ? null : <p role="status" className="text-small text-muted-foreground">Automatic planning isn’t available. Write your own team plan in Create.</p>
     const writing = plan.state === "drafting"
     return <Box place={place} label="Change the plan" placeholder={writing ? "Remy is writing the plan" : plan.state === "failed" ? "Say it another way" : "Ask for a different plan"} disabled={writing || work.offline} send={(text) => run({ type: "plan.draft", plan: plan.id, text, was: plan.pieces.map(draftOf) })} />
   }
@@ -170,7 +170,7 @@ export function Talk({ goal, beside, route }: { goal: Goal; beside: Beside; rout
           {doing && !(alone(goal) && !lead?.stopping && goesOn(said)) && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={doing}>{doing}</span></p>}
           {lead && said && <GoOn thread={lead} box={boxOf(goal)} />}
           {drafting && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" />Splitting it into tasks</p>}
-          {plan?.state === "ready" && <p className="text-body">Here is the plan. Change what you like, then start it.</p>}
+          {plan?.state === "ready" && <p className="text-body">{work.subscription ? "Add tasks, choose who does each one and set what it waits for. Nothing runs until you press Start." : "Here is the plan. Change what you like, then start it."}</p>}
         </div>
       </Follow>
       <div className="mx-auto flex max-h-[70%] w-full max-w-[760px] shrink-0 flex-col px-4 pb-4">

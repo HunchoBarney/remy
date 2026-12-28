@@ -28,7 +28,7 @@ type Invited = { type: "runners.invite"; id: string } & ({ code: string; command
 type Asked = CoreInbound | RunnersInbound
 type Sent<M = Asked> = M extends Asked ? Omit<M, "id"> : never
 type Answered<S> = S extends { type: "runners.invite" } ? Invited : Reply
-interface Waiting { message: Asked; chat?: Command; durable: boolean; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+interface Waiting { message: Asked; chat?: Command; durable: boolean; planSave: boolean; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 
 const ANSWER_MS = 20_000
 const RETRY_MS = 2_000
@@ -584,7 +584,7 @@ export class CoreSource implements WorkSource {
         for (const log of this.copy.logs.keys()) this.keep(log)
         this.lives.clear()
         clearTimeout(this.timers.get("retry"))
-        this.drop(({ message }) => message.type === "runners.remove", UNSURE)
+        this.drop(({ message, planSave }) => planSave || message.type === "runners.remove", UNSURE)
         // Sent again later, a Stop could reach work that began after he pressed it.
         this.drop(({ message, durable }) => durable || message.type !== "core.change" || message.command.op === "run.stop", OFFLINE)
       }
@@ -637,8 +637,8 @@ export class CoreSource implements WorkSource {
       void this.listContacts(turn)
       // A brain without it would turn down what the last one may have done.
       const { features } = this.client.state
-      this.drop(({ message, chat }) => {
-        if (expiredReply(chat)) return true
+      this.drop(({ message, chat, planSave }) => {
+        if (planSave || expiredReply(chat)) return true
         if (message.type === "core.change" && message.command.op === "run.stop" && "scope" in message.command) return true
         if (message.type === "core.change" && message.command.op === "issue.comment") {
           return !message.command.post || this.commentTarget(message.command.issue) !== message.command.post.discussion
@@ -972,7 +972,7 @@ export class CoreSource implements WorkSource {
     let failure: Error | undefined
     if (this.synced && (!outbox || outbox.canSendDirectly)) {
       try {
-        const reply = await this.ask(op, limit, Boolean(outbox), intent && chatReceipts.has(intent) ? intent : undefined)
+        const reply = await this.ask(op, limit, Boolean(outbox), intent)
         if (copy !== this.copy || (outbox && !outbox.active)) throw new Refused("That was for another home.")
         this.take(reply)
         return reply
@@ -1016,7 +1016,9 @@ export class CoreSource implements WorkSource {
       await this.cache.flush()
     }, this.reload, this.retryOutbox)
   }
-  private ask<S extends Sent>(sent: S, limit = ANSWER_MS, durable = false, chat?: Command) {
+  private ask<S extends Sent>(sent: S, limit = ANSWER_MS, durable = false, intent?: Command) {
+    const chat = intent && chatReceipts.has(intent) ? intent : undefined
+    const planSave = intent?.type === "plan.manual" || (intent?.type === "plan.update" && intent.expect !== undefined)
     if (!this.ready || expiredReply(chat)) return Promise.reject(new Refused(OFFLINE, "unsent"))
     return new Promise<Answered<S>>((done, fail) => {
       const message = { ...sent, id: "core-" + uuid() } as unknown as Asked
@@ -1025,7 +1027,7 @@ export class CoreSource implements WorkSource {
         if (chat) this.replies.remember(chat, message.id)
         fail(new Refused(UNSURE))
       }, limit)
-      this.waiting.set(message.id, { message, done, fail, timer, durable, chat })
+      this.waiting.set(message.id, { message, done, fail, timer, durable, chat, planSave })
       const watch = chat && chatReceipts.get(chat)
       if (chat && watch?.timedOut) chatReceipts.set(chat, { ...watch, timedOut: undefined, retry: true })
       try { this.post(message) } catch (error) {

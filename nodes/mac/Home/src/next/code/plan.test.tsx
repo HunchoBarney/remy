@@ -6,6 +6,7 @@ import { RemyClient } from "@/bridge/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { Refused } from "@/work/core"
+import { UNSURE } from "@/work/refused"
 import { MockWork } from "@/work/mock"
 import type { Command, Plan, PlanPiece, Thread, Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
@@ -15,6 +16,7 @@ import { Create } from "./goal/page"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
+Element.prototype.scrollIntoView = () => {}
 let root: Root | undefined
 let source: MockWork
 beforeEach(() => { source = new MockWork("live") })
@@ -50,6 +52,168 @@ async function open(change: Partial<Work>, place: Place = { area: "code", page: 
   const rows = () => [...document.querySelectorAll("aside li[data-row]")].map((li) => li.textContent)
   return { el, run, now, all, button, press, type, leave, sent, rows }
 }
+
+const connected = (): Partial<Work> => ({
+  manualPlans: true,
+  coders: ["Desk", "Studio"].map((name) => ({ id: name, name, kind: "mac" as const, online: true })),
+  projects: source.read().projects.map((p) => ({ ...p, folders: ["Desk", "Studio"].map((runner) => ({ runner, name: p.name, folder: p.id })) })),
+  subscription: { macs: ["Desk", "Studio"], offers: { Desk: [{ folder: "remy" }, { folder: "site" }], Studio: [{ folder: "remy" }] } },
+})
+const gated = { subscription: { problem: "Reconnect to Remy.", macs: [] } }
+const choose = (name: string) => act(async () => {
+  const item = document.querySelector<HTMLElement>(`[role="option"] span[title="${name}"]`)!
+  item.click()
+})
+
+it("keeps the form and its unanswered press through setup, without sending on reconnect", async () => {
+  const { el, now, press, type, run, sent, button } = await open(connected(), { area: "code" })
+  const fields = () => el.querySelectorAll<HTMLTextAreaElement>('section[aria-label="Team plan"] textarea')
+  await press("Plan a team")
+  await type(fields()[0], "Launch it")
+  await type(fields()[1], "Test it")
+  await press("Desk")
+  await choose("Studio")
+  const reconnect = async () => {
+    await now(gated)
+    expect(el.textContent).toContain("Reconnect to Remy.")
+    expect(fields()).toHaveLength(0)
+    expect(button("Save draft")).toBeUndefined()
+    await now(connected())
+    expect([...fields()].map((f) => f.value)).toEqual(["Launch it", "Test it"])
+    expect(button("Studio")).toBeDefined()
+  }
+  await reconnect()
+  expect(sent()).toEqual([])
+  run.mockRejectedValue(new Error("No answer."))
+  await press("Save draft")
+  await reconnect()
+  expect(sent()).toHaveLength(1)
+  await press("Save draft")
+  expect(sent()[0]).toMatchObject({ type: "plan.manual", goal: "Launch it", project: "remy", key: expect.any(String), pieces: [{ text: "Test it", runner: "Studio" }] })
+  expect(sent()[1]).toEqual(sent()[0])
+  await type(fields()[1], "Test again")
+  await press("Save draft")
+  expect(sent()[2]).not.toMatchObject({ key: (sent()[0] as { key: string }).key })
+})
+
+it("leaves the first task and retry key behind on a project or home change, even with a late answer", async () => {
+  const { el, press, type, run, now, sent } = await open(connected(), { area: "code" })
+  const write = async () => {
+    await press("Plan a team")
+    const fields = el.querySelectorAll<HTMLTextAreaElement>('section[aria-label="Team plan"] textarea')
+    expect([...fields].map((f) => f.value)).toEqual(["", ""])
+    await type(fields[0], "Ship it")
+    await type(fields[1], "Check it")
+    await press("Save draft")
+  }
+  run.mockRejectedValueOnce(new Error("No answer."))
+  await write()
+  await now(gated)
+  act(() => projectChoice.set("site"))
+  await now(connected())
+  let finish!: (answer: { id: string }) => void
+  run.mockImplementationOnce(() => new Promise<{ id: string }>((resolve) => { finish = resolve }))
+  await write()
+  expect(sent().map((c) => c.type === "plan.manual" && c.project)).toEqual(["remy", "site"])
+  Object.assign(source, { generation: 1 })
+  await now(connected())
+  await act(async () => finish({ id: "old" }))
+  run.mockRejectedValueOnce(new Error("No answer."))
+  await write()
+  expect(new Set(sent().map((c) => c.type === "plan.manual" && c.key)).size).toBe(3)
+})
+
+const broken = () => plan({ revision: 4, pieces: [
+  piece("a", { agent: "deleted", runner: "Desk" }),
+  piece("b", { runner: "gone" }),
+  piece("c", { runner: "Desk", after: ["a", "b"] }),
+] })
+
+it("repairs two assignments together, keeps them on failure and only starts the reviewed revision", async () => {
+  const { el, now, press, sent, run, button, type, leave, all } = await open({ ...connected(), plans: [broken()] })
+  expect(button("Start 3 tasks").disabled).toBe(true)
+  await press("Done by Someone")
+  await choose("Remy")
+  expect(button("Save changes").disabled).toBe(true)
+  expect(button("Start 3 tasks")).toBeUndefined()
+  const first = all<HTMLInputElement>("input", "Task")[0]
+  await type(first, "Inspect")
+  await leave(first)
+  await press("Runs on no computer")
+  await choose("Studio")
+  expect(sent()).toEqual([])
+  await now(gated)
+  expect(button("Save changes").disabled).toBe(true)
+  await now(connected())
+  expect(sent()).toEqual([])
+  run.mockRejectedValueOnce(new Error("Not saved."))
+  await press("Save changes")
+  expect(el.textContent).toContain("Not saved.")
+  expect(button("Runs on Studio")).toBeDefined()
+  expect(button("Start 3 tasks")).toBeUndefined()
+  const pieces = [piece("a", { runner: "Desk", title: "Inspect" }), piece("b", { runner: "Studio" }), broken().pieces[2]]
+  const update = { type: "plan.update", expect: 4, plan: "pln", was: broken().pieces, pieces }
+  expect(sent()).toEqual([update])
+  await press("Save changes")
+  await now({ plans: [plan({ pieces, revision: 5 })] })
+  expect(sent()).toEqual([update, update])
+  await press("Start 3 tasks")
+  expect(sent()[2]).toEqual({ type: "plan.start", expect: 5, plan: "pln", pieces })
+})
+
+it("rejects stale repairs even with identical pieces, then removes both tasks and their dependencies together", async () => {
+  const { el, now, press, sent, button } = await open({ ...connected(), plans: [broken()] })
+  await press("Remove Task a")
+  await press("Remove Task b")
+  expect(button("Save changes").disabled).toBe(false)
+  await now({ plans: [{ ...broken(), revision: 6 }] })
+  expect(el.textContent).toContain("changed elsewhere")
+  expect(button("Save changes").disabled).toBe(true)
+  expect(button("Start 1 task")).toBeUndefined()
+  await press("Reset tasks")
+  await press("Remove Task b")
+  await press("Remove Task a")
+  expect(sent()).toEqual([])
+  await press("Save changes")
+  expect(sent()).toEqual([{ type: "plan.update", plan: "pln", was: broken().pieces, expect: 6, pieces: [piece("c", { runner: "Desk" })] }])
+})
+
+it("shows an unconfirmed manual save after a drop and uses the original press only on explicit retry", async () => {
+  const { el, press, type, run, now, sent } = await open(connected(), { area: "code" })
+  await press("Plan a team")
+  const fields = el.querySelectorAll<HTMLTextAreaElement>('section[aria-label="Team plan"] textarea')
+  await type(fields[0], "Ship it")
+  await type(fields[1], "Build it")
+  let lose!: () => void
+  run.mockImplementationOnce(() => new Promise<never>((_, reject) => { lose = () => reject(new Refused(UNSURE)) }))
+  await press("Save draft")
+  await now(gated)
+  await act(async () => lose())
+  await now(connected())
+  expect(el.textContent).toContain("Save not confirmed")
+  expect(sent()).toHaveLength(1)
+  await press("Save draft")
+  expect(sent()[1]).toEqual(sent()[0])
+})
+
+it("offers review instead of a false conflict when sync brings back the unanswered repairs", async () => {
+  const { el, now, press, sent, run, button } = await open({ ...connected(), plans: [broken()] })
+  await press("Remove Task a")
+  await press("Remove Task b")
+  run.mockRejectedValueOnce(new Refused(UNSURE))
+  await press("Save changes")
+  expect(el.textContent).toContain(UNSURE)
+  const pieces = [piece("c", { runner: "Desk" })]
+  await now({ plans: [plan({ pieces, revision: 5 })] })
+  expect(el.textContent).toContain("matches your changes")
+  expect(el.textContent).not.toContain(UNSURE)
+  expect(el.textContent).not.toContain("changed elsewhere")
+  expect(button("Start 1 task")).toBeUndefined()
+  expect(button("Save changes")).toBeUndefined()
+  await press("Review saved plan")
+  expect(sent()).toHaveLength(1)
+  expect(button("Start 1 task").disabled).toBe(false)
+})
 
 it("sends a goal the brain didn't answer again as the same press, and keeps his words until it is there", async () => {
   const { press, type, all, run, sent, button } = await open({}, { area: "code" })

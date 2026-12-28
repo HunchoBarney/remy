@@ -476,6 +476,7 @@ export type CoreCommand =
    * only a yes to that request does. Refused while work is going there, and unless its computer is online and `merges`. `made` is the run.
    */
   | { op: "pull.merge"; thread: string; url: string }
+  | { op: "plan.manual"; project: string; goal: string; pieces: PlanDraftPiece[] }
   /** Has Remy draft a plan for `goal`. This and `plan.draft` start only that, which can read but change and start nothing. `made` is the `plan`. */
   | { op: "plan.create"; project: string; goal: string; files?: string[] }
   /** Has Remy draft it again, with what he wants different in `text`. The pieces stay until the new ones are there. */
