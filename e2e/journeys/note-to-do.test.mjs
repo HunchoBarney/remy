@@ -110,7 +110,7 @@ test("an open note stays in sight while he adds a normal to-do in his own words"
   assert.equal(await noteText().innerText(), body)
   assert.deepEqual(saved(), note)
   await me.go("Tasks")
-  const row = me.page.getByRole("option", { name: task, exact: true })
+  const row = me.page.getByRole("option", { name: task })
   await row.click()
   await button("Edit title").click()
   assert.equal(await box("Title").inputValue(), task)

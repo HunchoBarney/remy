@@ -16,7 +16,7 @@ type Props = {
   placeholder?: string
   title: string
   change: (text: string) => void
-  add: () => void
+  add: () => Promise<unknown>
   cancel: () => void
   onBlur?: FocusEventHandler<HTMLInputElement>
   showCancel?: boolean
@@ -26,7 +26,7 @@ type Props = {
 
 export function IssueEntry({ input, label, placeholder = label, title, change, add, cancel, onBlur, showCancel, adding, className }: Props) {
   return <form className={cn("flex h-10 shrink-0 items-center gap-2.5 rounded-card border bg-card px-3 focus-within:ring-2 focus-within:ring-ring/40", className)}
-    onSubmit={(e) => { e.preventDefault(); if (!adding && title.trim()) add() }}>
+    onSubmit={(e) => { e.preventDefault(); if (!adding && title.trim()) void add() }}>
     <IssueGlyph state="todo" />
     <input ref={input} autoFocus aria-label={label} placeholder={placeholder} value={title} readOnly={adding} onChange={(e) => change(e.target.value)}
       onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); if (!adding) cancel() } }} onBlur={onBlur} className="min-w-0 flex-1 bg-transparent text-body outline-none" />
