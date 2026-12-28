@@ -95,35 +95,65 @@ for (const [save, read] of [[0, 0], [1_500, 0], [5_000, 1_500]]) test(`a dropped
 })
 
 test("a read already on its way when he drops it never puts it back", async () => {
-  const was = stored(), row = google.rows.get("gym"), { list, change } = google, slow = 5_000
-  let behind = 0, saved = Infinity
+  const was = stored(), { list } = google
   await rig.cloud.aged(rig.account, 10 * 60_000)
   await me.reopen()
   // Home's day is busy until it is read again, and nothing saved can be moved until then
   await me.sees("Design review")
   await me.page.locator("[aria-busy=true]").filter({ hasText: "Design review" }).waitFor({ state: "detached" })
-  // Old again and slow before Calendar opens, so Calendar has to read, and that read is the one still on its way
   await rig.cloud.aged(rig.account, 10 * 60_000)
-  rig.fault(READ, { delay: slow })
-  await me.go("Calendar")
-  await swim().waitFor()
-  google.change = (...args) => { saved = Math.min(saved, Date.now()); return change.apply(google, args) }
-  // A read asked for before the save tells what Google had then
+
+  const { page } = me, since = rig.mac.frames.length
+  const { promise: hold, resolve: release } = Promise.withResolvers()
+  let reading, receipt, behind = 0
   google.list = (args) => {
-    if (Date.now() - slow >= saved) return list.call(google, args)
-    if (stored() !== was) behind++
-    const { start, end } = row
-    Object.assign(row, { start: time(was), end: time(was + HOUR) })
-    try { return structuredClone(list.call(google, args)) } finally { Object.assign(row, { start, end }) }
+    const snapshot = list.call(google, args)
+    if (reading || !args.singleEvents || args.query) return snapshot
+    const grid = rig.mac.frames.slice(since).findLast(({ to, message }) => to === "brain" &&
+      message.type === "calendar.get" && message.id.startsWith("grid-") &&
+      message.from === Date.parse(args.timeMin) && message.to === Date.parse(args.timeMax))
+    if (!grid || !snapshot.items.some(({ id, start, end }) =>
+      id === "gym" && Date.parse(start.dateTime) === was && Date.parse(end.dateTime) === was + HOUR)) return snapshot
+    reading = grid.message.id
+    return hold.then(() => {
+      if (stored() === was + HOUR) behind++
+      return snapshot
+    })
   }
   try {
-    await me.page.waitForTimeout(1_500)
+    await me.go("Calendar")
+    await swim().waitFor()
+    await until("Google is holding Calendar's read of the old swim", () => reading)
+    assert.equal(stored(), was)
+    receipt = await page.evaluateHandle((id) => {
+      const receive = window.remy.receive
+      let painted = false
+      const restore = () => { window.remy.receive = receive }
+      window.remy.receive = (message) => {
+        receive(message)
+        if (message.id === id && message.type === "calendar" && message.part === "brain") {
+          restore()
+          requestAnimationFrame(() => requestAnimationFrame(() => { painted = true }))
+        }
+      }
+      return { restore, painted: () => painted }
+    }, reading)
     await drag(was + HOUR)
     await until("Google has the new time", () => stored() === was + HOUR)
-    await me.page.waitForTimeout(slow * 2 + 1_000)
-  } finally { Object.assign(google, { list, change }) }
+    release()
+    await until("Calendar has painted after the held read", () => receipt.evaluate((read) => read.painted()))
+  } finally {
+    release()
+    google.list = list
+    if (receipt) {
+      await receipt.evaluate((read) => read.restore())
+      await receipt.dispose()
+    }
+  }
   assert.ok(behind, "no read was on its way")
-  assert.equal((await seen()).length, 1, (await seen()).join(" | "))
+  const places = await seen()
+  assert.equal(places.length, 1, places.join(" | "))
+  assert.ok(places[0].includes(says(was + HOUR)), places[0])
 })
 
 for (const pause of [0, 500, 1_000, 1_500]) test(`two moves ${pause} ms apart leave one true message, and its Undo works`, async () => {

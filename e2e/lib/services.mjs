@@ -128,7 +128,7 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
       /** Google's search reads an event's place and people too; the eval world's reads only titles. */
       const found = (event) => !query || query.toLowerCase().split(/\s+/).every((word) => JSON.stringify([event.summary, event.location, event.organizer, event.attendees]).toLowerCase().includes(word))
       if (!data?.items) return data
-      const added = args.pageToken ? [] : google.list({ ...args, query }).items
+      const added = args.pageToken ? [] : (await google.list({ ...args, query })).items
       return { ...data, items: [...data.items.map(invited).filter(found), ...added].sort((a, b) => Date.parse(a.start.dateTime ?? a.start.date) - Date.parse(b.start.dateTime ?? b.start.date)) }
     },
     GOOGLECALENDAR_EVENTS_GET: async (args) => google.rows.has(args.event_id) ? google.run("GOOGLECALENDAR_EVENTS_GET", args) : { response_data: await worldRow(args.event_id) ?? google.get(args.event_id) },
