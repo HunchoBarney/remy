@@ -148,7 +148,7 @@ function Sent({ file, open }: { file: FileInfo; open: () => void }) {
 }
 
 /** One he sent, at full size, and where he removes it. */
-function Viewer({ file, close }: { file: FileInfo; close: () => void }) {
+function Viewer({ file, close, readOnly }: { file: FileInfo; close: () => void; readOnly?: boolean }) {
   const { offline } = useWork()
   const run = useRun()
   const [sure, setSure] = useState(false)
@@ -168,17 +168,17 @@ function Viewer({ file, close }: { file: FileInfo; close: () => void }) {
       <DialogContent className={cn("max-h-[90vh] gap-3 overflow-y-auto", opens(file) && "sm:max-w-3xl")}>
         <div className="min-w-0 pr-8"><DialogTitle className="truncate leading-snug" title={file.name}>{file.name}</DialogTitle><DialogDescription className="text-small tabular">{sized(file.size)}</DialogDescription></div>
         {body}
-        <div className="flex min-h-7 flex-wrap items-center gap-2 text-small text-muted-foreground">
+        {!readOnly && <div className="flex min-h-7 flex-wrap items-center gap-2 text-small text-muted-foreground">
           {sure ? <><span className="min-w-0 grow basis-52 text-pretty">Remove from Remy and ask your computers to remove their copies? What the agent did with it stays.</span><span className="ml-auto flex gap-2"><Button autoFocus size="sm" variant="ghost" className="rounded-full" onClick={() => setSure(false)}>Cancel</Button><Button size="sm" variant="destructive" className="rounded-full" disabled={busy || offline} onClick={() => void remove()}>Remove</Button></span></>
             : <Button size="sm" variant="ghost" className="-ml-2 rounded-full text-muted-foreground" disabled={offline} onClick={() => setSure(true)}>Remove file</Button>}
-        </div>
+        </div>}
       </DialogContent>
     </Dialog>
   )
 }
 
 /** What he sent with a message, above its words. */
-export function SentFiles({ entry: { files = [], removed, removing, text, unsent } }: { entry: Extract<Entry, { kind: "you" }> }) {
+export function SentFiles({ entry: { files = [], removed, removing, text, unsent }, readOnly }: { entry: Extract<Entry, { kind: "you" }>; readOnly?: boolean }) {
   const [open, setOpen] = useState<FileInfo>()
   // Files he took back went back to his box, and words that weren't sent say so themselves.
   const note = unsent ? !text && files.length > 0 && "Not sent" : removed && (removed === 1 ? "You removed a file from Remy" : `You removed ${removed} files from Remy`)
@@ -189,7 +189,7 @@ export function SentFiles({ entry: { files = [], removed, removing, text, unsent
         <ul key={String(pictures)} aria-label={pictures ? "Pictures" : "Files"} className="flex max-w-full flex-wrap justify-end gap-1.5">{some.map((file) => <Sent key={file.id} file={file} open={() => setOpen(file)} />)}</ul>
       ))}
       {note && <p className="max-w-sm text-right text-small text-muted-foreground text-pretty">{note}{!unsent && removing && ". A computer hasn’t confirmed removal. Remy asks again when it reconnects."}</p>}
-      {open && <Viewer file={open} close={() => setOpen(undefined)} />}
+      {open && <Viewer file={open} close={() => setOpen(undefined)} readOnly={readOnly} />}
     </div>
   )
 }

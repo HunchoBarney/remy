@@ -18,6 +18,7 @@ import { Since } from "../../bits"
 import { Mark, Now } from "./bits"
 import { agentPlace, agentRows, alone, goalPlace, goalsOf, drafted, made, openAt, sideOpen, type Goal, type Tab } from "./goals"
 import { AgentTalk } from "./agent"
+import { ArchivedConversation } from "./archived"
 import { Talk } from "./talk"
 import { Work } from "./work"
 import { Details, workspaceRoom } from "./panes"
@@ -29,6 +30,11 @@ export function Create({ route }: { route: Route }) {
   const beside = sideOpen.use()
   const goals = goalsOf(work)
   const { goal, agent, tab } = openAt(goals, place)
+  if (place.page === "archived" && place.id) {
+    const archived = work.archived?.find((t) => t.project && t.id === place.id)
+    if (archived) return <ArchivedConversation key={archived.id} thread={archived} />
+    return <p role="status" className="self-center text-center text-body text-muted-foreground">This archived conversation is no longer available.</p>
+  }
   if (goal) return (
     <Open key={goal.id} goal={goal} agent={agent} tab={tab} route={route} />
   )

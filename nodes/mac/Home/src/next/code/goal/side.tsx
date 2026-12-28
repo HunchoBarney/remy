@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from "react"
+import { memo, useEffect, useState } from "react"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { CircleDot, GitPullRequest, Laptop, LockKeyhole, Plus, Search, X, type LucideIcon } from "lucide-react"
@@ -45,47 +45,69 @@ function Team({ goal, agent, route }: { goal: Goal; agent?: string; route: Route
 const folds = keptChoice<string[]>("remy.create.folded", [], (v): v is string[] => Array.isArray(v) && v.every((id) => typeof id === "string"))
 const quietRow = "h-[30px] w-full rounded-lg px-2.5 text-left text-small text-sidebar-foreground/55 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
 
-/** What he put away. It is asked for only when he looks, there or for a goal by name. With `none`, no other goal matches his `words`, as far as `found` says yet. */
-function Archived({ words, none, found }: { words: string; none: boolean; found: "loading" | "failed" | "here" }) {
+function archivePlace(id: string) {
+  return { area: "code", page: "archived", id } as const
+}
+
+/** The conversations shown in the existing archive list, with helpers kept under their parent. */
+function archivedGoals(all: Thread[], words: string) {
+  const ids = new Set(all.map((t) => t.id))
+  return all.filter((t) => t.project && !(t.parent && !t.detached && ids.has(t.parent)) && t.title.toLowerCase().includes(words))
+}
+
+/** What he put away. It is asked for only when he looks, there or for a goal by name. */
+function Archived({ finding, top, none, found, route }: { finding: boolean; top: Thread[]; none: boolean; found: "loading" | "failed" | "here"; route: Route }) {
   const work = useWork()
+  const place = useAreaPlace(route, "code")
   const run = useRun()
   const { source } = useStore()
   const [state, setState] = useState<"loading" | "failed" | "here">()
   const [open, setOpen] = useState(false)
   const [coming, setComing] = useState(0)
-  const finding = Boolean(words)
-  const load = useCallback(() => {
-    if (!source.away) return setState("here")
+  const looking = finding || open
+  useEffect(() => {
+    if (!looking) return
+    let left = false
+    if (!source.away) return void setState("here")
     setState("loading")
-    source.away().then(() => setState("here"), () => setState("failed"))
-  }, [source])
-  useEffect(() => { if (finding) load() }, [finding, load])
-  const look = () => {
-    setOpen(!open)
-    if (!open) load()
-  }
-  const all = work.archived ?? [], ids = new Set(all.map((t) => t.id))
-  const top = all.filter((t) => t.project && !(t.parent && !t.detached && ids.has(t.parent)) && t.title.toLowerCase().includes(words))
+    source.away().then(() => { if (!left) setState("here") }, () => { if (!left) setState("failed") })
+    return () => { left = true }
+  }, [looking, source])
+  const all = work.archived ?? []
   const whole = (t: Thread): string[] => [t.id, ...all.filter((c) => c.parent === t.id && !c.detached).flatMap(whole)]
   const bring = async (t: Thread) => {
     setComing((n) => n + 1)
-    await run({ type: "thread.archive", threads: whole(t), away: false })
-    setComing((n) => n - 1)
+    try { await run({ type: "thread.archive", threads: whole(t), away: false }) }
+    finally { setComing((n) => n - 1) }
   }
   const states = [state ?? "loading", ...(finding ? [found, coming ? "loading" : "here"] : [])]
+  const empty = finding ? none : open
+  const status = !looking ? undefined
+    : finding && state === "failed" && (!none || top.length > 0) ? "Couldn’t load all archived work."
+    : !top.length && empty ? states.includes("loading") ? "Loading…" : states.includes("failed") ? finding ? "Couldn’t look through all your goals." : "Couldn’t load what you archived." : finding ? "No goal matches" : "Nothing archived"
+    : undefined
   return <>
     {finding ? top.length > 0 && <h3 className="mt-4 px-2.5 py-1 text-small text-sidebar-foreground/55">Archived</h3>
-      : <button aria-expanded={open} onClick={look} className={cn(quietRow, "mt-3")}>{open ? "Hide archived" : "Archived"}</button>}
-    {(finding ? none || top.length > 0 : open) && (top.length ? (
+      : <button aria-expanded={open} onClick={() => setOpen(!open)} className={cn(quietRow, "mt-3")}>{open ? "Hide archived" : "Archived"}</button>}
+    {looking && top.length > 0 && (
       <ul aria-label="Archived">
-        {top.map((t) => (
-          <li key={t.id} title={t.title} className="flex h-[30px] items-center gap-2 pr-1 pl-2.5 text-body text-sidebar-foreground/60">
-            <span className="min-w-0 flex-1 truncate">{t.title}</span>
-            <button disabled={work.offline || state === "loading"} onClick={() => void bring(t)} className="shrink-0 rounded-md px-1.5 text-small text-sidebar-foreground/70 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50">Bring back</button>
-          </li>
-        ))}
+        {top.map((t) => {
+          const project = work.projects.find((p) => p.id === t.project)
+          return (
+            <li key={t.id} title={t.title} className="flex items-center gap-1 pr-1">
+              <div className="min-w-0 flex-1">
+                <button onClick={() => route.go(archivePlace(t.id))} aria-current={place.page === "archived" && place.id === t.id ? "page" : undefined} className="block w-full rounded-lg px-2.5 py-1 text-left text-body text-sidebar-foreground/85 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60 aria-[current=page]:bg-sidebar-accent">
+                  <span className="block truncate">{t.title}</span>
+                  {project && <span className="block truncate text-small text-sidebar-foreground/55">{project.name}</span>}
+                </button>
+              </div>
+              <button disabled={work.offline || state === "loading"} onClick={() => void bring(t)} className="shrink-0 rounded-md px-1.5 text-small text-sidebar-foreground/70 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50">Bring back</button>
+            </li>
+          )
+        })}
       </ul>
-    ) : <p role="status" className={cn("px-2.5 py-1 text-small text-sidebar-foreground/55", finding && "mt-3")}>{states.includes("loading") ? "Loading…" : states.includes("failed") ? finding ? "Couldn’t look through all your goals." : "Couldn’t load what you archived." : finding ? "No goal matches" : "Nothing archived"}</p>)}
+    )}
+    {status && <p role="status" className={cn("px-2.5 py-1 text-small text-sidebar-foreground/55", finding && !top.length && "mt-3")}>{status}</p>}
   </>
 }
 
@@ -98,10 +120,12 @@ export function GoalSide({ route, native }: { route: Route; native: boolean }) {
   const folded = folds.use()
   const [typed, setTyped] = useState<string>()
   const words = (typed ?? "").trim().toLowerCase()
+  const archived = archivedGoals(work.archived ?? [], words)
   /** The words the brain was last asked for, and whether it answered. */
   const [asked, setAsked] = useState<{ words: string; state: "failed" | "here" }>()
   // Those that aren't here yet come from the brain once he stops typing.
   useEffect(() => {
+    setAsked(undefined)
     if (!words) return
     let left = false
     const say = (state: "failed" | "here") => () => { if (!left) setAsked({ words, state }) }
@@ -127,9 +151,9 @@ export function GoalSide({ route, native }: { route: Route; native: boolean }) {
     </>}>
       <div className="flex items-center gap-1">
         <div className="min-w-0 flex-1">{work.subscription?.problem ? page(undefined, "ChatGPT setup", LockKeyhole) : page(undefined, "New goal", Plus)}</div>
-        {goals.length > 0 && <button aria-label="Find a goal" title="Find a goal" aria-expanded={typed !== undefined} onClick={() => setTyped(typed === undefined ? "" : undefined)} className="grid size-[30px] shrink-0 place-items-center rounded-lg text-sidebar-foreground/70 outline-none transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{typed === undefined ? <Search className="size-4" strokeWidth={1.75} /> : <X className="size-4" strokeWidth={1.75} />}</button>}
+        {(goals.length > 0 || work.projects.length > 0 || archived.length > 0) && <button aria-label="Find a goal" title="Find a goal" aria-expanded={typed !== undefined} onClick={() => setTyped(typed === undefined ? "" : undefined)} className="grid size-[30px] shrink-0 place-items-center rounded-lg text-sidebar-foreground/70 outline-none transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{typed === undefined ? <Search className="size-4" strokeWidth={1.75} /> : <X className="size-4" strokeWidth={1.75} />}</button>}
       </div>
-      {typed !== undefined && <Input autoFocus aria-label="Find a goal" placeholder="Find a goal" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === "Escape") { e.stopPropagation(); setTyped(undefined) } else if (e.key === "Enter" && words && found[0]) route.go(goalPlace(found[0])) }} className="mt-1 h-[30px]" />}
+      {typed !== undefined && <Input autoFocus aria-label="Find a goal" placeholder="Find a goal" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === "Escape") { e.stopPropagation(); setTyped(undefined) } else if (e.key === "Enter" && words) { if (found[0]) route.go(goalPlace(found[0])); else if (archived[0]) route.go(archivePlace(archived[0].id)) } }} className="mt-1 h-[30px]" />}
       {pinned.length > 0 && <SideGroup title="Pinned">{pinned.map(row)}</SideGroup>}
       {work.projects.map((p) => {
         const own = found.filter((g) => g.project === p.id && !g.pinned)
@@ -143,7 +167,7 @@ export function GoalSide({ route, native }: { route: Route; native: boolean }) {
         </SideGroup>
       })}
       {!words && <Older />}
-      {(words || work.projects.length > 0) && <Archived words={words} none={!found.length} found={!source.find ? "here" : asked?.words === words ? asked.state : "loading"} />}
+      {(words || work.projects.length > 0 || archived.length > 0) && <Archived finding={Boolean(words)} top={archived} none={!found.length} found={!source.find ? "here" : asked?.words === words ? asked.state : "loading"} route={route} />}
     </Side>
   )
 }

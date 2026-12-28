@@ -841,6 +841,36 @@ it("pins a chat, and puts one away with its helpers until he brings it back", as
   expect(h.read().archived).toEqual([])
 })
 
+it("reads archived history and earlier messages without opening a live log or changing the thread", async () => {
+  const h = await open()
+  const { archived, active } = h.core.change((work) => {
+    const project = work.createProject({ name: "Harbour library" }).id
+    const archived = work.createThread({ project, title: "Return slots" }).id
+    const active = work.createThread({ project, title: "Return slots" }).id
+    for (let i = 1; i <= 52; i++) work.say(archived, "Note " + i, "me")
+    work.updateThread(archived, { archived: true })
+    return { archived, active }
+  }).value
+  await h.connect()
+  await h.source.away()
+  await settle()
+  const mark = h.mac.sent.length
+  const before = h.core.store.need("thread", archived)
+  await expect(h.source.archiveHistory(active)).rejects.toThrow("isn’t available")
+  const recent = await h.source.archiveHistory(archived)
+  expect(recent.entries).toHaveLength(50)
+  expect(recent.entries[0]).toMatchObject({ text: "Note 3" })
+  const all = await recent.earlier!()
+  expect(all.entries).toHaveLength(52)
+  expect(all.entries[0]).toMatchObject({ text: "Note 1" })
+  expect(all.entries.at(-1)).toMatchObject({ text: "Note 52" })
+  expect(all.earlier).toBeUndefined()
+  expect(h.mac.sent.slice(mark).filter(({ type }) => type === "core.watch" || type === "core.change")).toEqual([])
+  expect(h.source.entries(archived)).toBeUndefined()
+  expect(h.core.store.need("thread", archived)).toEqual(before)
+  expect(h.read().archived?.map(({ id }) => id)).toEqual([archived])
+})
+
 /** A goal at work on his Mac with one helper that works for it. */
 const goal = async () => {
   const h = await open()

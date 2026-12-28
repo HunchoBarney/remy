@@ -17,7 +17,7 @@ import { canQueue, Outbox, transient, type Mutation } from "./outbox"
 import { printedBy } from "./printed"
 import { OFFLINE, Refused, UNSURE } from "./refused"
 import { Seen } from "./seen"
-import type { WorkSource } from "./store"
+import type { ArchiveHistory, WorkSource } from "./store"
 
 export { CORE, Refused }
 
@@ -272,6 +272,30 @@ export class CoreSource implements WorkSource {
   helpers = (thread: string) => this.copy.helpers(thread, this.get).then(() => { this.changed(); this.persist() })
   away = async () => {
     for (let cursor: string | undefined, more = true; more; more = Boolean(cursor)) cursor = await this.list({ op: "list", kind: "thread", archived: true, limit: 200, cursor })
+  }
+  archiveHistory = async (log: string): Promise<ArchiveHistory> => {
+    const { copy } = this
+    const check = () => {
+      const thread = copy.get("thread", log)
+      if (copy !== this.copy || !this.synced || !thread?.project || !thread.archived) throw new Refused("This archived conversation isn’t available.")
+    }
+    check()
+    const reply = await this.get({ op: "read", kind: "thread", id: log })
+    check()
+    const history = new Copy()
+    history.apply(reply.changes)
+    const thread = history.get("thread", log)
+    if (!thread?.project || !thread.archived) throw new Refused("This archived conversation isn’t available.")
+    const page = (events: CoreEvent[], more: boolean): ArchiveHistory => ({
+      entries: from.entries(events, thread.agent, history, []),
+      earlier: more && events.length ? async () => {
+        check()
+        const older = await this.get({ op: "events", log, before: events[0].seq })
+        check()
+        return page([...(older.events ?? []), ...events], Boolean(older.more))
+      } : undefined,
+    })
+    return page(reply.events ?? [], Boolean(reply.more))
   }
   older = () => {
     const { past } = this
