@@ -483,6 +483,35 @@ func aPullRequestThatChangedIsShownAgainInsteadOfMerged(_ code: String, _ reason
     #expect(await sessions.close())
 }
 
+@Test func aModelReportStaysWithItsReadBackReplyInTheMacSnapshot() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    let turn = try #require(await sessions.snapshot.thread(task.id)?.turnId)
+    try await sessions.run(["type": "open", "threadId": task.id])
+    trial.world.helper.on("thread.read") { helper, id, _ in
+        let items: [Fields] = [
+            ["id": "old", "kind": "assistant", "text": "Old reply."],
+            ["id": "verified", "kind": "assistant", "text": "Verified reply.", "reportedModel": "reported-c"]
+        ]
+        helper.reply(id, ["items": items, "more": false])
+    }
+    trial.world.record(task.thread, ["status": "completed"])
+    trial.world.helper.event("turn.finished", ["turnId": turn, "outcome": "completed"])
+    try await sessions.until { $0.thread(task.id)?.steps.last?.reportedModel == "reported-c" }
+    let page = try #require(try JSONSerialization.jsonObject(with: await sessions.snapshot.payload(since: nil)) as? Fields)
+    let shown = try #require((page["threads"] as? [Fields])?.first { $0["id"] as? String == task.id })
+    let steps = try #require(shown["steps"] as? [Fields])
+    let reports = steps.compactMap { step -> String? in
+        guard let id = step["id"] as? String, let model = step["reportedModel"] as? String else { return nil }
+        return "\(id):\(model)"
+    }
+    #expect(reports == ["verified:reported-c"])
+    #expect(await sessions.close())
+}
+
 @Test func onlyRecentlyOpenedConversationsStayInMemoryAndComeBackWhenOpened() async throws {
     let trial = try HarnessTrial()
     defer { trial.remove() }

@@ -47,7 +47,7 @@ export type CodeTests = {
   runId: string; state: "running" | "passed" | "failed" | "stopped" | "noCommand"
   command?: string; output?: string; ms?: number; scopeUsed?: "affected" | "all"; why?: string
 }
-export type CodeStep = { id?: string; kind: "user" | "assistant" | "tool" | "notice"; text: string }
+export type CodeStep = { id?: string; kind: "user" | "assistant" | "tool" | "notice"; text: string; reportedModel?: string }
 /** What the coding harness adds to a task (nodes/mac/CodeServer/HARNESS.md). */
 type HarnessThread = {
   /** The conversation in the shared core this task belongs to. */

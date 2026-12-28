@@ -105,6 +105,7 @@ struct HarnessItem: Decodable, Equatable, Sendable {
     let at: String?
     let kind: Kind
     let text: String
+    var reportedModel: String?
 }
 
 struct HarnessQuestion: Codable, Equatable, Sendable {

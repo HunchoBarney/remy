@@ -76,6 +76,7 @@ const Message = memo(function Message({ step }: { step: CodeStep }) {
     <div className="mb-5">
       <h3 className="mb-1 text-small font-semibold text-muted-foreground">{step.kind === "user" ? "You" : "Codex"}</h3>
       <Prose text={step.text} />
+      {step.kind === "assistant" && step.reportedModel && <p className="mt-1 text-small wrap-anywhere text-muted-foreground">Model reported by Codex: {step.reportedModel}</p>}
     </div>
   )
 })

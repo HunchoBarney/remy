@@ -26,7 +26,9 @@ struct HarnessStep: Sendable, Equatable, Encodable {
     /// When it was said, or for words of his that no conversation has yet, a time no earlier turn reaches.
     var at: String?
 
-    private enum CodingKeys: CodingKey { case id, kind, text }
+    var reportedModel: String?
+
+    private enum CodingKeys: CodingKey { case id, kind, text, reportedModel }
 }
 
 struct HarnessApproval: Sendable, Equatable, Encodable {
@@ -104,11 +106,11 @@ struct HarnessThread: Sendable {
     /// How many steps stay in memory. Reading older ones makes room for them.
     var room = 400
 
-    mutating func append(_ kind: CodeThread.Step.Kind, _ text: String, id: String? = nil, at: String? = nil, continuing: Bool = false) {
+    mutating func append(_ kind: CodeThread.Step.Kind, _ text: String, id: String? = nil, at: String? = nil, continuing: Bool = false, reportedModel: String? = nil) {
         if continuing, steps.last?.kind == kind {
             steps[steps.count - 1].text.append(text)
         } else {
-            steps.append(HarnessStep(id: id, kind: kind, text: text, at: at))
+            steps.append(HarnessStep(id: id, kind: kind, text: text, at: at, reportedModel: reportedModel))
         }
         shorten(steps.count - 1)
         if steps.count > room {
@@ -170,7 +172,11 @@ struct HarnessThread: Sendable {
     static func steps(_ items: [HarnessItem]) -> [HarnessStep] {
         var thread = HarnessThread(id: "", folderId: "", title: "", status: .completed, room: .max)
         for item in items {
-            if item.kind == .output { thread.append(output: item.text, id: item.id) } else { thread.append(item.kind.page, item.text, id: item.id, at: item.at) }
+            if item.kind == .output {
+                thread.append(output: item.text, id: item.id)
+            } else {
+                thread.append(item.kind.page, item.text, id: item.id, at: item.at, reportedModel: item.reportedModel)
+            }
         }
         return thread.steps
     }

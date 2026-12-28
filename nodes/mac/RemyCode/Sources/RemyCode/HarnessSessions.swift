@@ -847,7 +847,7 @@ public actor HarnessSessions: CodeServing {
         if outcome == .completed, snapshot.codex == .limit { snapshot.codex = .ready }
         save(id)
         if snapshot.threads[i].changes != nil { refreshChanges(id) }
-        if lives[id]?.mixed == true {
+        if lives[id]?.mixed == true || (outcome == .completed && snapshot.threads[i].loaded && opened.contains(id)) {
             lives[id]?.mixed = false
             Task { try? await read(id, quietly: true) }
         }
