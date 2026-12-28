@@ -132,7 +132,7 @@ function Bundle({ items, byApp }: { items: FeedItem[]; byApp: Map<string, Connec
   )
 }
 
-export function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
+export function FeedRow({ item, app, possibleReply }: { item: FeedItem; app?: ConnectedApp; possibleReply?: boolean }) {
   const from = useKnown()(item.from)
   const client = useClient()
   const state = useRemyState()
@@ -145,7 +145,7 @@ export function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const quoted = item.app === "slack" && item.kind === "mention" && /^#|^Direct message$/.test(item.title)
   const said = quoted ? item.snippet : undefined
   const handle = item.from?.handle ?? ""
-  const where = reviewMail(item) ? "For review" : said ? item.title.replace(/^#/, "in #") : /^#|^DM$/.test(handle) ? `in ${handle}` : verb[item.kind]
+  const where = possibleReply ? "May need your reply" : reviewMail(item) ? "For review" : said ? item.title.replace(/^#/, "in #") : /^#|^DM$/.test(handle) ? `in ${handle}` : verb[item.kind]
   if (useNewRows()) {
     const at = when(item), soon = urgent(item) || /^due/i.test(at)
     const time = <span className={cn("tabular", soon && "text-coral")}>{soon ? at.replace(/^d/, "D") : at}</span>
@@ -433,7 +433,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
   const state = useRemyState()
   useMailFallback()
   const { apps, confirms, loaded, connection, errors, replyEdits, paused, stale, reading } = state
-  const { feed, count: inboxCount, needs, pendingMail } = inboxItems(state, judged)
+  const { feed, count: inboxCount, needs, pendingMail, possibleReplies } = inboxItems(state, judged)
   const incomplete = issues(state)
   const accounts = accountRows(state)
   const checked = apps.length > 0 && accounts.every(row => row.healthy)
@@ -543,7 +543,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
             <AnimatePresence initial={false}>
               {rows.map((item) => (
                 <MovingRow key={item.id} data-item={item.id}>
-                  {cards ? <Line item={item} app={byApp.get(item.app)} /> : <FeedRow item={item} app={byApp.get(item.app)} />}
+                  {cards ? <Line item={item} app={byApp.get(item.app)} /> : <FeedRow item={item} app={byApp.get(item.app)} possibleReply={possibleReplies.has(item.id)} />}
                 </MovingRow>
               ))}
             </AnimatePresence>

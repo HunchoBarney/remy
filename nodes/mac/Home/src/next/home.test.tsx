@@ -11,6 +11,7 @@ import { NewRows } from "@/components/row"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { dueAt } from "@/lib/format"
+import { MAIL_FALLBACK_MS, resetMailFallback } from "@/lib/mail-fallback"
 import { task } from "@/work/from-core"
 import { inHours } from "@/views/home"
 import { MockWork } from "@/work/mock"
@@ -203,6 +204,61 @@ it("doesn't tell him nothing needs him while a question is being judged", async 
   const question = mail(52, { reply_expected: null })
   const el = await open(undefined, new MockWork("empty"), gmail, { type: "feed", items: [question], mail: [{ ...question, mail_kind: "person", matters: true }] })
   expect(el.querySelector('main section[aria-label="Needs you"]')!.textContent).toContain("Checking…")
+})
+
+it.each(["feed first", "mail first"])("counts only the urgent question after grace with the judge off (%s)", async (order) => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+  try {
+    for (const page of [undefined, "needs"]) {
+      resetMailFallback()
+      const question = mail(61, { id: "gmail:a:question", connection_key: "conn", title: "4 pm or 5 pm? Please choose by noon", reply_expected: null })
+      const fyi = mail(62, { id: "gmail:a:fyi", connection_key: "conn", title: "FYI: Room layout is finalized", reply_expected: null })
+      const newsletter = mail(63, { id: "gmail:a:newsletter", title: "The studio newsletter", reply_expected: false })
+      const rows = [
+        { ...question, mail_kind: "person", matters: true, asks: true, unread: true },
+        { ...fyi, mail_kind: "person", matters: true, unread: true },
+        { ...newsletter, mail_kind: "newsletter", matters: false, unread: true },
+      ]
+      const update = "The studio published a new room map"
+      const el = await open(page, new MockWork("empty"), gmail)
+      const section = (title: string) => el.querySelector(`main section[aria-label="${title}"]`)!
+      const decisions = () => [...section("Needs you").querySelectorAll("[data-item]")].map((row) => row.getAttribute("data-item"))
+      const count = () => [...el.querySelectorAll("[role=navigation] button")].find((row) => row.textContent?.startsWith("Needs you"))!.textContent
+      const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      const id = send.mock.calls.map(([m]) => m).filter((m) => m.type === "feed.get").at(-1).id
+      const feed = { type: "feed", items: [fyi, question] }
+      const listing = { type: "feed", mail: rows }
+
+      await push(order === "feed first" ? feed : listing)
+      expect(decisions()).toEqual([])
+      expect(count()).toBe("Needs you")
+      await pass(4_000)
+      await push(order === "feed first" ? listing : feed)
+      await push({ id, type: "feed", updates: [update] })
+      expect(section("Needs you").textContent).toContain("Checking…")
+      expect(section("Updates").textContent).toContain(update)
+      await pass(MAIL_FALLBACK_MS - (order === "feed first" ? 4_000 : 0) - 1)
+      expect(decisions()).toEqual([])
+      expect(count()).toBe("Needs you")
+
+      await pass(1)
+      expect(decisions()).toEqual([question.id])
+      expect(count()).toBe("Needs you1")
+      expect(section("Needs you").textContent).toContain(question.title)
+      expect(section("Needs you").textContent).toContain("May need your reply")
+      expect(section("Updates").textContent).toContain(update)
+      if (!page) {
+        expect(section("Needs you").textContent).toContain("All 1")
+        expect(section("Mail").textContent).toContain(fyi.title)
+        expect(section("Mail").textContent).toContain(newsletter.title)
+      }
+      expect(send.mock.calls.map(([m]) => m.type)).not.toContain("feed.draft")
+      close()
+    }
+  } finally {
+    resetMailFallback()
+    vi.useRealTimers()
+  }
 })
 
 it("keeps checking when a late mail update is lost and reports a failed retry", async () => {

@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "vitest"
 import type { FeedItem, MailRow as HomeMailRow } from "@/bridge/types"
 import type { MailRow, MailSort } from "./mail"
 import { fallbackReady, MAIL_FALLBACK_MS, resetMailFallback } from "./mail-fallback"
-import { inShort, mailNeedsHim, needsHim, unanswered, unansweredAt } from "./mail-needs"
+import { homeDecision, inShort, needsHim, unanswered, unansweredAt } from "./mail-needs"
 
 const now = new Date(2026, 11, 15, 10).getTime()
 const DAY = 86_400_000
@@ -62,24 +62,35 @@ test("once Remy has read a person's mail, only what wants an answer waits for on
   expect((["yes", "no", "maybe"] as const).filter((reply) => unanswered(row("m", "Maya", { kind: "person", matters: true, reply })))).toEqual(["yes"])
 })
 
-test("Home counts an email only after Remy judged it, or after the fallback grace", () => {
+test("Home keeps explicit decisions and waits for evidence before counting an unjudged reply", () => {
   const item: FeedItem = { id: "gmail:a:maya", app: "gmail", kind: "reply", title: "Hi", at: now, reply_expected: null }
-  const mail: HomeMailRow[] = [{ ...item, mail_kind: "person", matters: true }]
-  expect(mailNeedsHim(item, mail, now)).toBe(false)
-  expect(mailNeedsHim(item, mail, now + MAIL_FALLBACK_MS)).toBe(true)
-  expect(mailNeedsHim(item, [{ ...mail[0], reply_expected: true }], now)).toBe(true)
-  expect(mailNeedsHim(item, [{ ...mail[0], reply_expected: false }], now)).toBe(false)
-  expect(mailNeedsHim(item, [{ ...mail[0], reply_expected: null, ask: "Maybe later" }], now)).toBe(false)
-  expect(mailNeedsHim(item, [{ ...mail[0], reply_expected: null, needed: "sender" }], now)).toBe(true)
-  expect(mailNeedsHim({ ...item, reply_expected: true }, [{ ...mail[0], reply_expected: undefined }], now)).toBe(true)
-  expect(mailNeedsHim(item, null, now)).toBe(true)
+  const mail: HomeMailRow = { ...item, mail_kind: "person", matters: true, asks: true }
+  const deadline = now + MAIL_FALLBACK_MS
+  expect(homeDecision(item, undefined, false, now)).toBe("pending")
+  expect(homeDecision(item, mail, false, deadline - 1)).toBe("pending")
+  expect(homeDecision(item, mail, false, deadline)).toBe("possible")
+  expect(homeDecision(item, { ...mail, asks: undefined }, false, deadline)).toBe("hide")
+  expect(homeDecision(item, { ...mail, asks: undefined, title: "Redlines: need your OK" }, false, deadline)).toBe("possible")
+  expect(homeDecision(item, { ...mail, mail_kind: "newsletter" }, false, deadline)).toBe("hide")
+  expect(homeDecision(item, undefined, false, deadline)).toBe("hide")
+  expect(homeDecision(item, { ...mail, reply_expected: true }, false, now)).toBe("show")
+  expect(homeDecision(item, { ...mail, reply_expected: false }, false, deadline)).toBe("hide")
+  expect(homeDecision(item, { ...mail, ask: "Maybe later" }, false, deadline)).toBe("hide")
+  expect(homeDecision(item, { ...mail, needed: "sender" }, false, now)).toBe("show")
+  expect(homeDecision(item, { ...mail, needed: "said", dealt: true }, false, now)).toBe("hide")
+  expect(homeDecision({ ...item, reply_expected: true }, { ...mail, reply_expected: undefined }, false, now)).toBe("show")
+  expect(homeDecision({ ...item, reply_expected: true }, undefined, false, now)).toBe("show")
+  expect(homeDecision({ ...item, reply_expected: true }, { ...mail, answered: true }, false, now)).toBe("hide")
+  expect(homeDecision({ ...item, saved_reply: { version: 1, thread: "draft" } }, mail, false, now)).toBe("show")
+  expect(homeDecision(item, mail, true, now)).toBe("show")
+  expect(homeDecision({ ...item, kind: "due" }, undefined, false, now)).toBe("show")
 })
 
 test("Home and Mail share the fallback grace key across mailbox hashes", () => {
   const item: FeedItem = { id: "gmail:hash:maya", connection_key: "conn", app: "gmail", kind: "reply", title: "Hi", at: now, reply_expected: null }
-  const mail: HomeMailRow[] = [{ ...item, mail_kind: "person", matters: true }]
+  const mail: HomeMailRow = { ...item, mail_kind: "person", matters: true, asks: true }
   expect(fallbackReady("conn:maya", now)).toBe(false)
-  expect(mailNeedsHim(item, mail, now + MAIL_FALLBACK_MS)).toBe(true)
+  expect(homeDecision(item, mail, false, now + MAIL_FALLBACK_MS)).toBe("possible")
 })
 
 test("the short version names people once and says when a bill is due", () => {

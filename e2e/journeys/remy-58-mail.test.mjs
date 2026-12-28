@@ -7,6 +7,7 @@ import { startRig } from "../rig.mjs"
 const ROOM = { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" }
 const NAMES = ["Dana Wu", "Jordan Lee", "Marcus Bell", "Mom", "Priya Shah"]
 const ALL = [...NAMES, "Greg Hollis", "Lena Ortiz", "Theo Park"].sort()
+const HOME_FALLBACK = [...NAMES, "Greg Hollis", "Theo Park"].sort()
 /** Older mail nobody has judged, on pages that load once Needs you is open. None of it waits for an answer. */
 const OLDER = ["Dr. Amari's office", "Maya Chen", "Sam Ortiz"]
 /** Longer than an email waits for Remy's judgment (MAIL_FALLBACK_MS). */
@@ -69,8 +70,9 @@ for (const [how, options, wait, expected, setup] of [
       assert.deepEqual(await needsReply(me), expected)
     }
     const after = await homeNeeds(me)
-    assert.deepEqual(namesIn(after.text, ALL), expected)
-    assert.equal(after.count, before.count + expected.length, `Home's Needs you count went from ${before.count} to ${after.count}`)
+    const expectedHome = expected === ALL ? HOME_FALLBACK : NAMES
+    assert.deepEqual(namesIn(after.text, ALL), expectedHome)
+    assert.equal(after.count, before.count + expectedHome.length, `Home's Needs you count went from ${before.count} to ${after.count}`)
     assert.deepEqual(me.errors, [])
   } finally { await me?.close(); await rig.stop() }
 })

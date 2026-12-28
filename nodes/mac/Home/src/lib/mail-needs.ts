@@ -46,18 +46,16 @@ export const unansweredAt = (row: MailRow, now = clock(), fallback = false) =>
 
 export const unanswered = (row: MailRow) => unansweredAt(row)
 
-/** Whether an email in Home's feed has been judged to need him, or has waited long enough for the fallback. */
-export function mailNeedsHim(item: FeedItem, rows: HomeMailRow[] | null | undefined, now = clock()) {
-  if (item.kind !== "reply" || (item.app !== "gmail" && item.app !== "outlook") || !rows) return true
-  const unjudged = rows.some((one) => one.reply_expected === undefined)
-  const row = rows.find((one) => one.id === item.id)
-  if (!row) return unjudged || fallbackReady(homeKey(item), now)
-  if (row.answered || row.dealt || row.reply_expected === false) return false
-  if (row.needed) return true
-  if (row.reply_expected === true) return true
-  if (row.reply_expected === undefined) return unjudged || item.reply_expected === true
-  if (row.ask !== undefined) return false
-  return fallbackReady(homeKey(item, row), now)
+export function homeDecision(item: FeedItem, row?: HomeMailRow, edited = false, now = clock()): "show" | "possible" | "pending" | "hide" {
+  if (item.kind !== "reply" || (item.app !== "gmail" && item.app !== "outlook")) return "show"
+  if (row?.answered || row?.dealt || row?.reply_expected === false) return "hide"
+  if (row?.needed || row?.reply_expected === true) return "show"
+  if (item.reply_expected === false) return "hide"
+  if (edited || item.saved_reply || item.draft !== undefined || item.maybe_sent) return "show"
+  if (row?.ask !== undefined) return "hide"
+  if (item.reply_expected === true || (item.reply_expected === undefined && row?.reply_expected === undefined)) return "show"
+  if (!fallbackReady(homeKey(item, row), now)) return "pending"
+  return row?.matters && !NOISE.has(row.mail_kind) && (row.asks || /need your (?:ok|approval|decision)/i.test(row.title)) ? "possible" : "hide"
 }
 
 /** Something with a day on it that's close: a bill or renewal within three weeks, a plan within one. */
