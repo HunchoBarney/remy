@@ -1277,6 +1277,10 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         const later = await restart();
         install(later.helper, later.gate);
         assert.deepEqual(later.actual, []);
+        const pin = brain.get("thread", thread).pin;
+        assert.deepEqual([pin.head, pin.pair, pin.partial], [revision, undefined, {
+          run: pieces()[0].finished, failed: brain.runs(pieces()[1].thread)[0].id,
+        }]);
         const review = reviewOn(later.helper, task.threadId);
         const retry = brain.change({ op: "thread.retry", thread, review }).made;
         assert.equal((await brain.ended(retry)).state, "done");
@@ -1287,7 +1291,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         const label = "Partial run: “Task B” failed. Only “Task A” is included at " + revision + ".";
         assert.ok(prompt.includes(label) && prompt.includes("Output from A:"));
         assert.ok(!prompt.includes("Output from B:") && !prompt.includes(evidence.B.revision) && !prompt.includes("combined starting commit"));
-        assert.ok(!brain.get("thread", thread).pin.pair);
+        assert.equal(brain.get("thread", thread).pin, undefined);
         assert.notEqual(current().state, "done");
         const log = brain.log(thread);
         assert.ok(log.some((one) => one.title === label));

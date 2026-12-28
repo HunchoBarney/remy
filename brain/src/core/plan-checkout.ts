@@ -61,8 +61,10 @@ export function planInput(store: CoreStore, plan: Plan, piece: PlanPiece, manual
     const run = id && store.get("run", id);
     if (!run || run.thread !== thread.id || run.runner !== piece.runner || run.agent !== parent.agent || run.state !== parent.state ||
         run.stopping || !run.sent || run.started_at === undefined || run.planPlace?.folder !== pin.folder) return changed;
-    if (parent === failed) failure = run.id;
-    else if (!run.checkout || !completedCheckout(store, run, run.checkout)) return changed;
+    if (parent === failed) {
+      if (thread.workspace?.id !== run.planPlace.workspace || thread.workspace.runner !== piece.runner) return changed;
+      failure = run.id;
+    } else if (!run.checkout || !completedCheckout(store, run, run.checkout)) return changed;
   }
   const place = { project: plan.project, runner: piece.runner, folder: pin.folder, repo: pin.repo };
   if (failure) return { ...place, head: a.head, partial: { run: a.run, failed: failure } };

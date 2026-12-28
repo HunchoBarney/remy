@@ -340,6 +340,17 @@ test("missing, dirty, mismatched and incompatible checkouts never start the test
   }
 });
 
+test("Start anyway cannot use a failed builder that never reported its workspace", async (t) => {
+  const { it, mac, device, begin, end, plan, press } = await office(t);
+  const made = await begin(piece("a", device), piece("b", device), piece("test", device, ["a", "b"]));
+  await it.until(() => mac.started.length === 2);
+  end("a");
+  end("b", "failed");
+  await it.until(() => plan(made).pieces[2].state === "blocked");
+  assert.equal((await press({ op: "plan.go", plan: made, piece: "test" })).code, "refused");
+  assert.equal(mac.started.length, 2);
+});
+
 test("a computer takes only as many pieces at once as it does of anything else, and the rest wait their turn", async (t) => {
   const { it, mac, device, begin, end } = await office(t);
   await begin(...["a", "b", "c", "d"].map((id) => piece(id, device)));
