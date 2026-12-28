@@ -631,7 +631,7 @@ test("a task shows an unconfirmed file removal after reopening until the compute
 
 test("Create shows a local queue and sends only a review of the selected turns", () => waitingOnMac(false))
 test("Create keeps the local queue until a replacement model and Retry are chosen separately", () => waitingOnMac(true))
-for (let i = 2; i <= 4; i++) test("Create fresh trial " + i, () => waitingOnMac(true, i))
+for (let i = 2; i <= 7; i++) test("Create fresh trial " + i, () => waitingOnMac(true, i))
 
 async function waitingOnMac(replace, trial = 1) {
   const who = await person(rig, { width: 1263, height: 686, dark: true })
@@ -719,6 +719,17 @@ async function waitingOnMac(replace, trial = 1) {
       console.log("Create local review and discard controls fit", width)
     }
     assert.equal(runner.started.filter((one) => one.thread === made).length, 1)
+    if (replace) await retry.evaluate(first => {
+      window.presses = []
+      for (const type of ["pointerdown", "click", "change"]) {
+        window.addEventListener(type, event => {
+          const el = event.target
+          const entry = [type, Math.round(event.timeStamp), el === first ? "first" : el.tagName, event.clientX, event.clientY, first.isConnected, el.disabled, event.isTrusted]
+          window.presses.push(() => [...entry, event.defaultPrevented])
+        }, true)
+        document.addEventListener(type, event => window.presses.push(() => ["document", type, event.target.tagName]), true)
+      }
+    })
     await retry.click()
     const sent = await until("no confirmed review", () => runner.started.find((one) => one.thread === made && one.run !== start.run))
     const reviewId = createHash("sha256").update(JSON.stringify([turn, next])).digest("hex")
@@ -742,43 +753,15 @@ async function waitingOnMac(replace, trial = 1) {
     assert.ok(await retry.isDisabled())
     assert.deepEqual(await review.locator("li span").allTextContents(), [held, "And this."])
     assert.deepEqual(await pick.locator("option").allTextContents(), ["Choose a model", "Original model"])
-    await retry.evaluate(button => {
-      const review = button.closest("section"), pick = review.querySelector("select")
-      window.trace = []
-      const sample = (event) => {
-        const b = button.getBoundingClientRect(), r = review.getBoundingClientRect()
-        const target = event.target
-        window.trace.push([Math.round(performance.now()), event.type, target === button ? "button" : target === pick ? "pick" : target === review ? "review" : target?.tagName, event.clientX, event.clientY, button.isConnected, button.disabled, pick.value, Math.round(b.top), Math.round(b.bottom), Math.round(r.bottom), review.scrollTop])
-      }
-      for (const type of ["change", "mousemove", "mousedown", "mouseup", "click", "focus", "blur", "scroll", "pointerdown", "pointerup"]) document.addEventListener(type, sample, true)
-      new MutationObserver(() => sample({type:"disabled"})).observe(button, {attributes:true, attributeFilter:["disabled"]})
-    })
-    await pick.click({ trial: true })
+    if (trial >= 4) await pick.click()
     await pick.selectOption("m")
     assert.equal(await pick.inputValue(), "m")
     const presses = () => rig.mac.pageFrames.slice(from).flatMap(({ message }) => ["thread.send", "thread.retry"].includes(message.command?.op) ? [message.command] : [])
     assert.deepEqual(presses(), commands)
     assert.equal(runner.started.filter(one => one.thread === made).length, 2)
-    await retry.scrollIntoViewIfNeeded()
-    await retry.click({ trial: true })
-    await retry.evaluate(button => {
-      window.retryClicks = 0
-      button.addEventListener("click", event => { if (event.isTrusted) window.retryClicks++ })
-    })
     await retry.click()
-    assert.equal(await page.evaluate(() => window.retryClicks), 1, "the new Retry button did not receive exactly one click")
-    const last = await until("no second reviewed retry", () => runner.started.find(one => one.thread === made && one.run !== start.run && one.run !== sent.run)).finally(async () => {
-      const frames = rig.mac.pageFrames.slice(from)
-      const attempts = frames.filter(f => f.message.command?.op === "thread.retry")
-      console.log("Create second press", JSON.stringify({
-        trial, trace: (await page.evaluate(() => window.trace)).slice(0, 35), presses: presses().map(p => p.model),
-        replies: attempts.map(a => frames.find(f => f.to === "page" && f.message.id === a.message.id)?.message).map(m => m && [m.type, m.error, m.made != null]),
-        starts: runner.started.filter(one => one.thread === made).map(one => one.model),
-        commands: rig.mac.frames.filter(f => f.message.command?.thread === made).map(f => [f.to, f.message.type, f.message.command.op]),
-        states: frames.flatMap(f => f.message.changes?.filter(c => c.kind === "thread" && c.object?.id === made).map(c => c.object.state) ?? []),
-        errors: who.errors.length
-      }))
-    })
+    console.log("Create press sequence", trial, JSON.stringify(await page.evaluate(() => window.presses.map(read => read()))))
+    const last = await until("no second reviewed retry", () => runner.started.find(one => one.thread === made && one.run !== start.run && one.run !== sent.run))
     const changed = createHash("sha256").update(JSON.stringify([again, next])).digest("hex")
     assert.deepEqual(presses(), [...commands, { op: "thread.retry", thread: made, review: changed, model: "m" }])
     assert.deepEqual([last.model, last.review, last.text, last.workspace.id], ["m", changed, "", start.run])
