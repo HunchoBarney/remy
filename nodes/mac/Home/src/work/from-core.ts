@@ -8,7 +8,7 @@ import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
 import type { Copy } from "./copy"
 import { CONTACTS, DELETE, FILES, PLAN, TELL } from "./features"
-import type { Agent, Attempt, Coder, Computer, Connection, Did, Entry, FileInfo, Invite, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Step, Thread, Told, Work } from "./model"
+import type { Agent, Attempt, Coder, Computer, Connection, Did, Entry, FileInfo, Invite, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, ScheduledRun, Spent, Step, Thread, Told, Work } from "./model"
 
 export interface Lookup {
   get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined
@@ -416,13 +416,24 @@ export interface WorkProjectionInput {
 }
 
 /** Projects a Copy + client state into the reactive Work snapshot consumed by Home views. */
+export function lastScheduledRuns(runs: Run[]): Record<string, ScheduledRun> {
+  const recent = new Map<string, ScheduledRun>()
+  for (const { agent, state, scheduled, parent, merge, started_at, ended_at } of runs) {
+    if (!scheduled || parent || merge || started_at === undefined || ended_at === undefined) continue
+    if (state !== "done" && state !== "failed" && state !== "stopped") continue
+    if ((recent.get(agent)?.at ?? -Infinity) < ended_at) recent.set(agent, { at: ended_at, state })
+  }
+  return Object.fromEntries(recent)
+}
+
 export function projectWork({ copy, state, syncing, ended, lives, shown, unread, whole, body, adds, invite, joined, reminds, people, contacts }: WorkProjectionInput): Work {
   const group = <T extends { thread: string }>(rows: T[]) => {
     const by = new Map<string, T[]>()
     for (const row of rows) { const held = by.get(row.thread); if (held) held.push(row); else by.set(row.thread, [row]) }
     return by
   }
-  const runs = group(copy.all("run").map((run) => (ended.has(run.id) ? { ...run, state: "stopped" as const, reason: undefined, stopping: undefined, lost: undefined } : run)))
+  const savedRuns = copy.all("run")
+  const runs = group(savedRuns.map((run) => (ended.has(run.id) ? { ...run, state: "stopped" as const, reason: undefined, stopping: undefined, lost: undefined } : run)))
   const results = group(copy.all("result")), asked = asking(copy.all("request"))
   const over = new Map([...ended.keys()].map((id) => copy.get("run", id)!).map(({ thread: id }) => [id, runs.get(id)!.find(active)?.state ?? "stopped" as const]))
   const sent = new Map<string, CoreFile[]>()
@@ -431,6 +442,7 @@ export function projectWork({ copy, state, syncing, ended, lives, shown, unread,
   const named = agents.map((a) => agent(a, copy))
   return {
     agents: named.filter((a) => !a.deleted),
+    lastScheduledRuns: lastScheduledRuns(savedRuns),
     gone: named.filter((a) => a.deleted),
     projects: copy.all("project").filter((p) => !p.archived).sort((a, b) => a.name.localeCompare(b.name)).map(project),
     threads: copy.all("thread").filter((t) => !t.archived).sort((a, b) => b.last_at - a.last_at)

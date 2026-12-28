@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { NewButton } from "@/components/new-button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { sendDraft, type Draft } from "@/lib/draft"
-import { ago, clock as timeOf, dayLabel } from "@/lib/format"
+import { ago, clock as timeOf, dayLabel, whenOf } from "@/lib/format"
 import { dayWords, every, nextAt, scheduleWords, weekdays } from "@/lib/schedule"
 import { room } from "@/lib/room"
 import { cn } from "@/lib/utils"
@@ -15,7 +15,7 @@ import { Confirm } from "@/views/settings"
 import { roleOf } from "@/work/agents"
 import { botMac } from "@/work/from-core"
 import { ConnectPlan } from "./subscription"
-import { atWork, childrenOf, closed, live, type Access, type Agent, type AgentKind, type Did, type NewAgent, type Thread, type Work } from "@/work/model"
+import { atWork, childrenOf, closed, live, type Access, type Agent, type AgentKind, type Did, type NewAgent, type ScheduledRun, type Thread, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { Ask, useBoxWords } from "./ask"
 import { agentOf, AppMark, Dot, Face, Since, Pick, stateWords, statusOf, useMinute } from "./bits"
@@ -41,11 +41,16 @@ export function nowOf(work: Work, agent: Agent) {
 }
 /** Whether bots start at their times at all. Where they don't, no time is promised. */
 const useSchedules = () => useRemyState().features.includes("bots.schedule")
-const startsAt = (agent: Agent, now: number, on: boolean) => (on && !agent.paused && agent.schedule ? nextAt(agent.schedule, now) : undefined)
-function idleLine(agent: Agent, now: number, on: boolean) {
+const botBlock = (work: Work, agent: Agent) => work.subscription && (work.subscription.problem ?? (agent.kind !== "code" || !agent.runner_id ? "Create a coding bot with a project on your connected Mac. Server bots aren’t supported."
+    : !work.subscription.macs.includes(agent.runner_id) ? "Reconnect ChatGPT on this bot’s Mac."
+    : !botMac(work, agent.project, agent) ? "Open this project’s folder in Create on this bot’s Mac." : undefined))
+const startsAt = (agent: Agent, now: number, on: boolean, blocked?: string) =>
+  on && !agent.paused && agent.schedule && !blocked ? nextAt(agent.schedule, now) : undefined
+
+function idleLine(work: Work, agent: Agent, now: number, on: boolean) {
   if (agent.paused) return "Paused"
-  const next = startsAt(agent, now, on)
-  return next ? "Next " + (dayLabel(next, now) === "Today" ? "at " : dayLabel(next, now).toLowerCase() + " at ") + timeOf(next) : "Idle"
+  const next = startsAt(agent, now, on, botBlock(work, agent))
+  return next ? (agent.asks ? "Asks " : "Next ") + (dayLabel(next, now) === "Today" ? "at " : dayLabel(next, now).toLowerCase() + " at ") + timeOf(next) : "Idle"
 }
 
 /** In a conversation, the bot it is with. */
@@ -71,7 +76,7 @@ export function BotsSide({ route }: { route: Route }) {
               <button onClick={() => route.go({ area: "bots", id: a.id })} aria-current={here === a.id ? "page" : undefined} className="relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
                 {here === a.id && <span className="nav-pill absolute inset-0 rounded-xl bg-sidebar-accent" />}
                 <Face agent={a} size={32} state={thread?.state} className="relative" />
-                <span className="relative min-w-0 flex-1"><span className="block truncate text-body font-medium">{a.name}</span><span className="block truncate text-small text-sidebar-foreground/60">{thread ? thread.step ?? thread.title : idleLine(a, now, on)}</span></span>
+                <span className="relative min-w-0 flex-1"><span className="block truncate text-body font-medium">{a.name}</span><span className="block truncate text-small text-sidebar-foreground/60">{thread ? thread.step ?? thread.title : idleLine(work, a, now, on)}</span></span>
               </button>
             </li>
           )
@@ -85,7 +90,7 @@ function Everyone({ route }: { route: Route }) {
   const work = useWork()
   const now = useMinute()
   const on = useSchedules()
-  const coming = work.agents.flatMap((agent) => { const at = startsAt(agent, now, on); return at ? [{ agent, at }] : [] }).sort((a, b) => a.at - b.at)
+  const coming = work.agents.flatMap((agent) => { const at = startsAt(agent, now, on, botBlock(work, agent)); return at ? [{ agent, at }] : [] }).sort((a, b) => a.at - b.at)
   const finished = work.threads.filter((t) => t.state && !live(t.state)).sort((a, b) => b.at - a.at).slice(0, 6)
   return (
     <div ref={wide} className="group/wide h-full overflow-y-auto px-6 pb-10">
@@ -109,7 +114,7 @@ function Everyone({ route }: { route: Route }) {
                       {kids.length > 0 && <span className="flex -space-x-1.5">{kids.map((k) => <Face key={k.id} agent={agentOf(work, k.agent)} size={18} />)}</span>}
                       {thread.started_at && <Since from={thread.started_at} step={thread.step} />}
                     </button>
-                  ) : <p className="mt-1 text-body text-muted-foreground">{idleLine(a, now, on)}</p>}
+                  ) : <p className="mt-1 text-body text-muted-foreground">{idleLine(work, a, now, on)}</p>}
                   {more > 0 && <p className="mt-0.5 text-small text-muted-foreground">and {more} more</p>}
                 </div>
               </li>
@@ -134,7 +139,7 @@ function Everyone({ route }: { route: Route }) {
           <h3 className="mb-1 px-2 text-small font-semibold">Coming up</h3>
           {coming.map(({ agent, at }) => (
             <button key={agent.id} onClick={() => route.go({ area: "bots", id: agent.id })} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
-              <Face agent={agent} size={22} /><span className="min-w-0 flex-1 truncate"><span className="font-medium">{agent.name}</span> <span className="text-small text-muted-foreground">{scheduleWords(agent.schedule!)}</span></span>
+              <Face agent={agent} size={22} /><span className="min-w-0 flex-1 truncate"><span className="font-medium">{agent.name}</span> <span className="text-small text-muted-foreground">{agent.asks ? "Asks before running" : scheduleWords(agent.schedule!)}</span></span>
               <span className="shrink-0 text-small text-faint tabular">{dayLabel(at, now) === "Today" ? timeOf(at) : dayLabel(at, now)}</span>
             </button>
           ))}
@@ -243,8 +248,9 @@ function Instructions({ agent }: { agent: Agent }) {
 
 const clockText = (minute: number) => String(Math.floor(minute / 60)).padStart(2, "0") + ":" + String(minute % 60).padStart(2, "0")
 const dayChoices = [undefined, weekdays, [0, 6], [1], [2], [3], [4], [5], [6], [0]]
-/** When it starts by itself, and the next time it will, said only where that will happen. */
-function When({ agent }: { agent: Agent }) {
+const outcome: Record<ScheduledRun["state"], string> = { done: "Finished", failed: "Failed", stopped: "Stopped" }
+
+function When({ agent, blocked, last }: { agent: Agent; blocked?: string; last?: ScheduledRun }) {
   const run = useRun()
   const now = useMinute()
   const on = useSchedules()
@@ -266,8 +272,13 @@ function When({ agent }: { agent: Agent }) {
     const picked = next === "daily" ? undefined : next.split(",").map(Number)
     void set(!next ? undefined : schedule ? { minute: schedule.minute, time_zone: schedule.time_zone, ...(picked && { days: picked }) } : every(9 * 60, picked))
   }
-  const next = startsAt(agent, now, on)
+  const next = startsAt(agent, now, on, blocked)
   const day = next && dayLabel(next, now)
+  const status = agent.paused ? "Paused, so it won’t run until you resume it."
+    : !on ? (schedule && !blocked ? "Bot schedules are off, so it only runs when you ask." : "Bot schedules are off.")
+    : !schedule ? undefined
+    : blocked ? "Can’t run automatically right now."
+    : next && (agent.asks ? "Asks to run " : "Next run ") + (day === "Today" || day === "Tomorrow" ? day.toLowerCase() : "on " + day) + " at " + timeOf(next) + "."
   return (
     <section aria-label="Runs">
       <h3 className="mb-1 text-small font-semibold">Runs</h3>
@@ -277,12 +288,11 @@ function When({ agent }: { agent: Agent }) {
         {on && <Pick label="When it runs" align="end" value={value} choices={choices} onPick={pick}><Button size="xs" variant="ghost" className="text-muted-foreground">{choices.find((c) => c.value === value)?.label}</Button></Pick>}
         {on && schedule && <input type="time" aria-label="Time" value={time.text} readOnly={time.saving} onChange={(e) => time.type(e.target.value)} onFocus={time.focus} onBlur={() => { time.blur(); void time.save() }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} className="rounded-md bg-transparent px-1 text-small text-muted-foreground tabular outline-none hover:bg-muted/60 focus:bg-muted/70" />}
       </div>
-      {(schedule || !on) && <p className="text-small text-muted-foreground">
-        {!schedule ? "Only runs when you ask."
-          : !on ? "Bot schedules are off, so it only runs when you ask."
-          : agent.paused ? "Paused, so it won’t run until you resume it."
-          : next && "Next run " + (day === "Today" || day === "Tomorrow" ? day.toLowerCase() : "on " + day) + " at " + timeOf(next) + "."}
-      </p>}
+      {status && <p className="text-small text-muted-foreground">{status}</p>}
+      {(last || schedule) && <div className="mt-2 border-t pt-2 text-small">
+        <p>Last recorded scheduled run</p>
+        <p className="text-muted-foreground">{last ? <>{outcome[last.state]} · <time dateTime={new Date(last.at).toISOString()}>{whenOf(last.at, now)}</time></> : "No past run to show."}</p>
+      </div>}
       {on && time.changed && schedule && <Elsewhere now={scheduleWords(schedule)} onReplace={() => void time.save(true)} onDrop={time.drop} />}
       {on && time.left && schedule && <Unsaved onSave={() => void time.save()} onDrop={time.drop} />}
     </section>
@@ -314,9 +324,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   const [starting, setStarting] = useState(false)
   /** What he is writing to it, which a run now would leave behind. */
   const [asking] = useBoxWords("bot:" + agent.id)
-  const blocked = work.subscription && (work.subscription.problem ?? (agent.kind !== "code" || !agent.runner_id ? "Create a coding bot with a project on your connected Mac. Server bots aren’t supported."
-    : !work.subscription.macs.includes(agent.runner_id) ? "Reconnect ChatGPT on this bot’s Mac."
-    : !botMac(work, agent.project, agent) ? "Open this project’s folder in Create on this bot’s Mac." : undefined))
+  const blocked = botBlock(work, agent)
   const first = blocked ?? (agent.paused ? "Resume it first" : asking.trim() ? "Send or clear what you’re writing first" : undefined)
   const runNow = async () => { setStarting(true); await run({ type: "agent.run", agent: agent.id }); setStarting(false) }
   const remove = async () => { if (await run({ type: "agent.delete", agent: agent.id })) route.go({ area: "bots" }) }
@@ -364,7 +372,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
           </div>
           <div className="space-y-6">
             <Accounts agent={agent} />
-            {bot && <When agent={agent} />}
+            {bot && <When agent={agent} blocked={blocked} last={work.lastScheduledRuns?.[agent.id]} />}
             {(project || agent.runner) && <section aria-label="Setup" className="space-y-1.5 text-body">
               {project && <p className="flex items-center gap-2.5"><Folder className="size-4 text-muted-foreground" /> {project.name}</p>}
               {agent.runner && <p className="flex items-center gap-2.5"><MonitorSmartphone className="size-4 text-muted-foreground" /> {agent.runner}</p>}

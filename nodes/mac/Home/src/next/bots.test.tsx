@@ -3,6 +3,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import { clock } from "@/lib/format"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
@@ -124,6 +125,64 @@ it("promises no time while bot schedules are off", async () => {
   const { part } = await open("juno")
   expect(part("Runs")?.textContent).toContain("Bot schedules are off, so it only runs when you ask.")
   expect(part("Runs")?.textContent).not.toContain("Next run")
+})
+
+it("keeps the previous scheduled outcome when paused or reopened without borrowing another bot’s history", async () => {
+  const at = Date.UTC(2026, 0, 6, 20)
+  const { part, route, press } = await open("juno", ["bots.schedule"], (work) => {
+    work.lastScheduledRuns = { juno: { at, state: "failed" } }
+  })
+  const last = () => part("Runs")!.querySelector("time")?.dateTime
+  expect(last()).toBe(new Date(at).toISOString())
+  expect(part("Runs")!.textContent).toContain("Failed")
+  await press("Pause")
+  expect(part("Runs")!.textContent).toContain("Paused")
+  expect(part("Runs")!.textContent).not.toContain("Next run")
+  await act(async () => route.go({ area: "bots", id: "atlas" }))
+  expect(last()).toBeUndefined()
+  expect(part("Runs")!.textContent).toContain("No past run to show.")
+  expect(part("Runs")!.textContent).toContain("Asks to run")
+  expect(part("Runs")!.textContent).not.toContain("Next run")
+  await act(async () => route.go({ area: "bots", id: "juno" }))
+  expect(last()).toBe(new Date(at).toISOString())
+  expect(part("Runs")!.textContent).toContain("Paused")
+})
+
+it("doesn’t give a next time when the bot loses access to its Mac", async () => {
+  const { part, source, button, el, route } = await open("pixel", ["bots.schedule"], (work) => {
+    const bot = work.agents.find((a) => a.id === "pixel")!
+    bot.runner_id = "mac"
+    bot.paused = false
+    work.coders = [{ id: "mac", name: "Mac", kind: "mac", online: true }]
+    work.projects.find((p) => p.id === bot.project)!.folders = [{ runner: "mac", name: "Project", folder: "project" }]
+    work.subscription = { macs: ["mac"], offers: { mac: [{ folder: "project" }] } }
+  })
+  expect(part("Runs")!.textContent).toContain("Next run")
+  const plan = "You need a ChatGPT plan with Codex access and token sharing enabled."
+  await act(async () => {
+    source.read().subscription = { macs: [], problem: plan }
+    await source.run({ type: "agent.update", agent: "pixel", patch: { paused: false } })
+  })
+  expect(el.textContent).toContain(plan)
+  expect(button("Run now")).toMatchObject({ disabled: true })
+  expect(part("Runs")!.textContent).not.toContain("Next run")
+  expect(part("Runs")!.textContent).toContain("Can’t run automatically right now.")
+  await act(async () => route.go({ area: "bots", id: "juno" }))
+  expect(part("Runs")!.textContent).not.toContain("Next run")
+})
+
+it("doesn’t promise a catch-up for a time just missed in the schedule’s time zone", async () => {
+  const next = Date.UTC(2026, 9, 15, 6)
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 9, 14, 6, 1) })
+  try {
+    const { part } = await open("juno", ["bots.schedule"], (work) => {
+      work.agents.find((a) => a.id === "juno")!.schedule = { minute: 480, time_zone: "Europe/Paris" }
+    })
+    expect(part("Runs")!.textContent).toContain("Next run tomorrow at " + clock(next))
+    expect(part("Runs")!.textContent).toContain("No past run to show.")
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it("renames a bot, and leaves Remy its name", async () => {
