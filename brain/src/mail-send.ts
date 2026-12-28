@@ -1,9 +1,9 @@
+import { UnconfirmedWrite } from "./apps.ts";
 import { Refusal } from "./calendar-store.ts";
-import { same } from "./feed-core.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT } from "./saved-replies.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, couldBeHome, gmailId, jsonBytes, replyHeaders, mailBody, mailSubject, type MailRun, messageAt, messageId, messageThrough, onlyEarlierSent, type Raw, sender, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -64,7 +64,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
     if (from.forward && files.length) throw new Refusal("A forward can't take more files yet");
   }
   return { key: from.key, account: from.account, to, subject, text: from.text, ...(from.signed === true ? { signed: true } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
-    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
+    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...(!from.thread && from.draft && gmailId(from.opened) ? { opened: from.opened } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
 }
 
 const attachment = (files: MailUpload[] = []) => files.length ? { attachment: files.map(({ key, name, mime }) => ({ s3key: key, name, mimetype: mime })) } : {};
@@ -73,44 +73,94 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
   return { ...(recipient_email ? { recipient_email } : {}), ...(extra_recipients.length ? { extra_recipients } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}) };
 };
 
+function receipt(result: unknown, mail: MailCompose) {
+  const sent = result as Raw | undefined;
+  if (!sentReceipt(sent, mail.forward ? undefined : mail.thread)) throw new UnconfirmedWrite();
+  return { thread: threadId(sent) ?? mail.thread, id: messageId(sent) };
+}
+
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
-export async function deliver(run: MailRun, mail: MailCompose, timezone?: string): Promise<string | undefined> {
+export async function deliver(run: MailRun, mail: MailCompose, timezone?: string, reviewedReply = false) {
   if (mail.draft_files && mail.draft) {
     // Gmail keeps a draft's files when an update doesn't name any. Until the draft is sent, nothing has gone.
-    await saveDraft(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
-    const thread = threadId(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }) as Raw ?? {}) ?? mail.thread;
-    return gmailId(thread) ? thread : undefined;
+    if (!reviewedReply) await saveDraft(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
+    return receipt(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }), mail);
   }
   const said = { is_html: false, include_signature: !mail.signed, ...attachment(mail.files) };
   const sent = await (mail.forward
     ? run("GMAIL_FORWARD_MESSAGE", { message_id: mail.forward, recipients: mail.to, ...(mail.cc ? { cc: mail.cc } : {}), ...(mail.bcc ? { bcc: mail.bcc } : {}), ...(mail.text.trim() ? { additional_text: mail.text } : {}), include_signature: true })
     : mail.thread
       ? run("GMAIL_REPLY_TO_THREAD", { thread_id: mail.thread, ...people(mail), message_body: mail.text, ...(timezone ? { timezone } : {}), ...said })
-      : run("GMAIL_SEND_EMAIL", { ...people(mail), subject: mail.subject, body: mail.text, ...said })) as Raw | undefined;
-  const thread = threadId(sent ?? {}) ?? mail.thread;
-  return gmailId(thread) ? thread : undefined;
+      : run("GMAIL_SEND_EMAIL", { ...people(mail), subject: mail.subject, body: mail.text, ...said }));
+  return receipt(sent, mail);
 }
 
-const plain = (value: string) => value.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
-
 /** Whether Gmail's Sent mail already holds it, and in which conversation: the answer to a send nobody confirmed. Only mail that is surely this one counts; throws when some may be. With `pressed`, a reply from before the last email he had by then answered something else. */
-export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number): Promise<{ thread?: string } | undefined> {
+export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, homeQuestion?: () => Promise<string | undefined>): Promise<{ thread?: string; id?: string; at: number; question?: string } | "earlier" | undefined> {
   if (mail.thread && !mail.forward) {
-    const all = await threadMessages(run, mail.thread);
-    const asked = pressed === undefined ? 0 : Math.max(0, ...all.filter((raw) => !gmailLabels(raw).has("SENT") && !gmailLabels(raw).has("DRAFT")).map(messageAt).filter((at) => at <= pressed));
-    const later = (at: number) => !at || at >= (at % 1000 ? asked : Math.floor(asked / 1000) * 1000);
-    const copies = all.filter((raw) => gmailLabels(raw).has("SENT") && later(messageAt(raw)) && (!mail.text.trim() || same(raw.messageText ?? raw.preview?.body, mail.text)));
-    return sentProof(copies, mail, since) ? { thread: mail.thread } : undefined;
+    const all = await sentRows(run, { thread: mail.thread });
+    const scope = mail.seen ?? mail.shown;
+    const reviewed = new Set(scope);
+    let unseen = Infinity;
+    const questions: { id: string; at: number; through: number }[] = [];
+    if (pressed !== undefined || scope) {
+      const present = new Set<string>();
+      for (const raw of all) {
+        const labels = gmailLabels(raw), id = messageId(raw);
+        if (labels.has("DRAFT")) continue;
+        if (!labels.has("SENT")) {
+          const at = messageAt(raw);
+          if (!id || !at) return;
+          if (scope && !reviewed.has(id)) unseen = Math.min(unseen, at);
+          if (pressed !== undefined) {
+            if (at > pressed) {
+              if (!scope && pressed === since) unseen = Math.min(unseen, at);
+              continue;
+            }
+            questions.push({ id, at, through: messageThrough(raw) });
+          }
+        }
+        if (id) present.add(id);
+      }
+      for (const id of reviewed) if (!present.has(id)) return;
+    }
+    const asked = Math.max(0, ...questions.map((one) => one.at));
+    const mayAnswer = (raw: Raw) => !messageAt(raw) || messageThrough(raw) >= asked;
+    const copies = all.filter((raw) => gmailLabels(raw).has("SENT"));
+    const found = await uniqueSent(copies.filter(mayAnswer), mail, since, run, 0, messageAt, eligible);
+    if (found) {
+      const at = messageAt(found);
+      if (unseen !== Infinity && (messageThrough(found) >= unseen || copies.some((raw) => messageId(raw) === messageId(found) && messageThrough(raw) >= unseen))) return;
+      const uncertain = questions.filter((one) => one.through >= since && (one.through >= at || reviewed.has(one.id)));
+      const original = uncertain.length || (pressed !== undefined && scope) ? await homeQuestion?.() : undefined;
+      if (uncertain.some((one) => one.id !== original)) return;
+      const incoming = original && reviewed.has(original) && all.filter((raw) => messageId(raw) === original);
+      const question = incoming && incoming.length === 1 && threadId(incoming[0]) === mail.thread
+        && questions.some((one) => one.id === original && one.at === asked && one.through < since)
+        && sender(incoming[0]).email.toLowerCase() === mail.to[0].toLowerCase() ? original : undefined;
+      return { thread: mail.thread, id: messageId(found), at, ...(question && { question }) };
+    }
+    if (scope && questions.some((one) => one.at === asked && !reviewed.has(one.id))) return;
+    return asked > since && await onlyEarlierSent(copies, mail, since, run, mayAnswer) ? "earlier" : undefined;
   }
-  const about = plain(mail.forward ? await mailSubject(run, mail.forward) : mail.subject);
-  const data = await run("GMAIL_FETCH_EMAILS", { query: `in:sent to:${mail.to[0]}`, max_results: 20, include_payload: false, verbose: true }) as Raw | null;
-  if (!Array.isArray(data?.messages)) {
-    if ((data?.resultSizeEstimate ?? data?.result_size_estimate) === 0) return undefined;
-    throw new Error("Gmail did not list his sent mail");
+  const rows = await sentRows(run, { to: mail.to[0] });
+  const original = mail.forward ? await mailBody(run, mail.forward) : undefined;
+  const forwarded = original?.text !== undefined && !original.clipped ? (mail.text.trim() ? mail.text : "") + "\n" + original.text : undefined;
+  const expected = mail.forward ? { ...mail, thread: undefined, subject: await mailSubject(run, mail.forward) } : mail;
+  const found = await uniqueSent(rows, expected, since, run, 0, messageAt, eligible, forwarded);
+  if (!found) return;
+  const id = messageId(found), thread = threadId(found), at = messageAt(found);
+  if (eligible && at <= since && couldBeHome(mail)) {
+    if (!thread || thread !== id) return;
+    const conversation = await sentRows(run, { thread });
+    if (conversation.some((row) => threadId(row) !== thread || !messageId(row))) return;
+    const roots = conversation.filter((row) => messageId(row) === id);
+    if (roots.length !== 1 || messageAt(roots[0]) !== at || replyHeaders(roots[0])) return;
+    const labels = gmailLabels(roots[0]);
+    if (!labels.has("SENT") || labels.has("DRAFT") || labels.has("TRASH")) return;
+    if (conversation.some((row) => messageId(row) !== id && !gmailLabels(row).has("DRAFT") && messageAt(row) <= messageThrough(found))) return;
   }
-  const found = sentProof(data.messages.filter((raw: Raw) => raw && messageId(raw) && gmailLabels(raw).has("SENT") && plain(String(raw.subject ?? "")) === about
-    && (!mail.forward || /^\s*fwd?\s*:/i.test(String(raw.subject))) && (!mail.text.trim() || same(raw.messageText, mail.text))), mail, since);
-  return found ? { ...(threadId(found) ? { thread: threadId(found) } : {}) } : undefined;
+  return { thread, id, at };
 }
 
 /** Saves what he has so far in Gmail's own Drafts; returns its draft id. */

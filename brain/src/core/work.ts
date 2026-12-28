@@ -94,7 +94,7 @@ type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "comman
 /** What may happen to the home's threads, runs, issues, requests, agents and projects. Each method belongs inside `store.change`. */
 export class Work {
   readonly reviewers = new Set<string>();
-  readonly reviews = new Map<string, { runner: string; review: string; project: string; workspace: string; folder: string }>();
+  readonly reviews = new Map<string, { runner: string; review: string; project: string; workspace: string; folder: string; policy: string; model?: string; piece: boolean }>();
   readonly plans: Plans;
   readonly files: Files;
 
@@ -314,6 +314,10 @@ export class Work {
     return !thread.read_only && !read_only && (tools === "all" || tools.includes("code"));
   }
 
+  retryPolicy(thread: Thread, agent: Agent): string {
+    return JSON.stringify([thread.agent, thread.plan, thread.base, thread.issue, thread.model, thread.effort, agent.model, agent.effort]);
+  }
+
   retryFolder(thread: Thread, runner: string): string | undefined {
     const { workspace, project, pin } = thread;
     const first = workspace && this.store.get("run", workspace.id);
@@ -338,6 +342,8 @@ export class Work {
     const reviewed = this.reviews.get(run.id);
     if (run.retry) {
       if (!reviewed) return void this.moveRun(run.id, "failed", { reason: "The Mac reconnected. Review the waiting messages again." });
+      if (reviewed.policy !== this.retryPolicy(thread, agent))
+        return void this.moveRun(run.id, "failed", { reason: "The task, plan or model changed. Review the waiting messages again." });
       if (!settled || reviewed.runner !== run.runner || reviewed.project !== thread.project || reviewed.workspace !== thread.workspace?.id ||
           reviewed.folder !== this.retryFolder(thread, reviewed.runner))
         return void this.moveRun(run.id, "failed", { reason: "Review the waiting messages in their original project folder on the Mac." });
@@ -347,6 +353,12 @@ export class Work {
     const blocked = thread.pin && unavailable(store, thread.pin, run.runner, thread.project);
     if (blocked) return void this.moveRun(run.id, "failed", { reason: blocked });
     const folder = reviewed?.folder ?? pin?.folder ?? folderOn(store, run.runner!, project, repo);
+    if (run.retry && reviewed) {
+      const piece = this.plans.retryPiece(thread, reviewed.folder);
+      if (typeof piece === "string" || !!piece !== reviewed.piece)
+        return void this.moveRun(run.id, "failed", { reason: typeof piece === "string" ? piece : "The original plan changed. Review the task again." });
+      if (piece) this.plans.continuePiece(piece.plan, piece.piece);
+    }
     const place = planPlace(store, thread, run, folder);
     const asked = project?.repos.find(({ repo }) => repo.toLowerCase() === run.repo?.toLowerCase());
     if (run.repo && !asked && !folder && !settled) return void this.moveRun(run.id, "failed", { reason: `${run.repo} is no longer in ${project?.name ?? "its project"}, so this didn't start.` });

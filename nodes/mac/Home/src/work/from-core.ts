@@ -198,8 +198,11 @@ export function thread(t: CoreThread, every: Run[], results: Result[], live: Rea
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
   const made = newest(results.filter((r) => r.kind === "pull_request"))
   const diff = changesOf(t, results, from)
+  const agent = from.get("agent", t.agent)
+  const model = t.model ?? agent?.model, effort = t.effort ?? agent?.effort
   const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? run.merge ? "Checking the pull request" : live.get(run.id)?.step : run.reason
   return {
+    ...((model || effort) && { retryPolicy: { model, effort } }),
     id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: waits ? "needs_you" : t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going && !waits ? run.started_at ?? run.created_at : undefined,
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made, results), merge: mergeOf(t, made, all, last, from), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, title: diff.title, workspace: t.workspace?.id },

@@ -71,7 +71,7 @@ export interface Host {
   /** `listed` is the repository that the Brain was told its folder has. */
   begin(message: Message & { readonly commandId: string }, place: Pick<FolderSpec, "folder" | "title" | "repo" | "base" | "pinned" | "includeUncommitted">, listed: string | undefined): Promise<Begun>;
   /** A turn of its own in a task that has none now. */
-  next(threadId: string, message: Message, review?: () => string | undefined): Promise<Begun>;
+  next(threadId: string, message: Message, review?: () => string | undefined, resumePiece?: string): Promise<Begun>;
   /** Adds to the turn that works now. */
   steer(threadId: string, commandId: string, text: string): Promise<void>;
   /** Settles what the engine was given and goes on with what waits. */

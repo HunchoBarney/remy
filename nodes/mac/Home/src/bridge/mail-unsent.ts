@@ -31,7 +31,9 @@ export interface Composer {
   shown?: string[]
   forward?: string
   draft?: string
+  opened?: string
   files?: ComposerFile[]
+  removedUploads?: boolean
   /** The files its Gmail draft already has, which go with it as they are. Nothing can be added to them. */
   kept?: MailFile[]
   /** What he had written before Remy's words took its place. */
@@ -116,7 +118,7 @@ export class UnsentMail {
         continue
       }
       back[key] = composer
-      if (draft !== undefined && thread && !card && !pressed) this.changed.push(composer)
+      if (draft !== undefined && composer.kind !== "new" && thread && !card && !pressed) this.changed.push(composer)
     }
     return back
   }
@@ -206,13 +208,15 @@ export class UnsentMail {
 
   private async asSaved(composer: Composer, message: MailMessage, subject: string): Promise<Partial<Composer>> {
     const whole = message.more ? await this.desk.body(composer.account, message.id) : message
+    if (whole.id !== message.id || whole.more || whole.clipped) throw new Error("Gmail didn’t return the full draft")
     const text = whole.text ?? (whole.html ? (await import("@/lib/mail-html")).mailText(whole.html) : "")
     const plain = (words: string) => words.replace(/\s+/g, " ").trim()
     const files = whole.files
     return {
-      text: plain(text) === plain(composer.text) ? composer.text : text, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
-      bcc: message.bcc?.map((one) => one.email) ?? composer.bcc, ...(!composer.thread && { subject }),
-      ...(files.length !== (composer.files ?? composer.kept ?? []).length && { files: undefined, kept: files.length ? files : undefined }),
+      text: plain(text) === plain(composer.text) ? composer.text : text, to: whole.to.map((one) => one.email), cc: whole.cc.map((one) => one.email),
+      bcc: whole.bcc?.map((one) => one.email) ?? (composer.kind === "new" ? [] : composer.bcc),
+      ...(composer.kind === "new" && { opened: message.id, subject }),
+      ...((files.length !== (composer.files ?? composer.kept ?? []).length || (composer.kind === "new" && composer.opened !== message.id)) && { files: undefined, kept: files.length ? files : undefined }),
     }
   }
 }

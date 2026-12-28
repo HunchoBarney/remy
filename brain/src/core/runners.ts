@@ -161,7 +161,7 @@ export class Runners {
     if (command.op !== "start" || !store.get("run", command.run)?.retry) return command;
     const reviewed = work.reviews.get(command.run);
     work.reviews.delete(command.run);
-    return { ...command, review: reviewed?.review ?? "expired" };
+    return { ...command, review: reviewed?.review ?? "expired", ...(reviewed?.model && { model: reviewed.model }), ...(reviewed?.piece && { resume_piece: true }) };
   }
 
   private expireReviews(runner: string): void {

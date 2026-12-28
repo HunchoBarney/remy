@@ -25,6 +25,26 @@ private final class Link {
     }
 }
 
+@MainActor
+@Test func aLinkedWaitWithoutATurnRefreshesTheAvailableModels() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let link = Link(trial.account)
+    trial.world.record("t9", ["title": "Sample", "status": "completed", "commandId": "core-r1", "core": "thread-1"])
+    let sessions = try trial.sessions(brain: link.runner)
+    _ = try await trial.ready(sessions)
+    try await sessions.until { $0.threads.first?.core == "thread-1" && $0.models?.first?.id == "gpt-5.5" }
+    let helper = trial.world.helper
+    helper.on("models.list") { helper, id, _ in
+        helper.reply(id, ["models": [["id": "b", "name": "Replacement", "efforts": ["high"]]], "defaultModel": "b"])
+    }
+    helper.event("turn.waits", ["turnId": "waiting", "threadId": "t9", "text": "X"])
+    try await sessions.until { $0.threads.first?.queue?.first?.text == "X" && $0.models?.first?.id == "b" }
+    #expect(await sessions.snapshot.threads.first?.model == "gpt-5.5")
+    #expect(helper.calls("turn.start").isEmpty && helper.calls("turn.message").isEmpty)
+    #expect(await sessions.close())
+}
+
 private extension HarnessWorld {
     var heard: [Fields] { calls("runner.receive") }
     func connected(_ count: Int, line: Int = #line) async throws -> Fields {

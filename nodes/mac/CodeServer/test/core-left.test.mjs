@@ -1150,6 +1150,13 @@ test("a linked held message needs an explicit replacement model and a separate R
     assert.deepEqual(later.actual, []);
     assert.deepEqual(await later.helper.waits(), ["X"]);
     t.diagnostic("Missing m left X waiting with b available and no sends");
+    assert.equal((await brain.ended(retry("unavailable"))).state, "failed");
+    brain.change({ op: "thread.update", thread, set: { model: "m" } });
+    assert.throws(() => retry("b"), /required model/i);
+    brain.change({ op: "thread.update", thread, set: { model: null } });
+    assert.deepEqual(later.actual, []);
+    assert.deepEqual(await later.helper.waits(), ["X"]);
+    assert.equal(reviewOn(later.helper, task.threadId), review);
     const id = retry("b");
     assert.equal((await brain.ended(id)).state, "done");
     const command = starts.find((one) => one.run === id);
@@ -1162,7 +1169,7 @@ test("a linked held message needs an explicit replacement model and a separate R
     t.diagnostic("Selected model dispatch " + JSON.stringify(later.actual));
   }));
 
-for (const action of ["finish", "moved", "deleted", "decline", "cancel", "policy"]) {
+for (const action of ["finish", "moved", "deleted", "decline", "cancel", "policy", "choice", "parent removed", "discarded", "stale approval"]) {
   test("a held first launch keeps the parent and successor checkouts: " + action, (t) =>
     linkedReview(async ({ brain, project, folder, agent, mac, starts, gate, actual, restart }) => {
       const plan = brain.readyPlan(project, agent);
@@ -1212,16 +1219,45 @@ for (const action of ["finish", "moved", "deleted", "decline", "cancel", "policy
         assert.deepEqual(sent, []);
         return;
       }
+      if (action === "parent removed") {
+        brain.change({ op: "thread.delete", thread: pieces()[0].thread });
+        assert.throws(() => retry(), /plan|commit|checkout/i);
+        assert.deepEqual(sent, []);
+        return;
+      }
+      if (action === "discarded") {
+        const [{ turnId }] = helper.state.task(task.threadId).queue;
+        assert.equal((await helper.ask("turn.unqueue", { turnId })).result.removed, true);
+        const turns = helper.adapter.harness.park(task.threadId, [{ text: "Other.", commandId: "other" }]);
+        assert.equal(turns.length, 1);
+        const changed = reviewOn(helper, task.threadId);
+        assert.notEqual(changed, review);
+        const id = brain.change({ op: "thread.retry", thread, review: changed }).made;
+        const end = await brain.ended(id);
+        assert.equal(end.state, "failed");
+        assert.match(end.reason, /plan|checkout/i);
+        assert.deepEqual(sent, []);
+        assert.equal(pieces()[2].thread, undefined);
+        return;
+      }
       if (action === "moved") commit(task.path, "Unexpected change");
-      if (["decline", "cancel", "policy"].includes(action)) {
+      if (["decline", "cancel", "policy", "stale approval"].includes(action)) {
         brain.change({ op: "agent.update", agent, set: { ask_always: true } });
-        const id = retry();
+        next.cached = next.fresh = "b";
+        const id = retry("b");
         const request = brain.requests().find((one) => one.run === id);
         assert.ok(request);
         assert.deepEqual(sent, []);
         if (action === "policy") {
-          brain.change({ op: "agent.update", agent, set: { model: "other" } });
+          brain.change({ op: "agent.update", agent, set: { model: "b" } });
           brain.change({ op: "request.answer", request: request.id, yes: true });
+        } else if (action === "stale approval") {
+          brain.change({ op: "plan.delete", plan: plan.id });
+          brain.change({ op: "request.answer", request: request.id, yes: true });
+          assert.equal((await brain.ended(id)).state, "failed");
+          assert.deepEqual(sent, []);
+          assert.equal(reviewOn(helper, task.threadId), review);
+          return;
         } else if (action === "cancel") brain.change({ op: "run.stop", run: id });
         else brain.change({ op: "request.answer", request: request.id, yes: false });
         assert.notEqual((await brain.ended(id)).state, "done");
@@ -1232,9 +1268,26 @@ for (const action of ["finish", "moved", "deleted", "decline", "cancel", "policy
           assert.throws(() => retry("m"), /model/i);
           return;
         }
-        brain.change({ op: "agent.update", agent, set: { ask_always: null } });
+        next.cached = next.fresh = "m";
       }
-      const id = retry();
+      if (action === "choice") {
+        next.cached = next.fresh = "b";
+        brain.change({ op: "agent.update", agent, set: { ask_always: true } });
+        const commitResult = next.onSend;
+        next.onSend = (command) => {
+          commitResult(command);
+          next.cached = next.fresh = "m";
+        };
+      }
+      const id = retry(action === "choice" ? "b" : undefined);
+      if (["choice", "decline", "cancel"].includes(action)) {
+        const request = brain.requests().find((one) => one.run === id);
+        assert.ok(request);
+        assert.deepEqual(sent, []);
+        assert.equal(pieces()[1].state, "failed");
+        assert.equal(pieces()[1].finished, undefined);
+        brain.change({ op: "request.answer", request: request.id, yes: true });
+      }
       const end = await brain.ended(id);
       t.diagnostic("Plan retry " + JSON.stringify({ action, state: end.state, reason: end.reason, parent, result, sent, pieces: pieces().map((p) => p.state) }));
       if (action === "moved") {
@@ -1248,6 +1301,8 @@ for (const action of ["finish", "moved", "deleted", "decline", "cancel", "policy
       const start = starts.find((one) => one.run === id);
       assert.equal(start.workspace.id, first.id);
       assert.equal(start.report_checkout, true);
+      assert.equal(start.resume_piece, true);
+      assert.ok(sent[0][0].includes("The piece “Task A” is done."));
       assert.ok(sent[0][0].includes(plan.goal) && sent[0][0].includes(parent) && sent[0][0].endsWith("Do B."));
       assert.equal(end.checkout.head, result);
       assert.notEqual(result, parent);
@@ -1255,7 +1310,9 @@ for (const action of ["finish", "moved", "deleted", "decline", "cancel", "policy
       await brain.wait("task C finished", () => current().state === "done");
       const [a, b, c] = pieces();
       assert.deepEqual([a.state, b.state, c.state], ["done", "done", "done"]);
-      assert.deepEqual(sent.map((one) => one.slice(1)), [["m", parent], ["m", result]]);
+      assert.deepEqual(sent.map((one) => one.slice(1)), [[action === "choice" ? "b" : "m", parent], ["m", result]]);
+      assert.equal(brain.get("agent", agent).model, undefined);
+      assert.equal(brain.get("thread", thread).model, undefined);
       assert.equal(launched[0][0], task.threadId);
       assert.deepEqual(launched.map((one) => one[1]), [true, true]);
       assert.ok(sent[1][0].includes(result) && sent[1][0].endsWith("Do C."));

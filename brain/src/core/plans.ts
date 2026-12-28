@@ -112,7 +112,31 @@ export class Plans {
     const { plan: name } = this.store.need("thread", thread);
     const plan = name ? this.store.get("plan", name) : undefined;
     const piece = plan?.pieces.find((piece) => piece.thread === thread);
-    if (plan && piece?.state === "stopped") this.again(plan, piece.id, { ...piece, state: "going", reason: undefined });
+    if (plan && piece?.state === "stopped") this.continuePiece(plan, piece);
+  }
+
+  retryPiece(thread: Thread, folder: string): { plan: Plan; piece: PlanPiece } | string | undefined {
+    const { store } = this;
+    const first = thread.workspace && store.get("run", thread.workspace.id);
+    if (!first || first.started_at || first.state !== "failed" || (!thread.plan && !thread.pin && !first.planPlace)) return;
+    if (store.all("run", { thread: thread.id }).some((other) => !other.merge && other.started_at)) return;
+    const plan = thread.plan && store.get("plan", thread.plan);
+    const piece = plan && plan.pieces.find((one) => one.thread === thread.id);
+    const stale = "The original plan or its checkout changed. Check the plan before starting new work.";
+    if (!plan || !piece || plan.state !== "started" || plan.project !== thread.project || !first.sent ||
+        (piece.state !== "failed" && piece.state !== "stopped") || piece.finished || piece.agent !== thread.agent ||
+        piece.agent !== first.agent || piece.runner !== first.runner || thread.runner !== piece.runner ||
+        !piece.after.every((id) => plan.pieces.some((prior) => prior.id === id && prior.state === "done"))) return stale;
+    const pin = planInput(store, plan, piece);
+    if (typeof pin === "string") return pin;
+    if (pin ? pin.head !== thread.pin?.head || pin.head !== thread.base || pin.folder !== folder || pin.repo !== thread.pin?.repo : thread.pin) return stale;
+    const reports = plan.pieces.some((next) => next.runner !== BRAIN_RUNNER && next.after.includes(piece.id));
+    if (reports && (first.planPlace?.workspace !== first.id || first.planPlace?.folder !== folder)) return stale;
+    return this.held(plan, piece) ?? { plan, piece };
+  }
+
+  continuePiece(plan: Plan, piece: PlanPiece): void {
+    this.again(plan, piece.id, { ...piece, state: "going", reason: undefined });
   }
 
   /** Puts `now` in the place of the piece `id`, and has what waits for that one wait again. */

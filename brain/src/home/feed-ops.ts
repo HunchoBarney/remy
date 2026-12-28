@@ -102,9 +102,9 @@ export async function mailReplied(host: FeedHost, home: string | undefined, item
   // Before anything is waited for, so nothing else can send it again or save into its draft.
   const mail = { text, to: [item.from?.handle ?? ""] };
   // An older Home sends over a reply it can't show without asking him, so that one stays.
-  const its = saved?.version === used?.version && (saved?.text || key || unchanged(saved?.copies[0], text));
-  if (saved && its) host.feed.saved.end(saved.mailbox, thread, saved, mail);
-  const over = saved && (its ? saved : host.feed.saved.sent(saved.mailbox, thread, mail));
+  const over = saved && saved.version === used?.version && (saved.text || key || unchanged(saved.copies[0], text)) ? used : undefined;
+  if (saved && over) host.feed.saved.end(saved.mailbox, thread, saved, mail);
+  if (!over && saved?.composer === key) key = undefined;
   const account = await connectionKey("gmail", item.gmailAccount);
   if (key) desk?.outbox.spend(key, account);
   const gone = over && await desk?.over(account, thread, over);

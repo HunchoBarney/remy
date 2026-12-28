@@ -689,6 +689,9 @@ public actor HarnessSessions: CodeServing {
             lives[id] = live
             return showQueue(id)
         }
+        if let current, live.turn == nil, live.messages.isEmpty, thread(id)?.core != nil {
+            Task { await loadModels(on: current, refresh: true) }
+        }
         let all = live.said.count
         // Others may have joined it while it waited for its place.
         let joined = (0...all).dropFirst().first { live.said.suffix($0).map(\.text).joined(separator: "\n\n") == text }

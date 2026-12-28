@@ -384,27 +384,35 @@ function AskOptions({ props, composer, buttons }: {
   )
 }
 
-function WaitingMessages({ client, task, thread, blocked }: { client: CodeClient; task: CodeThread; thread: string; blocked: boolean }) {
+function WaitingMessages({ client, task, thread, blocked, policy }: { policy?: Thread["retryPolicy"]; client: CodeClient; task: CodeThread; thread: string; blocked: boolean }) {
   const offline = useCode(client, (state) => state.offline)
   const run = useRun()
   const actions = useActions(client)
   const queue = task.queue!
+  const models = useCode(client, (state) => state.models)
+  const [choice, choose] = useState("")
+  const required = policy?.model
+  const previous = required ?? task.model
+  const missing = Boolean(previous && models?.length && !models.some((one) => one.id === previous))
+  const options = models?.filter((one) => one.id.length <= 80 && (!policy?.effort || one.efforts.includes(policy.effort)))
+  const model = missing && !required ? options?.find((one) => one.id === choice)?.id : undefined
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const key = task.id + ":discard"
   const pending = busy || actions.pending(key) || offline
   const retry = async () => {
-    if (blocked || pending) return
+    if (blocked || pending || (missing && !model)) return
     setBusy(true)
     setError("")
     try {
       const ids = JSON.stringify(queue.map(({ turnId, reviewTurn }) => reviewTurn ?? turnId))
       const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ids))
       const now = client.getSnapshot().threads.find((t) => t.id === task.id && t.core === thread)
-      if (!now || isActive(now) || client.getSnapshot().offline || JSON.stringify(now.queue) !== JSON.stringify(queue))
+      if (!now || isActive(now) || client.getSnapshot().offline || now.model !== task.model ||
+          JSON.stringify(client.getSnapshot().models) !== JSON.stringify(models) || JSON.stringify(now.queue) !== JSON.stringify(queue))
         return setError("The waiting messages changed. Check them again.")
       const review = Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, "0")).join("")
-      await run({ type: "thread.retry", thread, review }, setError)
+      await run({ type: "thread.retry", thread, review, ...(model && { model }) }, setError)
     } catch {
       setError("Couldn’t confirm the retry. Check the task before trying again.")
     } finally { setBusy(false) }
@@ -419,7 +427,17 @@ function WaitingMessages({ client, task, thread, blocked }: { client: CodeClient
           onClick={() => void actions.run(key, { type: "unqueue", threadId: task.id, turnId })}>Discard</Button>
       </li>)}
     </ol>
-    <Button variant="primary" size="sm" disabled={blocked || pending} onClick={() => void retry()}>
+    {required ? <p className="mb-2 wrap-anywhere text-muted-foreground">
+      {missing ? "This task requires " + required + ". Retry when it’s available on this Mac." : "Required model: " + required}
+    </p> : missing && <label className="mb-2 flex flex-wrap items-center gap-2 text-small">
+      <span className="min-w-0 wrap-anywhere">{previous} is unavailable. {options?.length ? "Choose a model for this task." : "No available model fits this task’s settings."}</span>
+      {Boolean(options?.length) && <select aria-label="Model for retry" value={model ?? ""} disabled={pending || blocked}
+        className="min-w-0 max-w-full rounded-md border bg-card px-2 py-1" onChange={(event) => choose(event.target.value)}>
+        <option value="" disabled>Choose a model</option>
+        {options?.map((one) => <option key={one.id} value={one.id}>{one.name || one.id}</option>)}
+      </select>}
+    </label>}
+    <Button variant="primary" size="sm" disabled={blocked || pending || (missing && !model)} onClick={() => void retry()}>
       {queue.length === 1 ? "Retry this message" : "Retry all " + queue.length + " messages"}
     </Button>
     {(error || actions.error(key)) && <p role="alert" className="mt-1 text-destructive">{error || actions.error(key)}</p>}
@@ -463,7 +481,8 @@ export function Ask(props: AskProps) {
         </div>
         {draft.earlier && <p className="max-h-20 overflow-y-auto whitespace-pre-wrap wrap-anywhere">{draft.earlier.text}</p>}
       </div>}
-      {thread && composer.waiting && <WaitingMessages key={composer.waiting.id} client={composer.local} task={composer.waiting} thread={thread}
+      {thread && composer.waiting && <WaitingMessages policy={here?.retryPolicy}
+        key={JSON.stringify([composer.waiting.id, composer.waiting.model, composer.waiting.queue?.map((one) => one.reviewTurn ?? one.turnId), here?.retryPolicy])} client={composer.local} task={composer.waiting} thread={thread}
         blocked={Boolean(cannot || work.offline || work.loading || work.syncing || running || sending || here?.state === "needs_you" || here?.state === "queued")} />}
       {sending && draft.going?.files && <Going files={draft.going.files} />}
       <div data-box {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", Boolean(bar) && "flex min-h-0 flex-col overflow-y-auto [&>ul]:min-h-16", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>

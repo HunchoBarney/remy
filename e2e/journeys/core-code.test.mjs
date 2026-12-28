@@ -629,7 +629,10 @@ test("a task shows an unconfirmed file removal after reopening until the compute
   } finally { Object.assign(runner, { write, hear, take, codex }); runner.hello(); await who.close() }
 })
 
-test("Create shows a local queue and sends only a review of the selected turns", async () => {
+test("Create shows a local queue and sends only a review of the selected turns", () => waitingOnMac(false))
+test("Create keeps the local queue until a replacement model and Retry are chosen separately", () => waitingOnMac(true))
+
+async function waitingOnMac(replace) {
   const who = await person(rig, { width: 1263, height: 686, dark: true })
   const { page } = who
   const { write, codex } = runner
@@ -639,19 +642,20 @@ test("Create shows a local queue and sends only a review of the selected turns",
     runner.hello()
     const mac = await until("no connected Mac", async () => (await get({ op: "open" })).changes.find(({ kind, object }) => kind === "runner" && object.kind === "mac" && object.online && object.parallel === 17)?.object)
     const project = (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.folders.some((f) => f.runner === mac.id && f.folder === mac.folders[0].folder)).object.id
-    const title = "Inspect the sample build"
+    const title = replace ? "Check the sample model" : "Inspect the sample build"
     const { made } = await change({ op: "thread.create", runner: mac.id, project, title, text: title })
     const start = await until("no test task", () => runner.started.find((one) => one.thread === made))
     runner.report(start.run, { type: "workspace", id: start.run }, { type: "state", state: "done" })
     await until("no workspace", async () => (await thread(made)).workspace)
     await who.go("Create")
-    await page.getByRole("navigation", { name: "Create" }).getByRole("button", { name: /Inspect the sample build/ }).first().click()
+    await page.getByRole("navigation", { name: "Create" }).getByRole("button", { name: replace ? /Check the sample model/ : /Inspect the sample build/ }).first().click()
     const held = "Mac-only message\n\n" + "LongLabel".repeat(28)
     const turn = randomUUID(), next = randomUUID()
     const from = rig.mac.pageFrames.length
-    await page.evaluate(({ made, held, turn, next }) => {
+    await page.evaluate(({ made, held, turn, next, replace }) => {
       const detail = { revision: 1000, harness: true, codex: "ready", claude: "unavailable", modes: [], folders: [],
-        threads: [{ core: made, id: "local", folderId: "f1", branch: "feature", title: "Reader", status: "failed", steps: [],
+        ...(replace && { models: [{ id: "b", name: "New model " + "LongName".repeat(24), efforts: [] }] }),
+        threads: [{ core: made, ...(replace && { model: "m" }), id: "local", folderId: "f1", branch: "feature", title: "Reader", status: "failed", steps: [],
           queue: [{ turnId: "third", text: "Discard this." }, { turnId: "local-handle", reviewTurn: turn, text: held }, { turnId: next, text: "And this." }] }] }
       window.discarded = []
       window.webkit.messageHandlers.remyCode = { postMessage: async ({ command }) => {
@@ -663,13 +667,27 @@ test("Create shows a local queue and sends only a review of the selected turns",
         return structuredClone(detail)
       } }
       window.dispatchEvent(new Event("remy:code-ready"))
-    }, { made, held, turn, next })
+    }, { made, held, turn, next, replace })
     const review = page.getByRole("region", { name: "Waiting messages" })
     await review.waitFor()
-    await review.getByRole("button", { name: "Retry all 3 messages" }).waitFor()
+    const all = review.getByRole("button", { name: "Retry all 3 messages" })
+    await all.waitFor()
+    const pick = review.getByRole("combobox", { name: "Model for retry" })
+    if (replace) {
+      assert.ok(await all.isDisabled())
+      await pick.selectOption("b")
+      assert.equal(await all.isDisabled(), false)
+    }
     await review.getByRole("listitem").filter({ hasText: "Discard this." }).getByRole("button", { name: "Discard" }).click()
     const retry = review.getByRole("button", { name: "Retry all 2 messages" })
     await retry.waitFor()
+    if (replace) {
+      assert.equal(await pick.inputValue(), "")
+      assert.ok(await retry.isDisabled())
+      await pick.selectOption("b")
+      assert.equal(await pick.inputValue(), "b")
+      assert.equal(rig.mac.pageFrames.slice(from).filter(({ message }) => message.command?.op === "thread.retry").length, 0)
+    }
     assert.deepEqual(await page.evaluate(() => window.discarded), [{ type: "unqueue", threadId: "local", turnId: "third" }])
     const box = page.getByRole("main").locator("textarea:visible").last()
     await box.fill("What happened?")
@@ -679,6 +697,7 @@ test("Create shows a local queue and sends only a review of the selected turns",
     assert.deepEqual(await review.locator("li span").allTextContents(), [held, "And this."])
     for (const width of [1263, 320]) {
       await page.setViewportSize({ width, height: 686 })
+      if (replace) await pick.click({ trial: true })
       await retry.scrollIntoViewIfNeeded()
       assert.ok(await review.evaluate((el) => {
         const r = el.getBoundingClientRect()
@@ -694,7 +713,11 @@ test("Create shows a local queue and sends only a review of the selected turns",
     assert.deepEqual([sent.review, sent.text, sent.workspace.id], [reviewId, "", start.run])
     assert.equal(await box.inputValue(), "What happened?")
     const commands = rig.mac.pageFrames.slice(from).flatMap(({ message }) => ["thread.send", "thread.retry"].includes(message.command?.op) ? [message.command] : [])
-    assert.deepEqual(commands, [{ op: "thread.retry", thread: made, review: reviewId }])
+    if (replace) {
+      assert.deepEqual(commands, [{ op: "thread.retry", thread: made, review: reviewId, model: "b" }])
+      assert.equal(sent.model, "b")
+      console.log("Create model choice reset after discard; only Retry sent the model and ordered review")
+    } else assert.deepEqual(commands, [{ op: "thread.retry", thread: made, review: reviewId }])
     runner.report(sent.run, { type: "state", state: "done" })
   } finally { Object.assign(runner, { write, codex }); runner.hello(); await who.close() }
-})
+}

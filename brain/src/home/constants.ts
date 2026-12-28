@@ -140,7 +140,7 @@ export const ERRAND_KEEP_MS = 12 * 60 * 60 * 1000;
 /** How far back a second Send on an email he already answered looks for the same words before sending them again. */
 export const REPLY_AGAIN_MS = 60 * 60 * 1000;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-export const FEATURES = ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get"];
+export const FEATURES = ["gmail.review.v1", "feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 export const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How soon the alarm looks again at a daily bot whose time has passed but that couldn't start: a full slot, or already working. */

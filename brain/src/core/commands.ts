@@ -153,7 +153,7 @@ const command = z.union([
     title: z.string().max(300), body_revision: z.number().int().positive().nullable(), assignee: issue.shape.assignee.unwrap().nullable(), instructions: z.string().max(8000),
   }) }),
   send.extend(beside),
-  z.strictObject({ op: z.literal("thread.retry"), thread: id, review: z.string().regex(/^[0-9a-f]{64}$/) }),
+  z.strictObject({ op: z.literal("thread.retry"), thread: id, review: z.string().regex(/^[0-9a-f]{64}$/), model: line(80).optional() }),
   z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words, post: z.strictObject({ discussion: z.number().int().nonnegative(), id: z.uuid() }) }),
   z.strictObject({ op: z.literal("file.put"), file: fileId, name: line(200).regex(/^[^/\\]+$/), type: z.string().max(100).regex(/^[\w.+-]+\/[\w.+-]+$/), size: z.number().int().min(1).max(MAX_FILE * 100), at: z.number().int().nonnegative(), data: z.base64().min(1).max(700_000) }),
   z.strictObject({ op: z.literal("file.delete"), file: fileId }),
@@ -244,8 +244,13 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       if (!work.reviewers.has(mac.id)) throw new CoreError("refused", "Update Remy on this Mac and review the waiting messages again.");
       const folder = work.retryFolder(place, mac.id);
       if (!folder || !project || !workspace) throw new CoreError("refused", "Review the waiting messages in their original project folder on the Mac.");
+      const agent = work.agent(place.agent);
+      const model = command.model;
+      if (model && (place.model || agent.model)) throw new CoreError("refused", "This task has a required model. Use that model to retry.");
+      const piece = work.plans.retryPiece(place, folder);
+      if (typeof piece === "string") throw new CoreError("refused", piece);
       const made = work.startRun(thread, { runner: mac.id, retry: true, title: "Retry the waiting messages reviewed on this Mac" });
-      work.reviews.set(made.id, { runner: mac.id, review, project, workspace: workspace.id, folder });
+      work.reviews.set(made.id, { runner: mac.id, review, project, workspace: workspace.id, folder, policy: work.retryPolicy(place, agent), model, piece: !!piece });
       return { made: made.id };
     }
     case "thread.send": {

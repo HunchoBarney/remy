@@ -361,7 +361,14 @@ describe("RemyClient", () => {
     const items = ["sent", "failed", "unsure"].map(reply)
     push({ type: "feed", items })
     for (const { id } of items) client.setReplyDraft(id, `Edited ${id}`)
-    const sending = client.sendReplies(items.map(({ id }) => ({ item: id, text: client.state.replyEdits[id] })), "bulk-send")
+    push({ type: "connection", state: "online" })
+    push({ type: "features", types: ["gmail.review.v1"] })
+    const reviews = await Promise.all(items.map(async ({ id }) => {
+      const pending = client.reviewReply({ item: id, text: client.state.replyEdits[id], seen: [] })
+      push({ type: "feed.review", id: outbound.at(-1)!.id, review: { ticket: crypto.randomUUID(), from: "me@example.test", to: ["dana@example.test"], messages: [{ id: "q1", from: "dana@example.test", at: 1, sent: false, text: "Lunch?" }] } })
+      return pending
+    }))
+    const sending = client.sendReplies(items.map(({ id }) => ({ item: id, text: client.state.replyEdits[id] })), "bulk-send", reviews)
     const id = outbound.at(-1)!.id
     push({ type: "feed", id: "different-id", items })
     expect(client.state.writing["bulk-send"]).toBe(true)
@@ -378,7 +385,14 @@ describe("RemyClient", () => {
     const items = [reply("reply")]
     push({ type: "feed", items })
     client.setReplyDraft("reply", "My edit")
-    const sending = client.sendReplies([{ item: "reply", text: "My edit" }], "feed-reply")
+    push({ type: "connection", state: "online" })
+    push({ type: "features", types: ["gmail.review.v1"] })
+    const reviews = await Promise.all(items.map(async ({ id }) => {
+      const pending = client.reviewReply({ item: id, text: client.state.replyEdits[id], seen: [] })
+      push({ type: "feed.review", id: outbound.at(-1)!.id, review: { ticket: crypto.randomUUID(), from: "me@example.test", to: ["dana@example.test"], messages: [{ id: "q1", from: "dana@example.test", at: 1, sent: false, text: "Lunch?" }] } })
+      return pending
+    }))
+    const sending = client.sendReplies([{ item: "reply", text: "My edit" }], "feed-reply", reviews)
     const id = outbound.at(-1)!.id
     vi.advanceTimersByTime(75_000)
     expect(await sending).toBeUndefined()

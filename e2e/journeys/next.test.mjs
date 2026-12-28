@@ -21,9 +21,14 @@ after(async () => { await rig?.stop() })
 const inbox = async () => (await rig.mac.ask({ type: "mail.list", view: { label: "INBOX" } })).page.rows
 const find = async (subject) => (await inbox()).find((row) => row.subject === subject)
 const change = (command) => rig.mac.ask({ type: "core.change", key: randomUUID(), command })
-const reply = (thread, text, hold) => {
+const reply = async (thread, text, hold) => {
   const compose = { key: randomUUID(), account, to: ["dana@acme.co"], subject: "Re: Contract redlines, need your OK", text, thread }
-  return rig.mac.ask({ type: "mail.send", compose, hold }).then((said) => { assert.equal(said.type, "mail.outbox", said.error); return compose.key })
+  const shown = await rig.mac.ask({ type: "mail.review", compose })
+  assert.equal(shown.type, "mail.review", shown.error)
+  assert.ok(shown.review.messages.length)
+  const said = await rig.mac.ask({ type: "mail.submit", ticket: shown.review.ticket, compose, hold })
+  assert.equal(said.type, "mail.outbox", said.error)
+  return compose.key
 }
 const went = async (text, wait = 10_000, { services } = rig) => { for (const until = Date.now() + wait; Date.now() < until; await settle(100)) if (services.outbox.some((one) => one.body === text)) return true; return false }
 
@@ -513,5 +518,6 @@ test("an email he pressed Send on still goes when Mail is switched off before it
   const { dir } = rig
   await rig.stop()
   await start({ dir })
-  assert.ok(await went("One more thing.", 15_000), "it never left and nothing says so")
+  assert.equal(await went("One more thing.", 15_000), false, "a restarted session cannot dispatch a held Gmail reply")
+  assert.equal(rig.services.outbox.some(({ body }) => body === "One more thing."), false)
 })

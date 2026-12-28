@@ -45,6 +45,7 @@ export interface OpenThread { thread?: MailThread; loading: boolean; error?: str
 export interface MailState {
   on: boolean
   online: boolean
+  reviewable?: boolean
   accounts: MailAccount[] | null
   accountsError?: string
   /** The mailbox he picked; none means all of them. */
@@ -157,7 +158,7 @@ export interface ChangeOptions { undo?: boolean; text?: string; quiet?: boolean 
 const SECOND = 1_000
 export const WAIT: Record<Asking["type"], number> = {
   "mail.accounts": 45 * SECOND, "mail.list": 45 * SECOND, "mail.thread": 45 * SECOND, "mail.body": 45 * SECOND, "mail.file": 60 * SECOND,
-  "mail.label": 50 * SECOND, "mail.change": 30 * SECOND, "mail.send": 20 * SECOND, "mail.unsend": 15 * SECOND, "mail.outbox": 15 * SECOND, "mail.outbox.clear": 15 * SECOND, "mail.outbox.item": 15 * SECOND,
+  "mail.label": 50 * SECOND, "mail.change": 30 * SECOND, "mail.review": 45 * SECOND, "mail.review.cancel": 10 * SECOND, "mail.submit": 20 * SECOND, "mail.send": 20 * SECOND, "mail.unsend": 15 * SECOND, "mail.outbox": 15 * SECOND, "mail.outbox.clear": 15 * SECOND, "mail.outbox.item": 15 * SECOND,
   "mail.draft.save": 30 * SECOND, "mail.draft.discard": 30 * SECOND, "mail.upload": 30 * SECOND, "mail.help": 90 * SECOND,
   "mail.attach": 60 * SECOND, "mail.save": 600 * SECOND,
 }

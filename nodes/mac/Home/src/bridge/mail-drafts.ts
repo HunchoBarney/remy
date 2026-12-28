@@ -1,10 +1,18 @@
 import { written, composeOf, newKey, replySubject, sameAddress, savedDraft, uploading } from "@/lib/mail-compose"
 import { OVER_ERROR, type MailAnswer, type MailCompose, type MailThread, type MailUpload } from "@/lib/mail"
+import { mailKey } from "@/lib/mail-rows"
 import type { Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { key: string; account: string; next?: MailCompose; running: Promise<string | undefined> }
+interface Saving {
+  key: string
+  account: string
+  opened?: string
+  revision?: { account: string; draft?: string; opened?: string; saved: string; kept?: boolean }
+  next?: MailCompose
+  running: Promise<string | undefined>
+}
 
 /** What this needs of the rest of Mail. */
 interface Desk {
@@ -17,8 +25,8 @@ interface Desk {
   checking(key: string): boolean
   /** He has pressed Send on this one here. */
   sent(key: string): boolean
-  save(compose: MailCompose, base?: number): Promise<Saved>
-  discard(account: string, draft: string): void
+  save(compose: MailCompose, base?: number, replaces?: { draft: string; opened: string }): Promise<Saved>
+  discard(account: string, draft: string | { id: string; opened: string }): void
   held(account: string, thread: string): MailThread | undefined
   reread(account: string, thread: string): void
   /** Gmail has a message he closed. */
@@ -58,7 +66,7 @@ export class MailDrafts {
   private asked = new Map<string, number>()
   private items: FeedItem[] = []
   /** What each draft saved from here carries, so more can be added to it. */
-  readonly files = new Map<string, MailUpload[]>()
+  readonly files = new Map<string, { opened?: string; files: MailUpload[] }>()
 
   constructor(private desk: Desk) {}
 
@@ -80,6 +88,13 @@ export class MailDrafts {
   }
 
   saving(key: string) { return this.saves.get(key) }
+
+  moveSave(key: string, to: Composer) {
+    const saving = this.saves.get(key)
+    if (!saving) return
+    this.saves.delete(key)
+    this.saves.set(to.key, Object.assign(saving, { key: to.key, next: saving.next && composeOf(to) }))
+  }
 
   /** The reply to a conversation, also one still on its way to Gmail after he closed it. */
   find(account?: string, thread?: string) { return replyFor(this.desk.composers(), account, thread) }
@@ -137,16 +152,19 @@ export class MailDrafts {
   }
 
   private async run(compose: MailCompose, entry: Saving) {
-    let draft = compose.draft
+    let draft = compose.thread || compose.opened || compose.draft_files ? compose.draft : undefined, opened = compose.opened
     let next: MailCompose | undefined = compose
     while (next && !this.desk.sent(entry.key)) {
       entry.next = undefined
       try {
+        if (!next.thread && next.draft_files && !opened) throw Object.assign(new Error("Open the draft to check its files again."), { kind: "answer" })
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
         if (this.saves.get(entry.key) !== entry) return
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
-        const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.length ? draft : undefined
-        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft }, old ? undefined : this.desk.composers()[entry.key]?.base)
+        const cached = draft ? this.files.get(mailKey({ account: next.account, id: draft })) : undefined
+        const old: string | undefined = draft && !next.files?.length && !next.draft_files && ((cached?.opened === opened && cached?.files.length) || this.desk.composers()[entry.key]?.removedUploads) ? draft : undefined
+        const replaces = old && opened && !next.thread ? { draft: old, opened } : undefined
+        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft, ...(!next.thread && { opened: old ? undefined : opened }) }, old ? undefined : this.desk.composers()[entry.key]?.base, replaces)
         if (this.saves.get(entry.key) !== entry) return
         const { key } = entry
         if (answer.changed) {
@@ -155,18 +173,27 @@ export class MailDrafts {
           this.desk.composer(key, { other: { version, ...(text !== undefined && now && plain(now) && { text }), ...(answer.draft && { draft: answer.draft }) }, saved: undefined, touched: true, shut: undefined })
           return
         }
+        entry.revision = answer.draft && answer.opened ? { account: next.account, draft, opened, saved: answer.draft, kept: next.draft_files } : undefined
         draft = answer.draft || (old ? undefined : draft)
-        if (old && old !== draft) this.desk.discard(next.account, old)
+        if (next.thread && old && old !== draft) this.desk.discard(next.account, old)
         if (next.account !== entry.account) {
-          if (draft) this.desk.discard(next.account, draft)
-          draft = undefined
+          if (draft && next.thread) this.desk.discard(next.account, draft)
+          else if (answer.draft && answer.opened) this.desk.discard(next.account, { id: answer.draft, opened: answer.opened })
+          draft = opened = entry.opened = undefined
         } else {
-          if (draft) this.files.set(draft, next.files ?? [])
+          entry.opened = opened = answer.opened
+          if (draft) this.files.set(mailKey({ account: next.account, id: draft }), { opened, files: next.files ?? [] })
           this.failed.delete(key)
-          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
+          const removed = next.files?.length && !this.desk.composers()[key]?.files?.some((file) => file.key)
+          this.desk.composer(key, { draft, ...(!next.thread && { opened, removedUploads: removed ? true : undefined }), saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
         }
       } catch (error) {
         if (this.saves.get(entry.key) !== entry) return
+        if (next.account !== entry.account && !next.thread) {
+          draft = opened = entry.opened = undefined
+          next = entry.next
+          continue
+        }
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft)
         this.saves.delete(entry.key)
         this.missed(entry.key, next.account, next.text, error as Error & { kind?: string })
@@ -321,11 +348,7 @@ export class MailDrafts {
       ...(newer ? { other: card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
     }
     // A save under way is of the new one, so its draft is too.
-    const saving = this.saves.get(key)
-    if (saving) {
-      this.saves.delete(key)
-      this.saves.set(left.key, Object.assign(saving, { key: left.key, next: saving.next && composeOf(left) }))
-    }
+    this.moveSave(key, left)
     this.desk.composer(left.key, left)
   }
 }

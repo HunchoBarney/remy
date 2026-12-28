@@ -125,7 +125,13 @@ test("Gmail keeps verified replies available and retries a transient metadata fa
 test("whether a reply from Home went is told by the time Gmail gives its copy, in any form it comes in, and by nothing else", async () => {
   const pressed = 1_790_000_000_150;
   const item = { ref: { thread: "t1" }, from: { name: "Dana", handle: "dana@example.test" }, at: pressed - 60_000 } as unknown as Kept;
-  const sent = (copy: object) => SOURCES.gmail.sent!(async () => ({ messages: [{ messageId: "s1", labelIds: ["SENT"], to: "dana@example.test", messageText: "Yes", ...copy }] }), item, "Yes", pressed);
+  const sent = (copy: object) => SOURCES.gmail.sent!(async (tool, args) => {
+    const row = { messageId: "s1", threadId: "t1", labelIds: ["SENT"], to: "dana@example.test", messageText: "Yes", ...copy };
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return { messages: [row] };
+    assert.equal(tool, "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID");
+    assert.deepEqual(args, { message_id: "s1", format: "full" });
+    return row;
+  }, item, "Yes", pressed);
   for (const messageTimestamp of ["1790000000.650", 1_790_000_000, new Date(pressed + 500).toISOString()]) assert.equal((await sent({ messageTimestamp }))?.verified, true, String(messageTimestamp));
   // Nothing here says it's older, so he must not be able to send it a second time.
   for (const copy of [{}, { messageTimestamp: "" }, { internalDate: String(pressed + 500) }, { messageTimestamp: "", payload: { headers: [{ name: "Date", value: new Date(pressed + 5000).toUTCString() }] } }]) await assert.rejects(sent(copy), JSON.stringify(copy));

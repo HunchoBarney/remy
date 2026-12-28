@@ -378,7 +378,7 @@ export class Adapter extends TurnEngine {
       },
       parked: (commandId) => harness.parked(commandId),
       park: (threadId, words, error) => this.parkMessages(harness, threadId, words, error),
-      next: async (threadId, { commandId, text, ...asked }, review) => {
+      next: async (threadId, { commandId, text, ...asked }, review, resumePiece) => {
         await harness.recover();
         return this.ask(threadId, async (task, still) => {
           if (this.activeByThread.has(threadId)) fail("busy", "A turn is already running on this thread.");
@@ -386,7 +386,7 @@ export class Adapter extends TurnEngine {
           confirm();
           // Swift shows nothing of a project he removed, so he couldn't see or stop it here.
           if (!this.offered.has(task.projectId)) fail("stale", "This task's project isn't open in Remy on this computer any more.");
-          return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true, confirm, retry: !!review && !text }));
+          return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true, confirm, retry: !!review && !text, resumePiece }));
         });
       },
       steer: (threadId, commandId, text) =>
@@ -605,7 +605,7 @@ export class Adapter extends TurnEngine {
   }
 
   /** Starts a task's next turn with this message, ahead of any queue. */
-  private async nextTurn(harness: Harness, task: Task, message: Queued & { readonly commandId?: string }, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode; readonly run?: boolean; readonly confirm?: (() => void) | undefined; readonly retry?: boolean } = {}): Promise<Handled> {
+  private async nextTurn(harness: Harness, task: Task, message: Queued & { readonly commandId?: string }, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode; readonly run?: boolean; readonly confirm?: (() => void) | undefined; readonly retry?: boolean; readonly resumePiece?: string | undefined } = {}): Promise<Handled> {
     const { threadId } = task;
     const mode = asked.mode ?? task.mode;
     const unmade = harness.unmade(task);
@@ -635,6 +635,12 @@ export class Adapter extends TurnEngine {
     const at = head ? queue.indexOf(head) : -1;
     const taken = at < 0 ? (asked.retry && !left?.words.length ? queue.slice(0, 1) : []) : [...queue.slice(at), ...queue.slice(0, at)].filter((one) =>
       one.turnId !== message.turnId && (one === head || (joined && one.from?.at(-1) === joined)));
+    if (asked.resumePiece !== undefined) {
+      const original = taken[0];
+      if (!asked.retry || !original || left?.words.length || (original.turnId !== task.firstTurnId && original.from?.[0] !== task.firstTurnId) ||
+          (task.pinned ? !original.checkPin || task.baseCommit !== asked.resumePiece : asked.resumePiece !== ""))
+        return fail("stale", "The original plan message or checkout changed. Review the plan before starting new work.", { reason: "heldQueue" });
+    }
     const words = [...(left?.words ?? []), ...taken.flatMap(messageTexts)].filter((text) => asked.run || text !== message.text);
     if (asked.retry && !words.length) return fail("stale", "Review the waiting messages again on this Mac.", { reason: "heldQueue" });
     let offset = 0;

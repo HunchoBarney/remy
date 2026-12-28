@@ -1,3 +1,4 @@
+import { reviewing } from "./reviewing.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
@@ -53,11 +54,12 @@ function home(t: TestContext, accounts: FakeAccount[], env: Record<string, unkno
       const ws = { readyState: 1, send: (message: string) => { sent.push(JSON.parse(message)); }, close: () => {},
         serializeAttachment: (value: unknown) => { attachment = structuredClone(value); }, deserializeAttachment: () => structuredClone(attachment) };
       sockets.push(ws);
-      const say = async (message: Record<string, unknown>) => {
+      const wire = async (message: Record<string, unknown>) => {
         await instance.webSocketMessage(ws as never, JSON.stringify(message));
         while (work.size) await Promise.all(work);
         return sent.find((one) => one.id === message.id);
       };
+  const say = reviewing(wire);
       const did = async (query: object = {}): Promise<Did[]> => (await say({ type: "did.get", id: crypto.randomUUID(), ...query })).items;
       return { sent, say, did };
     };
@@ -68,8 +70,54 @@ function home(t: TestContext, accounts: FakeAccount[], env: Record<string, unkno
 
 const mailbox = (reply: unknown): FakeAccount => ({ app: "gmail", id: "box", mail: [
   { id: "m1", thread: "t1", from: "Dana Wu <dana@example.test>", subject: "Kitchen quote", text: "Can you confirm?", at: Date.now() - HOUR, labels: ["INBOX", "UNREAD"] },
-], tools: { GMAIL_REPLY_TO_THREAD: reply } });
+], tools: { GMAIL_GET_PROFILE: { emailAddress: "me@example.test" }, GMAIL_REPLY_TO_THREAD: reply } });
 const ITEM = `gmail:${hash("box")}:m1`;
+
+test("without Mail, a replay after restart still checks an uncertain approval without another write", async (t) => {
+  const box = mailbox({});
+  const { start, composio } = home(t, [box]);
+  const send = { type: "feed.send", id: "same-request", replies: [{ item: ITEM, text: "Yes" }] };
+  const first = start().open();
+  await first.say({ type: "feed.get", id: "feed" });
+  assert.equal((await first.say(send)).failed[0].maybe_sent, true);
+  const { open, instance } = start();
+  assert.equal((await open().say(send)).failed[0].maybe_sent, true);
+  assert.deepEqual(instance.feed.sql.exec("SELECT name FROM sqlite_master WHERE name = 'mail_outbox'").toArray(), []);
+  box.mail!.push({ id: "m9", thread: "t1", from: "me@example.test", to: "dana@example.test", subject: "Re: Kitchen quote", text: "Yes", at: Date.now(), labels: ["SENT"] });
+  assert.deepEqual((await open().say(send)).sent, [ITEM]);
+  assert.equal(composio.calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD").length, 1);
+});
+
+for (const refused of [false, true]) test(`without Mail, an opened reply survives a lost window answer${refused ? " and a refused second approval" : ""}`, async (t) => {
+  const { start, composio } = home(t, [mailbox({ id: "m9", threadId: "t1" })]);
+  const window = start().open();
+  await window.say({ type: "feed.get", id: "feed", mail: true });
+  assert.equal((await window.say({ type: "feed.detail", id: "open", item: ITEM })).type, "feed.detail");
+  const send = { type: "feed.send", id: "approval-A", replies: [{ item: ITEM, text: "Yes", seen: [] }] };
+  assert.deepEqual((await window.say(send)).sent, [ITEM]);
+  if (refused) {
+    const fail = t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) =>
+      String(init?.body).includes("GMAIL_REPLY_TO_THREAD") ? Response.json({ error: { message: "no" } }, { status: 400 }) : composio.send(url, init)) as typeof fetch);
+    assert.equal((await window.say({ ...send, id: "approval-B" })).type, "error");
+    fail.mock.restore();
+  }
+  const { instance, open } = start();
+  assert.ok(instance.feed.wasAnswering(ITEM));
+  assert.equal((await open().say(send)).failed[0].maybe_sent, true);
+  assert.equal(composio.calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD").length, 1);
+  assert.deepEqual(instance.feed.sql.exec("SELECT name FROM sqlite_master WHERE name = 'mail_outbox'").toArray(), []);
+});
+
+test("Home accepts a label-free Gmail send receipt only for the right conversation", async (t) => {
+  for (const [threadId, went] of [["t1", true], ["other", false]] as const) {
+    const { start } = home(t, [mailbox({ id: "m9", threadId })]);
+    const window = start().open();
+    await window.say({ type: "feed.get", id: "feed" });
+    const answer = await window.say({ type: "feed.send", id: "send", replies: [{ item: ITEM, text: "Yes" }] });
+    assert.deepEqual([answer.sent, answer.failed?.[0].maybe_sent], went ? [[ITEM], undefined] : [[], true]);
+    assert.equal((await window.did())[0].state, went ? "done" : "unconfirmed");
+  }
+});
 
 test("a sent reply is in the record once, with no word of it, and still there after the home restarts", async (t) => {
   const { start } = home(t, [mailbox({ id: "m9", threadId: "t1", labelIds: ["SENT"] })]);

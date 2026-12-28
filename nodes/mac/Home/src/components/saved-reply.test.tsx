@@ -21,22 +21,27 @@ const remys: FeedItem = { id: "gmail:a", connection_key: "work", app: "gmail", k
 const his = (version: number, draft?: string): FeedItem => ({ ...remys, draft, saved_reply: { version, thread: "t1" } })
 
 let clean = () => {}
-afterEach(() => { act(() => openDetail(null)); clean(); localStorage.clear() })
+afterEach(() => { act(() => openDetail(null)); clean(); vi.useRealTimers(); localStorage.clear() })
+const reviewed = () => act(async () => { await vi.advanceTimersByTimeAsync(360) })
 
 function mount(item: FeedItem, at: "card" | "opened" | "drafts") {
+  vi.useFakeTimers()
   const sent: Outbound[] = []
   let receive!: (message: Inbound) => void
-  const client = new RemyClient({ send: (message) => sent.push(message), subscribe: (listener) => { receive = listener; return () => {} } })
+  const client = new RemyClient({ send: (message) => {
+    sent.push(message)
+    if (message.type === "feed.review") queueMicrotask(() => receive({ type: "feed.review", id: message.id, review: { ticket: crypto.randomUUID(), from: "me@example.test", to: ["dana@example.test"], messages: [{ id: "q1", from: "dana@example.test", at: 1, sent: false, text: "Lunch?" }] } }))
+  }, subscribe: (listener) => { receive = listener; return () => {} } })
   client.start()
   const push = (message: Inbound) => act(() => receive(message))
   push({ type: "connection", state: "online" })
-  push({ type: "features", types: ["mail.v1"] })
+  push({ type: "features", types: ["mail.v1", "gmail.review.v1"] })
   push({ type: "apps", id: sent.filter((m) => m.type === "apps.list").at(-1)!.id, apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
   const show = (next: FeedItem) => push({ type: "feed", items: [next] })
   show(item)
   const el = document.body.appendChild(document.createElement("div"))
   const root = createRoot(el)
-  const Page = () => at === "card" ? <NeedsYou cards onSeeAll={() => {}} /> : at === "opened" ? <DetailHost container={document.body} go={() => {}} /> : <Drafts items={client.state.feed} onClose={() => {}} />
+  const Page = () => at === "card" ? <><NeedsYou cards onSeeAll={() => {}} /><DetailHost container={document.body} go={() => {}} /></> : at === "opened" ? <DetailHost container={document.body} go={() => {}} /> : <Drafts items={client.state.feed} onClose={() => {}} />
   const draw = () => act(() => root.render(<MotionConfig reducedMotion="always"><RemyProvider client={client}><TooltipProvider><Page /></TooltipProvider></RemyProvider></MotionConfig>))
   clean = () => { act(() => root.unmount()); el.remove(); client.dispose() }
   draw()
@@ -48,22 +53,25 @@ function mount(item: FeedItem, at: "card" | "opened" | "drafts") {
     press: (name: RegExp) => act(() => button(name)!.click()),
     box: () => document.body.querySelector("textarea")?.value,
     says: () => document.body.textContent,
-    replies: () => sent.flatMap((m) => m.type === "feed.send" ? m.replies : []),
+    replies: () => sent.flatMap((m) => m.type === "feed.submit" ? m.replies : []),
   }
 }
 
-it.each(["card", "opened", "drafts"] as const)("offers and sends what he saved in Mail in place of Remy's words (%s)", (at) => {
+it.each(["card", "opened", "drafts"] as const)("offers and sends what he saved in Mail in place of Remy's words (%s)", async (at) => {
   const { show, press, says, box, replies } = mount(remys, at)
   show(his(5, "Please hold off"))
   if (at === "card") {
     expect(says()).toContain("Please hold off")
     expect(says()).not.toContain("Both changes are fine")
+    press(/^Review$/)
+    expect(replies()).toEqual([])
   } else expect(box()).toBe("Please hold off")
+  await reviewed()
   press(/^Send/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5, seen: [] }])
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5, seen: [], ticket: expect.any(String) }])
 })
 
-it.each(["card", "opened", "drafts"] as const)("won't send what he began here once he has saved another in Mail (%s)", (at) => {
+it.each(["card", "opened", "drafts"] as const)("won't send what he began here once he has saved another in Mail (%s)", async (at) => {
   const { client, show, button, press, replies, box } = mount(remys, at)
   act(() => client.setReplyDraft("gmail:a", "Fine, go ahead"))
   show(his(5, "Please hold off"))
@@ -75,18 +83,20 @@ it.each(["card", "opened", "drafts"] as const)("won't send what he began here on
   expect(button(/^Send/)!.disabled).toBe(true)
   press(/^Use Mail’s$/)
   expect(box()).toBe("Please hold off")
+  await reviewed()
   press(/^Send/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5, seen: [] }])
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5, seen: [], ticket: expect.any(String) }])
 })
 
-it("says so when he changed his reply from Mail here", () => {
+it("says so when he changed his reply from Mail here", async () => {
   const { client, press, replies } = mount(his(5, "Please hold off"), "opened")
   act(() => client.setReplyDraft("gmail:a", "Please hold off, Dana"))
+  await reviewed()
   press(/^Send$/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", saved: 5, edited: true, seen: [] }])
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", saved: 5, edited: true, seen: [], ticket: expect.any(String) }])
 })
 
-it("never takes the words of one read of an email with the version of another", () => {
+it("never takes the words of one read of an email with the version of another", async () => {
   const { client, sent, show, push, press, replies, box } = mount(remys, "opened")
   act(() => { client.loadFeedDetail("gmail:a") })
   const { id } = sent.filter((m) => m.type === "feed.detail").at(-1)!
@@ -94,13 +104,15 @@ it("never takes the words of one read of an email with the version of another", 
   push({ type: "feed.detail", id: id!, item: { ...remys, thread: [] } })
   expect(client.state.feed[0].saved_reply).toBeUndefined()
   expect(box()).toBe("Both changes are fine")
+  await reviewed()
   press(/^Send$/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Both changes are fine", seen: [] }])
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Both changes are fine", seen: [], ticket: expect.any(String) }])
 })
 
-it("sends the one he keeps, and asks again if he saves yet another", () => {
+it("sends the one he keeps, and asks again if he saves yet another", async () => {
   const { client, show, button, press, replies, box } = mount(his(5, "Please hold off"), "opened")
   act(() => client.setReplyDraft("gmail:a", "Please hold off, Dana"))
+  await reviewed()
   expect(button(/^Send$/)!.disabled).toBe(false)
   show(his(6, "No"))
   press(/^Keep this one$/)
@@ -108,8 +120,9 @@ it("sends the one he keeps, and asks again if he saves yet another", () => {
   show(his(7, "Not yet"))
   expect(button(/^Send$/)!.disabled).toBe(true)
   press(/^Keep this one$/)
+  await reviewed()
   press(/^Send$/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", over: 7, seen: [] }])
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", over: 7, seen: [], ticket: expect.any(String) }])
 })
 
 it("points to a reply only Mail can show, and never asks Remy for another", () => {
@@ -130,6 +143,7 @@ it("points to a reply only Mail can show, and never asks Remy for another", () =
 
 it("shows his newer reply after the brain turns one down, with nothing sent", async () => {
   const { client, sent, push, press, box, says } = mount(his(5, "Please hold off"), "opened")
+  await reviewed()
   press(/^Send$/)
   push({ type: "feed", id: sent.at(-1)!.id, items: [his(6, "No")], sent: [], failed: [{ item: "gmail:a", error: "Your reply changed in Mail. Check it, then send." }] })
   await act(async () => {})
@@ -141,15 +155,16 @@ it("shows his newer reply after the brain turns one down, with nothing sent", as
 const undrafted: FeedItem = { ...remys, draft: undefined }
 const focus = () => act(() => document.body.querySelector("textarea")!.focus())
 
-it.each(["opened", "drafts"] as const)("leaves the box alone when Remy's draft comes after he put the cursor in it (%s)", (at) => {
+it.each(["opened", "drafts"] as const)("leaves the box alone when Remy's draft comes after he put the cursor in it (%s)", async (at) => {
   const { client, show, box, press, replies } = mount(undrafted, at)
   focus()
   show(remys)
   expect(box()).toBe("")
   act(() => client.setReplyDraft("gmail:a", "Not yet"))
   expect(box()).toBe("Not yet")
+  await reviewed()
   press(/^Send/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Not yet", seen: [] }])
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Not yet", seen: [], ticket: expect.any(String) }])
 })
 
 it.each(["opened", "drafts"] as const)("shows Remy's draft in a box he hasn't touched (%s)", (at) => {
@@ -171,11 +186,12 @@ it("keeps a draft that came late one press away, also after he clears his own wo
   expect(sent.filter((m) => m.type === "feed.draft")).toEqual([])
 })
 
-it("lets him send once every draft is in, while Remy's answer is still on its way", () => {
+it("lets him send once every draft is in, while Remy's answer is still on its way", async () => {
   const { client, show, button } = mount(undrafted, "drafts")
   act(() => { void client.write({ type: "feed.draft", items: ["gmail:a"], explicit: true }, "bulk-draft", "feed") })
   expect(button(/^Send 1 reply$/)!.disabled).toBe(true)
   show(remys)
+  await reviewed()
   expect(button(/^Send 1 reply$/)!.disabled).toBe(false)
 })
 
@@ -208,13 +224,14 @@ it("shows Remy's draft on a card he opens again, whatever he did in the box befo
   expect(box()).toBe("Both changes are fine")
 })
 
-it("shows a draft that came late in Review drafts once he leaves the empty box", () => {
+it("shows a draft that came late in Review drafts once he leaves the empty box", async () => {
   const { show, box, button } = mount(undrafted, "drafts")
   focus()
   show(remys)
   expect(box()).toBe("")
   act(() => document.body.querySelector("textarea")!.blur())
   expect(box()).toBe("Both changes are fine")
+  await reviewed()
   expect(button(/^Send 1 reply$/)!.disabled).toBe(false)
 })
 

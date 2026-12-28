@@ -156,12 +156,15 @@ export class CoreRuns {
   private perform(command: Command): unknown {
     switch (command.method) {
       case "run.start": {
-        const { review, ...spec } = command.params as FolderSpec;
+        const { review, resumePiece, ...spec } = command.params as FolderSpec;
         checkFiles(spec.files);
         const there = this.runs.get(spec.runId);
         if (there) return { state: there.journal.saved.state };
         const run = this.add(Journal.create(this.root, spec.runId, spec));
-        if (review && spec.workspace && !this.before(run) && !this.look(run)?.active) run.review = review;
+        if (review && spec.workspace && !this.before(run) && !this.look(run)?.active) {
+          run.review = review;
+          run.resumePiece = resumePiece;
+        }
         this.overrule(run.work);
         return { state: run.journal.saved.state };
       }
@@ -444,7 +447,7 @@ export class CoreRuns {
           else {
             const reviewing = run.review !== undefined || (!spec.prompt && !spec.files?.length);
             const reviewed = () => this.mayGo(run) ? run.review : undefined;
-            const begun = await this.host.next(at!.threadId, { commandId, text: prompt, ...choice }, reviewing ? reviewed : undefined);
+            const begun = await this.host.next(at!.threadId, { commandId, text: prompt, ...choice }, reviewing ? reviewed : undefined, run.resumePiece);
             run.review = undefined;
             begin(started, begun);
           }

@@ -57,6 +57,7 @@ export class Run {
   fresh = false;
   held = false;
   review?: string | undefined;
+  resumePiece?: string | undefined;
   /** Why its folder couldn't be made. */
   why?: string;
   /** What the agent is being told ahead of his words. */
