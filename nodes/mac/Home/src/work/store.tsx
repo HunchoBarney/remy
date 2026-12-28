@@ -49,7 +49,7 @@ export interface WorkSource {
   /** Brings what he put away into `read`. */
   away?(): Promise<void>
   /** Opens archived history without watching or saving its log. */
-  archiveHistory?(thread: string): Promise<ArchiveHistory>
+  archiveHistory?(thread: string, signal?: AbortSignal): Promise<ArchiveHistory>
   /** Tries to load `read` again now. */
   reload?(): void
   /** Loads the rows before the oldest of what was done. */

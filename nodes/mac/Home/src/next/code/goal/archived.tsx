@@ -12,22 +12,27 @@ export function ArchivedConversation({ thread }: { thread: Thread }) {
   const project = projects.find((p) => p.id === thread.project)
   const today = useToday()
   const [attempt, setAttempt] = useState(0)
-  const [history, setHistory] = useState<ArchiveHistory>()
+  const [history, setHistory] = useState<ArchiveHistory & { signal: AbortSignal }>()
   const [failed, setFailed] = useState(false)
   const [older, setOlder] = useState<"loading" | "failed">()
   const id = thread.id
   useEffect(() => {
-    let left = false
-    const read = source.archiveHistory?.(id) ?? Promise.resolve({ entries: source.entries(id) ?? [] })
-    read.then((result) => { if (!left) setHistory(result) }, () => { if (!left) setFailed(true) })
-    return () => { left = true }
+    const controller = new AbortController()
+    const { signal } = controller
+    const read = source.archiveHistory?.(id, signal) ?? Promise.resolve({ entries: source.entries(id) ?? [] })
+    read.then((result) => { if (!signal.aborted) setHistory({ ...result, signal }) }, () => { if (!signal.aborted) setFailed(true) })
+    return () => controller.abort()
   }, [source, id, attempt])
-  const back = history?.earlier
-  const earlier = back && (async () => {
-    if (older === "loading") return
+  const earlier = history?.earlier && (async () => {
+    const { signal, earlier: back } = history
+    if (!back || signal.aborted || older === "loading") return
     setOlder("loading")
-    try { setHistory(await back()); setOlder(undefined) }
-    catch { setOlder("failed") }
+    try {
+      const result = await back()
+      if (signal.aborted) return
+      setHistory({ ...result, signal })
+      setOlder(undefined)
+    } catch { if (!signal.aborted) setOlder("failed") }
   })
   const entries = history?.entries.filter((entry) => entry.kind !== "request" && entry.kind !== "team")
   return (
