@@ -55,7 +55,7 @@ export function homeDecision(item: FeedItem, row?: HomeMailRow, edited = false, 
   if (row?.ask !== undefined) return "hide"
   if (item.reply_expected === true || (item.reply_expected === undefined && row?.reply_expected === undefined)) return "show"
   if (!fallbackReady(homeKey(item, row), now)) return "pending"
-  return row?.matters && !NOISE.has(row.mail_kind) && (row.asks || /need your (?:ok|approval|decision)/i.test(row.title)) ? "possible" : "hide"
+  return row?.matters && !NOISE.has(row.mail_kind) && (row.asks || /\bneed your (?:ok|approval|decision)\b/i.test(row.title)) ? "possible" : "hide"
 }
 
 /** Something with a day on it that's close: a bill or renewal within three weeks, a plan within one. */

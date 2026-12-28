@@ -225,7 +225,8 @@ it.each(["feed first", "mail first"])("counts only the urgent question after gra
       const decisions = () => [...section("Needs you").querySelectorAll("[data-item]")].map((row) => row.getAttribute("data-item"))
       const count = () => [...el.querySelectorAll("[role=navigation] button")].find((row) => row.textContent?.startsWith("Needs you"))!.textContent
       const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
-      const id = send.mock.calls.map(([m]) => m).filter((m) => m.type === "feed.get").at(-1).id
+      const inventory = send.mock.calls.map(([m]) => m).filter((m) => m.type === "apps.list").at(-1).id
+      await push({ ...gmail, id: inventory })
       const feed = { type: "feed", items: [fyi, question] }
       const listing = { type: "feed", mail: rows }
 
@@ -234,9 +235,9 @@ it.each(["feed first", "mail first"])("counts only the urgent question after gra
       expect(count()).toBe("Needs you")
       await pass(4_000)
       await push(order === "feed first" ? listing : feed)
-      await push({ id, type: "feed", updates: [update] })
+      await push({ type: "feed", updates: [update], updates_for: inventory })
       expect(section("Needs you").textContent).toContain("Checking…")
-      expect(section("Updates").textContent).toContain(update)
+      expect(section("Updates")?.textContent).toContain(update)
       await pass(MAIL_FALLBACK_MS - (order === "feed first" ? 4_000 : 0) - 1)
       expect(decisions()).toEqual([])
       expect(count()).toBe("Needs you")
@@ -246,12 +247,15 @@ it.each(["feed first", "mail first"])("counts only the urgent question after gra
       expect(count()).toBe("Needs you1")
       expect(section("Needs you").textContent).toContain(question.title)
       expect(section("Needs you").textContent).toContain("May need your reply")
-      expect(section("Updates").textContent).toContain(update)
+      expect(section("Updates")?.textContent).toContain(update)
       if (!page) {
         expect(section("Needs you").textContent).toContain("All 1")
         expect(section("Mail").textContent).toContain(fyi.title)
         expect(section("Mail").textContent).toContain(newsletter.title)
       }
+      await pass(4_000)
+      expect(decisions()).toEqual([question.id])
+      expect(count()).toBe("Needs you1")
       expect(send.mock.calls.map(([m]) => m.type)).not.toContain("feed.draft")
       close()
     }
