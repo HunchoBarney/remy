@@ -823,3 +823,64 @@ test("only an empty private first stage can be reused or retired", (t) => {
   assert.equal(readFileSync(stage, "utf8"), "{");
   assert.equal(existsSync(path), false);
 });
+
+for (const change of ["edited", "partial", "populated", "replaced"] as const) {
+  test(`a busy workspace after owner cleanup without a proof or journal: ${change}`, (t) => {
+    const { root, work, id, run, path, coming, record, begin, restart } = fixture(t);
+    const partial = change === "partial";
+    if (partial) writeFileSync(coming, "partial");
+    else {
+      const copy = begin();
+      copy.publish();
+      copy.close();
+      writeFileSync(path, "edited");
+    }
+    assert.throws(() => restart().forget([id]), /confirm/);
+    run.delete();
+    const files = join(root, "files"), parent = join(files, work);
+    const unrelated = "run_" + randomUUID();
+    mkdirSync(join(files, unrelated));
+    assert.equal(existsSync(record), false);
+    assert.equal(readFileSync(partial ? coming : path, "utf8"), partial ? "partial" : "edited");
+    rmSync(partial ? coming : path);
+    assert.deepEqual(readdirSync(parent), [id]);
+    const store = restart();
+    const rmdir = fs.rmdirSync;
+    let attempts = 0;
+    const stop = t.mock.method(fs, "rmdirSync", (dir: string) => {
+      if (dir !== parent || ++attempts > 1) return rmdir(dir);
+      assert.deepEqual(readdirSync(parent), []);
+      if (change === "populated") writeFileSync(join(parent, "new.txt"), "new");
+      if (change === "replaced") {
+        renameSync(parent, join(root, "old"));
+        mkdirSync(parent);
+      }
+      throw new Error("busy");
+    });
+    syncBuiltinESMExports();
+    let confirmed = false;
+    try {
+      store.forget([id]);
+      confirmed = true;
+    } catch (error) {
+      assert.match(String(error), /confirm/);
+    } finally {
+      stop.mock.restore();
+      syncBuiltinESMExports();
+    }
+    restart().forget([id]);
+    restart().clear();
+    assert.deepEqual(readdirSync(join(files, unrelated)), []);
+    assert.equal(existsSync(record), false);
+    if (change === "edited" || partial) {
+      assert.deepEqual({ confirmed, attempts, remains: existsSync(parent) }, { confirmed: true, attempts: 2, remains: false });
+    } else {
+      assert.deepEqual({ confirmed, attempts }, { confirmed: false, attempts: 1 });
+      if (change === "populated") assert.equal(readFileSync(join(parent, "new.txt"), "utf8"), "new");
+      else {
+        assert.deepEqual(readdirSync(parent), []);
+        assert.deepEqual(readdirSync(join(root, "old")), []);
+      }
+    }
+  });
+}
