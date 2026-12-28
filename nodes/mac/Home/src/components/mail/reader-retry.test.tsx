@@ -18,6 +18,8 @@ it("the Drafts reader keeps one failed reply through compact, full, Undo and reo
 
 it.each(["after", "missing", "changed", "removed", "during read", "retry"])("renders one recovery after Undo of an abbreviated retry: %s", reader)
 
+it("a cold plain failure opens the current words for review before a new Send", () => reader("cold plain"))
+
 async function reader(order: string) {
   const at = Date.now(), account = "work", key = "stuck-key", draft = "d1"
   const place = { account, id: "a" }
@@ -62,9 +64,37 @@ async function reader(order: string) {
       expect(sent.filter(({ type }) => type === "mail.commit" || type === "mail.outbox.clear" || type === "mail.unsend")).toEqual([])
       return buttons[0]
     }
-    return { one, last, push, refresh, sent, desk, close: () => { act(() => root.unmount()); el.remove(); client.dispose() } }
+    return { el, one, last, push, refresh, sent, desk, close: () => { act(() => root.unmount()); el.remove(); client.dispose() } }
   }
   localStorage.clear()
+  if (order === "cold plain") {
+    const plain = { ...compose, draft: undefined, opened: undefined, base: undefined }
+    thread.messages = thread.messages.slice(0, 1)
+    thread.labels = ["INBOX"]
+    const initial = await open({ ...full, compose: plain })
+    const button = (view: typeof initial, name: string) => [...view.el.querySelectorAll("button")].find((one) => one.textContent === name)!
+    try {
+      await act(async () => button(initial, "Send again").click())
+      await initial.push({ type: "mail.outbox", items: [partial] })
+      await initial.push({ type: "mail.ready", id: initial.last("mail.prepare"), permit: "old" })
+      await initial.push({ type: "error", id: initial.last("mail.outbox.item"), error: "Unavailable" })
+      expect(initial.desk.snapshot().outbox).toMatchObject([{ key, more: true, state: "failed" }])
+      expect(initial.sent.some(({ type }) => type === "mail.commit")).toBe(false)
+    } finally { initial.close() }
+    const cold = await open(partial)
+    try {
+      expect(button(cold, "Send again")).toBeUndefined()
+      await act(async () => button(cold, "Review reply").click())
+      const current = { ...plain, text: "Monday instead" }
+      await cold.push({ type: "mail.outbox.item", id: cold.last("mail.outbox.item"), item: { ...full, compose: current } })
+      expect(cold.el.textContent).toContain(current.text)
+      expect(cold.sent.some(({ type }) => type === "mail.prepare" || type === "mail.outbox.clear" || type === "mail.commit")).toBe(false)
+      await act(async () => button(cold, "Send again").click())
+      await cold.push({ type: "mail.ready", id: cold.last("mail.prepare"), permit: "reviewed" })
+      expect(cold.sent.filter(({ type }) => type === "mail.commit")).toMatchObject([{ compose: current, permit: "reviewed" }])
+    } finally { cold.close(); localStorage.clear() }
+    return
+  }
   const first = await open()
   try {
     await act(async () => first.one().click())

@@ -4,7 +4,7 @@ import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, type Checking, type LocalSend, cancelReview, checkedItem, checkOnly, checkSent, reviewOlder, holding, notifyOutbox, refreshed, reviewAgain, sendChecked, unchanged, verifyWords, UPLOAD, WAIT } from "./mail-request"
+import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, type Checking, type LocalSend, cancelReview, checkedItem, checkOnly, checkSent, reviewOlder, failedSend, holding, notifyOutbox, refreshed, reviewAgain, sendChecked, unchanged, verifyWords, UPLOAD, WAIT } from "./mail-request"
 export { MailError } from "./mail-request"
 import { capture, composeOf, composerOf, edited, reviewed, FILES_MAX, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailChange, MailCompose, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
@@ -1216,7 +1216,8 @@ export class MailDesk {
   private hold(out: MailOut, previous = out.key) {
     if (out.state === "held") this.pressed.set(out.key, out.at)
     this.tell(this.state.outbox.find((one) => one.key === out.key), out)
-    this.local.set(out.key, out)
+    if (out.more) this.local.delete(out.key)
+    else this.local.set(out.key, out)
     this.set({ outbox: [out, ...this.state.outbox.filter((one) => one.key !== previous)] })
     this.show()
   }
@@ -1247,8 +1248,8 @@ export class MailDesk {
   async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false, check: Checking = { abbreviated: false }): Promise<void> {
     if (this.sends.has(compose.key)) return
     this.sends.add(compose.key)
-    const lost = check.previous?.state === "unsure" ? "unsure" : "failed"
     let out = holding(compose, hold, before || this.local.get(compose.key)?.resume, check.previous)
+    const fail = (reason: string) => this.hold(failedSend(out, check, reason))
     this.hold(out)
     const saving = this.writing.saving(compose.key)
     if (saving) saving.next = undefined
@@ -1259,7 +1260,7 @@ export class MailDesk {
         if (session !== this.session || this.local.get(compose.key) !== out) return
         if (current) compose = out.compose = current
         if (this.takingBack.has(compose.key)) return
-        if (!current || this.writing.stopped(compose.account)) return this.hold({ ...out, state: lost, due: undefined, error: "Check the draft before sending" })
+        if (!current || this.writing.stopped(compose.account)) return fail("Check the draft before sending")
       }
       const move = (key: string) => {
         const from = this.sentFrom.get(compose.key)
@@ -1293,13 +1294,13 @@ export class MailDesk {
         this.takeOutbox(items)
         return await this.sendMail({ ...compose, key }, hold)
       }
-      if (!(spent?.includes(compose.key) ?? (!reply && before))) return this.hold({ ...out, state: lost, due: undefined, error: "It wasn't sent" })
+      if (!(spent?.includes(compose.key) ?? (!reply && before))) return fail("It wasn't sent")
       this.takeOutbox(items, [compose.key])
       toast("Already sent", { id: "mail-send-" + compose.key, description: compose.to[0], duration: 2_500, action: undefined })
     } catch (error) {
       if (session !== this.session || (error as MailError).kind === "gone" || this.local.get(compose.key) !== out) return
-      if ((error as MailError).kind === "answer") return this.hold({ ...out, state: lost, due: undefined, error: (error as MailError).message })
-      if (!this.state.online && (error as MailError).kind === "offline") return this.hold({ ...out, state: lost, due: undefined, error: "Offline" })
+      if (check.abbreviated || (error as MailError).kind === "answer") return fail((error as MailError).message)
+      if (!this.state.online && (error as MailError).kind === "offline") return fail("Offline")
       this.hold({ ...out, state: "sending", due: undefined })
       await this.settleSend(compose.key)
     }
@@ -1363,7 +1364,7 @@ export class MailDesk {
   private restore(compose: MailCompose, key: string) {
     const from = this.sentFrom.get(compose.key)
     this.sentFrom.delete(compose.key)
-    const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, opened: compose.opened, base: from.base ?? compose.base, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
+    const composer: Composer = from && from.text === compose.text ? { ...from, key, draft: compose.draft ?? from.draft, opened: compose.opened, base: from.base ?? compose.base, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
     if (composer.thread && !composer.card) for (const other of Object.values(this.state.composers)) if (!other.card && other.thread === composer.thread && other.account === composer.account) this.close(other.key)
     if (key === compose.key) { this.sends.delete(key); composer.pressed = "same" }
     this.composer(key, composer)
@@ -1407,8 +1408,8 @@ export class MailDesk {
     const out = this.stuck(key)
     if (!out || (original && original !== out)) return
     const compose = this.wordsOf(out)
-    if (checkOnly(out)) return void reviewOlder(out, compose ?? this.askWords(out))
-    if (!compose) return void this.askWords(out).then((words) => { if (words) this.reopen(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t open it", { description: error.message }) })
+    if (checkOnly(out) || (original && out.more && !out.compose && out.thread)) return void reviewOlder(out, compose ?? this.askWords(out))
+    if (!compose) return void this.askWords(out).then((words) => { if (words && this.stuck(key)?.compose === words) this.reopen(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t open it", { description: error.message }) })
     const next = newKey()
     this.clearOut(key)
     this.restore(compose, next)

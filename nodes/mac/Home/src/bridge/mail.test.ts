@@ -2150,3 +2150,93 @@ it.each(["full", "compact", "changed", "removed", "lost", "failed"])("reviewing 
   }
   expect(t.sent.filter(({ type }) => ["mail.outbox.clear", "mail.send", "mail.draft.discard", "mail.unsend"].includes(type))).toEqual([])
 })
+
+it.each(["again", "late", "removal", "refresh", "Open", "prepare error", "commit error", "Undo", "timeout", "changed", "full during read"])("a failed check stays unverified until a live body is reviewed: %s", async (mode) => {
+  const t = setup(["work"], false)
+  const meta = { key: "retry-verify", account: "work", thread: "a", subject: "Re: Lunch", to: ["ana@example.com"] }
+  const compose = { ...meta, text: "Friday", draft: "d1", opened: "v1", base: 41, shown: ["a1"] }
+  const old: MailOut = { ...meta, compose, state: "failed", error: "Refused", at: NOW - 80 }
+  const compact: MailOut = { ...old, more: true, draft: "d1", compose: undefined }
+  const changed = { ...old, compose: { ...compose, text: "Monday" } }
+  const push = (items: MailOut[]) => t.say({ type: "mail.outbox", items })
+  const view = { account: "work", id: "a" }
+  const click = () => { void t.desk.sendAgain(old.key) }
+  const ready = async (permit: string) => {
+    t.say({ type: "mail.ready", id: t.last("mail.prepare").id, permit })
+    await flush()
+  }
+  void t.desk.loadOutbox()
+  t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [old] })
+  await flush()
+  t.desk.go(view)
+  t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: ["a1", "a2"] } })
+  await flush()
+  click()
+  if (mode !== "commit error") push([compact])
+  if (mode === "prepare error") {
+    t.say({ type: "error", id: t.last("mail.prepare").id, error: "Review again" })
+    await flush()
+  } else {
+    await ready("first")
+    if (mode === "commit error") t.say({ type: "error", id: t.last("mail.commit").id, error: "Review again" })
+    else {
+      const id = t.last("mail.outbox.item").id
+      if (mode === "full during read") push([old])
+      if (mode === "timeout") await vi.advanceTimersByTimeAsync(16_000)
+      else if (mode === "changed") t.say({ type: "mail.outbox.item", id, item: changed })
+      else t.say({ type: "error", id, error: "Unavailable" })
+      if (mode === "late" || mode === "timeout") t.say({ type: "mail.outbox.item", id, item: old })
+    }
+    await flush()
+  }
+  const unverified = () => {
+    expect(t.desk.snapshot().outbox).toMatchObject([{ ...meta, at: old.at, state: "failed", compose, more: true }])
+    expect(t.count("mail.commit")).toBe(Number(mode === "commit error"))
+    expect(t.count("mail.outbox.clear") + t.count("mail.unsend")).toBe(0)
+    expect(t.desk.snapshot().composers).toEqual({})
+  }
+  unverified()
+  if (mode === "refresh") {
+    t.desk.go(undefined)
+    push([compact])
+    t.desk.go(view)
+    unverified()
+  }
+  const count = t.count("mail.outbox.item")
+  if (mode === "Open") t.desk.reopen(old.key)
+  else click()
+  expect(t.count("mail.outbox.item")).toBe(count + 1)
+  const read = t.last("mail.outbox.item")
+  if (mode === "removal") push([])
+  if (mode === "again") {
+    t.say({ type: "error", id: read.id, error: "No answer" })
+    await flush()
+    unverified()
+    click()
+    expect(t.count("mail.outbox.item")).toBe(count + 2)
+  }
+  t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: mode === "Undo" ? old : changed })
+  await flush()
+  if (mode === "removal") {
+    expect(t.desk.snapshot().outbox).toEqual([])
+    expect(t.count("mail.prepare")).toBe(1)
+    return
+  }
+  if (mode === "Undo") {
+    expect(t.count("mail.prepare")).toBe(2)
+    push([compact])
+    await t.desk.takeBack(old.key)
+    await ready("late")
+    unverified()
+    click()
+    t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: changed })
+    await flush()
+  }
+  expect(t.desk.snapshot().outbox).toEqual([changed])
+  expect(t.count("mail.prepare")).toBe(mode === "Undo" ? 2 : 1)
+  expect(t.count("mail.outbox.clear") + t.count("mail.unsend")).toBe(0)
+  click()
+  await ready("reviewed")
+  expect(t.count("mail.commit")).toBe(1 + Number(mode === "commit error"))
+  expect(t.last("mail.commit")).toMatchObject({ compose: { ...changed.compose, shown: ["a1", "a2"] }, permit: "reviewed" })
+})

@@ -258,6 +258,11 @@ export class MailOutbox {
     const now = this.now();
     if (mail.thread && !mail.forward && this.fromHome.has(`${mail.account}:${mail.thread}`)) throw new Refusal("Your reply from Home is already on its way");
     const due = now + Math.min(SEND_HOLD_MAX_MS, Math.max(0, typeof hold === "number" && Number.isFinite(hold) ? hold : SEND_HOLD_MS));
+    if (before?.state === "failed" && before.mail?.thread && !before.mail.forward) {
+      const { approved: _, repeat: __, disputed: ___, ...original } = before.mail;
+      const body = ({ shown: _shown, ...words }: MailCompose) => replySnapshot(words);
+      if (body(original) !== body(mail)) throw new Refusal(REVIEW_REPLY);
+    }
     if (before?.state === "unsure") {
       if (!before.mail) throw new Refusal(NO_ANSWER);
       const { approved: original, repeat: _, disputed: __, ...attempt } = before.mail;

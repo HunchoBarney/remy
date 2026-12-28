@@ -38,7 +38,17 @@ export function holding(compose: MailCompose, hold: number, resume = false, prev
     subject: compose.subject, thread: compose.thread, at, due: at + hold, compose, ...(resume && { resume }), ...(previous && { previous }) }
 }
 
+export function failedSend(out: LocalSend, check: Checking, error: string): LocalSend {
+  const { previous } = check
+  if (previous && check.abbreviated) return { ...previous, previous, more: true, error: "Check this message again before sending." }
+  return { ...out, state: previous?.state === "unsure" ? "unsure" : "failed", due: undefined, error }
+}
+
+const receipt = (out: LocalSend) => out.more && out.previous ? { ...out.previous, more: true as const } : out
+
 function matches(full: MailOut, row: MailOut) {
+  full = receipt(full)
+  row = receipt(row)
   const compact: MailOut = { ...full, more: true, draft: row.draft === undefined ? undefined : full.compose?.draft, compose: undefined }
   return row.more ? snapshot(compact) === snapshot({ ...row, compose: undefined }) : snapshot(full) === snapshot(row)
 }
@@ -109,7 +119,7 @@ export async function reviewAgain(
   }) : words
   if (!compose) return
   if (out.more && out.draft && !out.compose) return void toast("Review the reply before sending")
-  const previous = local ? local.previous : out.more ? { ...out, draft: undefined, more: undefined, compose } : out
+  const previous = local ? local.previous : out.more ? { ...receipt(out), draft: undefined, more: undefined, compose } : out
   const check: Checking = { previous, abbreviated: false }
   const valid = () => {
     const now = current()
@@ -147,7 +157,10 @@ export async function sendChecked(
       check.abbreviated = "reading"
       const full = await ask({ type: "mail.outbox.item", key }, "mail.outbox.item").catch(() => undefined)
       if (!current()) return
-      if (!valid() || !previous || !full?.item?.compose || snapshot(full.item) !== snapshot(previous)) throw review()
+      if (!valid() || !previous || !full?.item?.compose || snapshot(full.item) !== snapshot(previous)) {
+        check.abbreviated = true
+        throw review()
+      }
       if (check.abbreviated === "reading") check.abbreviated = false
     }
     if (ready.replacement !== undefined) {
@@ -155,7 +168,10 @@ export async function sendChecked(
       request.compose = { ...request.compose, key: ready.replacement }
       replace(request.compose)
     }
-    return ask({ type: "mail.commit", ...request, permit: ready.permit }, "mail.outbox")
+    return ask({ type: "mail.commit", ...request, permit: ready.permit }, "mail.outbox").catch((error: MailError) => {
+      if (previous && error.kind === "answer") check.abbreviated = true
+      throw error
+    })
   } finally { if (preparing.get(key) === check) preparing.delete(key) }
 }
 

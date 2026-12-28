@@ -4736,3 +4736,50 @@ for (const proof of ["late", "empty", "missing detail", "two copies", "new quest
   assert.deepEqual(reads.filter(({ tool }) => /GMAIL_(REPLY|SEND|DELETE|UPDATE_DRAFT|CREATE_EMAIL_DRAFT)/.test(tool)), []);
   assert.deepEqual([replies(), mine.drafts.get(draft)], [[NEW], revision]);
 });
+
+for (const when of ["before review", "after ready", "during commit"]) test(`a fresh permit cannot replace a failed reply: ${when}`, async (t) => {
+  const { compose, wire, replies, out, inside, composio, said, mine } = await both(t);
+  const mail = compose(NEW, { shown: ["a1"] });
+  const prepare = async (compose = mail, hold = 30_000) => {
+    const { permit } = await wire({ type: "mail.prepare", compose, hold });
+    assert.ok(permit);
+    return { type: "mail.commit", compose, hold, permit };
+  };
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 400 } : undefined;
+  assert.equal((await wire(await prepare(mail, 0))).type, "mail.outbox");
+  await until(() => said("mail.outbox").some((one) => one.items.some((row: any) => row.key === mail.key && row.state === "failed")));
+  composio.fault = undefined;
+  const box = inside.mailDesk.desk.outbox;
+  const first = box.row(mail.key);
+  const changed = { ...first.mail, text: OLD };
+  const replace = () => inside.feed.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ?", JSON.stringify(changed), mail.key);
+  if (when === "before review") replace();
+  const stale = await prepare();
+  if (when === "after ready") replace();
+  if (when === "during commit") {
+    const session = inside.replySession.bind(inside);
+    t.mock.method(inside, "replySession", (...args: unknown[]) => {
+      const current = session(...args);
+      return { ...current, take: async (...check: unknown[]) => {
+        const taken = await current.take(...check);
+        replace();
+        return taken;
+      } };
+    }, { times: 1 });
+  }
+  for (const attempt of [stale, stale, undefined]) {
+    assert.equal((await wire(attempt ?? await prepare())).type, "error");
+    assert.deepEqual(box.row(mail.key), { ...first, mail: changed });
+  }
+  mine.add({ id: "a2", thread: "a", from: mail.to[0], text: "Friday instead?", at: Date.now() });
+  const { thread } = await wire({ type: "mail.thread", thread: "a", account: work });
+  assert.ok(thread.seen.includes("a2"));
+  const { item } = await wire({ type: "mail.outbox.item", key: mail.key });
+  const current = { ...item.compose, shown: thread.seen };
+  const accepted = await wire(await prepare(current));
+  assert.equal(accepted.items[0].state, "held");
+  assert.deepEqual(accepted.items[0].compose, current);
+  assert.equal(current.text, OLD);
+  assert.deepEqual((await wire({ type: "mail.unsend", key: mail.key })).items, []);
+  assert.deepEqual([replies(), out()], [[NEW], []]);
+});
