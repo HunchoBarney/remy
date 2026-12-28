@@ -141,10 +141,14 @@ function Everyone({ route }: { route: Route }) {
             const day = dayLabel(at, now)
             return (
               <button key={agent.id} onClick={() => route.go({ area: "bots", id: agent.id })} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
-                <Face agent={agent} size={22} /><span className="min-w-0 flex-1 truncate"><span className="font-medium">{agent.name}</span> <span className="text-small text-muted-foreground">{agent.asks ? "Asks before running" : scheduleWords(agent.schedule!)}</span></span>
+                <Face agent={agent} size={22} />
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="font-medium">{agent.name}</span>
+                  {agent.asks && <span className="text-small text-muted-foreground"> Asks before running</span>}
+                </span>
                 <time dateTime={new Date(at).toISOString()} className="shrink-0 text-right text-small leading-4 text-faint tabular">
                   {day === "Today" ? timeOf(at) : day}
-                  {day !== "Today" && agent.asks && <span className="block">{timeOf(at)}</span>}
+                  {day !== "Today" && <span className="block">{timeOf(at)}</span>}
                 </time>
               </button>
             )

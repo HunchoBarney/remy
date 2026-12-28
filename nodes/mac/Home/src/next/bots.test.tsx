@@ -171,13 +171,13 @@ it("doesn’t give a next time when the bot loses access to its Mac", async () =
   expect(part("Runs")!.textContent).not.toContain("Next on the schedule:")
 })
 
-it.each(["scheduled", "always"] as const)("shows the next scheduled time separately from %s approval after a missed slot", async (asks) => {
+it.each(["scheduled", "always", "never"] as const)("shows the next scheduled time in the room and Everyone after a missed slot (approval: %s)", async (approval) => {
   const next = Date.UTC(2026, 9, 15, 6)
   vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 9, 14, 6, 1) })
   try {
     const { part, limits, el, route } = await open("juno", ["bots.schedule"], (work) => {
       const bot = work.agents.find((a) => a.id === "juno")!
-      bot.asks = asks
+      bot.asks = approval === "never" ? undefined : approval
       bot.schedule = { minute: 480, time_zone: "Europe/Paris" }
       work.threads.push({ id: "overlap", agent: bot.id, title: "Earlier run still going", state: "running", at: Date.UTC(2026, 9, 14, 5, 59) })
     })
@@ -185,12 +185,15 @@ it.each(["scheduled", "always"] as const)("shows the next scheduled time separat
     expect(part("Runs")!.textContent).toContain("Next on the schedule: tomorrow at " + clock(next))
     expect(part("Runs")!.textContent).not.toContain("Asks to run")
     expect(part("Runs")!.textContent).toContain("No past run to show.")
-    expect(limits()!.textContent).toContain("Ask before it runs" + (asks === "scheduled" ? "Scheduled runs" : "Every run"))
+    expect(el.querySelector('input[aria-label="Time"]')).toHaveProperty("value", "08:00")
+    expect(limits()!.textContent).toContain("Ask before it runs" + (approval === "scheduled" ? "Scheduled runs" : approval === "always" ? "Every run" : "Never"))
 
     await act(async () => route.go({ area: "bots" }))
     const scheduled = part("On the schedule")!
     const row = [...scheduled.querySelectorAll("button")].find((b) => b.textContent?.includes("Juno"))
-    expect(row?.textContent).toContain("Asks before running")
+    expect(row?.textContent).not.toContain("Every day at 8 AM")
+    if (approval === "never") expect(row?.textContent).not.toContain("Asks before running")
+    else expect(row?.textContent).toContain("Asks before running")
     const slot = row?.querySelector("time")
     expect(slot?.dateTime).toBe(new Date(next).toISOString())
     expect(slot?.textContent).toBe("Tomorrow" + clock(next))
