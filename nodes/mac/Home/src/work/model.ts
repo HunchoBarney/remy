@@ -1,4 +1,4 @@
-import type { Contact, ContactDraft, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
+import type { Contact, ContactDraft, CoreCommand, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
 import type { FileInfo } from "./files"
 export type { ContactDraft, ContactValue, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
 
@@ -291,12 +291,23 @@ export const BRAIN = "brain"
 /** The most pieces one plan has, as in the brain. */
 export const MAX_PIECES = 12
 
+export interface Worker {
+  id: string
+  revision: number
+  project?: string
+  title: string
+  parents: string[]
+  queued: boolean
+  blocked?: string
+}
+
 export interface ScheduledRun {
   at: number
   state: "done" | "failed" | "stopped"
 }
 
 export interface Work {
+  workers?: Worker[]
   agents: Agent[]
   lastScheduledRuns?: Record<string, ScheduledRun>
   /** Deleted bots, who are in no list or picker. */
@@ -408,6 +419,7 @@ export type Command =
   /** Asks him about a pull request of this thread's, and merges nothing: only his yes to that does. */
   | { type: "pull.merge"; thread: string; url: string }
   | { type: "stop"; thread?: string }
+  | { type: "stop.picked"; project: string; scope: Extract<CoreCommand, { op: "run.stop"; project: string }>["scope"] }
   /** `text`, only with a yes: the words to send instead of the ones he was asked about. */
   | { type: "request.answer"; request: string; yes: boolean; text?: string }
   | { type: "request.answer"; request: string; answers: Record<string, string[]> }

@@ -2,7 +2,7 @@ import type { RemyState } from "@/bridge/client"
 import type { FeedItem, MailRow } from "@/bridge/types"
 import { clock } from "@/lib/clock"
 import { rsvpTarget } from "@/lib/invite"
-import { mailNeedsHim } from "@/lib/mail-needs"
+import { homeDecision } from "@/lib/mail-needs"
 
 export const reviewMail = (item: FeedItem) => item.kind === "reply" && (item.app === "gmail" || item.app === "outlook")
   && item.reply_expected !== true && !item.maybe_sent && item.draft === undefined && !item.saved_reply
@@ -35,16 +35,19 @@ export function inboxItems(state: RemyState, judged = false) {
   const now = clock()
   const eligible = (item: FeedItem) => !state.snoozed[item.id] && !answering(item, state)
     && (!reviewMail(item) || taught.has(item.id) || state.replyEdits[item.id] !== undefined || !covered.has(item.id))
-  const feed = state.feed.filter((item) => eligible(item) && (!judged || mailNeedsHim(item, state.mail, now)))
-  const pendingMail = judged && state.feed.some((item) => {
-    if (!eligible(item) || item.kind !== "reply" || (item.app !== "gmail" && item.app !== "outlook")) return false
-    if (mailNeedsHim(item, state.mail, now)) return false
-    const row = state.mail?.find((one) => one.id === item.id)
-    if (row) return row.reply_expected === null && row.ask === undefined && !row.answered && !row.dealt && !row.needed
-    return Array.isArray(state.mail) && !state.mail.some((one) => one.reply_expected === undefined)
+  let pendingMail = false
+  const possibleReplies = new Set<string>()
+  const mail = judged ? new Map(state.mail?.map((row) => [row.id, row])) : undefined
+  const feed = state.feed.filter((item) => {
+    if (!eligible(item)) return false
+    if (!judged) return true
+    const decision = homeDecision(item, mail?.get(item.id), state.replyEdits[item.id] !== undefined, now)
+    if (decision === "pending") pendingMail = true
+    if (decision === "possible") possibleReplies.add(item.id)
+    return decision === "show" || decision === "possible"
   })
   const count = feed.length + state.confirms.length + suggestions.filter((s) => s.kind !== "brief").length
   /** What waits on him alone: neither what others owe him, nor updates and offers he can leave. */
   const needs = feed.filter((item) => !theirs(item) && !item.bundle).length + state.confirms.length
-  return { feed, suggestions, count, needs, pendingMail }
+  return { feed, suggestions, count, needs, pendingMail, possibleReplies }
 }

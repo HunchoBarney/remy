@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "vitest"
 import type { FeedItem, MailRow as HomeMailRow } from "@/bridge/types"
 import type { MailRow, MailSort } from "./mail"
 import { fallbackReady, MAIL_FALLBACK_MS, resetMailFallback } from "./mail-fallback"
-import { inShort, mailNeedsHim, needsHim, unanswered, unansweredAt } from "./mail-needs"
+import { homeDecision, inShort, needsHim, unanswered, unansweredAt } from "./mail-needs"
 
 const now = new Date(2026, 11, 15, 10).getTime()
 const DAY = 86_400_000
@@ -62,24 +62,115 @@ test("once Remy has read a person's mail, only what wants an answer waits for on
   expect((["yes", "no", "maybe"] as const).filter((reply) => unanswered(row("m", "Maya", { kind: "person", matters: true, reply })))).toEqual(["yes"])
 })
 
-test("Home counts an email only after Remy judged it, or after the fallback grace", () => {
+test("Home keeps explicit decisions and waits for evidence before counting an unjudged reply", () => {
   const item: FeedItem = { id: "gmail:a:maya", app: "gmail", kind: "reply", title: "Hi", at: now, reply_expected: null }
-  const mail: HomeMailRow[] = [{ ...item, mail_kind: "person", matters: true }]
-  expect(mailNeedsHim(item, mail, now)).toBe(false)
-  expect(mailNeedsHim(item, mail, now + MAIL_FALLBACK_MS)).toBe(true)
-  expect(mailNeedsHim(item, [{ ...mail[0], reply_expected: true }], now)).toBe(true)
-  expect(mailNeedsHim(item, [{ ...mail[0], reply_expected: false }], now)).toBe(false)
-  expect(mailNeedsHim(item, [{ ...mail[0], reply_expected: null, ask: "Maybe later" }], now)).toBe(false)
-  expect(mailNeedsHim(item, [{ ...mail[0], reply_expected: null, needed: "sender" }], now)).toBe(true)
-  expect(mailNeedsHim({ ...item, reply_expected: true }, [{ ...mail[0], reply_expected: undefined }], now)).toBe(true)
-  expect(mailNeedsHim(item, null, now)).toBe(true)
+  const mail: HomeMailRow = { ...item, mail_kind: "person", matters: true, asks: true }
+  const deadline = now + MAIL_FALLBACK_MS
+  expect(homeDecision(item, undefined, false, now)).toBe("pending")
+  expect(homeDecision(item, mail, false, deadline - 1)).toBe("pending")
+  expect(homeDecision(item, mail, false, deadline)).toBe("possible")
+  expect(homeDecision(item, { ...mail, asks: undefined }, false, deadline)).toBe("hide")
+  expect(homeDecision(item, { ...mail, asks: undefined, title: "Redlines: need your OK" }, false, deadline)).toBe("possible")
+  expect(homeDecision(item, { ...mail, mail_kind: "newsletter" }, false, deadline)).toBe("hide")
+  expect(homeDecision(item, undefined, false, deadline)).toBe("hide")
+  expect(homeDecision(item, { ...mail, reply_expected: true }, false, now)).toBe("show")
+  expect(homeDecision(item, { ...mail, reply_expected: false }, false, deadline)).toBe("hide")
+  expect(homeDecision(item, { ...mail, ask: "Maybe later" }, false, deadline)).toBe("hide")
+  expect(homeDecision(item, { ...mail, needed: "sender" }, false, now)).toBe("show")
+  expect(homeDecision(item, { ...mail, needed: "said", dealt: true }, false, now)).toBe("hide")
+  expect(homeDecision({ ...item, reply_expected: true }, { ...mail, reply_expected: undefined }, false, now)).toBe("show")
+  expect(homeDecision({ ...item, reply_expected: true }, undefined, false, now)).toBe("show")
+  expect(homeDecision({ ...item, reply_expected: true }, { ...mail, answered: true }, false, now)).toBe("hide")
+  expect(homeDecision({ ...item, saved_reply: { version: 1, thread: "draft" } }, mail, false, now)).toBe("show")
+  expect(homeDecision(item, mail, true, now)).toBe("show")
+  expect(homeDecision({ ...item, kind: "due" }, undefined, false, now)).toBe("show")
+})
+
+test("Home can use a visible subject question when the mail preview doesn't ask", () => {
+  const item: FeedItem = { id: "gmail:hash:marcus", connection_key: "conn", app: "gmail", kind: "reply", title: "Intro call this week?", at: now, reply_expected: null }
+  const mail: HomeMailRow = { ...item, mail_kind: "person", matters: true }
+  const grace = now + MAIL_FALLBACK_MS
+  expect(homeDecision(item, mail, false, now)).toBe("pending")
+  expect(homeDecision(item, mail, false, grace - 1)).toBe("pending")
+  expect(homeDecision(item, mail, false, grace)).toBe("possible")
+  expect(homeDecision(item, { ...mail, mail_kind: "outreach" }, false, grace)).toBe("hide")
+  expect(homeDecision(item, { ...mail, matters: false }, false, grace)).toBe("hide")
+  expect(homeDecision({ ...item, reply_expected: false }, undefined, false, grace)).toBe("hide")
+})
+
+test("Home can surface an approval from the feed alone until a verdict arrives", () => {
+  const item: FeedItem = { id: "gmail:hash:dana", connection_key: "conn", app: "gmail", kind: "reply", title: "Contract redlines, need your OK", at: now, reply_expected: null }
+  const late: HomeMailRow = { ...item, title: "Contract redlines", mail_kind: "person", matters: true }
+  const grace = now + MAIL_FALLBACK_MS
+  expect(homeDecision(item, undefined, false, now)).toBe("pending")
+  expect(homeDecision(item, undefined, false, grace - 1)).toBe("pending")
+  expect(homeDecision(item, undefined, false, grace)).toBe("possible")
+  expect(homeDecision(item, undefined, false, grace + DAY)).toBe("possible")
+  expect(homeDecision(item, late, false, grace + DAY)).toBe("possible")
+  expect(homeDecision(item, { ...late, reply_expected: false }, false, grace + DAY)).toBe("hide")
+  expect(homeDecision(item, { ...late, reply_expected: true }, false, grace + DAY)).toBe("show")
+})
+
+test.each([false, true])("Home uses the same visible preview through grace with or without a matching Mail row (%s)", (withMail) => {
+  const item: FeedItem = { id: "gmail:hash:mom", connection_key: "conn", app: "gmail", kind: "reply", title: "Christmas Eve", snippet: "Are you still coming for Christmas Eve? Dad wants to know if you're bringing the pie. Call", at: now, reply_expected: null }
+  const mail: HomeMailRow = { ...item, snippet: undefined, mail_kind: "person", matters: true }
+  const row = withMail ? mail : undefined
+  const grace = now + MAIL_FALLBACK_MS
+  expect(homeDecision(item, row, false, now)).toBe("pending")
+  expect(homeDecision(item, row, false, grace - 1)).toBe("pending")
+  expect(homeDecision(item, row, false, grace)).toBe("possible")
+  expect(homeDecision(item, row, false, grace + 10_000)).toBe("possible")
+  expect(homeDecision(item, mail, false, grace + 10_000)).toBe("possible")
+  expect(homeDecision(item, { ...mail, reply_expected: true }, false, grace + 10_000)).toBe("show")
+  expect(homeDecision(item, { ...mail, reply_expected: false }, false, grace + 10_000)).toBe("hide")
+  expect(homeDecision(item, { ...mail, mail_kind: "newsletter" }, false, grace + 10_000)).toBe("hide")
+})
+
+test.each([
+  ["Re: Q4 deck", "Hi Sam, The deck reads well. Two things before it goes to the board: slide 7 still says 1"],
+  ["The room map", "FYI: The map is posted at https://example.com/map?room=4"],
+])("Home leaves an informational preview out of Needs you (%s)", (title, snippet) => {
+  const item: FeedItem = { id: "gmail:hash:fyi", connection_key: "conn", app: "gmail", kind: "reply", title, snippet, at: now, reply_expected: null }
+  expect(homeDecision(item, undefined, false, now)).toBe("pending")
+  expect(homeDecision(item, undefined, false, now + MAIL_FALLBACK_MS)).toBe("hide")
+})
+
+test("Home recognizes a question in the middle of a visible preview", () => {
+  const item: FeedItem = { id: "gmail:hash:room", connection_key: "conn", app: "gmail", kind: "reply", title: "Friday rooms", snippet: "Hi Sam, which room works? The map is updated.", at: now, reply_expected: null }
+  expect(homeDecision(item, undefined, false, now)).toBe("pending")
+  expect(homeDecision(item, undefined, false, now + MAIL_FALLBACK_MS)).toBe("possible")
+})
+
+test.each(["4 pm or 5 pm? Please choose by noon", "Can we move the call? The agenda is attached"])(
+  "Home keeps a question with follow-up text in the feed subject until Mail gives a verdict (%s)", (title) => {
+    const item: FeedItem = { id: "gmail:hash:meeting", connection_key: "conn", app: "gmail", kind: "reply", title, at: now, reply_expected: null }
+    const late: HomeMailRow = { ...item, title: "Friday reservation", mail_kind: "person", matters: true }
+    const grace = now + MAIL_FALLBACK_MS
+    expect(homeDecision(item, undefined, false, now)).toBe("pending")
+    expect(homeDecision(item, undefined, false, grace - 1)).toBe("pending")
+    expect(homeDecision(item, undefined, false, grace)).toBe("possible")
+    expect(homeDecision(item, undefined, false, grace + 10_000)).toBe("possible")
+    expect(homeDecision(item, late, false, grace + 10_000)).toBe("possible")
+    expect(homeDecision(item, { ...late, reply_expected: true }, false, grace + 10_000)).toBe("show")
+    expect(homeDecision(item, { ...late, reply_expected: false }, false, grace + 10_000)).toBe("hide")
+    expect(homeDecision(item, { ...late, mail_kind: "newsletter" }, false, grace + 10_000)).toBe("hide")
+  },
+)
+
+test.each([
+  "FYI: The room map https://example.com/map?room=4 is posted",
+  "FYI: The room map https://example.com/map? is posted",
+])("Home does not mistake a URL in the subject for a question (%s)", (title) => {
+  const item: FeedItem = { id: "gmail:hash:map", connection_key: "conn", app: "gmail", kind: "reply", title, at: now, reply_expected: null }
+  expect(homeDecision(item, undefined, false, now)).toBe("pending")
+  expect(homeDecision(item, undefined, false, now + MAIL_FALLBACK_MS)).toBe("hide")
 })
 
 test("Home and Mail share the fallback grace key across mailbox hashes", () => {
   const item: FeedItem = { id: "gmail:hash:maya", connection_key: "conn", app: "gmail", kind: "reply", title: "Hi", at: now, reply_expected: null }
-  const mail: HomeMailRow[] = [{ ...item, mail_kind: "person", matters: true }]
+  const mail: HomeMailRow = { ...item, mail_kind: "person", matters: true, asks: true }
   expect(fallbackReady("conn:maya", now)).toBe(false)
-  expect(mailNeedsHim(item, mail, now + MAIL_FALLBACK_MS)).toBe(true)
+  expect(homeDecision(item, mail, false, now + MAIL_FALLBACK_MS)).toBe("possible")
 })
 
 test("the short version names people once and says when a bill is due", () => {

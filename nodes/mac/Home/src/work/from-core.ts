@@ -7,7 +7,7 @@ import { dueAt } from "@/lib/format"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
 import type { Copy } from "./copy"
-import { CONTACTS, DELETE, FILES, PLAN, TELL } from "./features"
+import { CONTACTS, DELETE, FILES, PLAN, STOP_PICKED, TELL } from "./features"
 import type { Agent, Attempt, Coder, Computer, Connection, Did, Entry, FileInfo, Invite, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, ScheduledRun, Spent, Step, Thread, Told, Work } from "./model"
 
 export interface Lookup {
@@ -415,7 +415,24 @@ export interface WorkProjectionInput {
   contacts: () => SavedContact[]
 }
 
-/** Projects a Copy + client state into the reactive Work snapshot consumed by Home views. */
+function workers(copy: Copy, ended: ReadonlyMap<string, number>) {
+  const asked = new Set(copy.all("request").filter((r) => r.state === "open").map((r) => r.run))
+  return copy.all("run").filter(active).map((run) => {
+    const thread = copy.get("thread", run.thread)
+    const parents: string[] = []
+    for (let id = run.parent; id && !parents.includes(id); id = copy.get("run", id)?.parent) parents.push(id)
+    if (run.root !== run.id && !parents.includes(run.root)) parents.push(run.root)
+    const title = run.parent || !thread ? run.title : thread.title
+    const agent = copy.get("agent", run.agent)?.name
+    const queued = run.state === "queued"
+    const blocked = run.stopping || ended.has(run.id) ? "Stopping" : run.merge ? "Merging" : run.scheduled ? "Scheduled"
+      : run.state === "needs_you" || asked.has(run.id) ? "Waiting for your answer"
+      : run.lost || (run.sent && !copy.get("runner", run.runner)?.online) ? "Offline"
+      : !run.sent && !queued ? "Unavailable" : undefined
+    return { id: run.id, revision: run.revision, project: thread?.project, parents, queued, blocked, title: agent ? agent + " · " + title : title }
+  })
+}
+
 export function lastScheduledRuns(runs: Run[]): Record<string, ScheduledRun> {
   const recent = new Map<string, ScheduledRun>()
   for (const { agent, state, scheduled, parent, merge, started_at, ended_at } of runs) {
@@ -426,6 +443,7 @@ export function lastScheduledRuns(runs: Run[]): Record<string, ScheduledRun> {
   return Object.fromEntries(recent)
 }
 
+/** Projects a Copy + client state into the reactive Work snapshot consumed by Home views. */
 export function projectWork({ copy, state, syncing, ended, lives, shown, unread, whole, body, adds, invite, joined, reminds, people, contacts }: WorkProjectionInput): Work {
   const group = <T extends { thread: string }>(rows: T[]) => {
     const by = new Map<string, T[]>()
@@ -467,6 +485,7 @@ export function projectWork({ copy, state, syncing, ended, lives, shown, unread,
     invite,
     joined,
     tells: state.features.includes(TELL),
+    workers: state.features.includes(STOP_PICKED) ? workers(copy, ended) : undefined,
     deletes: state.features.includes(DELETE),
     reminds,
     contacts: state.features.includes(CONTACTS) && people ? contacts() : undefined,

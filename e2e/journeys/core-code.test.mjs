@@ -758,3 +758,74 @@ async function waitingOnMac(replace) {
     console.log("Create second hold showed b missing, m unselected; only a fresh choice and Retry sent the new review on the same workspace")
   } finally { Object.assign(runner, { write, codex }); runner.hello(); await who.close() }
 }
+
+test("Create stops only reviewed runs and their helpers with the keyboard", async () => {
+  await codes()
+  const who = await person(rig, { width: 1263, height: 686, dark: true })
+  const { page } = who
+  const titles = ["Inspect the migration", "Write the rollback guide", "Keep checking the index"]
+  const [a, b, other] = titles.map((title) => runner.begin(title, title))
+  const child = { type: "runner.begin", parent: a.run, run: "run_" + randomUUID(), thread: "thr_" + randomUUID(), title: "Check northstar-production-migration-compatibility.md" }
+  runner.runs.set(child.run, { active: true, begun: child, next: 1, reports: [] })
+  runner.write(child)
+  const stops = []
+  const take = runner.take
+  runner.take = (command) => {
+    take.call(runner, command)
+    if (command.op === "stop") stops.push(command.run)
+  }
+  try {
+    const all = [a, b, other, child]
+    for (const { run } of all) runner.report(run, { type: "state", state: "running" })
+    await until("the workers never arrived", async () => {
+      const active = (await get({ op: "open" })).changes.filter(({ kind, object }) => kind === "run" && object.state === "running")
+      return all.every(({ run }) => active.some(({ object }) => object.id === run))
+    })
+    await who.go("Create")
+    await page.getByRole("button", { name: /Inspect the migration/ }).first().click()
+    const trigger = page.getByRole("button", { name: "Stop several" })
+    const picker = page.getByRole("dialog", { name: "Choose workers to stop" })
+    const review = page.getByRole("dialog", { name: "Stop 3 workers?" })
+    const confirm = review.getByRole("button", { name: "Stop 3 workers", exact: true })
+    const from = rig.mac.pageFrames.length
+    const commands = () => rig.mac.pageFrames.slice(from).flatMap(({ message }) => message.type === "core.change" ? [message.command] : [])
+    for (const width of [1263, 320]) {
+      if (width === 320) {
+        await page.setViewportSize({ width, height: 686 })
+        await page.getByRole("button", { name: "Show sidebar" }).click()
+      }
+      await trigger.press("Enter")
+      for (const title of titles.slice(0, 2)) await picker.getByRole("checkbox", { name: new RegExp(title) }).press("Space")
+      await picker.getByRole("button", { name: "Review selection" }).press("Enter")
+      await review.getByText(/Included helper/).waitFor()
+      assert.match(await review.innerText(), /northstar-production-migration-compatibility/)
+      assert.doesNotMatch(await review.innerText(), /Keep checking the index/)
+      await confirm.click({ trial: true })
+      assert.ok(await review.evaluate((el) => {
+        const rect = el.getBoundingClientRect()
+        return rect.left >= 0 && rect.right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1 && rect.bottom <= innerHeight
+      }))
+      assert.deepEqual(commands(), [])
+      console.log("Reviewed two workers and one helper", width)
+      if (width === 1263) {
+        await page.keyboard.press("Escape")
+        await review.waitFor({ state: "hidden" })
+        await trigger.and(page.locator(":focus")).waitFor()
+      }
+    }
+    await confirm.press("Enter")
+    await until("missing Stop orders", () => stops.length === 3)
+    const expected = [a.run, b.run, child.run].sort()
+    assert.deepEqual(stops.sort(), expected)
+    assert.deepEqual(commands().map(({ op }) => op), ["run.stop"])
+    assert.deepEqual(commands()[0].scope.map(({ id }) => id).sort(), expected)
+    for (const run of stops) runner.report(run, { type: "state", state: "stopped" })
+    await page.getByRole("dialog", { name: "Stop results" }).getByText("All confirmed.").waitFor()
+    assert.equal((await thread(other.thread)).state, "running")
+    console.log("Picked Stop confirmed; unpicked worker still running")
+  } finally {
+    runner.take = take
+    for (const { run } of [a, b, child, other]) if (runner.runs.get(run).active) runner.report(run, { type: "state", state: "done" })
+    await who.close()
+  }
+})
