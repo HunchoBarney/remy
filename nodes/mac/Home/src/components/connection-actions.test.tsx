@@ -197,12 +197,13 @@ describe("Managing one connection", () => {
     ["linear", "Linear"],
     ["github", "GitHub"],
   ])("shows an online %s refresh timeout instead of an old app success", (slug, name) => {
-    const { client, el, push, send } = mountInventory([{ slug, name, status: personal.status, accounts: [personal] }])
+    const gmail = { ...app, accounts: [{ ...work, status: personal.status }] }
+    const { client, el, push, send } = mountInventory([gmail, { slug, name, status: personal.status, accounts: [personal] }])
     act(() => client.refreshFeed(true))
     const request = send.mock.calls.filter(([message]) => message.type === "feed.get").at(-1)![0]
     const check = { slug, checked_at: Date.now(), status: "ok" as const }
     push({ type: "feed", id: request.id, items: [], checks: [check] })
-    click(buttons("Manage", el)[0])
+    click(buttons("Manage", el)[1])
     const actions = () => document.querySelector('[aria-label="Actions in Home"]')?.textContent
     expect(actions()).toContain("App read checked, not this account")
 
