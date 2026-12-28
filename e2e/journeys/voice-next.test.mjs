@@ -204,8 +204,8 @@ test("a talk that starts as the window opens doesn't go on in the last one", asy
   }
 })
 
-for (const delayed of [false, true]) for (const modifier of ["", "Meta", "Control"]) {
-  test(`holding ${modifier ? modifier + "+" : ""}Enter on Close never runs a Search command (${delayed ? "delayed" : "immediate"} standby)`, async (t) => {
+for (const delayed of [false, true]) for (const [modifier, onRepeat] of [[""], ["Meta"], ["Control"], ["Meta", true], ["Control", true]]) {
+  test(`holding ${modifier && !onRepeat ? modifier + "+" : ""}Enter on Close${onRepeat ? " then adding " + modifier : ""} never runs a Search command (${delayed ? "delayed" : "immediate"} standby)`, async (t) => {
     const { page } = me
     const { keyboard } = page
     const input = page.getByPlaceholder("Search or ask Remy")
@@ -234,11 +234,12 @@ for (const delayed of [false, true]) for (const modifier of ["", "Meta", "Contro
     const send = rig.mac.send.bind(rig.mac), held = []
     if (delayed) rig.mac.send = (message) => message.type === "voice" && message.state === "standby" ? held.push(message) : send(message)
     try {
-      if (modifier) await keyboard.down(modifier)
+      if (modifier && !onRepeat) await keyboard.down(modifier)
       await keyboard.down("Enter")
       if (delayed) await until("no stop to confirm", () => held.length)
       else await close.waitFor({ state: "detached" })
       assert.ok(await input.evaluate((el) => document.activeElement === el))
+      if (onRepeat) await keyboard.down(modifier)
       await keyboard.down("Enter")
     } finally {
       await keyboard.up("Enter")
@@ -250,9 +251,12 @@ for (const delayed of [false, true]) for (const modifier of ["", "Meta", "Contro
     assert.deepEqual(actions(), ["voice.stop"])
     assert.equal(await input.inputValue(), "Talk to Remy")
     await keyboard.press("ArrowDown")
-    await until("the next result was not selected", async () => !(await selected()))
+    await until("the next result was not selected", async () => actions().length > 1 || !(await talk.isVisible()) || !(await selected()))
+    assert.deepEqual(actions(), ["voice.stop"])
+    assert.ok(await talk.isVisible())
     await keyboard.press("ArrowUp")
     await until("Talk to Remy was not selected again", selected)
+    assert.deepEqual(actions(), ["voice.stop"])
     await keyboard.press("Enter")
     await input.waitFor({ state: "detached" })
     await pill().waitFor()
