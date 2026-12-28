@@ -70,6 +70,8 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
 
   const initial = useRef(tops[Math.max(0, selected)])
   const offset = useRef(scroll)
+  const chosenId = chosen?.ids[0]
+  const shown = useRef<{ id: string | undefined; top: number | undefined }>({ id: chosenId, top: undefined })
   useLayoutEffect(() => {
     const el = box.current!
     let placed = false
@@ -86,19 +88,27 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      shown.current.top = undefined
+    }
   }, [])
 
-  const chosenId = chosen?.ids[0]
-  const shown = useRef(chosenId)
   useLayoutEffect(() => {
     const el = box.current!
-    if (shown.current === chosenId || !el.clientHeight) return
-    shown.current = chosenId
-    if (selected < 0) return
-    const above = tops[selected] - (items[selected - 1]?.head ? HEAD : 0)
-    if (above < el.scrollTop) el.scrollTop = above
-    else if (tops[selected + 1] > el.scrollTop + el.clientHeight) el.scrollTop = tops[selected + 1] - el.clientHeight
+    const height = el.clientHeight
+    if (!height) return
+    const previous = shown.current
+    const top = selected < 0 ? undefined : tops[selected]
+    shown.current = { id: chosenId, top }
+    if (top === undefined) return
+    const start = el.scrollTop
+    const movedInView = previous.top !== undefined && previous.top !== top &&
+      previous.top < start + height && previous.top + ROW > start
+    if (previous.id === chosenId && !movedInView) return
+    const above = top - (items[selected - 1]?.head ? HEAD : 0)
+    if (above < start) el.scrollTop = above
+    else if (top + ROW > start + height) el.scrollTop = top + ROW - height
   }, [chosenId, selected, tops, items])
 
   const press = (e: KeyboardEvent) => {
