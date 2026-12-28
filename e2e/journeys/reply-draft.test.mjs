@@ -63,7 +63,7 @@ const choose = async (t, scenario) => {
   const reader = page.locator("[data-mail-reader]"), writer = reader.locator("[data-mail-writer]"), box = writer.locator("textarea")
   const bound = scenario === "bound" || scenario === "incoming", copy = scenario === "copy", mine = "I'll check by Friday."
   const other = scenario === "Mail" || conflict
-  const drop = !other && rig.services.begins({ ...dana, body: bound ? "Earlier words" : BEGUN })
+  const drop = !other && !deferred && rig.services.begins({ ...dana, body: bound ? "Earlier words" : BEGUN })
   await page.evaluate(() => {
     const later = window.setTimeout.bind(window), cancel = window.clearTimeout.bind(window), held = new Map()
     window.setTimeout = (run, ms, ...args) => {
@@ -93,9 +93,12 @@ const choose = async (t, scenario) => {
     await me.go("Home")
   }
   const previous = reads().at(-1)
-  const details = deferred && holdFeed(rig.mac)
   await page.getByRole("navigation", { name: "Home" }).getByRole("button", { name: /^Needs you/ }).click()
-  await page.getByRole("button", { name: /^Dana Wu/ }).first().click()
+  const card = page.getByRole("button", { name: /^Dana Wu/ }).first()
+  await card.waitFor({ timeout: 60_000 })
+  const details = deferred && holdFeed(rig.mac)
+  if (deferred) rig.services.begins({ ...dana, body: BEGUN })
+  await card.click()
   const dialog = page.getByRole("dialog"), input = dialog.getByRole("textbox").first()
   let seed, release
   if (deferred) {
@@ -120,7 +123,9 @@ const choose = async (t, scenario) => {
   }
   await dialog.getByText(BEGUN, { exact: true }).waitFor()
   assert.equal(await input.inputValue(), mine)
-  const choice = seed ?? frames("feed.detail").map(({ item }) => item.saved_reply).findLast((one) => one?.thread === dana.thread && one.gmail === BEGUN)
+  const choice = seed ?? await until("no Home frame for the displayed draft", () =>
+    [...frames("feed").flatMap((one) => [...one.items ?? [], ...one.mail ?? []]), ...frames("feed.detail").map(({ item }) => item)]
+      .map((item) => item?.saved_reply).findLast((one) => one?.thread === dana.thread && one.gmail === BEGUN))
   assert.ok(choice?.version)
   if (bound) assert.ok(choice.version > previous.saved)
   if (copy) assert.equal(choice.version, previous.saved)
@@ -186,6 +191,7 @@ for (const scenario of ["incoming", "deferred"]) test(`Keep this one on Home: re
   assert.ok(saved.opened && second.compose.shown.includes(next.messageId))
   await until("the reviewed words weren't saved", () => dana.drafts().join() === mine)
   assert.equal(await box.inputValue(), mine)
+  assert.deepEqual(changes(rig).map(({ tool }) => tool), ["GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_DELETE_DRAFT"])
   assert.equal(frames("mail.send").length + frames("mail.submit").length, 0)
   t.diagnostic(JSON.stringify({ scenario, base: choice.version, refused: first.compose.shown, approved: second.compose.shown, saved: saved.version, writes: changes(rig).map(({ tool }) => tool) }))
   assert.deepEqual(me.errors, [])
