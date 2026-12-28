@@ -101,11 +101,24 @@ const open = async (root, { task, saved } = {}) => {
 };
 const trial = async (found, run) => {
   const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-left-")), opened = [];
-  const again = async (more) => (opened.push(await open(root, more)), opened.at(-1));
+  const sizes = [];
+  const again = async (more) => {
+    const mac = await open(root, more);
+    opened.push(mac);
+    const { harness } = mac.adapter;
+    const announce = harness.announceSize.bind(harness);
+    harness.announceSize = (threadId) => {
+      const size = announce(threadId);
+      sizes.push(size);
+      return size;
+    };
+    return mac;
+  };
   try {
     await run(await again({ task: {}, ...found }), again);
   } finally {
     for (const { core } of opened) core.shut();
+    await Promise.all(sizes);
     rmSync(root, { recursive: true, force: true });
   }
 };
@@ -136,6 +149,26 @@ const makePinned = async (first) => {
   h.update("task", { ready: true });
   return { h, folder, projectId, offered, base, plan };
 };
+
+test("the trial keeps the checkout until both helpers finish reporting its changes", async () => {
+  const reported = [];
+  await trial({}, async (mac, again) => {
+    const { h, plan } = await makePinned(mac);
+    h.update("task", { launched: true });
+    writeFileSync(join(plan.path, "README.md"), "changed");
+    const later = await again();
+    for (const { adapter } of [mac, later]) {
+      const emit = adapter.emit;
+      adapter.emit = (event, params) => {
+        if (event === "changes.updated") reported.push(params.files);
+        emit(event, params);
+      };
+      void adapter.harness.announceSize("task");
+    }
+    assert.deepEqual(reported, []);
+  });
+  assert.deepEqual(reported, [1, 1]);
+});
 
 describe("words that a closed run left", () => {
   for (const via of ["Code", "Brain"]) test(`keep the unread first turn pinned when he goes on from ${via}`, () =>
