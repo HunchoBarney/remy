@@ -5,12 +5,20 @@ import { startRig } from "../rig.mjs"
 
 function holdReviews(mac) {
   const send = mac.send.bind(mac)
+  const earlier = []
   let saved = false
   let next = Promise.withResolvers()
   mac.send = (message) => {
-    if (message.type === "mail.draft") saved = true
-    if (saved && message.type === "mail.review") return next.resolve(message)
+    if (message.type === "mail.review") {
+      if (saved) next.resolve(message)
+      else earlier.push(message)
+      return
+    }
     send(message)
+    if (message.type === "mail.draft") {
+      saved = true
+      for (const reply of earlier.splice(0)) send(reply)
+    }
   }
   return async () => {
     const message = await next.promise
@@ -51,9 +59,10 @@ async function measure(box, stage, enabled) {
   return row
 }
 
-for (const width of [1263, 420, 320]) test("Mail reply targets while checking at " + width, { timeout: 45_000 }, async (t) => {
+for (const width of [1263, 420, 320, 1280]) test("Mail reply targets while checking at " + width, { timeout: 45_000 }, async (t) => {
   const rig = await startRig({ connected: ["gmail"], next: true })
-  const me = await person(rig, { width, height: 686, dark: true })
+  const flow = width === 1280
+  const me = await person(rig, { width, height: flow ? 800 : 686, dark: !flow })
   t.after(async () => { await me.close(); await rig.stop() })
   const { page } = me
   page.setDefaultTimeout(10_000)
@@ -64,23 +73,41 @@ for (const width of [1263, 420, 320]) test("Mail reply targets while checking at
   const words = box.getByRole("textbox", { name: "Message", exact: true })
   const send = box.getByRole("button", { name: /^Send/ })
   const review = box.getByRole("region", { name: "Gmail reply review" })
+  const checkDetails = async (state) => {
+    const sizes = await review.evaluate((el) => {
+      const pane = el.firstElementChild
+      const warning = el.lastElementChild.getBoundingClientRect()
+      return {
+        height: pane.clientHeight, content: pane.scrollHeight,
+        top: warning.top, bottom: warning.bottom,
+        visible: warning.top >= 0 && warning.bottom <= innerHeight && warning.bottom <= el.getBoundingClientRect().bottom + 1,
+      }
+    })
+    console.log(width, state, JSON.stringify(sizes))
+    if (state === "review") assert.ok(sizes.height >= sizes.content)
+    assert.ok(sizes.height > 0 && sizes.visible)
+  }
   const pending = box.getByText("Checking the conversation…")
   const saved = box.getByText("Draft saved", { exact: true })
   const hold = holdReviews(rig.mac)
+  if (flow) await words.fill("Count me in for Saturday.")
   await words.fill("Yes, count both of us in for Saturday at 7!")
+  await pending.waitFor()
+  const start = await measure(box, width + " typing", false)
   await saved.waitFor()
   const first = await hold()
   await pending.waitFor()
   assert.ok(await send.isDisabled())
   await words.press("Meta+Enter")
-  const start = await measure(box, width + " pending", false)
   const steady = async (stage, enabled = false) => {
     assert.equal(await send.isEnabled(), enabled)
     assert.deepEqual(await measure(box, width + " " + stage, enabled), start, stage)
   }
+  await steady("pending")
   first.ready()
   await review.waitFor()
   await steady("ready", true)
+  await checkDetails("review")
   await words.press("Tab")
   assert.ok(await review.evaluate((el) => el.contains(document.activeElement)))
   await page.keyboard.press("Tab")
@@ -110,6 +137,7 @@ for (const width of [1263, 420, 320]) test("Mail reply targets while checking at
   third.ready({ subject, signature })
   await review.waitFor()
   await steady("recovered", true)
+  await checkDetails("long")
   assert.ok((await review.textContent()).includes(subject))
   assert.ok((await review.textContent()).includes(signature))
   await words.press("Tab")
