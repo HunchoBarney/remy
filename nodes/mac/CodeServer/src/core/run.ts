@@ -96,28 +96,38 @@ export class Run {
     return [ahead !== "" && ahead !== before ? fits : "", cut ? CUT : ""].filter(Boolean).join("\n\n") || undefined;
   }
 
-  recoveryTurn(attempt = this.journal.saved.attempts) {
-    const { runId, saved } = this.journal;
-    const last = saved.said.findLast(({ given }) => given);
+  recoveryTurn(attempt = this.journal.saved.attempts, last = this.journal.saved.said.findLast(({ given }) => given)) {
+    const { runId } = this.journal;
     const identity = [runId, attempt, last && saidCommand(last)];
     return "turn-" + createHash("sha256").update(JSON.stringify(identity)).digest("hex");
   }
 
   replayTurn(state: State, message: Sent) {
     const { runId, saved } = this.journal;
-    if (!saved.spec?.reportCheckout || saved.stopping || message.over) return;
-    const last = saved.said.findLast(({ given }) => given);
-    const receipt = state.command(last ? saidCommand(last) : "core:" + runId);
-    if (!receipt || receipt.revoked || receipt.threadId !== this.threadId || typeof receipt.turnId !== "string") return;
+    if (!saved.spec?.reportCheckout || saved.stopping || message.over || !this.threadId) return;
+    const task = state.task(this.threadId);
+    const first = state.command("core:" + runId);
+    if (!task || task.commandId !== "core:" + this.work || !first || first.threadId !== this.threadId || first.revoked || typeof first.turnId !== "string") return;
+    const pending = new Map<string, Sent>();
+    for (const one of task.sent ?? []) if (one.commandId && !one.over) pending.set(one.commandId, one);
+    const last = saved.said.findLast((word) => word.given || pending.has(saidCommand(word)));
+    const receipt = last ? state.command(saidCommand(last)) : first;
     const lineage = new Set([message.turnId, ...(message.from ?? [])]);
-    if (!lineage.has(receipt.turnId)) {
+    if (!receipt) {
+      const joined = last && pending.get(saidCommand(last));
+      const key = message.commandId;
+      const own = key && pending.get(key)?.messageId === message.messageId && saved.said.some((word) => saidCommand(word) === key);
+      if (!joined || (!lineage.has(joined.turnId) && !own)) return;
+    } else if (receipt.revoked || receipt.threadId !== this.threadId || typeof receipt.turnId !== "string") {
+      return;
+    } else if (!lineage.has(receipt.turnId)) {
       let continuation = false;
       for (let attempt = 1; attempt <= Math.min(saved.attempts, ATTEMPTS); attempt++) {
         if (lineage.has(this.recoveryTurn(attempt))) continuation = true;
       }
       if (!continuation) return;
     }
-    return this.recoveryTurn() + "-" + randomUUID();
+    return this.recoveryTurn(saved.attempts, last) + "-" + randomUUID();
   }
 
   builders(runs: ReadonlyMap<string, Run>) {

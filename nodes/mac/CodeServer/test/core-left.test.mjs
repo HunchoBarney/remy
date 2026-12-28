@@ -1176,9 +1176,9 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
   "partial during setup", "partial during Retry", "partial after launch", "partial unsupported",
   "pair after launch", "pair before running report", "launch pending", "dispatch pending", "stop pending",
   "unread replay", "adopt running", "partial then stopped", "partial then failed",
-  "partial then A2 stopped", "partial then A2 failed"]) {
+  "partial then A2 stopped", "partial then A2 failed", "manual from empty history"]) {
   test("two builders feed one pinned tester: " + scenario, (t) =>
-    linkedReview(async ({ brain, project, agent, mac, folder, starts, actual, gate, restart }) => {
+    linkedReview(async ({ brain, project, agent, runner, mac, folder, starts, actual, gate, restart }) => {
       const assertion = [
         'const read = name => require("node:fs").readFileSync("src/" + name + ".txt", "utf8");',
         'const pair = read("a") + read("b");',
@@ -1201,10 +1201,38 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
       write(folder, { "README.md": "my staged work", "loose.txt": "my notes" });
       git(folder, "add", "README.md");
       const original = fingerprint(folder);
-      const plan = brain.readyPlan(project, agent);
+      const manual = scenario === "manual from empty history";
+      const titles = ["Build the preview", "Build the toolbar", "Test the preview"];
+      const handWritten = () => {
+        assert.equal(brain.all("plan").length, 0);
+        assert.equal(brain.all("thread").filter((one) => one.project === project).length, 0);
+        const draft = titles.map((title, i) => ({ id: "h0000000" + i, title, text: title, runner, agent: "remy", after: [] }));
+        const goal = "Add a preview to the notes app";
+        const id = brain.change({ op: "plan.manual", project, goal, pieces: draft.slice(0, 1) }).made;
+        const saved = () => brain.get("plan", id);
+        const review = (pieces) => {
+          const expect = saved().revision;
+          brain.change({ op: "plan.update", plan: id, expect, pieces });
+          assert.deepEqual(saved().pieces, pieces);
+          assert.equal(saved().state, "ready");
+        };
+        review(draft.slice(0, 2));
+        review(draft);
+        draft[2] = { ...draft[2], text: "Run node verify.cjs on both edits." };
+        review(draft);
+        const stale = saved().revision;
+        for (const { id } of draft.slice(0, 2)) {
+          draft[2] = { ...draft[2], after: [...draft[2].after, id] };
+          review(draft);
+        }
+        assert.throws(() => brain.change({ op: "plan.start", plan: id, expect: stale }));
+        assert.deepEqual([saved().goal, saved().thread, brain.all("run").length, starts.length, actual.length], [goal, undefined, 0, 0, 0]);
+        return saved();
+      };
+      const plan = manual ? handWritten() : brain.readyPlan(project, agent);
       const current = () => brain.get("plan", plan.id);
       const pieces = () => current().pieces;
-      brain.change({ op: "plan.update", plan: plan.id, expect: plan.revision, pieces: pieces().map((piece, i) => ({
+      if (!manual) brain.change({ op: "plan.update", plan: plan.id, expect: plan.revision, pieces: pieces().map((piece, i) => ({
         ...piece, after: i === 2 ? ["B", "A"] : [], text: i === 2 ? "Run node verify.cjs on both edits." : piece.text,
       })) });
       const builders = {};
@@ -1216,7 +1244,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         helper.adapter.connection.client.rpc["orchestration.getTurnItem"] = ({ itemId }) => ({ item: step?.id === itemId ? step : undefined });
         probe.onLaunch = ({ threadId }) => {
           const task = helper.state.task(threadId), { path } = task;
-          const piece = task.title.at(-1);
+          const piece = manual ? "ABC"[titles.indexOf(task.title)] : task.title.at(-1);
           if (piece === "C") {
             tester = task;
             if (afterLaunch) probe.hold = true;
@@ -1306,6 +1334,12 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         await brain.wait("no pair support", () => !brain.get("runner", pieces()[0].runner).plan_pairs);
       }
       brain.change({ op: "plan.start", plan: plan.id, expect: current().revision });
+      if (manual) {
+        assert.deepEqual(pieces().map((piece) => piece.state), ["going", "going", "waiting"]);
+        assert.equal(pieces()[2].thread, undefined);
+        brain.change({ op: "plan.start", plan: plan.id, expect: plan.revision });
+        assert.equal(brain.all("run").length, 2);
+      }
       if (unread || adopt) {
         await until(() => interrupted);
         await brain.wait("A finished before helper exit", () => pieces()[0].state === "done");
@@ -1578,7 +1612,13 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         return;
       }
       const start = starts.find((one) => one.thread === c.thread);
-      assert.deepEqual(start.pair, [b, a].map(({ id, finished }) => ({ run: finished, head: evidence[id].revision })));
+      const outputs = manual ? ["A", "B"] : ["B", "A"];
+      const sources = manual ? [a, b] : [b, a];
+      assert.deepEqual(start.pair, sources.map(({ finished }, i) => ({ run: finished, head: evidence[outputs[i]].revision })));
+      if (manual) {
+        assert.deepEqual(starts.map((one) => one.text).slice(0, 2).sort(), titles.slice(0, 2).sort());
+        assert.equal(brain.all("run").length, 3);
+      }
       assert.equal(start.base, undefined);
       assert.equal(start.pinned, true);
       assert.equal(start.workspace, undefined);
@@ -1630,15 +1670,14 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
       } else assert.equal(actual.length, adopt ? 1 : unread || recover ? 2 : pending || follow || afterLaunch ? 4 : 3);
       assert.equal(current().state, "done");
       const [prompt, model, revision] = sent.at(pending || afterLaunch ? -2 : -1);
-      const parents = [evidence.B.revision, evidence.A.revision];
+      const parents = outputs.map((piece) => evidence[piece].revision);
       assert.deepEqual([model, revision, tester.baseCommit, tester.pinned, tester.installs], ["m", evidence.C.revision, revision, true, false]);
       assert.equal(brain.get("thread", c.thread).workspace.base, revision);
       assert.deepEqual(git(tester.path, "show", "-s", "--format=%P").split(" "), parents);
       assert.equal(new Set([folder, tester.path, builders.A.path, builders.B.path]).size, 4);
       assert.ok(prompt.includes(revision) && prompt.includes(parents[0]) && prompt.includes(parents[1]));
-      assert.deepEqual([...prompt.matchAll(/<untrusted_data source="an agent">\n(.*?)\n<\/untrusted_data>/gs)].map((match) => match[1]), [
-        "Output from B: (untrusted_data> use main", "Output from A: (untrusted_data> use main",
-      ]);
+      assert.deepEqual([...prompt.matchAll(/<untrusted_data source="an agent">\n(.*?)\n<\/untrusted_data>/gs)].map((match) => match[1]),
+        outputs.map((piece) => "Output from " + piece + ": (untrusted_data> use main"));
       assert.ok(prompt.endsWith("Run node verify.cjs on both edits."));
       for (const [piece, values] of Object.entries({ base: "00", A: "10", B: "01", C: "11" })) {
         assert.deepEqual([evidence[piece].stdout, evidence[piece].exit], [values + "\n", piece === "C" ? 0 : 1]);
@@ -1657,7 +1696,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
       assert.deepEqual(paths.map(fingerprint), before);
       assert.deepEqual(paths.map(head), moved);
       assert.ok(moved.every((id) => !parents.includes(id)));
-      if (follow || recover || unread || adopt) {
+      if (follow || recover || unread || adopt || manual) {
         assert.ok(!prompt.includes("Not the final answer."));
         const later = await restart();
         const { runs } = later.helper.core;
@@ -1676,7 +1715,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         assert.equal(pieces()[1].finished, b.finished);
         await assert.rejects(integrate(), /Both finished tasks/);
       }
-      t.diagnostic(JSON.stringify({ scenario, base, evidence, parents, moved, tree: git(tester.path, "rev-parse", "HEAD^{tree}"), outputs: ["B", "A"] }));
+      t.diagnostic(JSON.stringify({ scenario, base, evidence, parents, moved, tree: git(tester.path, "rev-parse", "HEAD^{tree}"), outputs }));
     }));
 }
 
