@@ -3,6 +3,7 @@ import { act, cloneElement, type ReactElement } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient, type RemyState } from "@/bridge/client"
+import { ANSWER_MS } from "@/bridge/client-state"
 import type { ConnectedApp, Inbound } from "@/bridge/types"
 import { RemyProvider } from "@/state"
 import { AppConnections, BrokenApps, stoppedConnections } from "./connection-notice"
@@ -189,6 +190,34 @@ describe("Managing one connection", () => {
     update({ connectingApps: {}, checks: [{ slug, channel: "feed", status: "ok", checked_at: Date.now() }] })
     expect(actions()).toContain("App read checked, not this account")
     expect(actions()).not.toContain("Last successful read")
+  })
+
+  it.each([
+    ["slack", "Slack"],
+    ["linear", "Linear"],
+    ["github", "GitHub"],
+  ])("shows an online %s refresh timeout instead of an old app success", (slug, name) => {
+    const { client, el, push, send } = mountInventory([{ slug, name, status: personal.status, accounts: [personal] }])
+    act(() => client.refreshFeed(true))
+    const request = send.mock.calls.filter(([message]) => message.type === "feed.get").at(-1)![0]
+    const check = { slug, checked_at: Date.now(), status: "ok" as const }
+    push({ type: "feed", id: request.id, items: [], checks: [check] })
+    click(buttons("Manage", el)[0])
+    const actions = () => document.querySelector('[aria-label="Actions in Home"]')?.textContent
+    expect(actions()).toContain("App read checked, not this account")
+
+    vi.useFakeTimers()
+    try {
+      act(() => client.refreshFeed(true))
+      act(() => { vi.advanceTimersByTime(ANSWER_MS) })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(client.state.connection).toBe("online")
+    expect(client.state.errors["load-feed"]).toContain("didn't answer in time")
+    expect(client.state.checks).toContainEqual({ ...check, channel: "feed", last_success: check.checked_at })
+    expect(actions()).toContain("Check result unavailable")
+    expect(actions()).not.toMatch(/App read checked|(?:App|Latest) read failed|Last successful read/)
   })
 
   it("keeps a successful list-only Calendar check separate from reading events or making changes", () => {

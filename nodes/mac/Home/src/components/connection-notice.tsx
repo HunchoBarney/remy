@@ -201,8 +201,8 @@ function ActionReadout({ row, state, saved }: { row: Connection; state: RemyStat
     state.stale[channel] !== undefined ? "Waiting for a fresh check" :
     account?.status === "failed" ? `Latest ${checkLabel} failed` : account?.status === "partial" ? `Latest ${checkLabel} incomplete` :
     !account && provider?.status === "failed" ? `App ${checkLabel} failed` : !account && provider?.status === "partial" ? `App ${checkLabel} incomplete` :
-    (!account || account.status === "unchecked") && provider?.status === "ok" ? calendar ? "Calendar app checked, not this account" : "App read checked, not this account" :
     state.errors[`load-${channel}`] ? "Check result unavailable" :
+    (!account || account.status === "unchecked") && provider?.status === "ok" ? calendar ? "Calendar app checked, not this account" : "App read checked, not this account" :
     account?.status === "unchecked" || !when ? "Not checked for this account" : undefined
   return (
     <section aria-label="Actions in Home" className="space-y-1.5 px-1.5 py-2 wrap-anywhere">
