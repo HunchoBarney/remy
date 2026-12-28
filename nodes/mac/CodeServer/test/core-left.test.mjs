@@ -1084,10 +1084,10 @@ for (const moved of [true, false]) test("recover a queue already saved with a st
     assert.deepEqual(await later.waits(), moved ? words : undefined);
   }));
 
-for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart", "reconnect", "Run now", "accepted", "question", "identical", "literal", "discard", "replace", "approval", "decline", "lost", "stale yes", "local", "approved question", "Ask first", "old approval",
-  "schedule yes retry yes", "schedule yes retry no", "schedule no retry yes", "schedule no retry no",
-  "heartbeat first", "heartbeat always", "capacity", "connection ended", "replaced helper", "first hold", "first restart", "first folder"]) {
-  test("a scheduled Mac bot cannot resume a held workspace: " + action, (t) =>
+describe("scheduled work on independent Brain links", { concurrency: 3 }, () => {
+  for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart", "reconnect", "Run now", "accepted", "question", "identical", "literal", "discard", "replace", "approval", "decline", "lost", "stale yes", "local", "approved question", "Ask first", "old approval",
+    "schedule yes retry yes", "schedule yes retry no", "schedule no retry yes", "schedule no retry no",
+    "heartbeat first", "heartbeat always", "capacity", "connection ended", "replaced helper", "first hold", "first restart", "first folder"]) test("a scheduled Mac bot cannot resume a held workspace: " + action, (t) =>
     trial({ task: undefined }, async (mac, again) => {
       let now = Date.UTC(2026, 0, 5);
       const brain = await coreBrain(brainPath, "mac", true, () => now);
@@ -1522,12 +1522,12 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
         await brain.down();
       }
     }));
-}
+});
 
-for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "lost miss", "before launch", "missing model", "fresh refused", "fresh model lost", "fresh allowed", "fresh delayed model", "fresh delayed provider", "fresh delayed allowed", "two at final model", "two at final provider", "Stop",
-  "later model", "later initial", "later provider", "later limit", "later allowed",
-  ...(via === "ordinary" ? ["When done model", "When done initial", "When done provider", "When done limit", "When done Stop", "When done restart initial", "When done withdrawn", "When done allowed"] : [])]) {
-  test(via + " steering over the Brain link during route loss: " + order, () =>
+describe("steering on independent Brain links", { concurrency: 3 }, () => {
+  for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "lost miss", "before launch", "missing model", "fresh refused", "fresh model lost", "fresh allowed", "fresh delayed model", "fresh delayed provider", "fresh delayed allowed", "two at final model", "two at final provider", "Stop",
+    "later model", "later initial", "later provider", "later limit", "later allowed",
+    ...(via === "ordinary" ? ["When done model", "When done initial", "When done provider", "When done limit", "When done Stop", "When done restart initial", "When done withdrawn", "When done allowed"] : [])]) test(via + " steering over the Brain link during route loss: " + order, () =>
     trial({ task: undefined }, async (mac, again) => {
       const brain = await coreBrain(brainPath, "mac", true);
       let socket = new WebSocket(brain.url);
@@ -1998,7 +1998,7 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
         await brain.down();
       }
     }));
-}
+});
 
 for (const why of ["model", "provider", "other limit"]) for (const action of ["retry", "moved", "withdraw", "Stop", "replace", "Brain"]) {
   test("two accepted instructions across final " + why + " refusal: " + action, () =>

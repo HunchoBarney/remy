@@ -1,7 +1,7 @@
 // Tasks while they run: adding to one, answering its questions, waiting for a place, and the agents it starts.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { agentTools, codexFrames, codexPids, descendants, isAlive, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
@@ -44,6 +44,11 @@ const inputs = (run) => received(run, "turn/start").map(({ input }) => input.map
 const underWay = async (run) => {
   await until(() => codexFrames(run).some(({ direction, frame }) => direction === "out" && frame.method === "turn/started"), "the turn to begin");
   await sleep(1_000);
+};
+const holdNewThreads = (run) => {
+  const marker = join(run.root, "codex.ndjson.hold-threads");
+  writeFileSync(marker, "");
+  return () => unlinkSync(marker);
 };
 const reached = (run, text) => until(() => inputs(run).includes(text), `${text} at Codex`);
 const until = async (ready, label) => {
@@ -137,9 +142,10 @@ describe("adding to a task", { timeout: 900_000 }, () => {
 
   test("what is revoked before the first list after a crash never runs, and neither does what comes later", async () => {
     const run = scratch();
-    let helper = await start(run, [], { env: { FAKE_CODEX_START_MS: "10000" } });
+    let helper = await start(run);
     const { threadId } = await helper.task(RUNS_ON);
     await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+    const release = holdNewThreads(run);
     const file = join(run.base, "harness", "state.json");
     const sends = [
       [() => helper.request("turn.message", { threadId, text: "Queue.", delivery: "queue", commandId: "queue" }, 60_000), ({ tasks }) => tasks[threadId].queue?.length === 1],
@@ -158,6 +164,8 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     process.kill(t3, "SIGKILL");
     endCodex(run);
     await helper.exited;
+    release();
+    assert.deepEqual(inputs(run), [RUNS_ON]);
 
     helper = await start(run);
     assert.deepEqual(await helper.ok("turn.revoke", { commandIds: ["steer", "queue", "launched", "making", "never"] }, 60_000), { stopped: true });
@@ -624,23 +632,25 @@ describe("adding to a task", { timeout: 900_000 }, () => {
   for (const [stops, reopened] of [[undefined, false], ["first", false], ["second", false], ["first", true]]) {
     test(`a message T3 crashes on twice waits for him${stops ? `, who can stop it by its ${stops} turn` : ""}${reopened ? ", also after Remy was opened again" : ""}`, async () => {
       const run = scratch();
-      // Codex is still starting each time, so it never has the message.
-      const slow = { env: { FAKE_CODEX_START_MS: "4000" } };
-      let helper = await start(run, [], slow);
+      let helper = await start(run);
       const { turnId, threadId } = await helper.task("Begin.");
       assert.equal(await helper.ended(turnId), "completed");
       freeze(run);
       const { turnId: once } = await helper.say(threadId, "Next.", "steer");
-      await sleep(1_000);
+      const file = join(run.base, "harness", "state.json");
       const crashT3 = async (turn) => {
+        await until(() => JSON.parse(readFileSync(file, "utf8")).tasks[threadId].sent?.some(({ turnId }) => turnId === turn), "the unread message to be recorded");
         process.kill(t3Of(helper), "SIGKILL");
         endCodex(run);
         assert.equal(await helper.ended(turn), "crashed");
       };
       await crashT3(once);
+      const release = holdNewThreads(run);
       const { params } = await helper.event("turn.thread", (event) => event.threadId === threadId && ![turnId, once].includes(event.turnId), 60_000);
-      await sleep(1_000);
+      await until(() => codexFrames(run).some(({ direction }) => direction === "waiting"), "the replay to reach thread setup");
       await crashT3(params.turnId);
+      release();
+      assert.deepEqual(inputs(run), ["Begin."]);
       await sleep(5_000);
       const { status, queue } = await helper.thread(threadId);
       assert.deepEqual([status, queue.map(({ text }) => text)], ["failed", ["Next."]]);
@@ -650,7 +660,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
       if (reopened) {
         await helper.ok("shutdown", {}, 60_000);
         await helper.exited;
-        helper = await start(run, [], slow);
+        helper = await start(run);
         assert.deepEqual((await helper.thread(threadId)).queue, queue);
       }
       if (stops) assert.equal((await helper.ok("turn.stop", { turnId: stops === "first" ? once : params.turnId }, 60_000)).stopped, true);
