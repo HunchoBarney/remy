@@ -6,6 +6,7 @@ import { useGrow } from "@/hooks/use-grow"
 import { cn } from "@/lib/utils"
 import type { RemyClient } from "@/bridge/client"
 import { WORDS_MAX_AGE_MS } from "@/bridge/words"
+import { rememberFolder } from "@/work/start-folder"
 import { chatReceipts } from "@/work/chat-replies"
 import { useClient, useRemyState } from "@/state"
 import { CodeHere } from "./code/here"
@@ -256,6 +257,7 @@ function CreateFromReply({ place, composer, onStarted }: {
   const start = async (project: Project, runner: string) => {
     if (client.words !== owner || kept.get(place) !== draft || store.read() !== work) return
     const command: Sent = { type: "thread.start", key: crypto.randomUUID(), at: Date.now(), agent: "remy", text, project: project.id, repo: project.repo, runner, looks: true }
+    rememberFolder(command, project, available(work).find((one) => one.id === runner))
     chatReceipts.set(command, {
       retry: false, expires: command.at! + WORDS_MAX_AGE_MS,
       settle: (accepted) => {
@@ -382,6 +384,9 @@ function useAskComposer(props: AskProps) {
     const key = crypto.randomUUID(), sends = files.length ? { files } : {}
     const current: Kept = earlier ? { text: earlier.text, sent: earlier.key ? earlier : undefined } : { ...draft, earlier: undefined }
     const command: Sent = current.sent ?? (thread ? { type: "thread.say", thread, text: words, ...(personal && { at: Date.now() }), ...sends, ...(held && { held: true as const }), key } : splits ? { type: "plan.create", project: project!.id, goal: words, ...sends, key } : { type: "thread.start", text: words, ...sends, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, ...(codes && shown.effort && { effort: shown.effort }), ...(codes && shown.looks && { looks: true as const }), key })
+    if (direct && command.type === "thread.start" && command.runner && command.project && (coder?.offered || draft.runner?.plan)) {
+      rememberFolder(command, project, current.sent ? undefined : coder)
+    }
     if (personal && !chatReceipts.get(command)?.timedOut) chatReceipts.set(command, {
       retry: Boolean(current.sent), expires: command.at === undefined ? undefined : command.at + WORDS_MAX_AGE_MS,
       settle: (accepted) => {

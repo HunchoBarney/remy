@@ -9,6 +9,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { Refused } from "@/work/core"
 import { coders, NO_CODER } from "@/work/from-core"
+import { startFolders } from "@/work/start-folder"
 import { MockWork } from "@/work/mock"
 import type { Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
@@ -728,4 +729,41 @@ it.each(["changed", "reopened", "missing"])("does not confirm a %s checkout by m
   await h.press("Send")
   expect(h.run).toHaveBeenCalledTimes(1)
   expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.start", agent: "remy", project: "demo", runner: "mac", text: review })
+})
+
+it("binds Chat to the reviewed folder before a delayed refusal, not to the next offer", async () => {
+  const h = await open(reply, checkout(folderId))
+  let refuse!: (error: Error) => void
+  h.run.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+  await prepare(h)
+  await act(async () => startButton().click())
+  const [command] = h.run.mock.calls[0]
+  await h.now(checkout(nextId))
+  expect(startFolders.get(command)).toBe(folderId)
+  expect(localStorage.getItem(WORDS_KEY)).not.toContain(folderId)
+  await act(async () => refuse(new Refused("Choose again", "refused")))
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  expect(h.run).toHaveBeenCalledTimes(1)
+})
+
+it.each([false, true])("does not retarget an unanswered New chat press (reloaded: %s)", async (reload) => {
+  let h = await open(newChat, checkout(folderId))
+  await pickDemo(h)
+  h.run.mockRejectedValueOnce(new Error("No answer"))
+  await h.press("Send")
+  const [command] = h.run.mock.calls[0]
+  expect(startFolders.get(command)).toBe(folderId)
+  expect(JSON.stringify(command)).not.toContain(folderId)
+  h.run.mockClear()
+  if (reload) h = await reopenNewChat(h, checkout(nextId), codeClient)
+  else await h.now(checkout(nextId))
+  expect(h.run).not.toHaveBeenCalled()
+  h.run.mockRejectedValueOnce(new Refused("Choose again", "refused"))
+  await h.press("Send")
+  const [retry] = h.run.mock.calls[0]
+  expect(retry).toEqual(command)
+  expect(startFolders.get(retry)).toBe(reload ? null : folderId)
+  h.run.mockClear()
+  await confirmMac(h)
+  expect(startFolders.get(h.run.mock.calls[0][0])).toBe(nextId)
 })

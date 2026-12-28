@@ -4,6 +4,7 @@ import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import type { Agents } from "./agents.ts";
 import { completedCheckout, unavailable } from "./plan-checkout.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, type Work, wordsOf } from "./work.ts";
+import { pendingFolders } from "./projects.ts";
 
 export const RUNNER = "runner.v1";
 /** How deep runs may start runs: a lead, its helpers and theirs. */
@@ -180,9 +181,11 @@ export class Runners {
     this.hub.change((work) => {
       const about = { kind, name, engines, parallel, folders, pins: kind === "mac" ? pins : undefined, merges: kind === "mac" ? merges : undefined, files, online: true, seen_at: store.now, codex: kind === "mac" && engines.includes("codex") ? codex : undefined };
       const known = store.get("runner", runner);
+      const check = known && kind === "mac" && JSON.stringify(known.folders) !== JSON.stringify(folders) ? pendingFolders(work, runner) : undefined;
       if (known) store.set("runner", known, about);
       else store.add("runner", { id: runner, ...about });
       for (const folder of folders) if (store.firstSeen(runner, folder.folder)) work.placeFolder(runner, folder);
+      check?.();
       for (const run of work.activeRuns()) {
         if (run.runner !== runner || !run.sent) continue;
         const start = held.has(run.id) ? undefined : work.unanswered(run);

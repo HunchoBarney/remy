@@ -9,6 +9,7 @@ import { CORE, CoreSource } from "./core"
 import { atWork, type Entry } from "./model"
 import * as from from "./from-core"
 import { UNSURE } from "./refused"
+import { rememberFolder } from "./start-folder"
 import { WorkStore } from "./store"
 
 const sight = vi.hoisted(() => {
@@ -1370,6 +1371,25 @@ it("tells a start held back here from one the Brain turned down", async () => {
   const other = { ...start, repo: "him/new" }
   await h.store.run(other)
   expect(h.store.failure(other)).toBe("refused")
+})
+
+it("sends the pressed Mac folder across CorePress before another copy replaces it", async () => {
+  const h = await coding()
+  const runner = "dev_pc", project = h.bare
+  const folders = ["bare", "second"].map((folder) => ({ runner, folder, name: "Bare" }))
+  h.core.change(() => { h.core.store.set("runner", h.core.store.need("runner", runner), { folders }) })
+  const start = { type: "thread.start", project, runner, text: "Check the build", agent: "remy", key: crypto.randomUUID() } as const
+  rememberFolder(start, h.read().projects.find((p) => p.id === project), { id: runner, name: "Mac", online: true, kind: "mac", offered: folders })
+  const arrived = vi.fn()
+  h.before((message) => {
+    if (message.type !== "core.change" || message.command.op !== "thread.create") return
+    arrived(message.command.expect_folder)
+    h.elsewhere({ op: "project.update", project, set: { folders: [folders[1]] } })
+  })
+  expect(await h.store.run(start)).toBeUndefined()
+  expect(arrived.mock.calls).toEqual([["bare"]])
+  expect(h.store.failure(start)).toBe("refused")
+  expect(h.core.store.all("thread")).toEqual([])
 })
 
 it("starts no work in another repository than the one he saw", async () => {

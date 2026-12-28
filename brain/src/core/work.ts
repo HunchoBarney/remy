@@ -7,6 +7,7 @@ import { placesOf } from "./places.ts";
 import { Files } from "./files.ts";
 import { firstLine } from "./line.ts";
 import { lastEnd } from "./last-end.ts";
+import { changedStart, FOLDER_CHANGED, pendingFolders, setProject } from "./projects.ts";
 import { Plans } from "./plans.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, isCallThread, isOpen, neverBegan, NEXT, recordingCall, REMY_AGENT } from "./states.ts";
 import { botProblem, requireRoute, retryFolder, retryPolicy, routeProblem, subscriptionWork } from "./subscription.ts";
@@ -385,9 +386,16 @@ export class Work {
   /** Stops a run whose start wasn't answered. Once its device says it has stopped, the same work is queued as a new run, so whether it may start is decided anew. If it did all of it before that, that's it. */
   again(run: Run): void {
     if (run.retry) return void this.stopRuns([run.id]);
+    if (changedStart(this, run)) return this.stopForFolder(run);
     const added = this.store.ordersFor(run.id).flatMap((command) => (command.op === "message" && !command.instruction ? [command] : []));
     this.stopRuns([run.id]);
     this.store.setBody(nextOf(run.id), JSON.stringify([this.store.body(run.id), added.map(({ command, text }) => [command, text])]));
+  }
+
+  stopForFolder(run: Run): void {
+    if (run.stopping) this.store.setBody(nextOf(run.id), "");
+    else this.stopRuns([run.id]);
+    this.store.set("run", this.store.need("run", run.id), { reason: FOLDER_CHANGED });
   }
 
   /** Whether the work of a run that is stopping goes on as a new run. */
@@ -534,6 +542,7 @@ export class Work {
     if (ended) this.reviews.delete(name);
     const next = ended && state === "stopped" ? store.body(nextOf(name)) : "", yes = store.body(yesTo(name)), took = back || Boolean(store.body(backOf(name)));
     if (next) reason = AGAIN;
+    else if (state === "stopped" && run.stopping && run.reason === FOLDER_CHANGED) reason = FOLDER_CHANGED;
     if (state === "done" && run.issue) reason = issueOutcome(store, run, reason);
     const moved = store.set("run", run, {
       state, reason, ...(runner ? { runner } : {}), ...(usage ? { usage } : {}), ...(cut && !next ? { cut } : {}), lost: undefined,
@@ -1064,19 +1073,15 @@ export class Work {
   }
 
   createProject({ name, prefix, repos = [], folders = [] }: ProjectDraft): Project {
+    const check = folders.length ? pendingFolders(this) : undefined;
     moveFolders(this.store, undefined, folders);
+    check?.();
     return this.store.add("project", { id: id("prj"), name, prefix: projectPrefix(this.store, prefix ?? name, prefix !== undefined), repos, folders });
   }
 
   updateProject(name: string, set: Cleared<ProjectDraft & { archived: true }>, expect?: number): Project {
     const project = this.current("project", name, expect);
-    const changed = listed(cleared<Project>(set), "repos", "folders");
-    if ("name" in changed && !changed.name) delete changed.name;
-    if (changed.prefix && changed.prefix !== project.prefix) changed.prefix = projectPrefix(this.store, changed.prefix, true);
-    else delete changed.prefix;
-    moveFolders(this.store, name, changed.folders ?? []);
-    if (changed.folders) for (const { runner, folder } of project.folders) this.store.firstSeen(runner, folder);
-    return this.store.set("project", project, changed);
+    return setProject(this, project, listed(cleared<Project>(set), "repos", "folders"));
   }
 
   createContact(draft: ContactDraft): Contact {
