@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { useRef, useState, type ReactNode } from "react"
 import { CircleDot, Folder, MessageCircle, NotebookText, SquarePen, UserRoundPlus } from "lucide-react"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { ContactSearch } from "@/components/contact-search"
@@ -22,13 +22,14 @@ const question = (text: string) => /\?$|^(who|what|when|where|why|how|which)\b\S
 const matches = (value: string, search: string, found?: string[]) => (found?.length || (" " + value).toLowerCase().includes(" " + search.trim().toLowerCase()) ? 1 : 0)
 
 /** One search over everything, and every command. */
-export function Palette({ open, onOpenChange, route, stop, dock, feedback, land }: { open: boolean; onOpenChange: (open: boolean) => void; route: Route; stop: () => void; dock: () => void; feedback: () => void; land: () => void }) {
+export function Palette({ open, microphone, onOpenChange, route, stop, dock, feedback, land }: { open: boolean; microphone?: ReactNode; onOpenChange: (open: boolean) => void; route: Route; stop: () => void; dock: () => void; feedback: () => void; land: () => void }) {
   const work = useWork()
   const run = useRun()
   const client = useClient()
   const { resolvedTheme, setTheme } = useTheme()
   const { facts, turns, learning, appOnly, paused, settings } = useRemyState()
   const { notes } = useNotebook()
+  const input = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState("")
   // Empty each time it opens, not as it closes, or the whole list flashes up while it goes.
   const [was, setWas] = useState(open)
@@ -62,7 +63,14 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, land 
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange} title="Search Remy" description="Find anything, or run a command" className="sm:max-w-[620px]">
       <Command filter={matches} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) { e.preventDefault(); if (q) void ask() } }}>
-        <CommandInput placeholder="Search or ask Remy" value={query} onValueChange={setQuery} />
+        <div className="flex items-center">
+          <div className="min-w-0 flex-1"><CommandInput ref={input} placeholder="Search or ask Remy" value={query} onValueChange={setQuery} /></div>
+          {microphone && (
+            <div className="shrink-0 pt-1 pr-1" onKeyDown={(e) => { if (e.key === "Enter") e.stopPropagation() }} onClick={() => input.current?.focus()}>
+              {microphone}
+            </div>
+          )}
+        </div>
         <CommandList className="max-h-[min(440px,60vh)] scroll-pb-11">
           <CommandEmpty>No matches</CommandEmpty>
           {question(q) && asks}

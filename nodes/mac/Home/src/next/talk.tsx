@@ -92,8 +92,8 @@ function useSpeech(route: Route) {
   }, [next, dock, route])
 }
 
-/** The open microphone, first in the bar on every area: what it is doing, his words as he says them, and the way to close it. */
-export function OpenMicrophone({ route }: { route: Route }) {
+/** The open microphone, in the bar or Search: what it is doing, his words as he says them, and the way to close it. */
+export function useOpenMicrophone(route: Route) {
   useSpeech(route)
   const client = useClient()
   const { voice, errors } = useRemyState()
@@ -103,12 +103,23 @@ export function OpenMicrophone({ route }: { route: Route }) {
     toast.error(errors.composer)
     client.clearError("composer")
   }, [client, errors.composer])
+  const [closing, setClosing] = useState(false)
+  useEffect(() => {
+    if (!closing) return
+    if (!talking || errors.composer) { setClosing(false); return }
+    const retry = setTimeout(() => setClosing(false), 5_000)
+    return () => clearTimeout(retry)
+  }, [closing, talking, errors.composer])
   if (!talking || voice.state === "standby") return null
+  const close = () => {
+    setClosing(true)
+    client.send({ type: "voice.stop" }, "composer")
+  }
   return (
     <div role="group" aria-label="Microphone open" className="flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-coral pr-0.5 pl-2 text-small font-medium text-white">
       <Mic aria-hidden className="size-3.5 shrink-0" strokeWidth={2.25} />
       <span aria-live="polite" className="max-w-64 truncate max-[1000px]:sr-only">{newest(voice.partial.trim()) || doing[voice.state]}</span>
-      <Button size="icon-xs" variant="ghost" aria-label="Close microphone" title="Close microphone" onClick={() => client.send({ type: "voice.stop" }, "composer")} className="rounded-full text-white hover:bg-white/20 hover:text-white"><X strokeWidth={2.5} /></Button>
+      <Button size="icon-xs" variant="ghost" aria-label="Close microphone" title="Close microphone" disabled={closing} onClick={close} className="rounded-full text-white hover:bg-white/20 hover:text-white"><X strokeWidth={2.5} /></Button>
     </div>
   )
 }
