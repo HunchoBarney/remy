@@ -17,7 +17,7 @@ import { canQueue, Outbox, transient, type Mutation } from "./outbox"
 import { printedBy } from "./printed"
 import { OFFLINE, Refused, UNSURE } from "./refused"
 import { Seen } from "./seen"
-import type { WorkSource } from "./store"
+import type { ArchiveHistory, WorkSource } from "./store"
 
 export { CORE, Refused }
 
@@ -272,6 +272,44 @@ export class CoreSource implements WorkSource {
   helpers = (thread: string) => this.copy.helpers(thread, this.get).then(() => { this.changed(); this.persist() })
   away = async () => {
     for (let cursor: string | undefined, more = true; more; more = Boolean(cursor)) cursor = await this.list({ op: "list", kind: "thread", archived: true, limit: 200, cursor })
+  }
+  archiveHistory = async (log: string, signal?: AbortSignal): Promise<ArchiveHistory> => {
+    const { copy } = this
+    const check = () => {
+      const thread = copy.get("thread", log)
+      if (signal?.aborted || copy !== this.copy || !this.synced || !thread?.project || !thread.archived) throw new Refused("This archived conversation isn’t available.")
+    }
+    check()
+    const reply = await this.get({ op: "read", kind: "thread", id: log })
+    check()
+    const history = new Copy()
+    history.apply(reply.changes)
+    const thread = history.get("thread", log)
+    if (!thread?.project || !thread.archived) throw new Refused("This archived conversation isn’t available.")
+    const page = async (batch: CoreEvent[], more: boolean, later: CoreEvent[] = []): Promise<ArchiveHistory> => {
+      const missing = [...new Set(batch.flatMap(({ body }) => body.type === "result" && !history.has("result", body.result) ? [body.result] : []))]
+      for (let i = 0; i < missing.length; i += 4) {
+        await Promise.all(missing.slice(i, i + 4).map(async (id) => {
+          const result = await this.get({ op: "read", kind: "result", id }).catch(() => undefined)
+          check()
+          history.apply(result?.changes?.filter((c) => c.kind === "result" && "object" in c && c.object.id === id && c.object.thread === log))
+        }))
+        check()
+      }
+      const events = [...batch, ...later]
+      const visible = events.map((event): CoreEvent => event.body.type === "result" && history.get("result", event.body.result)?.thread !== log
+        ? { ...event, body: { type: "changed", what: "This result isn’t available." } } : event)
+      return {
+        entries: from.entries(visible, thread.agent, history, []),
+        earlier: more && batch.length ? async () => {
+          check()
+          const older = await this.get({ op: "events", log, before: batch[0].seq })
+          check()
+          return page(older.events ?? [], Boolean(older.more), events)
+        } : undefined,
+      }
+    }
+    return page(reply.events ?? [], Boolean(reply.more))
   }
   older = () => {
     const { past } = this
@@ -601,6 +639,7 @@ export class CoreSource implements WorkSource {
       const { features } = this.client.state
       this.drop(({ message, chat, planSave }) => {
         if (planSave || expiredReply(chat)) return true
+        if (message.type === "core.change" && message.command.op === "run.stop" && "scope" in message.command) return true
         if (message.type === "core.change" && message.command.op === "issue.comment") {
           return !message.command.post || this.commentTarget(message.command.issue) !== message.command.post.discussion
         }

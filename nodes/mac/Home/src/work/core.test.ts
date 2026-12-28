@@ -842,6 +842,82 @@ it("pins a chat, and puts one away with its helpers until he brings it back", as
   expect(h.read().archived).toEqual([])
 })
 
+it("reads archived history and earlier messages without opening a live log or changing the thread", async () => {
+  const h = await open()
+  const { archived, active } = h.core.change((work) => {
+    const project = work.createProject({ name: "Harbour library" }).id
+    const archived = work.createThread({ project, title: "Return slots" }).id
+    const active = work.createThread({ project, title: "Return slots" }).id
+    for (let i = 1; i <= 52; i++) work.say(archived, "Note " + i, "me")
+    return { archived, active }
+  }).value
+  h.elsewhere({ op: "thread.update", thread: archived, set: { archived: true } })
+  await h.connect()
+  await h.source.away()
+  await settle()
+  const mark = h.mac.sent.length
+  const before = h.core.store.need("thread", archived)
+  await expect(h.source.archiveHistory(active)).rejects.toThrow("isn’t available")
+  const recent = await h.source.archiveHistory(archived)
+  expect(recent.entries).toHaveLength(50)
+  expect(recent.entries[0]).toMatchObject({ text: "Note 3" })
+  const all = await recent.earlier!()
+  expect(all.entries).toHaveLength(52)
+  expect(all.entries[0]).toMatchObject({ text: "Note 1" })
+  expect(all.entries.at(-1)).toMatchObject({ text: "Note 52" })
+  expect(all.earlier).toBeUndefined()
+  expect(h.mac.sent.slice(mark).filter(({ type }) => type === "core.watch" || type === "core.change")).toEqual([])
+  expect(h.source.entries(archived)).toBeUndefined()
+  expect(h.core.store.need("thread", archived)).toEqual(before)
+  expect(h.read().archived?.map(({ id }) => id)).toEqual([archived])
+})
+
+it("fills archived result events beyond the latest 50 records without borrowing another thread’s result", async () => {
+  const h = await open()
+  const id = (i: number) => "res_" + String(i).padStart(3, "0")
+  const thread = h.core.change((work) => {
+    const project = work.createProject({ name: "Harbour library" }).id
+    const thread = work.createThread({ project, title: "Return slots" }).id
+    const other = work.createThread({ project, title: "Shelves" }).id
+    const { store } = h.core
+    for (let i = 1; i <= 52; i++) store.add("result", { id: id(i), thread, kind: "note", title: "Report " + i })
+    store.add("result", { id: "res_other", thread: other, kind: "note", title: "Unrelated report" })
+    const append = (result: string) => store.append(thread, { type: "result", result })
+    append(id(1))
+    append("res_removed")
+    append("res_other")
+    for (let i = 3; i <= 52; i++) append(id(i))
+    append(id(2))
+    return thread
+  }).value
+  h.elsewhere({ op: "thread.update", thread, set: { archived: true } })
+  await h.connect()
+  await h.source.away()
+  await settle()
+  const mark = h.mac.sent.length
+  const controller = new AbortController()
+  const recent = await h.source.archiveHistory(thread, controller.signal)
+  expect(recent.entries).toHaveLength(50)
+  expect(recent.entries.at(-1)).toMatchObject({ kind: "made", title: "Report 2" })
+  h.hold()
+  const abandoned = recent.earlier!()
+  controller.abort()
+  h.release()
+  await expect(abandoned).rejects.toThrow("isn’t available")
+  const reads = () => h.mac.sent.slice(mark).flatMap((m) => m.type === "core.get" && m.query.op === "read" && m.query.kind === "result" ? [m.query.id] : [])
+  expect(reads()).toEqual([id(2)])
+  const reopened = await h.source.archiveHistory(thread)
+  const all = await reopened.earlier!()
+  expect(all.entries).toHaveLength(54)
+  const missing = { kind: "notice", text: "This result isn’t available." }
+  expect(all.entries.slice(0, 4)).toMatchObject([{ kind: "made", title: "Report 1" }, missing, missing, { kind: "made", title: "Report 3" }])
+  expect(all.entries.at(-1)).toMatchObject({ kind: "made", title: "Report 2" })
+  expect(all.earlier).toBeUndefined()
+  expect(reads()).toEqual([id(2), id(2), id(1), "res_removed", "res_other"])
+  expect(h.mac.sent.slice(mark).filter(({ type }) => type !== "core.get")).toEqual([])
+  expect(h.source.entries(thread)).toBeUndefined()
+})
+
 /** A goal at work on his Mac with one helper that works for it. */
 const goal = async () => {
   const h = await open()
@@ -3669,4 +3745,44 @@ it("shows a plan's files, and sends which task gets which", async () => {
   const was = h.read().plans![0].pieces
   await h.store.run({ type: "plan.update", plan: id!, was, pieces: [{ ...was[0], files: [file.id] }] })
   expect(h.core.store.need("plan", id!).pieces[0].files).toEqual([file.id])
+})
+
+it("never resends a picked Stop after a lost reply or guesses that an ended run confirmed", async () => {
+  const h = await open()
+  const features = [CORE, "run.stop.picked"]
+  await h.connect(features)
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const threads = [await h.start("Write", { project }), await h.start("Read", { project })]
+  const ids = threads.map((thread) => h.runOf(thread).id)
+  h.core.change((work) => {
+    for (const thread of threads) {
+      work.dispatch(h.runOf(thread))
+      work.moveRun(h.runOf(thread).id, "running")
+    }
+  })
+  await vi.waitFor(() => expect(h.read().workers?.filter((one) => !one.queued)).toHaveLength(2))
+  const scope = h.read().workers!.map(({ id, revision }) => ({ id, revision, picked: true as const }))
+  const stop = () => h.store.run({ type: "stop.picked", project, scope })
+  const presses = () => h.mac.sent.filter((m) => m.type === "core.change" && m.command.op === "run.stop")
+  h.hold()
+  const lost = stop()
+  h.take()
+  h.drop()
+  h.release()
+  expect(await lost).toBeUndefined()
+  expect(await stop()).toEqual({ unreached: true })
+  await h.connect([CORE])
+  expect(h.read().workers).toBeUndefined()
+  expect(await stop()).toEqual({ unreached: true })
+  h.drop()
+  await h.connect(features)
+  expect(presses()).toHaveLength(1)
+  const pending = stop()
+  await vi.waitFor(() => expect(h.runOf(threads[0]).stopping).toBe(true))
+  h.core.change((work) => {
+    work.moveRun(ids[0], "stopped")
+    work.moveRun(ids[1], "done")
+  })
+  expect(await pending).toEqual({ unconfirmed: [ids[1]] })
+  expect(presses()).toHaveLength(2)
 })

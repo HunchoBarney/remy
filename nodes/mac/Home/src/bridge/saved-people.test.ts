@@ -494,3 +494,41 @@ it("opens as if nothing was saved when the copy can't be read or there is no roo
   full.mockRestore()
   expect(disk()).toBeNull()
 })
+
+it.each([0, 8, 2048])("does not rebuild saved People during Home activity with %i contacts", count => {
+  const home = open()
+  const fixture = Array.from({ length: count }, (_, i) => {
+    const id = String(i).padStart(4, "0")
+    return saved(id, "Fixture Contact " + id, "fixture-" + id + "@example.test")
+  })
+  home.client.contacts.keep(fixture)
+  vi.advanceTimersByTime(1100)
+  expect(home.names()).toHaveLength(count)
+  const shown = home.people.snapshot()
+  const previous = disk()
+  const notify = vi.fn()
+  const unsubscribe = home.people.subscribe(notify)
+  const writes = vi.spyOn(localStorage, "setItem")
+  const removes = vi.spyOn(localStorage, "removeItem")
+  const sent = home.sent.length
+  for (let burst = 0; burst < 3; burst++) {
+    for (let step = 0; step < 4; step++) {
+      const id = "step-" + (burst * 4 + step)
+      home.push({ type: "activity", item: { id, at: Date.now(), app: "remy", text: "Synthetic work " + id, undoable: false } })
+    }
+    vi.advanceTimersByTime(1100)
+  }
+  const changedDisk = [...writes.mock.calls, ...removes.mock.calls].filter(([key]) => key === PEOPLE_KEY)
+  writes.mockRestore()
+  removes.mockRestore()
+  unsubscribe()
+  expect(home.client.state.activity).toHaveLength(12)
+  expect(home.people.snapshot()).toBe(shown)
+  expect(notify).not.toHaveBeenCalled()
+  expect(changedDisk).toEqual([])
+  expect(disk()).toBe(previous)
+  expect(home.sent.slice(sent).filter(m => m.type === "contacts.mac" || m.type === "contacts.photo" || m.type === "contacts.messages" || (m.type === "feed.get" && m.contacts))).toEqual([])
+  home.client.contacts.keep([...fixture, saved("late", "Fixture Contact Late", "late@example.test")])
+  expect(home.names()).toHaveLength(count + 1)
+  expect(disk()).toContain("late@example.test")
+})

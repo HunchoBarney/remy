@@ -4,7 +4,7 @@ import type { About, Contact, ContactDraft, CoreCommand, CoreOutbound, CoreQuery
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import type { Carrier } from "./carry"
 import type { Copy } from "./copy"
-import { PLAN, TELL } from "./features"
+import { PLAN, STOP_PICKED, TELL } from "./features"
 import * as from from "./from-core"
 import { cantCode, draftOf, samePieces, withRepo, type Answer, type Command, type FileInfo, type IssuePatch, type PlanDraftPiece, type Work } from "./model"
 import { Refused, UNSURE } from "./refused"
@@ -122,6 +122,16 @@ export class CorePress {
       }
       case "plan.delete": return this.remove({ op: "plan.delete", plan: command.plan, everything: command.everything }, command.undone)
       case "pull.merge": await this.host.change({ op: "pull.merge", thread: command.thread, url: command.url }); return {}
+      case "stop.picked": {
+        const work = this.host.read()
+        if (!this.host.features.includes(STOP_PICKED) || work.offline || work.syncing || work.loading) return { unreached: true }
+        const { project, scope } = command
+        const reply = await this.host.change({ op: "run.stop", project, scope }, undefined, STOP_MS)
+        if (!reply.unconfirmed) return { unreached: true }
+        await this.stopped(reply.unconfirmed)
+        if (!this.host.current()) return { unreached: true }
+        return { unconfirmed: scope.filter(({ id }) => copy.get("run", id)?.state !== "stopped").map(({ id }) => id) }
+      }
       case "stop": {
         const reply = await this.host.change(command.thread ? { op: "run.stop", thread: command.thread } : { op: "run.stop", all: true }, undefined, STOP_MS).catch((error) => {
           if (error instanceof Refused && (!error.code || error.code === "unsent") && this.host.current()) return undefined

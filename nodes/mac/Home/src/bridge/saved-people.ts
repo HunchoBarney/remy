@@ -216,7 +216,7 @@ class SavedPeople {
   private check = () => {
     const { apps, reading, errors, settings, connection, loaded, stale, features } = this.client.state
     const { status, saved, work, meetings, sent } = this.client.contacts.snapshot()
-    const from = [this.client.contacts.people(apps), status, saved, work, meetings, sent, apps, reading, errors, settings, connection, loaded, stale, features]
+    const from = [this.client.contacts.people(apps), status, saved, work, meetings, sent, apps, reading, errors, settings, connection, loaded.apps, stale, features]
     if (from.some((part, i) => part !== this.from[i])) this.update(from)
   }
 

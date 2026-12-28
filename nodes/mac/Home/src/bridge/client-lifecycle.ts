@@ -2,8 +2,9 @@ import { toast } from "sonner"
 import { CALENDAR_MAX_AGE_MS } from "./snapshot"
 import { CONNECT_MS, FIRST_CONNECT_MS, SNOOZE_UNDO_MS, type ClientHost } from "./client-state"
 import { followFeedReading } from "./client-connections"
+import type { SourceCheck } from "./types"
 
-export function applyTargetFailure(host: ClientHost, target: string, error: string) {
+export function applyTargetFailure(host: ClientHost, target: string, error: string, checks?: SourceCheck[]) {
   const { client, session } = host
   if (target === "load-grid") client.grid.stopped()
   const s = client.state
@@ -18,9 +19,15 @@ export function applyTargetFailure(host: ClientHost, target: string, error: stri
   if (target === "load-year") host.year.stopped()
   if (target === "load-history") session.historyUpdates = undefined
   if (target === "tv") host.clearTvRequest()
-  if (target === "load-feed") followFeedReading(host, [], ["feed"])
+  const feedCheckFailure = target === "load-feed" ? {
+    results: s.checks.filter(check => check.channel === "feed" && checks?.some(source =>
+      source.slug === check.slug && source.key === check.key && source.status === check.status && source.checked_at === check.checked_at)),
+    attempts: s.connectingApps,
+  } : undefined
+  if (feedCheckFailure) followFeedReading(host, [], ["feed"])
   host.set({
     errors: { ...s.errors, [target]: error },
+    ...(feedCheckFailure && { feedCheckFailure }),
     ...(target === "load-earlier" ? { loadingHistory: false } : {}),
     ...(target === "catalog" && s.catalog ? { catalog: { ...s.catalog, loading: false } } : {}),
     ...(target === "tv" ? { tv: { ...s.tv, scanning: false, pairing: null } } : {}),

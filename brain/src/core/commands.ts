@@ -6,7 +6,7 @@ import { CoreError } from "./store.ts";
 import { MAX_GOAL, MAX_PIECES, MAX_PIECE_WORDS } from "./plans.ts";
 import { retryFolder, retryPolicy } from "./subscription.ts";
 import { deleteProject } from "./projects.ts";
-import { isOpen, MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
+import { isActive, isOpen, MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
 
 /** The most a contact's picture may take, as a data URL. */
 const MAX_PHOTO = 120_000;
@@ -176,6 +176,7 @@ const command = z.union([
   z.strictObject({ op: z.literal("plan.rename"), plan: id, expect, title: line(200) }),
   z.strictObject({ op: z.literal("plan.delete"), plan: id, everything: on.optional() }),
   z.strictObject({ op: z.literal("pull.merge"), thread: id, url }),
+  z.strictObject({ op: z.literal("run.stop"), project: id, scope: z.array(z.strictObject({ id, revision: z.number().int().nonnegative(), picked: on.optional() })).min(2).max(24) }),
   z.strictObject({ op: z.literal("run.stop"), run: id }),
   z.strictObject({ op: z.literal("run.stop"), thread: id }),
   z.strictObject({ op: z.literal("run.stop"), all: on }),
@@ -210,6 +211,30 @@ const expectFit = (work: Work, { runner }: Run, files: readonly CoreFile[]) => {
   const why = work.files.unfit(runner, files);
   if (why) throw new CoreError("refused", why);
 };
+
+function stopPicked(work: Work, { project, scope }: Extract<CoreCommand, { op: "run.stop"; project: string }>): Outcome {
+  const { store } = work;
+  const picked = scope.filter((one) => one.picked).map((one) => one.id);
+  const expected = new Map(scope.map((one) => [one.id, one]));
+  if (picked.length < 2 || expected.size !== scope.length) throw new CoreError("invalid", "Choose at least two different workers.");
+  const changed = new CoreError("conflict", "The work changed. Check who’s running and choose again.");
+  if (store.need("project", project).archived) throw changed;
+  const affected = new Map<string, Run>();
+  for (const id of picked) {
+    const run = store.get("run", id);
+    if (!run || run.state !== "running" || !run.sent) throw changed;
+    affected.set(id, run);
+    for (const child of work.under(id)) if (isActive(child)) affected.set(child.id, child);
+  }
+  if (expected.size !== affected.size) throw changed;
+  const asking = new Set(store.all("request", { state: ["open"] }).map((request) => request.run));
+  for (const run of affected.values()) {
+    if (expected.get(run.id)?.revision !== run.revision || store.need("thread", run.thread).project !== project ||
+      run.stopping || run.lost || run.merge || run.scheduled || run.state === "needs_you" || asking.has(run.id) ||
+      (!run.sent && run.state !== "queued") || (run.sent && !store.get("runner", run.runner ?? "")?.online)) throw changed;
+  }
+  return { unconfirmed: work.stopRuns(picked, true).map((run) => run.id) };
+}
 
 /** `run`: the agent's run that asks, when it isn't him. */
 export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | "agent" = "me"): Outcome {
@@ -280,6 +305,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "file.delete": work.files.remove(command.file); return {};
     case "pull.merge": return { made: work.merge(command.thread, command.url).id };
     case "run.stop": {
+      if ("scope" in command) return stopPicked(work, command);
       /** A thread's finished runs count too: what they started may still be going. */
       const runs = "run" in command ? [command.run] : "thread" in command ? work.stopsWith(command.thread) : work.activeRuns().map((run) => run.id);
       return { unconfirmed: work.stopRuns(runs, "run" in command || undefined).map((run) => run.id) };

@@ -62,7 +62,7 @@ export type FeedKind = "reply" | "mention" | "review" | "assigned" | "due" | "in
 /** A sender he has told Remy about twice: their mail needs him, or it doesn't. */
 export interface TaughtSender { /** The mailbox he taught it in, as mail ids start. */ box: string; connection_key?: string; app: string; id: string; name: string; needs: boolean }
 /** One conversation in his inbox, whether or not it needs him. */
-export interface MailRow extends FeedItem { mail_kind: string; matters: boolean; unread?: true; answered?: true; can_reply?: true; needed?: "said" | "sender"; /** He put it off, marked it done or answered it from Remy. */ dealt?: true }
+export interface MailRow extends FeedItem { mail_kind: string; matters: boolean; unread?: true; answered?: true; can_reply?: true; asks?: true; needed?: "said" | "sender"; /** He put it off, marked it done or answered it from Remy. */ dealt?: true }
 /** The version of his own unsent reply that a reply from Home is (`saved`, and `edited` once he changed it here), or that he saw and is answering over (`over`). */
 export type { GmailReview }
 export type ReviewReply = { item: string; text: string; seen?: string[] } & ReplyBase

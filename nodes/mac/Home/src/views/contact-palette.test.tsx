@@ -83,3 +83,45 @@ it("finds someone only met in his calendar from ⌘K, without People having been
   push({ type: "calendar", id, from, to, calendars: [{ id: "cal", name: "Work", source: "googlecalendar", color: "", writable: true, shown: true }], events: [event] } as Inbound)
   await vi.waitFor(() => expect([...document.querySelectorAll("[cmdk-item]")].map((item) => item.textContent).join()).toContain("Priya Shah"), { timeout: 5000 })
 }, 20_000)
+
+it("updates People results in an open search and cannot select a retired mailbox's suggestion", async () => {
+  let receive: (message: Inbound) => void = () => {}
+  const client = new RemyClient({ send: () => {}, subscribe: listener => { receive = listener; return () => {} } })
+  client.start()
+  const apps = [{
+    slug: "gmail", name: "Gmail", status: "connected" as const,
+    accounts: ["a", "b"].map(key => ({ key, account: key + "@owner.example.test", status: "connected" as const })),
+  }]
+  act(() => {
+    receive({ type: "connection", state: "online" })
+    receive({ type: "apps", apps })
+  })
+  const a = { id: "gmail:a:thread", app: "gmail", at: 1, title: "Synthetic thread A", name: "cedar.a@example.test", handle: "cedar.a@example.test" }
+  const b = { id: "gmail:b:thread", app: "gmail", at: 2, title: "Synthetic thread B", name: "Cedar Bravo", handle: "cedar.b@example.test" }
+  const names = [{ ...a, name: "Cedar Alpha" }]
+  client.contacts.update([a], names)
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  act(() => root.render(<TooltipProvider><RemyProvider client={client}><Shell native={false} /></RemyProvider></TooltipProvider>))
+  unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+  key("k", true)
+  const input = document.querySelector<HTMLInputElement>("[cmdk-input]")!
+  act(() => {
+    input.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Cedar")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const people = () => [...document.querySelectorAll('[cmdk-item][data-value^="contact "]')].map(row => row.querySelector("span")?.textContent)
+  expect(people()).toEqual(["Cedar Alpha"])
+  act(() => client.contacts.update([a, b], names))
+  expect(people().sort()).toEqual(["Cedar Alpha", "Cedar Bravo"])
+  act(() => {
+    client.contacts.inventory(apps, [{ ...apps[0], accounts: apps[0].accounts.slice(1) }], { slug: "gmail", mailKey: "a" })
+    client.contacts.update([a, b], names)
+  })
+  expect(people()).toEqual(["Cedar Bravo"])
+  await vi.waitFor(() => expect(document.querySelector("[cmdk-item][data-selected=true]")?.textContent).toContain("Cedar Bravo"))
+  await act(async () => key("Enter"))
+  await vi.waitFor(() => expect(el.querySelector("main h2")?.textContent).toBe("Cedar Bravo"))
+  expect(client.contacts.snapshot().focus?.id).toBe("email:cedar.b@example.test")
+})

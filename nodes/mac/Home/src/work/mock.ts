@@ -281,6 +281,7 @@ export class MockWork implements WorkSource {
         })
         return {}
       }
+      case "stop.picked": return { unreached: true }
       case "stop": {
         const ids = new Set<string>()
         const add = (id: string) => { ids.add(id); this.work.threads.filter((t) => t.parent === id).forEach((t) => add(t.id)) }
@@ -315,7 +316,7 @@ export class MockWork implements WorkSource {
     return {}
   }
 
-  private async edit(command: Exclude<Command, { type: `thread.${string}` | `plan.${string}` | "file.delete" | "tell" | "pull.merge" | "stop" | "request.answer" }>, now: number): Promise<Answer> {
+  private async edit(command: Exclude<Command, { type: `thread.${string}` | `plan.${string}` | "file.delete" | "tell" | "pull.merge" | "stop" | "stop.picked" | "request.answer" }>, now: number): Promise<Answer> {
     switch (command.type) {
       case "issue.create": {
         const id = this.id("issue")

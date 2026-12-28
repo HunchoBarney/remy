@@ -8,7 +8,7 @@ import { RemyProvider } from "@/state"
 import { Refused } from "@/work/core"
 import { MockWork } from "@/work/mock"
 import type { Command, Entry, Plan, Request, Thread, Told, Work } from "@/work/model"
-import { WorkProvider, WorkStore, type WorkSource } from "@/work/store"
+import { WorkProvider, WorkStore, type ArchiveHistory, type WorkSource } from "@/work/store"
 import { projectChoice } from "../../nav"
 import { Route, type Place } from "../../route"
 import { agentRows, conversation, goalsOf, sideOpen } from "./goals"
@@ -907,6 +907,42 @@ it("says no goal matches only once every goal was looked through, and never whil
   act(() => other.unmount())
 })
 
+it("reads an archived goal when no work is active and never shows another result's late history", async () => {
+  const doors = task("doors", { title: "Measure the doors", state: "done" })
+  const windows = task("windows", { title: "Measure the windows", state: "done" })
+  const outside = task("chat", { title: "Measure the doors", state: "done", project: undefined })
+  const reads: { id: string; answer: (value: ArchiveHistory) => void; fail: () => void }[] = []
+  Object.assign(source, { archiveHistory: (id: string) => new Promise<ArchiveHistory>((answer, fail) => { reads.push({ id, answer, fail: () => fail(new Error("Offline")) }) }) })
+  const { press, rows, sent, route } = await open([], { plans: [], archived: [doors, windows, outside] }, { area: "code" }, true)
+  await press("Find a goal")
+  const input = document.querySelector<HTMLInputElement>("input[aria-label='Find a goal']")!
+  const find = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const key = (key: string) => act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })) })
+  const history = () => document.querySelector("[role=log][aria-label='Archived conversation']")
+  await find("doors")
+  expect(rows("Archived")).toHaveLength(1)
+  await key("Enter")
+  expect(route.read()).toMatchObject({ page: "archived", id: doors.id })
+  await find("windows")
+  await key("Enter")
+  expect(reads.map((r) => r.id)).toEqual([doors.id, windows.id])
+  await act(async () => reads[0].answer({ entries: [{ id: "late", kind: "notice", at: 1, text: "Wrong history" }] }))
+  expect(history()?.textContent).toContain("Loading conversation…")
+  expect(history()?.textContent).not.toContain("Wrong history")
+  await act(async () => reads[1].fail())
+  expect(history()?.textContent).toContain("Couldn’t load this conversation.")
+  await press("Try again")
+  await act(async () => reads[2].answer({ entries: [{ id: "right", kind: "notice", at: 1, text: "The windows are ready." }] }))
+  expect(history()?.textContent).toContain("The windows are ready.")
+  await key("Escape")
+  expect(rows("Archived")).toEqual([])
+  expect(history()?.textContent).toContain("The windows are ready.")
+  expect(sent()).toEqual([])
+})
+
 it("finds a goal by its name, its team's work or its project, and folds a project but for what waits for him", async () => {
   const threads = [task("a", { title: "Fix the login", state: "done" }), task("b", { title: "Ship the site", state: "needs_you", project: "remy" }), task("c", { title: "Write tests for signing in", parent: "a", state: "done" })]
   await open(threads, { plans: [], requests: [question("b")] })
@@ -925,4 +961,30 @@ it("finds a goal by its name, its team's work or its project, and folds a projec
   expect(goals()).toEqual(["Fix the login"])
   await act(async () => side.querySelector<HTMLButtonElement>("section[aria-label=remy] h3 button")!.click())
   act(() => other.unmount())
+})
+
+it("discards a picked Stop review across an interruption and never retargets a replacement", async () => {
+  const projects = [{ id: "remy", name: "Northstar", key: "NS", repos: [], branch: "main" }]
+  const workers = team().map((t) => ({ id: t.run!, revision: 1, title: t.title, project: "remy", parents: [] as string[], queued: false }))
+  const outside = { ...workers[0], id: "elsewhere", project: "south" }
+  const { now, press, button, sent } = await open(team(), { projects, workers: [...workers, outside] }, undefined, true)
+  const choose = async () => {
+    await press("Stop several")
+    const checks = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type=checkbox]')
+    expect(checks).toHaveLength(3)
+    await act(async () => { checks[0].click(); checks[1].click() })
+    await press("Review selection")
+  }
+  await choose()
+  await now({ offline: true })
+  await now({ offline: false })
+  expect(document.body.textContent).toContain("Connection interrupted")
+  expect(button("Stop 2 workers")!.disabled).toBe(true)
+  await press("Cancel")
+  await choose()
+  await now({ workers: [{ ...workers[0], id: "replacement" }, workers[1], workers[2]] })
+  expect(document.body.textContent).toContain("The work changed")
+  expect(button("Stop 2 workers")!.disabled).toBe(true)
+  await press("Cancel")
+  expect(sent()).toEqual([])
 })
