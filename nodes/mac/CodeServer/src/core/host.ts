@@ -42,7 +42,16 @@ export interface Standing {
   readonly firstPinnedTurn?: string;
 }
 
+export interface BuilderInput {
+  readonly workspace: string;
+  readonly run: string;
+  readonly head: string;
+  readonly finalCommand: string;
+  readonly recoveryTurn: string;
+}
+
 export interface Message {
+  readonly recoveryTurn?: string;
   /** Names it once, also after a restart. */
   readonly commandId?: string;
   readonly text: string;
@@ -85,7 +94,7 @@ export interface Host {
   /** Ends everything the task does. True once nothing of it runs. */
   stop(threadId: string): Promise<boolean>;
   changes(threadId: string): Promise<Changes | undefined>;
-  combine?(folder: string, inputs: readonly { workspace: string; run: string; head: string; finalCommand: string }[]): Promise<string>;
+  combine?(folder: string, inputs: readonly BuilderInput[]): Promise<string>;
   checkout(threadId: string): Promise<{ folder: string; head: string | null } | undefined>;
   diff(threadId: string): Promise<string>;
   /** What there is to see of one thing its agent did, so far if that still goes on. Undefined when the engine doesn't have it. */

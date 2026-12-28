@@ -1,6 +1,6 @@
 import type { FolderCheckout, Plan, PlanInput, PlanPiece, Run, Thread } from "../core-contract.ts";
 import { lastEnd } from "./last-end.ts";
-import { BRAIN_RUNNER } from "./states.ts";
+import { ACTIVE, BRAIN_RUNNER } from "./states.ts";
 import type { CoreStore } from "./store.ts";
 
 type Pin = NonNullable<Thread["pin"]>;
@@ -57,7 +57,9 @@ export function planInput(store: CoreStore, plan: Plan, piece: PlanPiece, manual
   for (const parent of parents) {
     const thread = parent.thread && store.get("thread", parent.thread);
     if (!thread || thread.plan !== plan.id || thread.project !== plan.project || parent.runner !== piece.runner || thread.runner !== piece.runner || thread.agent !== parent.agent) return changed;
-    const id = parent === failed ? lastEnd(store, thread.id)?.id : parent.finished;
+    if (store.all("run", { state: ACTIVE, thread: thread.id }).some((one) => !one.merge)) return changed;
+    const id = lastEnd(store, thread.id)?.id;
+    if (parent !== failed && id !== parent.finished) return changed;
     const run = id && store.get("run", id);
     if (!run || run.thread !== thread.id || run.runner !== piece.runner || run.agent !== parent.agent || run.state !== parent.state ||
         run.stopping || !run.sent || run.started_at === undefined || run.planPlace?.folder !== pin.folder) return changed;

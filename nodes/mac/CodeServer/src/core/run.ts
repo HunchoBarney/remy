@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { ProtocolError } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
@@ -6,9 +7,12 @@ import type { Changes, Host } from "./host.ts";
 import { saidCommand, type Journal } from "./journal.ts";
 import { stepOf } from "./steps.ts";
 import { Writing } from "./writing.ts";
-import { HELPED, askedOf, waitsFor } from "./words.ts";
+import { CUT, HELPED, askedOf, waitsFor } from "./words.ts";
 
+/** T3 takes 120,000 characters in one message. */
+const MESSAGE_CHARS = 115_000;
 const COMMAND_CHARS = 4_000;
+const missing = "Both finished tasks and their commits must be available on this Mac.";
 
 export interface Found {
   readonly changes: Changes | undefined;
@@ -76,12 +80,29 @@ export class Run {
     this.brought = new Brought(context.files, journal.runId, this.work);
   }
 
-  async integrated(runs: ReadonlyMap<string, Run>): Promise<string> {
-    const { host } = this.context;
+  note(runs: ReadonlyMap<string, Run>, taken: number) {
+    const { spec, cut } = this.journal.saved;
+    const first = runs.get(this.work)?.journal.saved.spec;
+    const combined = first?.pair && first.base ? `The combined starting commit is ${first.base}.` : "";
+    const ahead = [combined, spec?.instructions && `How to work:\n${spec.instructions}`, spec?.context && `What this work is about:\n${spec.context}`].filter(Boolean).join("\n\n");
+    this.telling = ahead;
+    const before = [...runs.values()].filter((other) => other.work === this.work).findLast(({ journal }) => journal.saved.gave !== undefined)?.journal.saved.gave;
+    const room = MESSAGE_CHARS - taken - CUT.length;
+    const fits = ahead.length <= room ? ahead : `${ahead.slice(0, Math.max(0, room))}\n[The rest didn't fit.]`;
+    return [ahead !== "" && ahead !== before ? fits : "", cut ? CUT : ""].filter(Boolean).join("\n\n") || undefined;
+  }
+
+  recoveryTurn() {
+    const { runId, saved } = this.journal;
+    const last = saved.said.findLast(({ given }) => given);
+    const identity = [runId, saved.attempts, last && saidCommand(last)];
+    return "turn-" + createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  }
+
+  builders(runs: ReadonlyMap<string, Run>) {
     const spec = this.journal.saved.spec!;
     const { pair, folder } = spec;
-    const missing = "Both finished tasks and their commits must be available on this Mac.";
-    if (!host.combine || !spec.pinned || !folder || pair?.length !== 2 || spec.workspace || spec.includeUncommitted)
+    if (!spec.pinned || !folder || pair?.length !== 2 || spec.workspace || spec.includeUncommitted)
       throw new ProtocolError("stale", missing, { pinRefused: true });
     const inputs = pair.map(({ run, head }) => {
       const source = runs.get(run);
@@ -93,8 +114,15 @@ export class Run {
           saved.spec.runId !== run || (last && !last.given) || first.thread !== saved.spec.thread || first.folder !== folder ||
           receipt?.workspace !== source.work || receipt.folder !== folder || !receipt.head || receipt.head !== head)
         throw new ProtocolError("stale", missing, { pinRefused: true });
-      return { run, head, workspace: source.work, finalCommand: last ? saidCommand(last) : "core:" + run };
+      return { run, head, workspace: source.work, finalCommand: last ? saidCommand(last) : "core:" + run, recoveryTurn: source.recoveryTurn() };
     });
+    return { folder, inputs };
+  }
+
+  async integrated(runs: ReadonlyMap<string, Run>): Promise<string> {
+    const { host } = this.context;
+    const { folder, inputs } = this.builders(runs);
+    if (!host.combine) throw new ProtocolError("stale", missing, { pinRefused: true });
     try {
       return await host.combine(folder, inputs);
     } catch (error) {

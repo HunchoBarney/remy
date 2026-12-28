@@ -378,7 +378,7 @@ export class Adapter extends TurnEngine {
       },
       parked: (commandId) => harness.parked(commandId),
       park: (threadId, words, error) => this.parkMessages(harness, threadId, words, error),
-      next: async (threadId, { commandId, text, ...asked }, review, resumePiece) => {
+      next: async (threadId, { commandId, text, recoveryTurn, ...asked }, review, resumePiece) => {
         await harness.recover();
         return this.ask(threadId, async (task, still) => {
           if (this.activeByThread.has(threadId)) fail("busy", "A turn is already running on this thread.");
@@ -386,7 +386,7 @@ export class Adapter extends TurnEngine {
           confirm();
           // Swift shows nothing of a project he removed, so he couldn't see or stop it here.
           if (!this.offered.has(task.projectId)) fail("stale", "This task's project isn't open in Remy on this computer any more.");
-          return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true, confirm, retry: !!review && !text, resumePiece }));
+          return begun(await this.nextTurn(harness, task, { turnId: recoveryTurn ?? newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true, confirm, retry: !!review && !text, resumePiece }));
         });
       },
       steer: (threadId, commandId, text) =>

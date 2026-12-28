@@ -583,6 +583,11 @@ export abstract class TurnEngine {
     signal?.throwIfAborted();
     try {
       await this.harness?.verifyPin(turn.threadId, turn.turnId, turn.messageId);
+      const task = this.harness?.task(turn.threadId);
+      if (task && this.harness?.needsPin(task, turn.turnId, turn.messageId)) {
+        const pair = this.core?.builders(task.commandId);
+        if (pair) this.harness.builders(pair.folder, pair.inputs);
+      }
     } catch (error) {
       signal?.throwIfAborted();
       this.core?.pinRefused(turn.threadId);

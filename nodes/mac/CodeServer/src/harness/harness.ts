@@ -19,6 +19,7 @@ import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
 import { applyUncommitted, choosePlace, createWorktree, removeWorktree, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
+import type { BuilderInput } from "../core/host.ts";
 import { combinePlanRevisions } from "./planIntegration.ts";
 import { taskCheckout } from "./planCheckout.ts";
 
@@ -343,8 +344,8 @@ export class Harness {
     return this.diffs.read(this.git, this.present(params), text(params.path, "path"), offset);
   }
 
-  async combine(folder: string, inputs: readonly { workspace: string; run: string; head: string; finalCommand: string }[]) {
-    const builders = inputs.map(({ workspace, run, head, finalCommand }) => {
+  builders(folder: string, inputs: readonly BuilderInput[]) {
+    return inputs.map(({ workspace, run, head, finalCommand, recoveryTurn }) => {
       const command = this.state.command("core:" + run);
       const last = this.state.command(finalCommand);
       const task = typeof command?.threadId === "string" && this.task(command.threadId);
@@ -352,8 +353,16 @@ export class Harness {
           !last || last.revoked || last.threadId !== task.threadId || typeof last.turnId !== "string" || task.queue?.length || task.sent?.length) {
         return refuse("unknownBase", "Check both completed tasks in their original folder.");
       }
-      return { task, checkout: { threadId: task.threadId, turnId: last.turnId, head, folder } };
+      const turnId = task.turnId === recoveryTurn ? recoveryTurn : last.turnId;
+      if (task.turnId !== turnId || task.outcome !== "completed" || !task.ready || !task.launched ||
+          task.projectId + "." + task.repository !== folder)
+        return refuse("unknownBase", "Both finished tasks and their original commits must be available in the same project.");
+      return { task, checkout: { threadId: task.threadId, turnId, head, folder } };
     });
+  }
+
+  async combine(folder: string, inputs: readonly BuilderInput[]) {
+    const builders = this.builders(folder, inputs);
     const result = await combinePlanRevisions(this.git, builders);
     if (result.folder !== folder || builders.some(({ task }) => this.task(task.threadId)?.turnId !== task.turnId)) {
       return refuse("unknownBase", "The earlier work changed. Check both tasks before trying again.");

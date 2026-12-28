@@ -11,7 +11,7 @@ import { StaleJournal } from "./journalWrite.ts";
 import { readAll, readOne } from "./printed.ts";
 import { Run, messageOf, type Found } from "./run.ts";
 import { RunLink } from "./runLink.ts";
-import { CLOSED, CUT, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, failedOf } from "./words.ts";
+import { CLOSED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, failedOf } from "./words.ts";
 
 /** How often a run goes on by itself after it was cut off. */
 const ATTEMPTS = 5;
@@ -23,8 +23,6 @@ const RETRY_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
 /** How long a new helper takes at most to answer the Stop that it hears before anything else. */
 const STOP_FIRST_MS = 10_000;
-/** T3 takes 120,000 characters in one message. */
-const MESSAGE_CHARS = 115_000;
 const GO_ON = "Go on.";
 const HELD = "Messages are waiting. Check your ChatGPT plan and model, then retry or discard the messages on this Mac.";
 
@@ -499,7 +497,7 @@ export class CoreRuns {
           continue;
         }
         if (journal.saved.cut) {
-          begin(() => {}, await this.host.next(at.threadId, { text: GO_ON, ...choice }));
+          begin(() => {}, await this.host.next(at.threadId, { text: GO_ON, ...choice, ...(spec.reportCheckout && { recoveryTurn: run.recoveryTurn() }) }));
           continue;
         }
         if (at.outcome === "stopped") return this.end(run, "stopped");
@@ -1104,17 +1102,12 @@ export class CoreRuns {
 
   /** What the agent should know ahead of a message with this many characters. */
   note(threadId: string, taken: number): string | undefined {
-    const run = this.at(threadId);
-    if (!run) return undefined;
-    const { spec, cut } = run.journal.saved;
-    const first = this.runs.get(run.work)?.journal.saved.spec;
-    const combined = first?.pair && first.base ? `The combined starting commit is ${first.base}.` : "";
-    const ahead = [combined, spec?.instructions && `How to work:\n${spec.instructions}`, spec?.context && `What this work is about:\n${spec.context}`].filter(Boolean).join("\n\n");
-    run.telling = ahead;
-    const before = [...this.runs.values()].filter((other) => other.work === run.work).findLast(({ journal }) => journal.saved.gave !== undefined)?.journal.saved.gave;
-    const room = MESSAGE_CHARS - taken - CUT.length;
-    const fits = ahead.length <= room ? ahead : `${ahead.slice(0, Math.max(0, room))}\n[The rest didn't fit.]`;
-    return [ahead !== "" && ahead !== before ? fits : "", cut ? CUT : ""].filter(Boolean).join("\n\n") || undefined;
+    return this.at(threadId)?.note(this.runs, taken);
+  }
+
+  builders(commandId: string | undefined) {
+    const first = commandId?.startsWith("core:") && this.runs.get(commandId.slice(5));
+    if (first && first.journal.saved.spec?.pair) return first.builders(this.runs);
   }
 
   helped(taskId: string, params: Record<string, unknown>) {
