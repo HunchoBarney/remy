@@ -718,26 +718,6 @@ async function waitingOnMac(replace) {
       console.log("Create local review and discard controls fit", width)
     }
     assert.equal(runner.started.filter((one) => one.thread === made).length, 1)
-    if (replace) await page.evaluate(made => {
-      const bridge = window.remy, receive = bridge.receive
-      const pending = []
-      const state = message => message.changes?.find(change => change.kind === "thread" && change.object?.id === made)?.object.state
-      bridge.receive = message => {
-        if (message.type === "core" || message.type === "core.changed") pending.push(message)
-        else receive(message)
-      }
-      window.retryOrder = {
-        states: () => pending.map(state).filter(Boolean),
-        active: () => {
-          while (pending.length && state(pending[0]) !== "failed") receive(pending.shift())
-        },
-        finish: () => {
-          bridge.receive = receive
-          pending.forEach(message => receive(message))
-        },
-        events: [],
-      }
-    }, made)
     await retry.click()
     const sent = await until("no confirmed review", () => runner.started.find((one) => one.thread === made && one.run !== start.run))
     const reviewId = createHash("sha256").update(JSON.stringify([turn, next])).digest("hex")
@@ -750,12 +730,13 @@ async function waitingOnMac(replace) {
       console.log("Create model choice reset after discard; only Retry sent the model and ordered review")
     } else assert.deepEqual(commands, [{ op: "thread.retry", thread: made, review: reviewId }])
     if (!replace) return runner.report(sent.run, { type: "state", state: "done" })
-    runner.report(sent.run, { type: "state", state: "failed", reason: "The selected model is no longer available." })
+    const reason = "The selected model is no longer available."
+    runner.report(sent.run, { type: "state", state: "failed", reason })
     const again = randomUUID()
     await page.evaluate(id => window.holdAgain(id), again)
     await review.getByText(/b is unavailable/).waitFor()
-    await page.waitForFunction(() => window.retryOrder.states().includes("failed"))
-    await until("replacement list never enabled", () => pick.isEnabled())
+    const failure = page.getByRole("log", { name: "Conversation" }).getByText(reason, { exact: true })
+    await until("first retry failure and enabled replacement list never appeared", async () => await failure.isVisible() && await pick.isEnabled())
     assert.equal(await pick.inputValue(), "")
     assert.ok(await retry.isDisabled())
     assert.deepEqual(await review.locator("li span").allTextContents(), [held, "And this."])
@@ -765,27 +746,12 @@ async function waitingOnMac(replace) {
     const presses = () => rig.mac.pageFrames.slice(from).flatMap(({ message }) => ["thread.send", "thread.retry"].includes(message.command?.op) ? [message.command] : [])
     assert.deepEqual(presses(), commands)
     assert.equal(runner.started.filter(one => one.thread === made).length, 2)
-    await retry.evaluate(button => {
-      const order = window.retryOrder
-      order.statesBeforePress = order.states()
-      for (const type of ["mousedown", "mouseup", "click"]) document.addEventListener(type, event => {
-        order.events.push([type, event.target === button, button.disabled])
-        if (type === "mousedown") order.active()
-      }, { capture: true, once: true })
-    })
     await retry.click()
-    console.log("Create controlled retry", await retry.evaluate(button => {
-      const { events, statesBeforePress, finish } = window.retryOrder
-      const disabledAfterPress = button.disabled
-      finish()
-      return JSON.stringify({ statesBeforePress, events, disabledAfterPress })
-    }))
-    await page.getByRole("log", { name: "Conversation" }).getByText("The selected model is no longer available.", { exact: true }).waitFor()
-    console.log("Create after failure", { presses: presses().length, choice: await pick.inputValue(), enabled: await retry.isEnabled() })
     const last = await until("no second reviewed retry", () => runner.started.find(one => one.thread === made && one.run !== start.run && one.run !== sent.run))
     const changed = createHash("sha256").update(JSON.stringify([again, next])).digest("hex")
     assert.deepEqual(presses(), [...commands, { op: "thread.retry", thread: made, review: changed, model: "m" }])
     assert.deepEqual([last.model, last.review, last.text, last.workspace.id], ["m", changed, "", start.run])
+    assert.deepEqual(runner.started.filter(one => one.thread === made), [start, sent, last])
     assert.equal(await box.inputValue(), "What happened?")
     runner.report(last.run, { type: "state", state: "done" })
     console.log("Create second hold showed b missing, m unselected; only a fresh choice and Retry sent the new review on the same workspace")
