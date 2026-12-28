@@ -18,6 +18,7 @@ import { useRun, useWork } from "@/work/store"
 import { Ask, useBoxWords } from "./ask"
 import { agentOf, AppMark, Dot, Face, Since, Pick, stateWords, statusOf, useMinute } from "./bits"
 import { draftBot, isMail } from "./bot-draft"
+import { Lately } from "./bots-lately"
 import { Words } from "./code/issue-card"
 import { DidRow } from "./did"
 import { PullIcon } from "./pane"
@@ -136,10 +137,7 @@ function Everyone({ route }: { route: Route }) {
             </button>
           ))}
         </section>}
-        <section aria-label="Lately">
-          <h3 className="mb-1 px-2 text-small font-semibold">Lately</h3>
-          {work.did.slice(0, 9).map((d) => <DidRow key={d.id} did={d} route={route} />)}
-        </section>
+        <Lately did={work.did} route={route} />
         </div>
       </div>
     </div>
