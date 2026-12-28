@@ -111,6 +111,36 @@ test("Home can surface an approval from the feed alone until a verdict arrives",
   expect(homeDecision(item, { ...late, reply_expected: true }, false, grace + DAY)).toBe("show")
 })
 
+test.each([false, true])("Home uses the same visible preview through grace with or without a matching Mail row (%s)", (withMail) => {
+  const item: FeedItem = { id: "gmail:hash:mom", connection_key: "conn", app: "gmail", kind: "reply", title: "Christmas Eve", snippet: "Are you still coming for Christmas Eve? Dad wants to know if you're bringing the pie. Call", at: now, reply_expected: null }
+  const mail: HomeMailRow = { ...item, snippet: undefined, mail_kind: "person", matters: true }
+  const row = withMail ? mail : undefined
+  const grace = now + MAIL_FALLBACK_MS
+  expect(homeDecision(item, row, false, now)).toBe("pending")
+  expect(homeDecision(item, row, false, grace - 1)).toBe("pending")
+  expect(homeDecision(item, row, false, grace)).toBe("possible")
+  expect(homeDecision(item, row, false, grace + 10_000)).toBe("possible")
+  expect(homeDecision(item, mail, false, grace + 10_000)).toBe("possible")
+  expect(homeDecision(item, { ...mail, reply_expected: true }, false, grace + 10_000)).toBe("show")
+  expect(homeDecision(item, { ...mail, reply_expected: false }, false, grace + 10_000)).toBe("hide")
+  expect(homeDecision(item, { ...mail, mail_kind: "newsletter" }, false, grace + 10_000)).toBe("hide")
+})
+
+test.each([
+  ["Re: Q4 deck", "Hi Sam, The deck reads well. Two things before it goes to the board: slide 7 still says 1"],
+  ["The room map", "FYI: The map is posted at https://example.com/map?room=4"],
+])("Home leaves an informational preview out of Needs you (%s)", (title, snippet) => {
+  const item: FeedItem = { id: "gmail:hash:fyi", connection_key: "conn", app: "gmail", kind: "reply", title, snippet, at: now, reply_expected: null }
+  expect(homeDecision(item, undefined, false, now)).toBe("pending")
+  expect(homeDecision(item, undefined, false, now + MAIL_FALLBACK_MS)).toBe("hide")
+})
+
+test("Home recognizes a question in the middle of a visible preview", () => {
+  const item: FeedItem = { id: "gmail:hash:room", connection_key: "conn", app: "gmail", kind: "reply", title: "Friday rooms", snippet: "Hi Sam, which room works? The map is updated.", at: now, reply_expected: null }
+  expect(homeDecision(item, undefined, false, now)).toBe("pending")
+  expect(homeDecision(item, undefined, false, now + MAIL_FALLBACK_MS)).toBe("possible")
+})
+
 test("Home and Mail share the fallback grace key across mailbox hashes", () => {
   const item: FeedItem = { id: "gmail:hash:maya", connection_key: "conn", app: "gmail", kind: "reply", title: "Hi", at: now, reply_expected: null }
   const mail: HomeMailRow = { ...item, mail_kind: "person", matters: true, asks: true }

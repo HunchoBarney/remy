@@ -68,6 +68,9 @@ for (const [how, options, wait, expected, setup] of [
       await eventually(() => pagedIn(rig), OLDER)
       for (const until = Date.now() + GRACE; Date.now() < until; await settle(500)) assert.equal(await badge(me), expected.length, "The number moved after older mail loaded")
       assert.deepEqual(await needsReply(me), expected)
+      assert.ok(rig.mac.pageFrames.some(({ to, message }) => to === "page" && Array.isArray(message.items) &&
+        message.items.some((item) => item.app === "gmail" && item.title === "Christmas Eve" && item.reply_expected === null &&
+          item.snippet?.startsWith("Are you still coming for Christmas Eve?"))), "The unjudged Home feed carries the visible Christmas Eve question")
       const rows = mailRows(rig)
       for (const [title, asks] of [
         ["Contract redlines, need your OK", false],

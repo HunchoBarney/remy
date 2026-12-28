@@ -265,13 +265,15 @@ it.each(["feed first", "mail first"])("counts only the urgent question after gra
   }
 })
 
-it("shows a possible reply from the feed after grace even if Mail is late, then takes its verdict", async () => {
+it.each(["approval without Mail", "preview without Mail", "preview with Mail"])("uses visible evidence after grace until Mail gives a verdict (%s)", async (scenario) => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
   resetMailFallback()
   try {
-    const approval = mail(64, { id: "gmail:a:approval", connection_key: "conn", title: "Contract redlines, need your OK", reply_expected: null })
+    const preview = scenario !== "approval without Mail"
+    const withMail = scenario === "preview with Mail"
+    const item = mail(64, { id: "gmail:a:decision", connection_key: "conn", title: preview ? "Christmas Eve" : "Contract redlines, need your OK", snippet: preview ? "Are you still coming for Christmas Eve? Dad wants to know if you're bringing the pie. Call" : undefined, reply_expected: null })
     const fyi = mail(65, { id: "gmail:a:finished", connection_key: "conn", title: "FYI: Room layout is finalized", reply_expected: null })
-    const row = { ...approval, mail_kind: "person", matters: true }
+    const row = { ...item, snippet: undefined, mail_kind: "person", matters: true }
     const other = { ...fyi, mail_kind: "person", matters: true }
     const el = await open(undefined, new MockWork("empty"), gmail)
     const needs = () => el.querySelector('main section[aria-label="Needs you"]')!
@@ -279,23 +281,24 @@ it("shows a possible reply from the feed after grace even if Mail is late, then 
     const count = () => [...el.querySelectorAll("[role=navigation] button")].find((item) => item.textContent?.startsWith("Needs you"))!.textContent
     const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
-    await push({ type: "feed", items: [fyi, approval], mail: [other] })
+    await push({ type: "feed", items: [fyi, item], mail: withMail ? [other, row] : [other] })
     expect(needs().textContent).toContain("Checking…")
     await pass(MAIL_FALLBACK_MS - 1)
     expect(decisions()).toEqual([])
     expect(count()).toBe("Needs you")
 
     await pass(1)
-    expect(decisions()).toEqual([approval.id])
+    expect(decisions()).toEqual([item.id])
     expect(count()).toBe("Needs you1")
-    expect(needs().textContent).toContain(approval.title)
+    expect(needs().textContent).toContain(item.title)
+    if (preview) expect(needs().textContent).toContain("Are you still coming for Christmas Eve?")
     expect(needs().textContent).toContain("May need your reply")
 
     await pass(10_000)
-    expect(decisions()).toEqual([approval.id])
+    expect(decisions()).toEqual([item.id])
     expect(count()).toBe("Needs you1")
-    await push({ type: "feed", mail: [other, row] })
-    expect(decisions()).toEqual([approval.id])
+    if (!withMail) await push({ type: "feed", mail: [other, row] })
+    expect(decisions()).toEqual([item.id])
     expect(count()).toBe("Needs you1")
     expect(needs().textContent).toContain("May need your reply")
 
