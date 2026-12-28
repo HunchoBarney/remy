@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, test } from "node:test";
+import { describe } from "node:test";
+import { isolated } from "./isolated.mjs";
 import { agentTools, codexFrames, codexPids, descendants, isAlive, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
 import { plainRepo } from "./repos.mjs";
 
@@ -11,24 +12,22 @@ const RUNS_ON = "[replay:turn_interrupt] Run sleep 30, then answer.";
 const APPROVAL = "[replay:tool_call_read_only_on_request] Create .codex-probe-write-action.txt.";
 const SCENARIOS = "simple,turn_interrupt,tool_call_read_only_on_request,message_steering,plan_questions,subagent_v2,subagent_v2_approval";
 
-const scratches = [];
-const helpers = [];
 // Each test's engines go with it: together they take more memory than a computer has.
-afterEach(async () => {
+const { test, fixture } = isolated(() => ({ helpers: [], scratches: [] }), async ({ helpers, scratches }) => {
   for (const helper of helpers) helper.child.stdin.end();
-  await Promise.all(helpers.splice(0).map((helper) => helper.exited));
-  scratches.splice(0).forEach(removeScratch);
+  await Promise.all(helpers.map((helper) => helper.exited));
+  scratches.forEach(removeScratch);
 });
 const scratch = () => {
   const run = makeScratch();
-  scratches.push(run);
+  fixture().scratches.push(run);
   run.repo = plainRepo(run.root, "project");
   run.worktrees = join(run.root, "worktrees");
   return run;
 };
 const start = async (run, args = [], options = {}) => {
   const helper = startHelper(run, { ...options, env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...options.env }, args: ["--worktrees", run.worktrees, "--user-home", run.home, ...args] });
-  helpers.push(helper);
+  fixture().helpers.push(helper);
   await helper.ok("hello", { protocol: 1 }, 60_000);
   const { projectId } = await helper.ok("project.open", { path: run.repo });
   helper.task = (prompt, params = {}) => helper.ok("turn.start", { prompt, mode: "workspaceWrite", workspace: { projectId }, ...params }, 60_000);
@@ -56,7 +55,7 @@ const until = async (ready, label, interval = 50) => {
   throw new Error(`timed out waiting for ${label}`);
 };
 
-describe("adding to a task", { timeout: 900_000 }, () => {
+describe("adding to a task", { timeout: 900_000, concurrency: 2 }, () => {
   test("a message for a task that is still being made joins its first one", async () => {
     const run = scratch();
     const helper = await start(run);
@@ -958,7 +957,7 @@ test("a helper started while a crashed one's engine still ends waits for that to
   earlier.child.kill("SIGKILL");
   await earlier.exited;
   const helper = startHelper(run, { args: ["--worktrees", run.worktrees] });
-  helpers.push(helper);
+  fixture().helpers.push(helper);
   const greeting = helper.ok("hello", { protocol: 1 }, 60_000);
   await until(() => helper.stderr.includes("already owns"), "the engine to be refused");
   signal("SIGCONT");

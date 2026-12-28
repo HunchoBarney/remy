@@ -5,7 +5,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, afterEach, before, describe, test } from "node:test";
+import { after, before, describe } from "node:test";
+import { isolated } from "./isolated.mjs";
 import { coreBrain, hasCore } from "../../../../runner/test/core-brain.ts";
 import { bundle } from "../build.mjs";
 import { agentTools, codexFrames, codexPids, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
@@ -22,7 +23,6 @@ const picture = () => Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), ran
 const pathsIn = (words) => [...words.matchAll(/^- (".+") \(/gm)].map(([, path]) => JSON.parse(path));
 const skip = !hasCore && "the Brain's core isn't here: install brain's and runner's packages";
 
-const cleanup = [];
 let brainCore;
 let folder;
 before(async () => {
@@ -33,8 +33,8 @@ before(async () => {
 });
 after(() => folder && rmSync(folder, { recursive: true, force: true }));
 // After each test, because every helper has a T3 of its own, and all of them together fill a computer's memory.
-afterEach(async () => {
-  for (const run of cleanup.splice(0).reverse()) await run();
+const { test, fixture } = isolated(() => [], async (cleanup) => {
+  for (const run of cleanup.reverse()) await run();
 });
 
 /** Passes the frames between a helper and the Brain, and saves, answers and repeats nothing. `lose` picks frames that get lost. */
@@ -123,7 +123,7 @@ const setUp = async ({ subscription = false, env = {}, args = [], hub = false, l
     mac.swift.close();
     mac.app = "opening-2";
   };
-  cleanup.push(async () => {
+  fixture().push(async () => {
     await mac.kill();
     await core.down();
     run.server?.close();
@@ -267,7 +267,7 @@ const firstTurn = (mac, task) => {
   return turns[0].params;
 };
 
-describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
+describe("runs of the Brain's core", { skip, timeout: 900_000, concurrency: 2 }, () => {
   test("a managed Mac must offer the matching folder before CoreWire can start the first turn", async () => {
     const mac = await managedMac();
     const { core } = mac;
