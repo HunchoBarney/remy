@@ -183,6 +183,106 @@ test("a schedule due on wake waits for the connected Mac to confirm access and f
   assert.equal(h.asks.length, 0);
 });
 
+const due = Date.parse("2026-05-04T09:00:00Z");
+const day = 24 * 60 * 60_000;
+
+async function sleepingBot(t: TestContext, approval: { ask_first?: true; ask_always?: true } = {}) {
+  t.mock.timers.enable({ apis: ["Date"], now: due - 60_000 });
+  const ready = await setup(t);
+  const { h, runner, bot, plan } = ready;
+  await plan("managed");
+  const schedule = { minute: 9 * 60, time_zone: "UTC" };
+  const { made: agent } = await h.change({ op: "agent.create", agent: { ...bot, ...approval, schedule } });
+  h.core.runners.gone(runner);
+  return { ...ready, agent };
+}
+
+test("returning before the next Brain alarm dispatches once on the chosen Mac", async (t) => {
+  const { h, mac, runner, plan, agent } = await sleepingBot(t);
+  const starts: string[] = [];
+  const hear = mac.hear.bind(mac);
+  mac.hear = (message) => {
+    const orders = message.type === "runner.ready" ? message.commands : message.type === "runner.command" ? [message.command] : [];
+    for (const order of orders) if (order.op === "start") starts.push(order.run);
+    hear(message);
+  };
+  t.mock.timers.setTime(due + 15 * 60_000);
+  await plan("managed");
+  await h.until(() => h.list("run")[0]?.state === "running");
+  h.core.runners.gone(runner);
+  await plan("managed");
+  await h.home.alarm();
+  const [run] = h.list("run");
+  assert.deepEqual([run.agent, run.runner, run.scheduled], [agent, runner, true]);
+  assert.deepEqual(starts, [run.id]);
+  assert.deepEqual([h.list("run").length, mac.started.length, h.list("request").length, h.asks.length], [1, 1, 0, 0]);
+});
+
+test("alarms while the Mac sleeps leave just the latest slot for its return, up to an hour late", async (t) => {
+  const { h, mac, runner, plan, agent } = await sleepingBot(t, { ask_first: true });
+  for (const at of [due, due + day, due + 2 * day]) {
+    t.mock.timers.setTime(at);
+    await h.home.alarm();
+  }
+  assert.deepEqual([h.list("request"), h.list("run"), mac.started], [[], [], []]);
+  t.mock.timers.setTime(due + 2 * day + 60 * 60_000);
+  await plan("managed");
+  const [ask] = await h.asked();
+  assert.equal(h.core.store.fired(agent, 0), due + 2 * day);
+  h.core.runners.gone(runner);
+  await plan("managed");
+  await h.home.alarm();
+  assert.deepEqual(h.list("request").map((r) => r.id), [ask.id]);
+  assert.equal(h.list("run").length, 0);
+  assert.equal(mac.started.length, 0);
+  await h.change({ op: "request.answer", request: ask.id, yes: true });
+  await h.until(() => mac.started.length === 1);
+  const [start] = mac.started;
+  assert.equal(start.agent.id, agent);
+  assert.equal(start.folder, "f1");
+  assert.equal(h.object("run", start.run).scheduled, true);
+  mac.report(start.run, { type: "state", state: "done" });
+  await h.ended(h.object("run", start.run).thread);
+  h.core.runners.gone(runner);
+  await plan("managed");
+  await h.home.alarm();
+  assert.deepEqual([h.list("request").length, h.list("run").length, mac.started.length, h.asks.length], [1, 1, 1, 0]);
+});
+
+for (const [reason, route, late] of [
+  ["the catch-up window", "managed", 60 * 60_000 + 1],
+  ["sign-out", undefined, 60_000],
+  ["refused access", "refused", 60_000],
+  ["a usage limit", "limited", 60_000],
+] as const) test(`a missed slot doesn't replay after ${reason}`, async (t) => {
+  const { h, mac, runner, plan, agent } = await sleepingBot(t);
+  t.mock.timers.setTime(due + late);
+  await plan(route);
+  await h.until(() => h.object("runner", runner).online);
+  assert.equal(h.core.store.fired(agent, 0), due);
+  h.core.runners.gone(runner);
+  await plan("managed");
+  await h.home.alarm();
+  assert.deepEqual([h.list("request"), h.list("run"), mac.started, h.asks], [[], [], [], []]);
+});
+
+test("taking away code access cancels the queued catch-up and prevents later starts", async (t) => {
+  const { h, mac, runner, plan, agent } = await sleepingBot(t, { ask_always: true });
+  t.mock.timers.setTime(due + 15 * 60_000);
+  await plan("managed");
+  const [ask] = await h.asked();
+  assert.equal(h.object("run", ask.run!).state, "queued");
+  assert.equal(mac.started.length, 0);
+  await h.change({ op: "agent.update", agent, set: { tools: [] } });
+  assert.equal(h.object("request", ask.id).state, "canceled");
+  assert.equal(h.object("run", ask.run!).state, "stopped");
+  h.core.runners.gone(runner);
+  await plan("managed");
+  t.mock.timers.setTime(due + day);
+  await h.home.alarm();
+  assert.deepEqual([h.list("request").length, h.list("run").length, mac.started.length, h.asks.length], [1, 1, 0, 0]);
+});
+
 test("a previously dispatched API project run cannot resume after an upgrade", async (t) => {
   const { h, project } = await setup(t);
   const { made: thread } = await h.change({ op: "thread.create", title: "Before upgrade", project });
