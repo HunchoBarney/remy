@@ -4,7 +4,7 @@ import { person } from "../lib/person.mjs"
 import { connectMac } from "../lib/runner.mjs"
 import { startRig } from "../rig.mjs"
 
-test("from an empty Create history, write two builds and a test that waits for both", async (t) => {
+for (const action of ["click", "Enter"]) test("from an empty Create history, write two builds and a test that waits for both · " + action, async (t) => {
   const rig = await startRig({ core: true })
   let me
   t.after(async () => { await me?.close(); await rig.stop() })
@@ -46,6 +46,15 @@ test("from an empty Create history, write two builds and a test that waits for b
   await button("Start 1 task").waitFor()
   assert.equal((await plan()).goal, goal)
   assert.equal((await plan()).thread, undefined)
+  const presses = []
+  await page.exposeFunction("tracePlanPress", (event) => presses.push(event))
+  await page.evaluate(() => {
+    for (const name of ["mousedown", "mouseup", "click", "submit", "input", "focusout"]) document.addEventListener(name, ({ target }) => {
+      const button = target.closest("button")
+      window.tracePlanPress([name, target.tagName, button?.innerText, button?.disabled, document.querySelector('[aria-label="Add a task"]')?.value.length])
+    }, true)
+  })
+  t.after(() => { if (!t.passed) t.diagnostic(JSON.stringify({ presses: presses.slice(-15), errors: me.errors.map((s) => s.slice(0, 130)) })) })
   const saved = async (edit) => {
     const at = rig.mac.pageFrames.length, before = await plan()
     await edit()
@@ -62,7 +71,7 @@ test("from an empty Create history, write two builds and a test that waits for b
   const add = field("Add a task")
   for (const title of titles.slice(1)) {
     await add.fill(title)
-    await saved(() => button("Add this task").click())
+    await saved(() => action === "click" ? button("Add this task").click() : add.press("Enter"))
     await until("task not saved", async () => (await plan()).pieces.some((p) => p.title === title))
     await until("task still in the box", async () => !(await add.inputValue()))
   }

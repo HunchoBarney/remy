@@ -159,9 +159,11 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
   const pieces = plan.pieces.map(draftOf)
   const still = drafting || starting || Boolean(work.offline)
   const [pending, setPending] = useState(0)
+  const [error, setError] = useState<string>()
   const save = async (next: PlanDraftPiece[]) => {
     setPending((n) => n + 1)
-    try { return await run({ type: "plan.update", plan: plan.id, pieces: next, was: pieces }) }
+    setError(undefined)
+    try { return await run({ type: "plan.update", plan: plan.id, pieces: next, was: pieces }, setError) }
     finally { setPending((n) => n - 1) }
   }
   const change = (id: string, patch: Partial<PlanDraftPiece>) => save(pieces.map((p) => (p.id === id ? { ...p, ...patch } : p)))
@@ -224,6 +226,7 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         {remove}
       </header>
       {plan.reason && !drafting && <p className={cn("flex items-start gap-1.5 px-4 pb-2 text-small", warn)}><CircleAlert className="mt-px size-3.5 shrink-0" />{plan.reason}</p>}
+      {error && <p role="alert" className={cn("px-4 pb-2 text-small wrap-anywhere", warn)}>{error}</p>}
       {unsupported && <p role="status" className="px-4 pb-2 text-small text-muted-foreground">{work.subscription?.problem ?? "Choose a coding agent and a connected Mac with this project open for each task."}</p>}
       {!work.subscription && plan.state === "failed" && <div className="space-y-2 px-4 pb-3">{waits && <p className="text-small text-muted-foreground">{SEND_FIRST}</p>}<Button size="sm" variant="pill" className="rounded-full" disabled={work.offline || waits} onClick={() => void run({ type: "plan.draft", plan: plan.id, was: pieces })}><RotateCw />Try again</Button></div>}
       {pieces.length > 0 && <>
