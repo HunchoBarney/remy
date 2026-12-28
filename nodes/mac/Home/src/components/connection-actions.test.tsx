@@ -180,7 +180,7 @@ describe("Managing one connection", () => {
   ])("marks a keyed %s sign-in refresh as an app check", (slug, name, action) => {
     const { el, update } = mount(<AppConnections uses={() => null} />, {
       apps: [{ slug, name, status: personal.status, accounts: [personal] }],
-      connectingApps: { [slug]: { id: "sign-in", started: Date.now(), key: personal.key, phase: "reading" } },
+      connectingApps: { [slug]: { id: "sign-in", key: personal.key, phase: "reading" } },
     })
     click(buttons("Manage", el)[0])
     const actions = () => document.querySelector('[aria-label="Actions in Home"]')?.textContent
