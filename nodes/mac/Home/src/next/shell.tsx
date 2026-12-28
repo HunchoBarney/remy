@@ -70,7 +70,7 @@ const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then
 export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean; folders: boolean } & MailHandOff>; useOn: () => boolean; useOpen: () => OpenMail | undefined; useWaiting: () => number }
 
 /** Home, Needs you and every conversation show a call's own card, so the line under the bar is for the rest. */
-const showsCalls = ({ area, page, id }: Place) => page === "chat" || (area === "code" && Boolean(id) && page !== "issues") || (area === "home" && (!page || page === "needs" || page === "earlier"))
+const showsCalls = ({ area, page, id }: Place) => page === "chat" || (area === "code" && Boolean(id) && page !== "issues" && page !== "archived") || (area === "home" && (!page || page === "needs" || page === "earlier"))
 
 /** The box a page has of its own. Where there is one, "Ask Remy" goes to it and no panel opens beside it. */
 const ownBox = (work: Work, place: Place) => {
@@ -357,7 +357,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         </div>
         <main className="relative mb-(--notice-room) min-w-0 flex-1 outline-none" style={{ clipPath: "inset(0 0 0 -" + width + "px)" }} data-page>
           <motion.div style={{ x: pageX }} className="absolute inset-0">
-          {visited.map((a) => (
+          {visited.map((a) => a === "code" && place.area !== "code" && route.last(a).page === "archived" ? null : (
             <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>
               <InPlace>
                 <div ref={viewRoom} className="group/view absolute inset-0 flex flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1" data-shell={a}>

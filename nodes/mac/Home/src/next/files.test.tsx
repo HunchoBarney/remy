@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest"
 import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
+import { Carrier } from "@/work/carry"
 import type { FileInfo } from "@/work/files"
 import { MockWork } from "@/work/mock"
 import type { Command, Entry, Plan, Thread, Work } from "@/work/model"
@@ -143,6 +144,47 @@ it("offers nothing outside Create, or with a brain that takes no files", async (
   expect(document.querySelectorAll("textarea").length).toBeGreaterThan(0)
   expect(document.querySelector("input[type=file][multiple]")).toBeNull()
 })
+
+it("shows archived pictures by name and size without fetching or caching them, including Earlier", async () => {
+  vi.stubGlobal("IntersectionObserver", undefined)
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQi9sJAAIDAUY7UbARAAAAAElFTkSuQmCC"
+  const picture = (id: string): FileInfo => ({ id, name: id + ".png", type: "image/png", size: atob(data).length })
+  const first = picture("before"), last = picture("after")
+  const entry = (file: FileInfo): Entry => ({ id: file.id, at: 1, kind: "you", text: "", files: [file] })
+  const recent = entry(last)
+  let deliver!: () => void
+  const pending = new Promise<{ data: string }>((done) => { deliver = () => done({ data }) })
+  const fetch = vi.fn(() => pending)
+  const carrier = new Carrier(() => { throw new Error("No uploads") }, async () => ({}), fetch)
+  const read = vi.spyOn(source, "file").mockImplementation((file) => carrier.read(file))
+  Object.assign(source, { archiveHistory: async () => ({ entries: [recent], earlier: async () => ({ entries: [entry(first), recent] }) }) })
+  const archived = task("past", { state: "done" })
+  let route!: Route
+  const { el, press, settle, sent } = await open({ files: true, archived: [archived] }, { area: "code", page: "archived", id: archived.id }, (at) => {
+    route = at
+    return <NextShell native={false} route={at} />
+  })
+  await act(async () => { await vi.dynamicImportSettled() })
+  await settle()
+  const log = () => el.querySelector("[role=log][aria-label='Archived conversation']")
+  const pictures = () => [...log()!.querySelectorAll("ul[aria-label=Pictures] li")].map((li) => li.textContent)
+  expect(pictures()).toEqual(["after.png1 KB"])
+  expect(read).not.toHaveBeenCalled()
+  await press("Earlier")
+  expect(pictures()).toEqual(["before.png1 KB", "after.png1 KB"])
+  expect(log()?.querySelector("li button, li a, li img")).toBeNull()
+  expect(read).not.toHaveBeenCalled()
+  await act(async () => route.go({ area: "home" }))
+  expect(log()).toBeNull()
+  deliver()
+  await settle()
+  expect(read).not.toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
+  expect(sent()).toEqual([])
+  for (const file of [first, last]) expect((await carrier.read(file)).size).toBe(file.size)
+  expect(fetch).toHaveBeenCalledTimes(2)
+}, 30_000)
 
 it("shows what he sent in the conversation, opens it, and removes it only after he says so twice", async () => {
   const file = info("fil_1", { name: "notes.md" })
