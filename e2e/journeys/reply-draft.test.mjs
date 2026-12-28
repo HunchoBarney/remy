@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { setClockAt } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -30,6 +31,8 @@ const holdFeed = (mac) => {
   }
 }
 
+setClockAt(Date.parse("2026-12-28T00:08:00-08:00"))
+
 const choose = async (t, scenario, cached) => {
   const { rig, me, outbox } = await start(t, { next: true })
   const { page } = me, dana = mail(rig, "Dana Wu", "Contract")
@@ -58,7 +61,29 @@ const choose = async (t, scenario, cached) => {
       await page.getByRole("button", { name: /^Inbox/ }).first().click()
     }
     const name = cached === "subjectless" ? /No subject|Contract redlines/ : /Contract redlines/
-    await page.locator("[aria-label=Conversations] [role=list]:not([aria-busy])").getByRole("button", { name }).first().click()
+    const list = page.locator("[data-mail-list]")
+    await list.evaluate((el, id) => {
+      const log = []
+      const sample = () => {
+        const rows = [...el.querySelectorAll('[role=list]:not([aria-busy]) [data-key]')]
+        const match = rows.find(row => row.dataset.key.endsWith(":" + id))
+        const state = [el.scrollTop, el.clientHeight, rows[0]?.offsetTop, rows.at(-1)?.offsetTop, match?.offsetTop, !!match?.querySelector('[aria-current]')]
+        if (String(state) !== String(log.at(-1)) && log.length < 30) log.push(state)
+      }
+      el.historyOfRow = log
+      new MutationObserver(sample).observe(el, { childList: true, subtree: true, attributes: true })
+      el.addEventListener("scroll", sample)
+      sample()
+    }, dana.thread)
+    try {
+      await page.locator("[aria-label=Conversations] [role=list]:not([aria-busy])").getByRole("button", { name }).first().click()
+    } catch (error) {
+      t.diagnostic("Before scroll " + JSON.stringify(await list.evaluate(el => el.historyOfRow)))
+      await list.evaluate(el => el.scrollTo(0, 0))
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)))))
+      t.diagnostic("After scroll " + JSON.stringify(await list.evaluate(el => el.historyOfRow.slice(-2))))
+      throw error
+    }
     await reader.getByRole("heading", { name: cached === "subjectless" ? /No subject/ : name }).waitFor()
   }
   const reader = page.locator("[data-mail-reader]"), writer = reader.locator("[data-mail-writer]"), box = writer.locator("textarea")
