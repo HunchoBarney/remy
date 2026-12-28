@@ -59,7 +59,7 @@ async function measure(box, stage, enabled) {
   return row
 }
 
-for (const width of [1263, 420, 320, 1280]) test("Mail reply targets while checking at " + width, { timeout: 45_000 }, async (t) => {
+async function openReply(t, width) {
   const rig = await startRig({ connected: ["gmail"], next: true })
   const flow = width === 1280
   const me = await person(rig, { width, height: flow ? 800 : 686, dark: !flow })
@@ -73,6 +73,47 @@ for (const width of [1263, 420, 320, 1280]) test("Mail reply targets while check
   const words = box.getByRole("textbox", { name: "Message", exact: true })
   const send = box.getByRole("button", { name: /^Send/ })
   const review = box.getByRole("region", { name: "Gmail reply review" })
+  return { rig, flow, me, page, box, words, send, review }
+}
+
+for (const width of [1263, 420, 320]) test("Mail reply targets without a recipient at " + width, { timeout: 45_000 }, async (t) => {
+  const { rig, me, box, words, send, review } = await openReply(t, width)
+  const address = "jordan.lee@gmail.com"
+  const remove = box.getByRole("button", { name: "Remove " + address, exact: true })
+  const to = box.getByRole("combobox", { name: "To", exact: true })
+  const record = async (stage, ready = false) => {
+    assert.equal(await send.isEnabled(), ready)
+    assert.equal(await review.count(), ready ? 1 : 0)
+    const row = await measure(box, width + " recipient-" + stage, ready)
+    return row
+  }
+  await record("blank")
+  await remove.click()
+  await record("missing")
+  await words.press("x")
+  await record("first")
+  await words.press("Backspace")
+  await record("last")
+  await words.press("x")
+  await to.fill(address)
+  await to.press("Enter")
+  await review.waitFor()
+  await record("restored", true)
+  await remove.click()
+  await record("removed")
+  await to.fill(address)
+  await to.press("Enter")
+  await review.waitFor()
+  await record("again", true)
+  await words.press("Backspace")
+  await record("cleared")
+  assert.equal(await words.inputValue(), "")
+  assert.deepEqual(rig.services.outbox, [])
+  assert.deepEqual(me.errors, [])
+})
+
+for (const width of [1263, 420, 320, 1280]) test("Mail reply targets while checking at " + width, { timeout: 45_000 }, async (t) => {
+  const { rig, flow, me, page, box, words, send, review } = await openReply(t, width)
   const checkDetails = async (state) => {
     const sizes = await review.evaluate((el) => {
       const pane = el.firstElementChild
