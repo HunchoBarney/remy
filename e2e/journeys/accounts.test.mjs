@@ -9,7 +9,7 @@ const settle = (ms) => new Promise((done) => setTimeout(done, ms))
 before(async () => {
   rig = await startRig({ next: true })
   for (let tries = 0; !rig.mac.features && tries < 200; tries++) await settle(50)
-  me = await person(rig)
+  me = await person(rig, { width: 1263, height: 686, dark: true })
   me.page.setDefaultTimeout(10_000)
 })
 after(async () => { await me?.close(); await rig?.stop() })
@@ -67,6 +67,21 @@ test("a second Gmail added from Settings is in Mail, and Settings has one button
   await button("Connect an app").click()
   await me.page.getByRole("dialog").getByRole("textbox", { name: "Search apps" }).fill("gmail")
   await signIn("Add another account", "allow", "sam.personal@example.test")
+  await me.page.keyboard.press("Escape")
+  await button("Manage Gmail (sam.personal@example.test)").click()
+  const actions = me.page.getByRole("region", { name: "Actions in Home" })
+  await actions.getByText("Draft and send replies", { exact: true }).waitFor()
+  await actions.getByText("Not verified for this account", { exact: true }).waitFor()
+  for (const width of [1263, 560]) {
+    await me.page.setViewportSize({ width, height: 686 })
+    await me.page.waitForFunction(() => {
+      const content = document.querySelector('[data-slot="popover-content"][aria-label="Gmail (sam.personal@example.test)"]')
+      if (!content) return false
+      const { left, right, top, bottom } = content.getBoundingClientRect()
+      return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight
+    })
+  }
+  await me.page.setViewportSize({ width: 1263, height: 686 })
   await me.page.keyboard.press("Escape")
   await me.go("Mail")
   await me.sees("All mailboxes", 20_000)

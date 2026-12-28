@@ -776,7 +776,7 @@ export class RemyClient {
     this.set({ errors })
   }
 
-  private fail(target: string, error: string) { applyTargetFailure(this.host, target, error) }
+  private fail(target: string, error: string, checks?: SourceCheck[]) { applyTargetFailure(this.host, target, error, checks) }
 
   ask(text: string) { this.send({ type: "request", text, via: "typed" }, "composer") }
   private onlyCard() { return this.state.confirms.length === 1 ? this.state.confirms[0].id : undefined }

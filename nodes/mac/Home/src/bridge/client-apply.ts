@@ -448,7 +448,7 @@ function applyErrorFrame(host: ClientHost, message: Extract<Inbound, { type: "er
     host.set({ errands })
   }
   if (target === "load-devices" && message.error === "unavailable") return host.fail(target, "Couldn't load your devices.")
-  host.fail(target, message.error || "Remy's servers didn't say why that failed. Try again in a minute.")
+  host.fail(target, message.error || "Remy's servers didn't say why that failed. Try again in a minute.", message.checks)
 }
 
 function applySimpleFrame(host: ClientHost, message: Inbound): boolean {

@@ -128,14 +128,17 @@ function RemoveConnection({ row, disabled, removing, onRemove }: { row: Connecti
 }
 
 /** Everything he can do with one account that works, behind one button. */
-function Manage({ row, uses, disabled, removing }: { row: Connection; uses: ReactNode; disabled: boolean; removing: boolean }) {
+function Manage({ row, actions, uses, disabled, removing }: { row: Connection; actions: ReactNode; uses: ReactNode; disabled: boolean; removing: boolean }) {
   const [open, setOpen] = useState(false)
   const removable = row.key && !row.ambiguous
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild><Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={removing} aria-label={`Manage ${label(row)}`}>{removing ? "Removing…" : "Manage"}</Button></PopoverTrigger>
-      <PopoverContent align="end" collisionPadding={10} aria-label={label(row)} className="flex max-h-(--radix-popover-content-available-height) w-[340px] flex-col gap-0 p-1.5">
-        <div className="min-h-0 overflow-y-auto">{uses}</div>
+      <PopoverContent align="end" collisionPadding={10} aria-label={label(row)} className="flex max-h-(--radix-popover-content-available-height) w-[340px] max-w-[calc(100vw-1.25rem)] flex-col gap-0 p-1.5">
+        <div className="min-h-0 overflow-y-auto">
+          {actions}
+          {uses}
+        </div>
         <div className="mt-1.5 flex min-h-9 shrink-0 items-center justify-end border-t pt-1.5 pl-1.5">
           {removable ? <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={false} onRemove={() => setOpen(false)} /> :
             <p className="flex-1 text-small text-muted-foreground">Removal unavailable</p>}
@@ -145,23 +148,92 @@ function Manage({ row, uses, disabled, removing }: { row: Connection; uses: Reac
   )
 }
 
-function readHistory({ app: { slug }, key, ambiguous }: Connection, state: RemyState) {
-  if (!feedSources.has(slug)) return { issue: undefined, history: "No read check available" }
-  const calendar = slug === "googlecalendar"
-  const mail = slug === "gmail" || slug === "outlook"
-  const channel = calendar ? "calendar" : "feed"
+function readEvidence({ app: { slug }, key, ambiguous }: Connection, state: RemyState) {
+  const channel: "calendar" | "feed" = slug === "googlecalendar" ? "calendar" : "feed"
   const checks = state.checks.filter(c => c.slug === slug && c.channel === channel)
   const account = key && !ambiguous ? checks.find(c => c.key === key) : undefined
   const provider = checks.find(c => !c.key)
+  const last = account?.last_success
+  const when = last && last > 0 && last <= Date.now() ? new Date(last).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : undefined
+  return { channel, account, provider, when }
+}
+
+const outlookMail = (row: Connection, state: RemyState) =>
+  !!row.key && state.featuresCurrent && state.features.includes("mail.outlook.v1")
+
+function readHistory(row: Connection, state: RemyState) {
+  const { slug } = row.app
+  if (!feedSources.has(slug) || (slug === "outlook" && !outlookMail(row, state))) return { issue: undefined, history: "No read check available" }
+  const { channel, account, provider, when } = readEvidence(row, state)
+  const calendar = channel === "calendar"
+  const mail = slug === "gmail" || slug === "outlook"
   const check = account ?? provider
   const fault = check?.status === "failed" ? "Check failed" : check?.status === "partial" ? "Check incomplete" : undefined
   const issue = fault ? fault + (account ? "" : " for app") :
     check?.status === "unchecked" || state.stale[channel] !== undefined || state.paused ? "Not checked" : undefined
-  const last = account?.last_success
-  const when = last && last > 0 && last <= Date.now() ? new Date(last).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : undefined
-  const history = when ? `Last ${calendar ? "calendar" : mail ? "mail" : "feed"} read ${when} · ${mail ? "Sending" : "Changes"} not verified` :
+  const history = slug === "outlook" ? when ? `Last mail read ${when}` : "Mail read not verified" :
+    when ? `Last ${calendar ? "calendar" : mail ? "mail" : "feed"} read ${when} · ${mail ? "Sending" : "Changes"} not verified` :
     calendar ? "Calendar reads and changes not verified" : mail ? "Reading and sending not verified" : "Feed read not verified"
   return { issue, history }
+}
+
+const homeActions = new Map<string, { read: string; change?: string }>([
+  ["gmail", { read: "Read mail", change: "Draft and send replies" }],
+  ["outlook", { read: "Read mail" }],
+  ["googlecalendar", { read: "Read calendar events", change: "Change events on writable calendars" }],
+  ["slack", { read: "Read mentions", change: "Reply to mentions" }],
+  ["github", { read: "Find review requests" }],
+  ["linear", { read: "Find assigned issues" }],
+])
+
+function ActionReadout({ row, state, saved }: { row: Connection; state: RemyState; saved: boolean }) {
+  const { slug } = row.app
+  const actions = slug === "outlook" && !outlookMail(row, state) ? undefined : homeActions.get(slug)
+  const { channel, account, provider, when } = readEvidence(row, state)
+  const calendar = channel === "calendar"
+  const checkLabel = calendar ? "calendar check" : "read"
+  const attempt = state.connectingApps[slug]
+  const feedFailure = calendar ? undefined : state.feedCheckFailure
+  const readingAttempt = attempt?.phase === "reading" && feedFailure?.attempts[slug] !== attempt
+  const accountAttempt = (slug === "gmail" || slug === "outlook") ? attempt?.key : undefined
+  const checkingAccount = readingAttempt && !!accountAttempt && !row.ambiguous && accountAttempt === row.key
+  const checkingApp = (readingAttempt && !accountAttempt) || (!calendar && !feedFailure && state.reading.includes(slug))
+  const accountResult = !feedFailure || (account && feedFailure.results.includes(account)) ? account : undefined
+  const appResult = !feedFailure || (provider && feedFailure.results.includes(provider)) ? provider : undefined
+  const appChecked = (!accountResult || accountResult.status === "unchecked") && appResult?.status === "ok"
+  const status = saved ? "Read status unavailable" : state.paused ? "Checks paused" :
+    checkingAccount ? "Checking this account…" : checkingApp ? "Checking app…" :
+    feedFailure && !accountResult && !appResult ? "Check result unavailable" :
+    !feedFailure && state.stale[channel] !== undefined ? "Waiting for a fresh check" :
+    accountResult?.status === "failed" ? `Latest ${checkLabel} failed` : accountResult?.status === "partial" ? `Latest ${checkLabel} incomplete` :
+    !accountResult && appResult?.status === "failed" ? `App ${checkLabel} failed` : !accountResult && appResult?.status === "partial" ? `App ${checkLabel} incomplete` :
+    !feedFailure && state.errors[`load-${channel}`] ? "Check result unavailable" :
+    appChecked ? calendar ? "Calendar app checked, not this account" : "App read checked, not this account" :
+    accountResult?.status === "unchecked" || !when ? "Not checked for this account" : undefined
+  return (
+    <section aria-label="Actions in Home" className="space-y-1.5 px-1.5 py-2 wrap-anywhere">
+      <h3 className="text-small font-medium text-muted-foreground">Actions in Home</h3>
+      {actions ? (
+        <>
+          <dl className="space-y-1.5">
+            <div>
+              <dt className="text-body">{actions.read}</dt>
+              {calendar && <dd className="text-small text-muted-foreground">Event reads not verified</dd>}
+              {status && <dd className="text-small text-muted-foreground">{status}</dd>}
+              {!saved && when && <dd className="text-small text-muted-foreground">Last successful {checkLabel} {when}</dd>}
+            </div>
+            {actions.change && <div>
+              <dt className="text-body">{actions.change}</dt>
+              <dd className="text-small text-muted-foreground">Not verified for this account</dd>
+            </div>}
+          </dl>
+          {slug === "outlook" && <p className="text-small text-muted-foreground">Reply in Outlook.</p>}
+          {slug === "gmail" && (status === "Latest read failed" || status === "Latest read incomplete") &&
+            <p className="text-small text-muted-foreground">Check again from Mail.</p>}
+        </>
+      ) : <p className="text-small text-muted-foreground">{slug === "outlook" ? "Outlook Mail action details aren’t available." : "No action checks shown for this connection."}</p>}
+    </section>
+  )
 }
 
 function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?: boolean; uses?: Uses }) {
@@ -179,6 +251,7 @@ function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?
   const description = row.removal ? "Removal not confirmed · Remy isn't reading it" : connected ? saved ? "Saved connection" : "Connected" : status === "error" ? "Connection failed" : "Signed out"
   const who = connected && uses?.(app.slug, key)
   const read = connected && !saved ? readHistory(row, state) : undefined
+  const manage = connected && !!uses
   const details = [accountName(row), description, !who && (!key || row.ambiguous) && "Removal unavailable", read?.issue].filter(Boolean).join(" · ")
   return (
     <div className="px-3.5 py-2.5 wrap-anywhere">
@@ -199,7 +272,7 @@ function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?
           {status !== "connected" && !row.removal && (
             <Button size="xs" variant={notice ? "outline" : "pill"} className="rounded-full px-2.5" disabled={disabled || signingIn} aria-label={`Reconnect ${label(row)}`} onClick={() => client.send({ type: "apps.connect", slug: app.slug }, target)}>Reconnect</Button>
           )}
-          {who ? <Manage row={row} uses={who} disabled={disabled} removing={pending} /> : key && !(notice && row.ambiguous) && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={pending} />}
+          {manage ? <Manage row={row} actions={<ActionReadout row={row} state={state} saved={saved} />} uses={who} disabled={disabled} removing={pending} /> : key && !(notice && row.ambiguous) && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={pending} />}
           {notice && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" aria-label={`Hide ${label(row)} notice`} disabled={pending} onClick={() => client.hideNotice(row.id)}>Hide</Button>}
         </div>
       </div>

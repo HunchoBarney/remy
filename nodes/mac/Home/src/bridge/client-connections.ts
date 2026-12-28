@@ -12,7 +12,7 @@ export function clearConnectionTracking(host: ClientHost) {
   for (const id of session.removals.keys()) session.pending.delete(id)
   session.removals.clear()
   session.removed.clear()
-  host.set({ connectingApps: {}, removing: [], checks: [], hiddenNotices: [], link: null })
+  host.set({ connectingApps: {}, removing: [], checks: [], feedCheckFailure: undefined, hiddenNotices: [], link: null })
 }
 
 export function updateConnectAttempt(host: ClientHost, slug: string, next?: Attempt) {
@@ -63,7 +63,7 @@ export function followFeedReading(host: ClientHost, reading: string[], partial: 
 export function applySourceChecks(host: ClientHost, channel: Check["channel"], checks?: SourceCheck[], partial?: string[], reading?: string[]) {
   const { client } = host
   const updates = readChecks(client.state, channel, checks ?? [], partial, reading)
-  host.set({ checks: updates })
+  host.set({ checks: updates, ...(channel === "feed" && { feedCheckFailure: undefined }) })
   client.clearError(`load-${channel}`)
   for (const [slug, attempt] of Object.entries(client.state.connectingApps)) {
     if (attempt.phase !== "reading" || (slug === "googlecalendar" ? "calendar" : "feed") !== channel) continue
