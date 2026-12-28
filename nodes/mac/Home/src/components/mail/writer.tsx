@@ -80,16 +80,16 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const check = useGmailReview(checking ? [compose] : [], JSON.stringify([online, key, reviewable]),
     (value) => desk.reviewReply(value), (ticket) => desk.cancelReply(ticket))
 
-  const emptyReply = needsReview && !able && !composer.text.trim()
+  const roomInEditor = needsReview && !checking
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return
     const { overflow } = el.style
     el.style.height = "0"
     const height = Math.max(card ? 200 : 88, el.scrollHeight) + "px"
-    el.style.height = emptyReply ? `calc(${height} + var(--review-room))` : height
+    el.style.height = roomInEditor ? `calc(${height} + var(--review-room))` : height
     el.style.overflow = overflow
-  }, [composer.text, card, emptyReply])
+  }, [composer.text, card, roomInEditor])
 
   const focusComposer = useEffectEvent(() => {
     if (passing || composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
@@ -168,9 +168,9 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
         </div>
       )}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />
-      {needsReview && able && (
+      {checking && (
         <div className="h-(--review-room) py-2">
-          {checking && <GmailCheck inline review={check.reviews?.[0]} error={check.error} refresh={check.refresh} />}
+          <GmailCheck inline review={check.reviews?.[0]} error={check.error} refresh={check.refresh} />
         </div>
       )}
       <div className={cn("mt-3 flex items-center gap-2", needsReview && "flex-wrap")}>

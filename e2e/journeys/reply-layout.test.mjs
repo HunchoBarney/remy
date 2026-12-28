@@ -81,32 +81,38 @@ for (const width of [1263, 420, 320]) test("Mail reply targets without a recipie
   const address = "jordan.lee@gmail.com"
   const remove = box.getByRole("button", { name: "Remove " + address, exact: true })
   const to = box.getByRole("combobox", { name: "To", exact: true })
+  let offsets
   const record = async (stage, ready = false) => {
     assert.equal(await send.isEnabled(), ready)
     assert.equal(await review.count(), ready ? 1 : 0)
     const row = await measure(box, width + " recipient-" + stage, ready)
-    return row
+    const top = row.words[1]
+    const positions = [row.send, row.attach, row.discard, row.draft, row.note].map(([x, y, w, h]) => [x, y - top, w, h])
+    offsets ??= positions
+    assert.deepEqual(positions, offsets, stage)
+    return [top, row.scroll]
   }
-  await record("blank")
+  const restore = async () => {
+    await to.fill(address)
+    await to.press("Enter")
+    await review.waitFor()
+  }
+  const blank = await record("blank")
   await remove.click()
-  await record("missing")
+  const missing = await record("missing")
   await words.press("x")
-  await record("first")
+  assert.deepEqual(await record("first"), missing)
   await words.press("Backspace")
-  await record("last")
+  assert.deepEqual(await record("last"), missing)
   await words.press("x")
-  await to.fill(address)
-  await to.press("Enter")
-  await review.waitFor()
-  await record("restored", true)
+  await restore()
+  assert.deepEqual(await record("restored", true), blank)
   await remove.click()
-  await record("removed")
-  await to.fill(address)
-  await to.press("Enter")
-  await review.waitFor()
-  await record("again", true)
+  assert.deepEqual(await record("removed"), missing)
+  await restore()
+  assert.deepEqual(await record("again", true), blank)
   await words.press("Backspace")
-  await record("cleared")
+  assert.deepEqual(await record("cleared"), blank)
   assert.equal(await words.inputValue(), "")
   assert.deepEqual(rig.services.outbox, [])
   assert.deepEqual(me.errors, [])
