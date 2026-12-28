@@ -163,9 +163,11 @@ describe("adding to a task", { timeout: 900_000, concurrency: 2 }, () => {
       await until(() => taken ? reads() === 1 : codexFrames(run).some(({ direction }) => direction === "waiting"), "the interruption boundary");
       const behind = await helper.say(threadId, "Later.", "queue");
       const repeat = () => helper.ok("turn.message", { threadId, text: "And this.", delivery: "steer", commandId: "unread" });
-      helper.send({ id: "pending", method: "turn.message", params: { threadId, text: "And this.", delivery: "steer", commandId: "unread" } });
+      const id = helper.nextId++;
+      helper.send({ id, method: "turn.message", params: { threadId, text: "And this.", delivery: "steer", commandId: "unread" } });
       const saved = () => JSON.parse(readFileSync(join(run.base, "harness", "state.json"), "utf8"));
       await until(() => saved().tasks[threadId].sent?.some(({ commandId }) => commandId === "unread"), "the steer to be noted");
+      assert.equal(helper.lines.find(line => line.id === id), undefined);
       assert.equal(saved().commands.unread, undefined);
       assert.equal(providerStarted(run, threadId), false);
       await crash(helper);

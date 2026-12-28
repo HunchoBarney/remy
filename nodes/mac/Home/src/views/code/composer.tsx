@@ -133,7 +133,7 @@ function Queue({ client, thread }: { client: CodeClient; thread: CodeThread }) {
   const offline = useOffline(client)
   const actions = useActions(client)
   if (!thread.queue?.length) return null
-  if (thread.queue.some(m => m.uncertain)) return <HeldOpening key={`${thread.id}:${thread.queue.findLast(m => m.uncertain)?.turnId}`} client={client} thread={thread} />
+  if (thread.queue.some(m => m.uncertain)) return <HeldOpening key={`${thread.id}:${thread.queue.at(-1)?.turnId}`} client={client} thread={thread} />
   const held = isHeld(thread) || Boolean(thread.core && !isActive(thread))
   return <>
     {held && <p className="mb-1 text-small text-muted-foreground">{thread.core ? "Open the conversation in Create to retry these messages, or remove them here." : "Waiting messages go after your next one"}</p>}
