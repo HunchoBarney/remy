@@ -639,6 +639,7 @@ export class CoreSource implements WorkSource {
       const { features } = this.client.state
       this.drop(({ message, chat }) => {
         if (expiredReply(chat)) return true
+        if (message.type === "core.change" && message.command.op === "run.stop" && "scope" in message.command) return true
         if (message.type === "core.change" && message.command.op === "issue.comment") {
           return !message.command.post || this.commentTarget(message.command.issue) !== message.command.post.discussion
         }

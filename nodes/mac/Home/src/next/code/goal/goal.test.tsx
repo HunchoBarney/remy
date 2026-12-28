@@ -962,3 +962,29 @@ it("finds a goal by its name, its team's work or its project, and folds a projec
   await act(async () => side.querySelector<HTMLButtonElement>("section[aria-label=remy] h3 button")!.click())
   act(() => other.unmount())
 })
+
+it("discards a picked Stop review across an interruption and never retargets a replacement", async () => {
+  const projects = [{ id: "remy", name: "Northstar", key: "NS", repos: [], branch: "main" }]
+  const workers = team().map((t) => ({ id: t.run!, revision: 1, title: t.title, project: "remy", parents: [] as string[], queued: false }))
+  const outside = { ...workers[0], id: "elsewhere", project: "south" }
+  const { now, press, button, sent } = await open(team(), { projects, workers: [...workers, outside] }, undefined, true)
+  const choose = async () => {
+    await press("Stop several")
+    const checks = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type=checkbox]')
+    expect(checks).toHaveLength(3)
+    await act(async () => { checks[0].click(); checks[1].click() })
+    await press("Review selection")
+  }
+  await choose()
+  await now({ offline: true })
+  await now({ offline: false })
+  expect(document.body.textContent).toContain("Connection interrupted")
+  expect(button("Stop 2 workers")!.disabled).toBe(true)
+  await press("Cancel")
+  await choose()
+  await now({ workers: [{ ...workers[0], id: "replacement" }, workers[1], workers[2]] })
+  expect(document.body.textContent).toContain("The work changed")
+  expect(button("Stop 2 workers")!.disabled).toBe(true)
+  await press("Cancel")
+  expect(sent()).toEqual([])
+})

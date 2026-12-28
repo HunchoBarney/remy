@@ -1918,3 +1918,57 @@ test("what a run had written stays when its Mac is removed or no longer has it",
     assert.equal(it.core.store.body(`${run}:words`), "", what);
   }
 });
+
+test("picked Stop follows run parents only, leaving independent queued work to start as usual", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { project, going: [a, b, other] } = swarm(it, ["Notes", "Map", "Links"]);
+  const helper = "run_" + crypto.randomUUID(), child = "thr_" + crypto.randomUUID();
+  it.mac.begin(helper, child, { parent: a.run });
+  it.run();
+  it.mac.report(helper, { type: "state", state: "running" });
+  it.run();
+  for (const thread of [a.thread, child]) it.change({ op: "thread.send", thread, text: "Independent follow-up", queue: true });
+  it.run();
+  const queued = it.core.change((work) => work.startRun(b.thread, { parent: b.run, text: "Queued helper", runner: MAC })).value.id;
+  const ids = [a.run, b.run, helper, queued];
+  const scope = ids.map((id, index) => ({ id, revision: it.object("run", id).revision, ...(index < 2 && { picked: true as const }) }));
+  const stops = () => it.mac.told.filter((message) => message.op === "stop").map((message) => message.run).sort();
+  const before = it.mac.started.length;
+  const answer = it.change({ op: "run.stop", project, scope });
+  assert.deepEqual(answer.unconfirmed!.sort(), ids.slice(0, 3).sort());
+  assert.equal(it.object("run", queued).state, "stopped");
+  assert.equal(it.mac.started.length, before);
+  it.run();
+  assert.deepEqual(stops(), ids.slice(0, 3).sort());
+  assert.ok(ids.every((id) => it.object("run", id).state === "stopped"));
+  assert.equal(it.object("run", other.run).state, "running");
+  assert.deepEqual(it.mac.started.slice(before).map((one) => one.text), ["Independent follow-up", "Independent follow-up"]);
+});
+
+test("picked Stop refuses the whole press when the scope changed, even before Home hears about it", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { project, going: [a, b] } = swarm(it, ["Notes", "Map"]);
+  const other = it.change({ op: "project.create", project: { name: "South" } }).made!;
+  const scope = [a.run, b.run].map((id) => ({ id, revision: it.object("run", id).revision, picked: true }));
+  const refuse = (change: object = {}) => {
+    const command = { op: "run.stop", project, scope, ...change };
+    assert.equal(it.core.handle({ type: "core.change", id: "1", key: crypto.randomUUID(), command }, "app").type, "error");
+    it.run();
+    assert.equal(it.mac.told.some((message) => message.op === "stop"), false);
+  };
+  refuse({ all: true });
+  refuse({ scope: [scope[0], scope[0]] });
+  refuse({ project: other });
+  const child = "run_" + crypto.randomUUID();
+  it.mac.begin(child, a.thread, { parent: a.run });
+  it.run();
+  refuse();
+  it.mac.report(child, { type: "state", state: "done" });
+  it.mac.report(b.run, { type: "state", state: "done" });
+  it.run();
+  it.change({ op: "thread.send", thread: b.thread, text: "Replacement" });
+  it.run();
+  refuse();
+  assert.equal(it.runs(b.thread).find((run) => run.id !== b.run)?.state, "running");
+  assert.equal(it.object("run", a.run).state, "running");
+});

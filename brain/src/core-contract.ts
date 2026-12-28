@@ -496,6 +496,7 @@ export type CoreCommand =
   | { op: "file.put"; file: string; name: string; type: string; size: number; at: number; data: string }
   /** Also from every computer that read it. What an agent already saw or wrote about it stays. */
   | { op: "file.delete"; file: string }
+  | { op: "run.stop"; project: string; scope: { id: string; revision: number; picked?: true }[] }
   | { op: "run.stop"; run: string }
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }

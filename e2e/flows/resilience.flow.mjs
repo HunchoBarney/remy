@@ -113,6 +113,13 @@ export async function run({ createSession, checkState }) {
 
   await session.area("Bots")
   await page.getByRole("main").getByText(botName).first().waitFor({ state: "visible" })
+  const lately = page.getByRole("main").getByRole("region", { name: "Lately", exact: true })
+  const rows = lately.locator("button[aria-expanded]")
+  const subjects = ["Dinner Saturday?", "Re: Q4 deck", "Offsite budget", "Re: Northwind and Acme"]
+  for (const [index, subject] of subjects.entries()) {
+    await rows.nth(index).getByText(subject, { exact: true }).waitFor({ state: "visible", timeout: 10_000 })
+  }
+  assert.equal(await rows.count(), subjects.length, "Lately should show exactly the four draft receipts")
   await checkState(session, "reopen-bot-retained", { expectArea: "bots" })
 
   await session.area("Notes")
