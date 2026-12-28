@@ -1128,6 +1128,64 @@ const linkedReview = (check) => trial({ task: undefined }, async (mac, again) =>
   }
 });
 
+for (const action of ["open", "close", "ordinary"]) {
+  test("an independent held first turn retains its original context: " + action, (t) =>
+    linkedReview(async ({ brain, project, agent, mac, folder, actual, gate, restart }) => {
+      const base = git(folder, "rev-parse", "HEAD");
+      gate.fresh = "different";
+      gate.unknown = () => true;
+      let thread, plan;
+      if (action === "ordinary") thread = brain.thread(project, "Do A.");
+      else {
+        plan = brain.readyPlan(project, agent);
+        brain.change({ op: "plan.update", plan: plan.id, expect: plan.revision, pieces: [plan.pieces[0]] });
+        brain.change({ op: "plan.start", plan: plan.id, expect: brain.get("plan", plan.id).revision });
+        thread = brain.get("plan", plan.id).pieces[0].thread;
+      }
+      const [first] = brain.runs(thread);
+      const held = await brain.ended(first.id);
+      assert.equal(held.state, "failed");
+      assert.ok(!held.started_at && !held.planPlace);
+      const original = mac.saved(first.id).spec;
+      assert.equal(!!original.context, !!plan);
+      assert.ok(!original.pinned && !original.reportCheckout);
+      assert.ok(!brain.get("thread", thread).pin);
+      assert.deepEqual(actual, []);
+      assert.deepEqual(await mac.waits(), ["Do A."]);
+      if (plan) {
+        assert.ok(original.context.includes(plan.goal));
+        assert.equal(brain.get("plan", plan.id).pieces[0].state, "failed");
+        if (action === "close") {
+          brain.change({ op: "plan.delete", plan: plan.id });
+          assert.equal(brain.get("thread", thread).plan, undefined);
+        }
+      }
+      const { helper, actual: sent, gate: next } = await restart();
+      next.unknown = () => true;
+      const { threadId } = helper.state.tasks[0];
+      const review = reviewOn(helper, threadId);
+      assert.deepEqual(sent, []);
+      const id = brain.change({ op: "thread.retry", thread, review }).made;
+      const end = await brain.ended(id);
+      t.diagnostic("Independent retry " + JSON.stringify({ action, base, state: end.state, reason: end.reason, sent }));
+      if (action === "close") {
+        assert.deepEqual(sent, []);
+        assert.equal(end.state, "failed");
+        assert.match(end.reason, /plan|context/i);
+        assert.equal(reviewOn(helper, threadId), review);
+        assert.deepEqual(await helper.waits(), ["Do A."]);
+        return;
+      }
+      assert.equal(end.state, "done");
+      assert.equal(sent.length, 1);
+      assert.deepEqual(sent[0].slice(1), ["m", base]);
+      if (plan) {
+        assert.ok(sent[0][0].includes(original.context) && sent[0][0].endsWith("Do A."));
+        assert.equal(brain.get("plan", plan.id).pieces[0].finished, id);
+      } else assert.equal(sent[0][0], "Do A.");
+    }));
+}
+
 test("a linked held message needs an explicit replacement model and a separate Retry", (t) =>
   linkedReview(async ({ brain, project, folder, mac, starts, gate, actual, restart }) => {
     const thread = brain.thread(project, "Begin.");

@@ -45,6 +45,63 @@ private final class Link {
     #expect(await sessions.close())
 }
 
+@MainActor
+@Test(arguments: ["reconnect", "repeat", "stale"])
+func aWaitingLinkedTaskKeepsItsModelWhileTheCatalogChanges(_ change: String) async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let link = Link(trial.account)
+    trial.world.record("t9", ["title": "Sample", "status": "completed", "commandId": "core-r1", "core": "thread-1", "model": "m"])
+    let sessions = try trial.sessions(brain: link.runner)
+    _ = try await trial.ready(sessions)
+    try await sessions.until { $0.threads.first?.core == "thread-1" && $0.defaultModel == "gpt-5.5" }
+    let helper = trial.world.helper
+    func list(_ model: String) {
+        helper.on("models.list") { helper, id, _ in
+            helper.reply(id, ["models": [["id": model, "name": model, "efforts": ["high"]]], "defaultModel": model])
+        }
+    }
+    func waitAgain() { helper.event("turn.waits", ["turnId": "waiting", "threadId": "t9", "text": "X"]) }
+    list("m")
+    waitAgain()
+    try await sessions.until { $0.threads.first?.queue?.first?.text == "X" && $0.models?.first?.id == "m" && $0.defaultModel == "m" }
+    let attached = await sessions.current
+    let current = try #require(attached)
+    list("b")
+    switch change {
+    case "reconnect":
+        helper.on("auth.disconnect") { helper, id, _ in helper.reply(id, ["state": "signedOut"]) }
+        try await sessions.run(["type": "disconnect"])
+        let out = await sessions.snapshot
+        #expect(out.codex == .signedOut)
+        #expect(out.models?.isEmpty != false && out.defaultModel == nil)
+        helper.event("auth", ["state": "connected", "account": "Plus"])
+        try await sessions.until { $0.codex == .ready && $0.defaultModel == "b" }
+    case "repeat":
+        waitAgain()
+        try await sessions.until { $0.defaultModel == "b" }
+    default:
+        let (reads, sink) = AsyncStream<Int>.makeStream()
+        helper.on("models.list") { _, id, _ in sink.yield(id) }
+        let old = Task { await sessions.loadModels(on: current, refresh: true) }
+        var ids = reads.makeAsyncIterator()
+        let next = await ids.next()
+        let id = try #require(next)
+        list("b")
+        await sessions.loadModels(on: current, refresh: true)
+        helper.reply(id, ["models": [["id": "m", "name": "Old", "efforts": ["high"]]], "defaultModel": "m"])
+        await old.value
+    }
+    let now = await sessions.snapshot
+    let task = try #require(now.threads.first)
+    #expect(now.models?.map { $0.id } == ["b"])
+    #expect(now.defaultModel == "b")
+    #expect(task.model == "m")
+    #expect(task.queue?.count == 1 && task.queue?.first?.turnId == "waiting" && task.queue?.first?.text == "X")
+    #expect(helper.calls("turn.start").isEmpty && helper.calls("turn.message").isEmpty)
+    #expect(await sessions.close())
+}
+
 private extension HarnessWorld {
     var heard: [Fields] { calls("runner.receive") }
     func connected(_ count: Int, line: Int = #line) async throws -> Fields {
