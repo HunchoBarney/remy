@@ -46,10 +46,23 @@ test("from an empty Create history, write two builds and a test that waits for b
   await button("Start 1 task").waitFor()
   assert.equal((await plan()).goal, goal)
   assert.equal((await plan()).thread, undefined)
+  const saved = async (edit) => {
+    const at = rig.mac.pageFrames.length, before = await plan()
+    await edit()
+    const frames = () => rig.mac.pageFrames.slice(at)
+    const sent = () => frames().find(({ to, message }) => to === "mac" && message.command?.op === "plan.update")?.message
+    await until("the editor did not send the change", sent)
+    const update = sent()
+    assert.equal(update.command.expect, before.revision)
+    const reply = () => frames().find(({ to, message }) => to === "page" && message.id === update.id)?.message
+    await until("the editor did not hear back", reply)
+    assert.equal(reply().type, "core", reply().code)
+    assert.equal((await plan()).revision, reply().revision)
+  }
   const add = field("Add a task")
   for (const title of titles.slice(1)) {
     await add.fill(title)
-    await button("Add this task").click()
+    await saved(() => button("Add this task").click())
     await until("task not saved", async () => (await plan()).pieces.some((p) => p.title === title))
     await until("task still in the box", async () => !(await add.inputValue()))
   }
@@ -59,7 +72,7 @@ test("from an empty Create history, write two builds and a test that waits for b
   await text.fill("")
   assert.equal(await button("Start 3 tasks").count(), 0)
   await text.fill(instructions)
-  await text.press("Tab")
+  await saved(() => text.press("Tab"))
   await until("instructions not saved", async () => (await plan()).pieces[2].text === instructions)
   await tester.getByRole("button", { name: "Runs on MacBook Pro" }).click()
   await page.getByRole("option", { name: "MacBook Pro" }).waitFor()
@@ -67,7 +80,7 @@ test("from an empty Create history, write two builds and a test that waits for b
   await page.keyboard.press("Escape")
   for (const [i, title] of titles.slice(0, 2).entries()) {
     await tester.getByRole("button", { name: /^Waits for/ }).click()
-    await page.getByRole("menuitemcheckbox", { name: title }).click()
+    await saved(() => page.getByRole("menuitemcheckbox", { name: title }).click())
     await until("dependency not saved", async () => (await plan()).pieces[2].after.length === i + 1)
     await page.keyboard.press("Escape")
   }

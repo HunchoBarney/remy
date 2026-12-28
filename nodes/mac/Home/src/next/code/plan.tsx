@@ -240,13 +240,13 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         {gone.map(([key, { text }]) => (
           <div key={key} className={cn("flex items-start gap-2 border-t px-4 py-2 text-small", warn)}><p className="min-w-0 flex-1 whitespace-pre-wrap">Not saved, its task is gone: {text}</p><Button size="xs" variant="pill" onClick={() => setTyped(({ [key]: _, ...rest }) => rest)}>Dismiss</Button></div>
         ))}
-        {pieces.length < MAX_PIECES && <Line icon={<Plus />} label="Add a task" value={more} write={writeMore} disabled={still} send={() => void sendMore(add)} />}
+        {pieces.length < MAX_PIECES && <Line icon={<Plus />} label="Add a task" value={more} write={writeMore} disabled={still || pending > 0} send={() => void sendMore(add)} />}
         </div>
         {project && !project.repo && pieces.some((p) => misplaced(work, p, project.id) && work.coders.some((c) => c.id === p.runner)) && <div className="shrink-0 border-t px-1 py-1.5"><Repositories project={project} /></div>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-2.5 pr-4 pl-4">
           <div className="min-w-40 flex-1 text-small text-muted-foreground">{notes.map((line) => <p key={line} className="wrap-anywhere">{line}</p>)}</div>
           {unsaved ? <Button key="save" size="sm" variant="primary" className="rounded-full" disabled={still || saving || blank} onClick={() => void settle(true)}>Save changes</Button>
-            : adding ? <Button key="add" size="sm" variant="primary" className="rounded-full" disabled={still} onClick={() => void sendMore(add)}>Add this task</Button>
+            : adding ? <Button key="add" size="sm" variant="primary" className="rounded-full" disabled={still || pending > 0} onClick={() => void sendMore(add)}>Add this task</Button>
             : <Button key={plan.revision ?? "start"} size="sm" variant="primary" className="rounded-full" disabled={still || wrong || waits || saving || pending > 0} onClick={(e) => { if (e.detail < 2) void start() }}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
         </div>
       </>}
