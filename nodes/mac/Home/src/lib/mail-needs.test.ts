@@ -162,6 +162,7 @@ test.each([
   "FYI: The room map https://example.com/map? is posted",
 ])("Home does not mistake a URL in the subject for a question (%s)", (title) => {
   const item: FeedItem = { id: "gmail:hash:map", connection_key: "conn", app: "gmail", kind: "reply", title, at: now, reply_expected: null }
+  expect(homeDecision(item, undefined, false, now)).toBe("pending")
   expect(homeDecision(item, undefined, false, now + MAIL_FALLBACK_MS)).toBe("hide")
 })
 
