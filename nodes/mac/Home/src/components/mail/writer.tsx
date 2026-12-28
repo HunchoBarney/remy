@@ -118,7 +118,7 @@ export function Writer({ composer, thread, onClose }: { composer: Composer; thre
   useEffect(() => {
     if (drafting.current && !composer.drafting && !card) box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
     drafting.current = composer.drafting === true
-  }, [composer.drafting, card])
+  }, [composer.drafting, card, box])
 
   const kept = check.reviews?.[0]?.files ?? composer.kept
   const send = () => {
