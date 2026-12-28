@@ -29,6 +29,7 @@ for (const action of ["click", "Enter"]) test("from an empty Create history, wri
   const field = (name) => main.getByRole("textbox", { name, exact: true })
   const task = (name) => main.getByRole("listitem", { name, exact: true })
   const fits = async (target) => {
+    await target.click({ trial: true })
     await target.scrollIntoViewIfNeeded()
     assert.ok(await target.evaluate((el) => {
       const box = el.getBoundingClientRect()
@@ -46,15 +47,6 @@ for (const action of ["click", "Enter"]) test("from an empty Create history, wri
   await button("Start 1 task").waitFor()
   assert.equal((await plan()).goal, goal)
   assert.equal((await plan()).thread, undefined)
-  const presses = []
-  await page.exposeFunction("tracePlanPress", (event) => presses.push(event))
-  await page.evaluate(() => {
-    for (const name of ["mousedown", "mouseup", "click", "submit", "input", "focusout"]) document.addEventListener(name, ({ target }) => {
-      const button = target.closest("button")
-      window.tracePlanPress([name, target.tagName, button?.innerText, button?.disabled, document.querySelector('[aria-label="Add a task"]')?.value.length])
-    }, true)
-  })
-  t.after(() => { if (!t.passed) t.diagnostic(JSON.stringify({ presses: presses.slice(-15), errors: me.errors.map((s) => s.slice(0, 130)) })) })
   const saved = async (edit) => {
     const at = rig.mac.pageFrames.length, before = await plan()
     await edit()
@@ -70,6 +62,7 @@ for (const action of ["click", "Enter"]) test("from an empty Create history, wri
   }
   const add = field("Add a task")
   for (const title of titles.slice(1)) {
+    if (action === "click") await add.click()
     await add.fill(title)
     await saved(() => action === "click" ? button("Add this task").click() : add.press("Enter"))
     await until("task not saved", async () => (await plan()).pieces.some((p) => p.title === title))
@@ -92,15 +85,18 @@ for (const action of ["click", "Enter"]) test("from an empty Create history, wri
     await saved(() => page.getByRole("menuitemcheckbox", { name: title }).click())
     await until("dependency not saved", async () => (await plan()).pieces[2].after.length === i + 1)
     await page.keyboard.press("Escape")
+    await page.getByRole("menu").waitFor({ state: "detached" })
   }
   const reviewed = await plan()
   const [a, b, check] = reviewed.pieces
   assert.deepEqual(check.after, [a.id, b.id])
+  await task(titles[0]).getByRole("button", { name: /^Waits for/ }).waitFor()
   assert.equal(await task(titles[0]).getByRole("button", { name: /^Waits for/ }).count(), 1)
   await task(titles[0]).getByRole("button", { name: /^Waits for/ }).click()
   await page.getByRole("menuitemcheckbox", { name: titles[1] }).waitFor()
   assert.equal(await page.getByRole("menuitemcheckbox", { name: titles[2] }).count(), 0)
   await page.keyboard.press("Escape")
+  await page.getByRole("menu").waitFor({ state: "detached" })
   const start = button("Start 3 tasks")
   await fits(start)
   await page.setViewportSize({ width: 392, height: 686 })
