@@ -262,7 +262,10 @@ export class MailDrafts {
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]
           this.saves.delete(key)
-          this.desk.composer(key, { other: text !== undefined && now && plain(now) ? { version, text, ...(answer.draft && { draft: answer.draft }) } : { version: 0 }, saved: undefined, touched: true, shut: undefined })
+          const eligible = now && plain(now)
+          const other = eligible && text !== undefined ? { version, text, ...(answer.draft && { draft: answer.draft }) }
+            : eligible && chosen && !answer.draft && version > (base ?? 0) ? { version } : { version: 0 }
+          this.desk.composer(key, { other, saved: undefined, touched: true, shut: undefined })
           return
         }
         if ((entry.pending && (!chosen || shown || this.desk.sent(key))) || (reply && request.draft && answer.draft !== request.draft)) {
@@ -371,7 +374,7 @@ export class MailDrafts {
     const { version, thread, key } = saved
     const composer = this.find(account, thread)
     if (!composer) return this.reread(account, thread, version)
-    if (composer.base === undefined || composer.base >= version || composer.pressed || composer.other?.version === version || this.saves.has(composer.key)) return
+    if (composer.base === undefined || composer.base >= version || composer.pressed || (composer.other?.version ?? 0) >= version || this.saves.has(composer.key)) return
     if (composer.other?.version === 0 || (key === composer.key && saved.unconfirmed)) return
     if (key === composer.key && !composer.opened && !composer.discardRevision && !composer.touched && draft === undefined) return this.desk.composer(composer.key, { base: version })
     const fits = draft && forItem(composer, item)
@@ -415,7 +418,7 @@ export class MailDrafts {
     const key = held?.key ?? newKey()
     const read = this.desk.held(account, thread)
     const draft = base > 0 && read?.saved === base ? savedDraft(read) : undefined
-    const review = !held?.shown && seen?.length ? { shown: seen.slice() } : {}
+    const review = !held?.shown && seen && (seen.length || base) ? { shown: seen.slice() } : {}
     this.desk.composer(key, held ? { text, touched: true, shut: undefined, ...review } : {
       key, kind: "reply", account, to: [from.handle], cc: [], bcc: [], subject: replySubject(read?.subject ?? item.title), text, thread, base, draft, touched: true, ...review,
     })
@@ -435,7 +438,7 @@ export class MailDrafts {
   }
 
   /** He picked between this and the one saved somewhere else. That holds everywhere. */
-  settle(key: string, keep: boolean, home?: FeedItem) {
+  settle(key: string, keep: boolean, home?: FeedItem, seen?: string[]) {
     const composer = this.desk.composers()[key]
     if (!composer?.other) return
     const { version, text, draft } = composer.other
@@ -445,7 +448,8 @@ export class MailDrafts {
     } else if (version === 0 || (composer.draft && version !== undefined && text === undefined)) return keep ? this.separate(key) : undefined
     const prior = keep && !draft && composer.draft && composer.discardRevision ? { draft: composer.draft, opened: composer.discardRevision } : undefined
     if (keep && home && version && !draft && composer.thread) this.reread(composer.account, composer.thread, version)
-    const chosen = { other: undefined, ...(version !== undefined && { base: version, draft, opened: undefined, discardRevision: undefined, discardOnly: prior,
+    const shown = home && version && !composer.shown ? { shown: seen?.slice() ?? [] } : {}
+    const chosen = { other: undefined, ...shown, ...(version !== undefined && { base: version, draft, opened: undefined, discardRevision: undefined, discardOnly: prior,
       ...(!draft && { reviewed: undefined, sourceRecipients: undefined, sourceFiles: undefined }) }) }
     if (keep) return this.desk.composer(key, { ...chosen, touched: true })
     if (text !== undefined) return this.desk.composer(key, { ...chosen, text, touched: version === undefined, saved: version === undefined ? undefined : "saved" })

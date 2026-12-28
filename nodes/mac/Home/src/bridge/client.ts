@@ -679,7 +679,7 @@ export class RemyClient {
     const { [item.id]: _edit, ...replyEdits } = this.state.replyEdits
     const { [item.id]: _base, ...replyBases } = this.state.replyBases
     if (!keep) this.set({ replyEdits, replyBases })
-    else if (item.saved_reply) this.set({ replyBases: { ...replyBases, [item.id]: { over: item.saved_reply.version, kept: true } } })
+    else if (item.saved_reply) this.set({ replyBases: { ...replyBases, [item.id]: this.replies.defer(item, { over: item.saved_reply.version, kept: true }) } })
   }
 
   private feedWithReceipts(items: FeedItem[]) {

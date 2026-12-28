@@ -272,8 +272,8 @@ export class DraftSaves extends Map<string, { id: Promise<string>; files: boolea
     const has = given.opened_cc !== undefined || given.opened_people !== undefined || given.opened_files !== undefined;
     if ((has || ((given.shown || given.draft_files) && given.opened)) && !opened) throw inMail;
     if (given.draft_files && !given.opened && base === other.version && given.draft === other.draft) given.opened = first.id;
-    const source = !given.draft && savedSource(other, given, base);
-    if ((source || uploaded || given.draft_files || (opened && given.shown) || has) && !await editingDraft(raw, observed.text, source || given, uploaded)) throw inMail;
+    const source = savedSource(other, given, base, "save");
+    if ((source || uploaded || given.draft_files || (opened && given.shown) || has) && !await editingDraft(raw, source ? other.text : observed.text, source ?? given, uploaded)) throw inMail;
     const retry = other.state === "failed";
     if (retry) {
       if (!first.savedVersion || first.savedVersion !== base || other.composer !== given.key || !given.draft || given.draft !== other.draft

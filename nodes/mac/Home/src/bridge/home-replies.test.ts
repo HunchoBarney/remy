@@ -265,6 +265,41 @@ it("asks before what he types on a card takes the place of a reply it couldn't s
   expect(t.last("mail.draft.save")).toMatchObject({ base: 7, compose: { text: "On my way" } })
 })
 
+it.each(["m1", ""])("keeps only what was shown when picking before Mail loads (%s)", async (id) => {
+  const seen = id ? [id] : []
+  const item = { ...ana, draft: undefined, saved_reply: { thread: "t1", version: 7, gmail: "Noon" }, seen }
+  const t = open({ mail: false })
+  t.client.setReplyDraft(ana.id, "One")
+  t.push({ type: "feed", items: [item] })
+  t.client.settleReply(item, true)
+  expect(t.client.state.replyBases[item.id]).toEqual({ kept: true, over: 7 })
+  t.push({ type: "feed", items: [{ ...item, seen: ["m1", "m2"] }] })
+  t.client.setReplyDraft(ana.id, "One works")
+  t.client.mail.start(MailDesk)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 7, compose: { text: "One works", shown: seen } })
+})
+
+it("a stale feed or click cannot replace the newer choice after a version-only refusal", async () => {
+  const item = (version: number) => ({ ...ana, draft: undefined, seen: ["m1"], saved_reply: { thread: "t1", version, gmail: "At " + version } })
+  const t = open({ items: [item(7)] })
+  await flush()
+  t.client.setReplyDraft(ana.id, "One works")
+  t.client.settleReply(item(7), true)
+  await t.saved({ draft: "", changed: { version: 9 } })
+  for (const version of [8, 9]) {
+    t.push({ type: "feed", items: [item(version)] })
+    await flush()
+    expect(t.client.state.replyBases[ana.id].other).toMatchObject({ version: 9 })
+    t.client.settleReply(item(8), true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.count("mail.draft.save")).toBe(1)
+  }
+  t.client.settleReply(item(9), true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 9, compose: { text: "One works", shown: ["m1"] } })
+})
+
 it("carries a pick he made before Mail was here into Mail, also when he sends at once", async () => {
   for (const send of [false, true]) {
     localStorage.clear()
