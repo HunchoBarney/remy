@@ -12,10 +12,11 @@ import { CodeHere } from "./code/here"
 import type { CodeClient, CodeThread } from "@/bridge/code"
 import { isActive, useActions, useCode } from "@/views/code/parts"
 import { available, coderFor, codes as isCoding, NO_CODER, OPEN_FOLDER, refusal } from "@/work/from-core"
-import { closed, type About, type Agent, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
+import { closed, type About, type Agent, type Coder, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
 import type { FileInfo } from "@/work/files"
 import { unfit, unfitGoal } from "@/work/unfit"
 import { useRun, useStore, useWork } from "@/work/store"
+import { CreateReply, idleChat } from "./create-reply"
 import { Going, useFiles } from "./files"
 import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
 import { TalkButton } from "./talk"
@@ -24,7 +25,7 @@ type Sent = Extract<Command, { type: "thread.start" | "thread.say" | "plan.creat
 /** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. `pressed` is one made while the app was still opening. */
 const noTask = () => () => {}
 
-type Kept = { text: string; files?: FileInfo[]; agent?: string; project?: string | null; issue?: string; effort?: Effort; looks?: true; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; earlier?: Extract<Sent, { type: "thread.say" }>; pressed?: true; /** Words he had wait and took back to change, so they wait again unless he says now. */ waits?: true; /** The words of a press on its way. */ going?: Kept & { personal?: boolean } }
+type Kept = { text: string; files?: FileInfo[]; agent?: string; project?: string | null; issue?: string; effort?: Effort; looks?: true; runner?: { id: string; project?: string; agent?: string; plan?: boolean }; sent?: Sent; earlier?: Extract<Sent, { type: "thread.say" }>; pressed?: true; /** Words he had wait and took back to change, so they wait again unless he says now. */ waits?: true; /** The words of a press on its way. */ going?: Kept & { personal?: boolean } }
 /** Not a project: the choice that makes one. */
 const NEW = "new"
 const EMPTY: Kept = { text: "" }
@@ -200,9 +201,108 @@ type AskProps = {
   onProject?: (project: string) => void; onNewProject?: () => void
 }
 
-function useAskComposer({
-  place, thread, agent: given, project: home, about, running, team, bar, onStarted, onPlanned, onProject,
-}: AskProps) {
+function selection(draft: Kept): Kept {
+  const { sent, text } = draft
+  if (sent?.type === "plan.create") return { text, project: sent.project }
+  if (sent?.type !== "thread.start") return draft
+  const { agent, project, issue, effort, looks, runner } = sent
+  return { text, agent, project: project ?? null, issue, effort, looks, runner: runner ? { id: runner, project, agent } : undefined }
+}
+
+const checkouts = new WeakMap<NonNullable<Kept["runner"]>, string>()
+
+function checkout(coder: Coder, project: Project) {
+  const folders = project.folders?.filter((f) => f.runner === coder.id).flatMap((f) => {
+    const offer = coder.offered?.find((o) => o.folder === f.folder)
+    return offer ? [[f.folder, offer.repo ?? f.repo]] : []
+  })
+  return JSON.stringify([project.repo, project.branch, folders])
+}
+
+function choice(id: string, coder?: Coder, project?: Project, agent?: Agent) {
+  const runner = { id, project: project?.id, agent: agent?.id, plan: Boolean(coder?.offered) }
+  if (coder?.offered && project && !refusal(coder, project)) checkouts.set(runner, checkout(coder, project))
+  return runner
+}
+
+function destination(work: Work, shown: Kept, given?: string, home?: string) {
+  const who = work.agents.find((a) => a.id === (shown.agent ?? given))
+  const intended = shown.project === undefined ? who?.project ?? home : shown.project
+  const project = work.projects.find((p) => p.id === intended)
+  const agent = who ?? taker(work, project?.id)
+  return { who, intended, project, agent }
+}
+
+function chosen(work: Work, draft: Kept, patch: Partial<Kept>) {
+  if (!("agent" in patch || "project" in patch)) return patch
+  const before = destination(work, draft)
+  const { intended, project, agent } = destination(work, { ...draft, ...patch })
+  if (intended === before.intended && agent?.id === before.agent?.id) return patch
+  if (draft.runner && intended === draft.runner.project && agent?.id === draft.runner.agent) return patch
+  if (!work.subscription || !project || !isCoding(project, agent)) return { ...patch, runner: undefined }
+  const coder = coderFor(available(work, agent, project.id), project, agent)
+  return { ...patch, runner: choice(coder?.id ?? "", coder, project, agent) }
+}
+
+function CreateFromReply({ place, composer, onStarted }: {
+  place: string; composer: ReturnType<typeof useAskComposer>; onStarted: NonNullable<AskProps["onStarted"]>
+}) {
+  const client = useClient()
+  const owner = client.words
+  const store = useStore()
+  const work = useSyncExternalStore(store.subscribe, store.read)
+  const { draft, kept, setDraft } = composer
+  const text = draft.text.trim()
+  const start = async (project: Project, runner: string) => {
+    if (client.words !== owner || kept.get(place) !== draft || store.read() !== work) return
+    const command: Sent = { type: "thread.start", key: crypto.randomUUID(), at: Date.now(), agent: "remy", text, project: project.id, repo: project.repo, runner, looks: true }
+    chatReceipts.set(command, {
+      retry: false, expires: command.at! + WORDS_MAX_AGE_MS,
+      settle: (accepted) => {
+        const now = kept.get(place)
+        if (client.words !== owner || now.sent !== command && now.going?.sent !== command) return
+        store.settled(command)
+        setDraft({ ...(accepted ? EMPTY : draft), going: undefined })
+      },
+    })
+    setDraft({ text: "", going: { ...draft, personal: true, sent: command } })
+    const answer = await store.run(command)
+    if (client.words !== owner || kept.get(place).going?.sent !== command) return
+    if (!answer?.id) {
+      setDraft({ ...draft, going: undefined, sent: store.failure(command) ? undefined : command })
+      return
+    }
+    setDraft({ ...EMPTY, going: undefined })
+    onStarted({ id: answer.id, project: project.id })
+  }
+  return <CreateReply work={work} text={text} start={(project, runner) => void start(project, runner)} />
+}
+
+function targets(work: Work, draft: Kept, { thread, about, agent: given, project: home, team, onProject }: AskProps) {
+  const sent = draft.sent?.type === "thread.start" ? draft.sent : undefined
+  const shown = selection(draft)
+  const guess = !thread && !about && shown.project === undefined && !given && !home ? guessProject(draft.text, work) : undefined
+  const { who, intended, project, agent } = destination(work, shown, given, home)
+  const issue = work.issues.find((i) => i.id === shown.issue)
+  const splits = Boolean(team && work.plans && !work.subscription && project && !issue && !shown.agent)
+  const codes = splits ? false : sent ? Boolean(sent.runner) : !thread && !about && isCoding(project, agent)
+  const picked = codes && (sent || shown.runner?.project === project?.id && shown.runner?.agent === agent?.id) ? shown.runner : undefined
+  // One he picked that is gone since is his to replace.
+  const devices = available(work, agent, project?.id)
+  const on = (id: string) => choice(id, devices.find((c) => c.id === id), project, agent)
+  const current = picked ? devices.find((c) => c.id === picked.id) : codes ? coderFor(devices, project, agent) : undefined
+  const direct = !thread && !about && !given && !home && !team && !onProject
+  const unverified = direct && !draft.sent && project && current?.offered && !refusal(current, project) &&
+    (!picked || checkouts.get(picked) !== checkout(current, project))
+  const coder = unverified ? undefined : current
+  const stale = !thread && !about && !draft.sent && Boolean(
+    unverified || intended && !project || (shown.agent ?? given) && !who || shown.issue && !issue ||
+    shown.runner && (direct || picked) && (!picked || !coder || shown.runner.plan && !work.subscription || work.subscription && !coder.online))
+  return { sent, shown, guess, project, agent, issue, splits, codes, on, picked, devices, coder, direct, stale, unverified }
+}
+
+function useAskComposer(props: AskProps) {
+  const { place, thread, about, running, team, bar, onStarted, onPlanned, onProject } = props
   const work = useWork()
   const run = useRun()
   const store = useStore()
@@ -218,19 +318,7 @@ function useAskComposer({
   useGrow(area, draft.text, 180)
 
   const text = draft.text
-  const sent = draft.sent?.type === "thread.start" ? draft.sent : undefined
-  const shown: Kept = draft.sent?.type === "plan.create" ? { text, project: draft.sent.project } : sent ? { text, agent: sent.agent, project: sent.project ?? null, issue: sent.issue, effort: sent.effort, looks: sent.looks, runner: sent.runner ? { id: sent.runner, project: sent.project, agent: sent.agent } : undefined } : draft
-  const guess = !thread && !about && shown.project === undefined && !given && !home ? guessProject(text, work) : undefined
-  const project = work.projects.find((p) => p.id === shown.project) ?? (shown.project === undefined ? work.projects.find((p) => p.id === (work.agents.find((a) => a.id === (shown.agent ?? given))?.project ?? home)) : undefined)
-  const agent = work.agents.find((a) => a.id === (shown.agent ?? given)) ?? taker(work, project?.id)
-  const issue = work.issues.find((i) => i.id === shown.issue)
-  const splits = Boolean(team && work.plans && !work.subscription && project && !issue && !shown.agent)
-  const codes = splits ? false : sent ? Boolean(sent.runner) : !thread && !about && isCoding(project, agent)
-  const on = (id: string) => ({ id, project: project?.id, agent: agent?.id })
-  const picked = codes && (sent || shown.runner?.project === project?.id && shown.runner?.agent === agent?.id) ? shown.runner : undefined
-  // One he picked that is gone since is his to replace.
-  const devices = available(work, agent, project?.id)
-  const coder = picked ? devices.find((c) => c.id === picked.id) : codes ? coderFor(devices, project, agent) : undefined
+  const { sent, shown, guess, project, agent, issue, splits, codes, on, picked, devices, coder, direct, stale, unverified } = targets(work, draft, props)
   const here = thread ? work.threads.find((t) => t.id === thread) : undefined
   const local = useContext(CodeHere)
   const linked = here?.runner_id && thread
@@ -238,15 +326,21 @@ function useAskComposer({
     linked ? local.getSnapshot().threads.find((t) => t.core === linked && !t.parentId) : undefined)
   const waiting = task?.queue?.length && !isActive(task) ? task : undefined
   const needsPlan = thread ? here && (here.project || here.runner_id || here.agent !== "remy") : team || place.startsWith("bot:") || project || issue || codes || agent && agent.id !== "remy"
-  const cannot = work.subscription && needsPlan
+  const invalid = direct && !draft.sent && (stale || picked && work.subscription && refusal(coder, project))
+  useEffect(() => {
+    if (invalid && draft.runner) checkouts.delete(draft.runner)
+  }, [invalid, draft.runner])
+  const cannot = unverified ? "Choose a computer again to confirm the project folder."
+    : stale ? work.subscription?.problem ?? "Choose the project, agent or computer again." : work.subscription && needsPlan
     ? work.subscription.problem ?? (draft.sent?.type === "plan.create" ? "Edit this goal to send it to one coding agent."
       : thread ? here?.runner_id && work.subscription.macs.includes(here.runner_id) ? undefined : "Start a new coding task in Create on your connected Mac."
       : agent && agent.id !== "remy" && !devices.length ? "Choose this bot’s saved project and reconnect its Mac, or choose Remy."
       : codes ? refusal(coder, project) : project ? OPEN_FOLDER : "Choose a coding agent and a project open on your Mac.")
     : !codes || (coder ? sent : work.coders.length > 0) ? undefined : refusal(coder, project)
-  const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, sent: undefined, pressed: undefined, ...patch }))
+  const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, sent: undefined, pressed: undefined,
+    ...(direct ? chosen(work, d, patch) : patch) }))
   /** Picking what is already there leaves the press as it was. */
-  const pick = (patch: Partial<Kept>, same: boolean) => (same ? setDraft((d) => ({ ...d, ...patch })) : edit(patch))
+  const pick = (patch: Partial<Kept>, same: boolean) => (same && (!stale || unverified) ? setDraft((d) => ({ ...d, ...patch })) : edit(patch))
   /** An issue brings its own project, so it doesn't stay in another. */
   const into = (id: string | null): Partial<Kept> => ({ project: id && onProject ? undefined : id, ...(issue?.project && issue.project !== id && { issue: undefined }) })
 
@@ -276,12 +370,13 @@ function useAskComposer({
   const expired = (reply?: Sent) => reply?.at !== undefined && reply.at <= Date.now() - WORDS_MAX_AGE_MS
   const discard = () => edit(draft.earlier ? { earlier: undefined } : { text: "" })
   const send = async (held = waits, retry = false) => {
-    if (waiting) return
+    if (waiting || thread && (sent || kept.get(place).going?.sent?.type === "thread.start")) return
     if (expired(draft.sent) || (retry && expired(draft.earlier))) return client.words.expireReply("ask:" + place)
     const earlier = expired(draft.earlier) ? undefined : draft.earlier
     const words = earlier?.text ?? text.trim()
     if (sending || attach.adding || no || (retry ? !earlier || !retryable : !ready || earlier)) return
     // The app is still opening: this goes once it is ready, unless he changes it first.
+    if (opening && !thread && (shown.project || shown.runner)) return
     if (opening) return setDraft((d) => ({ ...d, pressed: true }))
     if (!agent && !thread || codes && !coder || cannot) return
     const key = crypto.randomUUID(), sends = files.length ? { files } : {}
@@ -328,7 +423,7 @@ function useAskComposer({
 
   const gone = thread ? agentOf(work, here?.agent) : undefined
   return {
-    work, run, features, draft, sending: sending || Boolean(draft.earlier), area, text, local, waiting, ready: ready && !waiting, attach, no, waits, send, gone, here,
+    work, run, features, draft, kept, setDraft, sending: sending || Boolean(draft.earlier), area, text, local, waiting, ready: ready && !waiting, attach, no, waits, send, gone, here,
     unconfirmed: draft.earlier || (personal && draft.sent?.type === "thread.say"), retryable, discard,
     edit, pick, into, on, shown, guess, project, agent, issue, splits, codes, coder, cannot, devices,
     matches, choose, at, setAt, setMention,
@@ -459,6 +554,11 @@ export function Ask(props: AskProps) {
   }, [area, autoFocus])
   if (gone?.deleted) return <p className="px-4 py-2 text-center text-small text-muted-foreground">{gone.name} was deleted. This chat takes no more messages.</p>
 
+  const starting = thread && draft.going?.sent?.type === "thread.start"
+  const unsure = thread && draft.sent?.type === "thread.start"
+  const offer = props.onStarted && here && idleChat(work, here) && !about && !props.agent && !bar && !team && !running &&
+    !sending && ready && !attach.adding && !draft.files?.length && !draft.sent && !draft.earlier && !draft.pressed &&
+    !draft.going && !draft.waits && !draft.agent && !draft.project && !draft.issue && !draft.runner
   const buttons = <>
     {thread && extra?.()}
     {!silent && <TalkButton />}
@@ -468,12 +568,16 @@ export function Ask(props: AskProps) {
     {running && !ready && onStop
       ? <Button variant="primary" size="icon-sm" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={(e) => { if (e.detail < 2) onStop() }} className="rounded-full"><Square className="size-3! fill-current" /></Button>
       : waits && ready ? <Button variant="primary" size="sm" title="Send once this work is done (↩)" disabled={sending || attach.adding || Boolean(no || cannot) || work.offline} onClick={() => void send()} className="rounded-full text-small"><Clock /> When done</Button>
-      : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!ready || sending || attach.adding || work.offline || Boolean(codes && !coder || cannot || no)} onClick={() => void send()} className="rounded-full"><ArrowUp /></Button>}
+      : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={Boolean(unsure) || !ready || sending || attach.adding || work.offline || Boolean(codes && !coder || cannot || no)} onClick={() => void send()} className="rounded-full"><ArrowUp /></Button>}
   </>
 
   return (
     <div className={cn("relative", Boolean(bar) && "flex min-h-0 flex-col")}>
       {matches.length > 0 && <Matches all={matches} at={at} below={quiet} setAt={setAt} choose={choose} />}
+      {unsure && <div className="mb-1 flex flex-wrap items-center gap-1 px-2 text-small text-muted-foreground">
+        <span role="status" className="mr-auto">Start wasn’t confirmed. Check Create before discarding this copy.</span>
+        <Button variant="ghost" size="xs" onClick={composer.discard}>Discard copy</Button>
+      </div>}
       {composer.unconfirmed && <div className="mb-1 px-2 text-small text-muted-foreground">
         <div className="flex flex-wrap items-center gap-1">
           <span role="status" className="mr-auto">{draft.earlier && !draft.earlier.key ? "This message wasn’t sent." : "Remy didn’t confirm this message. Check the chat before trying again."}</span>
@@ -493,6 +597,7 @@ export function Ask(props: AskProps) {
         <div className={cn("flex gap-1.5 py-1.5 pr-1.5 pl-4", bar ? "min-h-11 flex-col" : "items-end")}>
           <textarea
             ref={typeof autoFocus === "function" ? mountArea : area} onPaste={attach.paste} rows={1} autoFocus={autoFocus === true} value={text}
+            readOnly={Boolean(starting || unsure)}
             maxLength={splits ? 4000 : undefined}
             aria-label={thread ? "Reply" : splits ? "Goal" : "Ask " + (agent?.name ?? "Remy")}
             placeholder={placeholder ?? (thread ? "Reply" : "Ask, email, or build something")}
@@ -520,6 +625,9 @@ export function Ask(props: AskProps) {
           />
           {!team && !bar && buttons}
         </div>
+        {offer && <div className="px-2 pb-1.5">
+          <CreateFromReply place={props.place} composer={composer} onStarted={props.onStarted!} />
+        </div>}
         {bar && <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 pr-1.5 pb-1.5 pl-2">
           {attach.button}
           {here?.runner_id && <How effort={here.effort} looks={here.looks} now={running ? Boolean(here.looking) : undefined} onEffort={(effort) => void run({ type: "thread.set", thread: here.id, effort: effort ?? null })} onLooks={(looks) => void run({ type: "thread.set", thread: here.id, looks })} />}

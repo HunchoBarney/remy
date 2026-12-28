@@ -347,3 +347,31 @@ test("a changed bot blocks its dependent piece without rolling back the worker's
   await h.until(() => mac.started.length === 2);
   assert.deepEqual([mac.started[1].base, mac.started[1].folder, other.started.length, h.asks.length], [checkout.head, folder, 0, 0]);
 });
+
+test("a read-only Create start is one fresh Mac root, not a hosted reply or delegation", async (t) => {
+  const { h, mac, runner, project, plan, refused } = await setup(t);
+  const { made: chat } = await h.change({ op: "thread.create", text: "History sentinel" });
+  await h.ended(chat);
+  const text = "Review the retry logic and propose a patch.";
+  const command = { op: "thread.create", agent: "remy", project, runner, text, read_only: true } as const;
+  refused(command);
+  await plan("managed");
+  const before = h.asks.length;
+  const key = crypto.randomUUID();
+  const start = () => h.core.handle({ type: "core.change", id: crypto.randomUUID(), command, key }, "test");
+  const { made } = start();
+  assert.ok(made && made !== chat);
+  assert.equal(start().made, made);
+  await h.until(() => mac.started.length === 1);
+  const [order] = mac.started;
+  const run = h.object("run", order.run);
+  assert.deepEqual([run.root, run.runner, run.thread, run.parent], [order.run, runner, made, undefined]);
+  assert.deepEqual([order.access, order.text, order.folder, order.project?.id], ["read", text, "f1", project]);
+  assert.deepEqual([order.context, order.parent, order.issue, order.workspace, order.files], Array(5).fill(undefined));
+  assert.doesNotMatch(JSON.stringify(order), /History sentinel/);
+  assert.equal(h.object("thread", made).read_only, true);
+  await h.change({ op: "run.stop", thread: made });
+  await h.ended(made);
+  assert.equal(h.object("run", order.run).state, "stopped");
+  assert.deepEqual([h.asks.length - before, h.ran.length, h.list("plan").length, h.list("run", { thread: made }).length, mac.started.length], [0, 0, 0, 1, 1]);
+});
