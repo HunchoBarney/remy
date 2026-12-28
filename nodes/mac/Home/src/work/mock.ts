@@ -315,7 +315,7 @@ export class MockWork implements WorkSource {
     return {}
   }
 
-  private async edit(command: Exclude<Command, { type: `thread.${string}` | `plan.${string}` | "file.delete" | "tell" | "pull.merge" | "stop" | "request.answer" }>, now: number): Promise<Answer> {
+  private async edit(command: Exclude<Command, { type: `thread.${string}` | `plan.${string}` | "file.delete" | "tell" | "pull.merge" | "stop" | "stop.picked" | "request.answer" }>, now: number): Promise<Answer> {
     switch (command.type) {
       case "issue.create": {
         const id = this.id("issue")
