@@ -340,6 +340,24 @@ test("missing, dirty, mismatched and incompatible checkouts never start the test
   }
 });
 
+test("Start anyway cannot use a builder that the same Mac lost after reporting its workspace", async (t) => {
+  const { it, mac, device, begin, end, plan, press, runOf } = await office(t);
+  const made = await begin(piece("a", device), piece("b", device), piece("test", device, ["a", "b"]));
+  await it.until(() => mac.started.length === 2);
+  end("a");
+  const run = runOf("b");
+  mac.report(run, { type: "workspace", id: run });
+  await it.until(() => plan(made).pieces[0].state === "done" && it.object("thread", plan(made).pieces[1].thread!).workspace?.id === run);
+  assert.equal(it.object("run", run).state, "running");
+  assert.equal(mac.runs.delete(run), true);
+  mac.hello();
+  await it.until(() => plan(made).pieces[2].state === "blocked");
+  assert.match(it.object("run", run).reason!, /no longer has this work/);
+  assert.equal((await press({ op: "plan.go", plan: made, piece: "test" })).code, "refused");
+  assert.equal(plan(made).pieces[2].thread, undefined);
+  assert.equal(mac.started.length, 2);
+});
+
 test("Start anyway cannot use a failed builder that never reported its workspace", async (t) => {
   const { it, mac, device, begin, end, plan, press } = await office(t);
   const made = await begin(piece("a", device), piece("b", device), piece("test", device, ["a", "b"]));

@@ -399,6 +399,9 @@ export class Runners {
         if (report.state === "failed" && report.pin_refused && !run.merge && store.need("thread", run.thread).pin?.runner === run.runner) {
           store.set("run", store.need("run", run.id), { pin_refused: true });
         }
+        if (report.state === "failed" && run.planPlace && run.started_at !== undefined && !run.stopping && !report.held && !report.pin_refused) {
+          store.set("run", run, { reportedFailure: true });
+        }
         if (report.state === "done" && !run.merge) {
           const thread = store.need("thread", run.thread);
           if (thread.pin && !thread.pin.refused && thread.pin.runner === run.runner && thread.workspace?.runner === run.runner) store.set("thread", thread, { pin: undefined });

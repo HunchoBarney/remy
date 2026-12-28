@@ -62,7 +62,7 @@ export function planInput(store: CoreStore, plan: Plan, piece: PlanPiece, manual
     if (!run || run.thread !== thread.id || run.runner !== piece.runner || run.agent !== parent.agent || run.state !== parent.state ||
         run.stopping || !run.sent || run.started_at === undefined || run.planPlace?.folder !== pin.folder) return changed;
     if (parent === failed) {
-      if (thread.workspace?.id !== run.planPlace.workspace || thread.workspace.runner !== piece.runner) return changed;
+      if (!run.reportedFailure || thread.workspace?.id !== run.planPlace.workspace || thread.workspace.runner !== piece.runner) return changed;
       failure = run.id;
     } else if (!run.checkout || !completedCheckout(store, run, run.checkout)) return changed;
   }

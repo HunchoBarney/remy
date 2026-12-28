@@ -126,6 +126,7 @@ export interface Run extends Row {
   planPlace?: { folder: string; workspace: string };
   checkout?: FolderCheckout;
   pin_refused?: true;
+  reportedFailure?: true;
   /** The run that started it, the top of that tree, and how deep it is (0 for one a person started). */
   parent?: string;
   root: string;

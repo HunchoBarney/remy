@@ -32,6 +32,8 @@ export interface Said {
   readonly given?: true;
 }
 
+export const saidCommand = ({ key, queue }: Said) => `core:${key}${queue ? ":own" : ""}`;
+
 /** The question whether to publish what a run did. His yes is on disk before the Brain hears that it came, and is for `offer` alone. */
 export interface Asking {
   readonly state: "asked" | "yes";

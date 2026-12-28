@@ -3,7 +3,7 @@ import { ProtocolError } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
 import { Brought, type SentFiles } from "./files.ts";
 import type { Changes, Host } from "./host.ts";
-import type { Journal } from "./journal.ts";
+import { saidCommand, type Journal } from "./journal.ts";
 import { stepOf } from "./steps.ts";
 import { Writing } from "./writing.ts";
 import { HELPED, askedOf, waitsFor } from "./words.ts";
@@ -88,11 +88,12 @@ export class Run {
       const receipt = source?.journal.checkout;
       const saved = source?.journal.saved;
       const first = source && runs.get(source.work)?.journal.saved.spec;
+      const last = saved?.said.at(-1);
       if (!source || !first || !saved?.spec?.reportCheckout || saved.state !== "done" || saved.stopping || !saved.started ||
-          saved.spec.runId !== run || first.thread !== saved.spec.thread || first.folder !== folder ||
+          saved.spec.runId !== run || (last && !last.given) || first.thread !== saved.spec.thread || first.folder !== folder ||
           receipt?.workspace !== source.work || receipt.folder !== folder || !receipt.head || receipt.head !== head)
         throw new ProtocolError("stale", missing, { pinRefused: true });
-      return { run, head, workspace: source.work };
+      return { run, head, workspace: source.work, finalCommand: last ? saidCommand(last) : "core:" + run };
     });
     try {
       return await host.combine(folder, inputs);

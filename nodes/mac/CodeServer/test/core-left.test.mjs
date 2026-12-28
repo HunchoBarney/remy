@@ -1163,7 +1163,7 @@ const linkedReview = (check) => trial({ task: undefined }, async (mac, again) =>
   }
 });
 
-for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "stop", "one stopped", "unsupported", "partial"]) {
+for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "stop", "one stopped", "unsupported", "partial", "follow-up"]) {
   test("two builders feed one pinned tester: " + scenario, (t) =>
     linkedReview(async ({ brain, project, agent, mac, folder, starts, actual, gate, restart }) => {
       const assertion = [
@@ -1245,12 +1245,41 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
           if (mac.state.task(turn.threadId).title === "Task B") turn.finish(scenario === "partial" ? "failed" : "stopped");
         };
       }
+      const follow = scenario === "follow-up";
+      if (follow) {
+        const launch = gate.onLaunch;
+        mac.core.host.steer = async () => { throw new Error("This turn cannot take a message."); };
+        gate.onLaunch = (turn) => {
+          gate.hold = false;
+          if (mac.state.task(turn.threadId).title === "Task B" && !gate.active) {
+            gate.hold = true;
+            mac.core.spoke(turn.threadId, "early-B", "Not the final answer.");
+          } else launch(turn);
+        };
+      }
       if (scenario === "unsupported") {
         mac.core.link.wire.options.planPairs = false;
         mac.core.link.hello();
         await brain.wait("no pair support", () => !brain.get("runner", pieces()[0].runner).plan_pairs);
       }
       brain.change({ op: "plan.start", plan: plan.id, expect: current().revision });
+      if (follow) {
+        await until(() => gate.active);
+        const thread = pieces()[1].thread;
+        const [run] = brain.runs(thread);
+        await brain.wait("B running", () => brain.get("run", run.id).state === "running");
+        brain.change({ op: "thread.send", thread, text: "Finish B in the next turn." });
+        await until(() => mac.saved(run.id).said[0]?.queue);
+        gate.hold = false;
+        gate.active.finish("completed");
+        assert.equal((await brain.ended(run.id)).state, "done");
+        assert.equal(brain.runs(thread).length, 1);
+        const [word] = mac.saved(run.id).said;
+        assert.equal(word.given, true);
+        const final = mac.state.command("core:" + word.key + ":own");
+        assert.equal(final.turnId, builders.B.turnId);
+        assert.notEqual(final.turnId, mac.state.command("core:" + run.id).turnId);
+      }
       if (scenario === "stop") {
         await until(() => combining);
         const [run] = brain.runs(pieces()[2].thread);
@@ -1345,7 +1374,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
         assert.equal(tester.threadId, task.threadId);
         assert.equal(tester.baseCommit, task.baseCommit);
         assert.equal(sent.length, 1);
-      } else assert.equal(actual.length, 3);
+      } else assert.equal(actual.length, follow ? 4 : 3);
       assert.equal(current().state, "done");
       const [prompt, model, revision] = sent.at(-1);
       const parents = [evidence.B.revision, evidence.A.revision];
@@ -1369,12 +1398,31 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
       assert.equal((await brain.read(pieces()[2].finished, command.step)).text, "11\n");
       helper.core.receive(JSON.stringify({ type: "runner.command", command: start }), false);
       assert.equal(helper.state.tasks.length, 3);
-      assert.equal(sent.length, scenario === "restart" ? 1 : 3);
+      assert.equal(sent.length, scenario === "restart" ? 1 : follow ? 4 : 3);
       assert.deepEqual(fingerprint(folder), original);
       const paths = Object.values(builders).map(({ path }) => path);
       assert.deepEqual(paths.map(fingerprint), before);
       assert.deepEqual(paths.map(head), moved);
       assert.ok(moved.every((id) => !parents.includes(id)));
+      if (follow) {
+        assert.ok(!prompt.includes("Not the final answer."));
+        const later = await restart();
+        const { runs } = later.helper.core;
+        const integrate = () => runs.get(start.run).integrated(runs);
+        assert.equal(await integrate(), revision);
+        later.helper.core.receive(JSON.stringify({ type: "runner.command", command: start }), false);
+        assert.deepEqual(later.actual, []);
+        later.gate.unknown = () => true;
+        brain.change({ op: "thread.send", thread: b.thread, text: "Separate later work." });
+        const newer = brain.runs(b.thread).find((one) => one.id !== b.finished);
+        assert.equal((await brain.ended(newer.id)).state, "done");
+        const next = later.helper.state.command("core:" + newer.id);
+        assert.equal(next.threadId, builders.B.threadId);
+        assert.notEqual(next.turnId, builders.B.turnId);
+        assert.equal(later.actual.length, 1);
+        assert.equal(pieces()[1].finished, b.finished);
+        await assert.rejects(integrate(), /Both finished tasks/);
+      }
       t.diagnostic(JSON.stringify({ scenario, base, evidence, parents, moved, tree: git(tester.path, "rev-parse", "HEAD^{tree}"), outputs: ["B", "A"] }));
     }));
 }

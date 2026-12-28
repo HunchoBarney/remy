@@ -343,14 +343,16 @@ export class Harness {
     return this.diffs.read(this.git, this.present(params), text(params.path, "path"), offset);
   }
 
-  async combine(folder: string, inputs: readonly { workspace: string; run: string; head: string }[]) {
-    const builders = inputs.map(({ workspace, run, head }) => {
+  async combine(folder: string, inputs: readonly { workspace: string; run: string; head: string; finalCommand: string }[]) {
+    const builders = inputs.map(({ workspace, run, head, finalCommand }) => {
       const command = this.state.command("core:" + run);
+      const last = this.state.command(finalCommand);
       const task = typeof command?.threadId === "string" && this.task(command.threadId);
-      if (!task || task.commandId !== "core:" + workspace || typeof command?.turnId !== "string" || task.queue?.length || task.sent?.length) {
+      if (!task || task.commandId !== "core:" + workspace || typeof command?.turnId !== "string" || command.revoked ||
+          !last || last.revoked || last.threadId !== task.threadId || typeof last.turnId !== "string" || task.queue?.length || task.sent?.length) {
         return refuse("unknownBase", "Check both completed tasks in their original folder.");
       }
-      return { task, checkout: { threadId: task.threadId, turnId: command.turnId, head, folder } };
+      return { task, checkout: { threadId: task.threadId, turnId: last.turnId, head, folder } };
     });
     const result = await combinePlanRevisions(this.git, builders);
     if (result.folder !== folder || builders.some(({ task }) => this.task(task.threadId)?.turnId !== task.turnId)) {

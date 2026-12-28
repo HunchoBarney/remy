@@ -6,7 +6,7 @@ import { ProtocolError } from "../protocol.ts";
 import { Diffs } from "./diffs.ts";
 import type { Begun, Host, Standing } from "./host.ts";
 import { planRefusal, type CodexRoute } from "../plan.ts";
-import { Journal, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
+import { Journal, saidCommand, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
 import { StaleJournal } from "./journalWrite.ts";
 import { readAll, readOne } from "./printed.ts";
 import { Run, messageOf, type Found } from "./run.ts";
@@ -387,7 +387,7 @@ export class CoreRuns {
       const paused = error instanceof ProtocolError && error.extra.reason === "heldQueue";
       const first: Said[] = !started && spec.workspace && !paused && (spec.prompt || spec.files?.length) ? [{ key: journal.runId, text: spec.prompt, ...(spec.files && { files: spec.files }) }] : [];
       for (const word of [...first, ...said]) {
-        const commandId = nameOf(word.queue ? word.key + ":own" : word.key);
+        const commandId = saidCommand(word);
         if (word.given || this.host.had(commandId)) continue;
         const text = await run.brought.whole(word.key, word);
         if (!this.mayGo(run)) return;
@@ -509,7 +509,7 @@ export class CoreRuns {
       if (word) {
         this.withdraw(run);
         if (saved.publish) journal.save({ publish: undefined });
-        const commandId = nameOf(word.queue ? `${word.key}:own` : word.key);
+        const commandId = saidCommand(word);
         const given = () => this.mark(run, word, { given: true });
         if (this.host.had(commandId)) {
           given();
