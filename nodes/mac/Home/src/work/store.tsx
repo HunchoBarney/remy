@@ -246,6 +246,7 @@ export class WorkStore {
   /** How this failed: turned down by the brain, or never sent this time. Undefined without an answer, when it may have been done. */
   failure = (command: Command) => this.failed.get(command)
   settled = (command: Command) => this.onError.result?.(command)
+  retrying = (thread: string) => this.pending.some(({ command }) => command.type === "thread.retry" && command.thread === thread)
 
   /** A change to a bot carries what was on the screen when he pressed, so one made elsewhere while it waits its turn is seen. */
   private seen(command: Command): Command {
