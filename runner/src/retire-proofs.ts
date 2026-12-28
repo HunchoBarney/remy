@@ -63,7 +63,7 @@ export class Proofs {
     const next = this.path(work) + ".next";
     let staged: Record<string, LocalCopy>;
     try {
-      if (!this.available() || !regular(next)) return [];
+      if (!this.available() || !regular(next)?.size) return [];
       staged = this.parse(next);
     } catch (error) {
       if (absentId) return [];
@@ -111,7 +111,7 @@ export class Proofs {
     if (!this.available()) mkdirSync(this.dir, { mode: 0o700 });
     this.discardRetry(work);
     const stage = regular(file + ".next");
-    const retry = stage && (stage.size > 0 || proof) && this.torn(file + ".next", proof ? undefined : copies);
+    const retry = stage && stage.size > 0 && this.torn(file + ".next", proof ? undefined : copies);
     if (retry && proof) throw invalid();
     if (proof) copies[id] = proof;
     else delete copies[id];
@@ -125,7 +125,7 @@ export class Proofs {
     if (!Object.keys(copies).length) unlinkSync(file);
   }
 
-  retire(): boolean {
+  retire(active?: ReadonlySet<string>): boolean {
     let complete = true;
     try {
       if (!this.available()) return true;
@@ -134,9 +134,14 @@ export class Proofs {
         try {
           const file = this.path(work);
           this.discardRetry(work);
-          const records = [file, file + ".next"].filter(regular);
-          for (const record of records) this.parse(record);
-          for (const record of records) unlinkSync(record);
+          const committed = regular(file), stage = regular(file + ".next");
+          if (committed) this.parse(file);
+          if (stage?.size) this.parse(file + ".next");
+          if (committed) unlinkSync(file);
+          if (stage) {
+            if (!stage.size && active?.has(work)) complete = false;
+            else unlinkSync(file + ".next");
+          }
         } catch { complete = false; }
       }
     } catch { return false; }

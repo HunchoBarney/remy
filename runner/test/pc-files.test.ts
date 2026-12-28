@@ -776,3 +776,50 @@ for (const live of [true, false]) {
     assert.equal(readFileSync(coming, "utf8"), "first");
   });
 }
+
+test("an active PC download keeps its empty stage until it stops", async (t) => {
+  const { root, work, id, run, record } = fixture(t);
+  mkdirSync(join(root, "local-copies"));
+  writeFileSync(record + ".next", "");
+  let pending = "";
+  const store = new PcFiles(join(root, "files"), ({ read }) => { pending = read; }, new Map([[work, run]]));
+  const fetch = store.bring({
+    work, runId: work, text: "Read", files: [{ id, name: "task.txt", type: "text/plain", size: 5 }],
+    signal: new AbortController().signal,
+  });
+  assert.ok(pending);
+  assert.throws(() => store.clear(), /confirm/);
+  assert.equal(statSync(record + ".next").size, 0);
+  store.got({ type: "file", read: pending, error: "gone" });
+  await fetch;
+  store.clear();
+  assert.equal(existsSync(record + ".next"), false);
+});
+
+test("only an empty private first stage can be reused or retired", (t) => {
+  const { root, record, path, begin } = fixture(t);
+  const stage = record + ".next", other = join(root, "other");
+  mkdirSync(join(root, "local-copies"));
+  writeFileSync(other, "");
+  linkSync(other, stage);
+  const copy = begin();
+  assert.throws(() => copy.publish());
+  assert.throws(() => copy.close());
+  assert.equal(existsSync(path), false);
+  assert.equal(retireProofs(root), false);
+  assert.equal(statSync(other).nlink, 2);
+  rmSync(stage);
+  for (const file of [record, record + ".retry", record + ".other"]) {
+    writeFileSync(file, "");
+    assert.equal(retireProofs(root), false);
+    assert.equal(statSync(file).size, 0);
+    rmSync(file);
+  }
+  writeFileSync(stage, "{");
+  const next = begin();
+  assert.throws(() => next.publish());
+  assert.throws(() => next.close());
+  assert.equal(retireProofs(root), false);
+  assert.equal(readFileSync(stage, "utf8"), "{");
+  assert.equal(existsSync(path), false);
+});

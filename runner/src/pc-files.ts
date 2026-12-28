@@ -199,6 +199,9 @@ export class PcFiles extends FileStore {
       }
     }
     for (const run of this.runs.values()) if (!work || place(run) === work) this.pruneRun(run);
-    if (!work && !this.proofs.retire()) throw unconfirmed();
+    if (!work) {
+      const active = new Set([...this.active.keys()].map((dir) => basename(dirname(dir))));
+      if (!this.proofs.retire(active)) throw unconfirmed();
+    }
   }
 }
