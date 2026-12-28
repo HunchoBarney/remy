@@ -1,12 +1,27 @@
 import { expect, it } from "vitest"
 import type { Result, Run, Thread } from "../../../../../brain/src/core-contract"
 import { hasTime, taskDeadline } from "@/lib/format"
-import { spent, task as toDo, thread } from "./from-core"
+import { lastScheduledRuns, spent, task as toDo, thread } from "./from-core"
 
 const task: Thread = { id: "helper", parent: "lead", agent: "scout", title: "Check the release", state: "done", active: 0, last_at: 2, revision: 1, created_at: 1, updated_at: 2 }
 const original: Run = { id: "first", thread: task.id, agent: task.agent, title: task.title, parent: "lead-run", root: "lead-run", depth: 1, access: "read", runner: "brain", state: "done", revision: 2, created_at: 1, updated_at: 5, usage: { input: 150, cached: 80, output: 40 } }
 const followUp: Run = { ...original, id: "second", root: "second", parent: undefined, depth: 0, created_at: 3, updated_at: 4, usage: undefined }
 const project = (...runs: Run[]) => thread(task, runs, [], new Map(), { get: () => undefined }, false, true)
+
+it("uses recorded start and end times of scheduled runs, not thread activity or requests", () => {
+  const finished: Run = { ...followUp, scheduled: true, started_at: 4, ended_at: 12 }
+  const failed: Run = { ...finished, id: "later-end", state: "failed", started_at: 2, ended_at: 14 }
+  const stopped: Run = { ...finished, id: "another-bot", agent: "atlas", state: "stopped", ended_at: 15 }
+  expect(lastScheduledRuns([
+    finished, failed, stopped,
+    { ...finished, id: "helper", parent: "second", ended_at: 20 },
+    { ...finished, id: "manual", scheduled: undefined, ended_at: 21 },
+    { ...finished, id: "unstarted", state: "failed", started_at: undefined, ended_at: 22 },
+    { ...finished, id: "pending", state: "needs_you", started_at: undefined, ended_at: undefined },
+    { ...finished, id: "merging", merge: "https://example.com/pull/1", ended_at: 23 },
+    { ...finished, id: "no-end", ended_at: undefined },
+  ])).toEqual({ scout: { at: 14, state: "failed" }, atlas: { at: 15, state: "stopped" } })
+})
 
 it("keeps a separately resumed helper outside the original stop group even after it finishes", () => {
   expect(project(original)).toMatchObject({ detached: false, spent: { tokens: 190, runs: 1, reported: 1 } })

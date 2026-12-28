@@ -183,6 +183,106 @@ test("a schedule due on wake waits for the connected Mac to confirm access and f
   assert.equal(h.asks.length, 0);
 });
 
+const due = Date.parse("2026-05-04T09:00:00Z");
+const day = 24 * 60 * 60_000;
+
+async function sleepingBot(t: TestContext, approval: { ask_first?: true; ask_always?: true } = {}) {
+  t.mock.timers.enable({ apis: ["Date"], now: due - 60_000 });
+  const ready = await setup(t);
+  const { h, runner, bot, plan } = ready;
+  await plan("managed");
+  const schedule = { minute: 9 * 60, time_zone: "UTC" };
+  const { made: agent } = await h.change({ op: "agent.create", agent: { ...bot, ...approval, schedule } });
+  h.core.runners.gone(runner);
+  return { ...ready, agent };
+}
+
+test("returning before the next Brain alarm dispatches once on the chosen Mac", async (t) => {
+  const { h, mac, runner, plan, agent } = await sleepingBot(t);
+  const starts: string[] = [];
+  const hear = mac.hear.bind(mac);
+  mac.hear = (message) => {
+    const orders = message.type === "runner.ready" ? message.commands : message.type === "runner.command" ? [message.command] : [];
+    for (const order of orders) if (order.op === "start") starts.push(order.run);
+    hear(message);
+  };
+  t.mock.timers.setTime(due + 15 * 60_000);
+  await plan("managed");
+  await h.until(() => h.list("run")[0]?.state === "running");
+  h.core.runners.gone(runner);
+  await plan("managed");
+  await h.home.alarm();
+  const [run] = h.list("run");
+  assert.deepEqual([run.agent, run.runner, run.scheduled], [agent, runner, true]);
+  assert.deepEqual(starts, [run.id]);
+  assert.deepEqual([h.list("run").length, mac.started.length, h.list("request").length, h.asks.length], [1, 1, 0, 0]);
+});
+
+test("alarms while the Mac sleeps leave just the latest slot for its return, up to an hour late", async (t) => {
+  const { h, mac, runner, plan, agent } = await sleepingBot(t, { ask_first: true });
+  for (const at of [due, due + day, due + 2 * day]) {
+    t.mock.timers.setTime(at);
+    await h.home.alarm();
+  }
+  assert.deepEqual([h.list("request"), h.list("run"), mac.started], [[], [], []]);
+  t.mock.timers.setTime(due + 2 * day + 60 * 60_000);
+  await plan("managed");
+  const [ask] = await h.asked();
+  assert.equal(h.core.store.fired(agent, 0), due + 2 * day);
+  h.core.runners.gone(runner);
+  await plan("managed");
+  await h.home.alarm();
+  assert.deepEqual(h.list("request").map((r) => r.id), [ask.id]);
+  assert.equal(h.list("run").length, 0);
+  assert.equal(mac.started.length, 0);
+  await h.change({ op: "request.answer", request: ask.id, yes: true });
+  await h.until(() => mac.started.length === 1);
+  const [start] = mac.started;
+  assert.equal(start.agent.id, agent);
+  assert.equal(start.folder, "f1");
+  assert.equal(h.object("run", start.run).scheduled, true);
+  mac.report(start.run, { type: "state", state: "done" });
+  await h.ended(h.object("run", start.run).thread);
+  h.core.runners.gone(runner);
+  await plan("managed");
+  await h.home.alarm();
+  assert.deepEqual([h.list("request").length, h.list("run").length, mac.started.length, h.asks.length], [1, 1, 1, 0]);
+});
+
+for (const [reason, route, late] of [
+  ["the catch-up window", "managed", 60 * 60_000 + 1],
+  ["sign-out", undefined, 60_000],
+  ["refused access", "refused", 60_000],
+  ["a usage limit", "limited", 60_000],
+] as const) test(`a missed slot doesn't replay after ${reason}`, async (t) => {
+  const { h, mac, runner, plan, agent } = await sleepingBot(t);
+  t.mock.timers.setTime(due + late);
+  await plan(route);
+  await h.until(() => h.object("runner", runner).online);
+  assert.equal(h.core.store.fired(agent, 0), due);
+  h.core.runners.gone(runner);
+  await plan("managed");
+  await h.home.alarm();
+  assert.deepEqual([h.list("request"), h.list("run"), mac.started, h.asks], [[], [], [], []]);
+});
+
+test("taking away code access cancels the queued catch-up and prevents later starts", async (t) => {
+  const { h, mac, runner, plan, agent } = await sleepingBot(t, { ask_always: true });
+  t.mock.timers.setTime(due + 15 * 60_000);
+  await plan("managed");
+  const [ask] = await h.asked();
+  assert.equal(h.object("run", ask.run!).state, "queued");
+  assert.equal(mac.started.length, 0);
+  await h.change({ op: "agent.update", agent, set: { tools: [] } });
+  assert.equal(h.object("request", ask.id).state, "canceled");
+  assert.equal(h.object("run", ask.run!).state, "stopped");
+  h.core.runners.gone(runner);
+  await plan("managed");
+  t.mock.timers.setTime(due + day);
+  await h.home.alarm();
+  assert.deepEqual([h.list("request").length, h.list("run").length, mac.started.length, h.asks.length], [1, 1, 0, 0]);
+});
+
 test("a previously dispatched API project run cannot resume after an upgrade", async (t) => {
   const { h, project } = await setup(t);
   const { made: thread } = await h.change({ op: "thread.create", title: "Before upgrade", project });
@@ -346,4 +446,134 @@ test("a changed bot blocks its dependent piece without rolling back the worker's
   await h.change({ op: "plan.go", plan: id, piece: "verify" });
   await h.until(() => mac.started.length === 2);
   assert.deepEqual([mac.started[1].base, mac.started[1].folder, other.started.length, h.asks.length], [checkout.head, folder, 0, 0]);
+});
+
+test("a read-only Create start is one fresh Mac root, not a hosted reply or delegation", async (t) => {
+  const { h, mac, runner, project, plan, refused } = await setup(t);
+  const { made: chat } = await h.change({ op: "thread.create", text: "History sentinel" });
+  await h.ended(chat);
+  const text = "Review the retry logic and propose a patch.";
+  const command = { op: "thread.create", agent: "remy", project, runner, text, read_only: true } as const;
+  refused(command);
+  await plan("managed");
+  const before = h.asks.length;
+  const key = crypto.randomUUID();
+  const start = () => h.core.handle({ type: "core.change", id: crypto.randomUUID(), command, key }, "test");
+  const { made } = start();
+  assert.ok(made && made !== chat);
+  assert.equal(start().made, made);
+  await h.until(() => mac.started.length === 1);
+  const [order] = mac.started;
+  const run = h.object("run", order.run);
+  assert.deepEqual([run.root, run.runner, run.thread, run.parent], [order.run, runner, made, undefined]);
+  assert.deepEqual([order.access, order.text, order.folder, order.project?.id], ["read", text, "f1", project]);
+  assert.deepEqual([order.context, order.parent, order.issue, order.workspace, order.files], Array(5).fill(undefined));
+  assert.doesNotMatch(JSON.stringify(order), /History sentinel/);
+  assert.equal(h.object("thread", made).read_only, true);
+  await h.change({ op: "run.stop", thread: made });
+  await h.ended(made);
+  assert.equal(h.object("run", order.run).state, "stopped");
+  assert.deepEqual([h.asks.length - before, h.ran.length, h.list("plan").length, h.list("run", { thread: made }).length, mac.started.length], [0, 0, 0, 1, 1]);
+});
+
+async function copies(t: TestContext) {
+  const context = await setup(t);
+  const { h, mac, project, runner } = context;
+  const repo = "HunchoBarney/remy";
+  const hello = mac.link!;
+  const offer = async (...ids: string[]) => {
+    const folders = ids.map((folder) => ({ folder, name: "remy", repo }));
+    mac.link = (message) => hello({ ...message, codex: "managed", folders });
+    mac.hello();
+    await h.until(() => h.object("runner", runner).codex === "managed" &&
+      JSON.stringify(h.object("runner", runner).folders?.map((f) => f.folder)) === JSON.stringify(ids));
+    mac.link = hello;
+  };
+  await offer("f1", "f2");
+  const choose = (...ids: string[]) => h.change({ op: "project.update", project, set: {
+    folders: ids.map((folder) => ({ runner, folder, name: "remy", repo })),
+  } });
+  await choose("f1");
+  const start = { op: "thread.create", agent: "remy", text: "Check the build", project, runner, repo, expect_folder: "f1" } as const;
+  return { ...context, start, choose, offer };
+}
+
+test("a first delivery needs the reviewed folder; a receipt still names only the original task", async (t) => {
+  const { h, mac, start, choose, refused } = await copies(t);
+  const key = crypto.randomUUID();
+  const press = (expect_folder: string | null) => h.core.handle({ type: "core.change", id: crypto.randomUUID(), key,
+    command: { ...start, read_only: true, expect_folder } }, "test");
+  await choose("f2");
+  assert.equal(press("f1").code, "refused");
+  await choose();
+  refused(start, /folder/);
+  await choose("f1");
+  assert.equal(press(null).code, "refused");
+  assert.equal(h.list("thread").length, 0);
+  const { made } = press("f1");
+  assert.ok(made);
+  await h.until(() => mac.started.length === 1);
+  await choose("f2");
+  assert.equal(press("f1").made, made);
+  assert.equal(press(null).made, made);
+  assert.deepEqual(mac.started.map(({ folder, access }) => [folder, access]), [["f1", "read"]]);
+  assert.equal(h.list("run").length, 1);
+  assert.equal(h.asks.length, 0);
+});
+
+test("queued work waits for the same copy through reconnect, never a replacement", async (t) => {
+  const { h, mac, runner, start, choose, offer } = await copies(t);
+  await h.change(start);
+  await h.until(() => mac.started.length === 1);
+  const pending = async () => {
+    const { made } = await h.change(start);
+    const [run] = h.list("run", { thread: made });
+    assert.equal(run.sent, undefined);
+    return run.id;
+  };
+  for (const folders of [["f2"], []]) {
+    const run = await pending();
+    await choose(...folders);
+    assert.equal(h.object("run", run).state, "failed");
+    assert.match(h.object("run", run).reason!, /folder/);
+    await choose("f1");
+  }
+  await choose("f1", "f2");
+  const changed = await pending();
+  h.core.runners.gone(runner);
+  await offer("f2");
+  assert.equal(h.object("run", changed).state, "failed");
+  await offer("f1", "f2");
+  const same = await pending();
+  h.core.runners.gone(runner);
+  await offer("f1", "f2");
+  mac.report(mac.started[0].run, { type: "state", state: "done" });
+  await h.until(() => mac.started.length === 2);
+  assert.deepEqual(mac.started.map(({ folder, access }) => [folder, access]), [["f1", "write"], ["f1", "write"]]);
+  assert.equal(mac.started[1].run, same);
+  assert.equal(h.asks.length, 0);
+});
+
+test("a missed start cannot be requeued on a different copy after a late stop", async (t) => {
+  const { h, mac, runner, start, choose, offer } = await copies(t);
+  const hear = mac.hear.bind(mac);
+  let missed: string | undefined;
+  mac.hear = (message) => {
+    if (message.type === "runner.command" && message.command.op === "start" && !missed) missed = message.command.command;
+    else hear(message);
+  };
+  const { made } = await h.change(start);
+  await h.until(() => missed);
+  h.core.runners.gone(runner);
+  await choose("f2");
+  await offer("f1", "f2");
+  await h.ended(made);
+  mac.link!({ type: "runner.accept", command: missed });
+  await offer("f1", "f2");
+  const runs = h.list("run", { thread: made });
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].state, "stopped");
+  assert.match(runs[0].reason!, /folder/);
+  assert.equal(mac.started.length, 0);
+  assert.equal(h.asks.length, 0);
 });

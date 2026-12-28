@@ -4,10 +4,12 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
+import { Words, WORDS_KEY } from "@/bridge/words"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { Refused } from "@/work/core"
 import { coders, NO_CODER } from "@/work/from-core"
+import { startFolders } from "@/work/start-folder"
 import { MockWork } from "@/work/mock"
 import type { Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
@@ -41,7 +43,7 @@ async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Part
   const press = (name: string) => act(async () => button(name)!.click())
   /** Focus goes back to the button a moment after its list closes, which would close the next one. */
   const choose = async (name: string) => {
-    const opener = document.querySelector("button[aria-expanded=true]")
+    const opener = document.querySelector("button[data-slot=popover-trigger][aria-expanded=true]")
     await act(async () => [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((o) => o.textContent!.startsWith(name))!.click())
     await act(() => vi.waitFor(() => expect(document.activeElement).toBe(opener)))
   }
@@ -51,7 +53,7 @@ async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Part
     area.dispatchEvent(new Event("input", { bubbles: true }))
   })
   const enter = () => act(async () => { el.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
-  return { el, run, now, button, press, choose, type, enter }
+  return { el, client, run, now, button, press, choose, type, enter }
 }
 
 it("sends an Enter pressed while the app was opening, once, when it is ready", async () => {
@@ -418,4 +420,350 @@ it("keeps a reply private while reviewing or discarding the exact messages waiti
   expect(run).toHaveBeenCalledTimes(3)
   await enter()
   expect(run.mock.calls.at(-1)![0]).toMatchObject({ type: "thread.say", text: first.text })
+})
+
+const review = "Review the retry logic and propose a patch."
+const chat = { id: "personal", agent: "remy", title: "History sentinel", at: 1, state: "done" as const }
+const reply = { place: "thread:personal", thread: chat.id, onStarted: vi.fn() }
+function connected(): Partial<Work> {
+  return {
+    threads: [chat], requests: [],
+    projects: [{ id: "demo", key: "DEMO", name: "Demo", branch: "main", repo: "demo/site", repos: [{ repo: "demo/site" }],
+      folders: [{ runner: "mac", name: "site", folder: "f" }] }],
+    coders: [{ id: "mac", name: "Studio", kind: "mac", online: true }],
+    subscription: { macs: ["mac"], offers: { mac: [{ folder: "f", repo: "demo/site" }] } },
+  }
+}
+const startButton = () => [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find((b) => b.textContent === "Start")!
+async function prepare(h: Awaited<ReturnType<typeof open>>) {
+  await h.type(review)
+  await h.press("Start in Create")
+  expect(document.querySelector("[role=dialog]")!.textContent).toContain(review)
+  expect(startButton().disabled).toBe(true)
+  await h.press("Choose project")
+  await h.choose("Demo")
+  expect(startButton().disabled).toBe(true)
+  await h.press("Choose Mac")
+  await h.choose("Studio")
+  expect(startButton().disabled).toBe(false)
+  expect(h.run).not.toHaveBeenCalled()
+}
+
+it("never turns a picked project into hosted Chat when it disappears before Send", async () => {
+  const h = await open({}, connected())
+  await h.type(review)
+  await h.press("Project")
+  await h.choose("Demo")
+  await h.now({ projects: [] })
+  await h.enter()
+  expect(h.button("Send")!.disabled).toBe(true)
+  await h.now(connected())
+  await h.enter()
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  await h.press("Choose a computer")
+  await h.choose("Studio")
+  await h.press("Send")
+  expect(h.run.mock.lastCall![0]).toMatchObject({ type: "thread.start", project: "demo", runner: "mac" })
+})
+
+it("does not replace a chosen Mac with a new default", async () => {
+  const h = await open({}, connected())
+  await h.type(review)
+  await h.press("Project")
+  await h.choose("Demo")
+  await h.now({
+    coders: [{ id: "other", name: "Studio", kind: "mac", online: true }],
+    subscription: { macs: ["other"], offers: { other: [{ folder: "f" }] } },
+    projects: [{ ...connected().projects![0], folders: [{ runner: "other", name: "site", folder: "f" }] }],
+  })
+  await h.enter()
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.button("Choose a computer")).toBeDefined()
+})
+
+it.each([false, true])("keeps hosted Reply separate, including after Cancel (connected: %s)", async (signedIn) => {
+  const h = await open(reply, { ...connected(), ...(!signedIn && { subscription: { macs: [], problem: "Sign in" } }) })
+  if (signedIn) {
+    await prepare(h)
+    await h.press("Cancel")
+  } else {
+    await h.type(review)
+    expect(h.button("Start in Create")).toBeUndefined()
+  }
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  await h.enter()
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.say", thread: chat.id, text: review })
+})
+
+it("starts just one read-only root on the reviewed Mac with no Chat context", async () => {
+  const onStarted = vi.fn()
+  const h = await open({ ...reply, onStarted }, connected())
+  await prepare(h)
+  const button = startButton()
+  await act(async () => { button.click(); button.click() })
+  expect(h.run.mock.calls).toEqual([[{ type: "thread.start", agent: "remy", project: "demo", repo: "demo/site", runner: "mac",
+    looks: true, text: review, key: expect.any(String), at: expect.any(Number) }]])
+  expect(onStarted.mock.calls).toEqual([[{ id: "made", project: "demo" }]])
+  expect(h.el.querySelector("textarea")!.value).toBe("")
+})
+
+it("drops review on loss of eligibility and does not start on reconnect", async () => {
+  const h = await open(reply, connected())
+  await prepare(h)
+  await h.now({ subscription: { macs: [], problem: "Limit" } })
+  await h.now(connected())
+  expect(startButton()).toBeUndefined()
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  await h.press("Start in Create")
+  expect(startButton().disabled).toBe(true)
+})
+
+it("requires a new selection when a reviewed folder changes", async () => {
+  const h = await open(reply, connected())
+  await prepare(h)
+  await h.now({
+    subscription: { macs: ["mac"], offers: { mac: [{ folder: "g" }] } },
+    projects: [{ ...connected().projects![0], folders: [{ runner: "mac", name: "site", folder: "g" }] }],
+  })
+  expect(startButton().disabled).toBe(true)
+  await act(async () => startButton().click())
+  expect(h.run).not.toHaveBeenCalled()
+})
+
+it("keeps refused words, but never resends an uncertain start as a reply", async () => {
+  const h = await open(reply, connected())
+  h.run.mockRejectedValueOnce(new Refused("Limit", "refused")).mockRejectedValueOnce(new Error("No answer"))
+  await prepare(h)
+  await act(async () => startButton().click())
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  h.run.mockClear()
+  await prepare(h)
+  await act(async () => startButton().click())
+  await h.now({ offline: true })
+  await h.now({ offline: false })
+  expect(h.el.textContent).toContain("Check Create")
+  expect(h.button("Start in Create")).toBeUndefined()
+  await h.enter()
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+})
+
+it("does not offer Create for work in progress, held messages or non-personal conversations", async () => {
+  const h = await open(reply, connected())
+  await h.type(review)
+  for (const patch of [
+    { state: "running" as const }, { state: "needs_you" as const }, { state: "queued" as const }, { held: [{ run: "r", text: review }] },
+    { parent: "p" }, { issue: "i" }, { agent: "helper" }, { project: "demo" }, { about: { kind: "mail" as const, id: "m", label: "Mail" } },
+  ]) {
+    await h.now({ threads: [{ ...chat, ...patch }] })
+    expect(h.button("Start in Create")).toBeUndefined()
+  }
+  await h.now(connected())
+  h.run.mockRejectedValueOnce(new Error("Unconfirmed"))
+  await h.enter()
+  expect(h.button("Start in Create")).toBeUndefined()
+})
+
+it("leaves another draft alone and ignores confirmation after the home changes", async () => {
+  let finish!: (answer: { id: string }) => void
+  const onStarted = vi.fn()
+  const h = await open({ ...reply, onStarted }, connected())
+  h.client.words.set("ask:new", { text: "Other draft" })
+  h.run.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+  await prepare(h)
+  await act(async () => startButton().click())
+  expect(h.client.words.get("ask:new")).toEqual({ text: "Other draft" })
+  expect(h.button("Start in Create")).toBeUndefined()
+  await h.enter()
+  expect(h.run).toHaveBeenCalledTimes(1)
+  h.client.words = new Words()
+  h.client.words.set("ask:thread:personal", { text: "New home" })
+  await act(async () => finish({ id: "task" }))
+  expect(onStarted).not.toHaveBeenCalled()
+  expect(h.client.words.get("ask:thread:personal")).toEqual({ text: "New home" })
+})
+
+const newChat = { place: "new" }
+const folderId = "original-checkout"
+const nextId = "replacement-checkout"
+function checkout(folder?: string): Partial<Work> {
+  return {
+    ...connected(),
+    subscription: { macs: ["mac"], offers: { mac: folder ? [{ folder, repo: "demo/site" }] : [] } },
+    projects: [{ ...connected().projects![0], folders: [folderId, nextId].map((id) => ({ runner: "mac", name: "site", folder: id, repo: "demo/site" })) }],
+  }
+}
+
+async function pickDemo(h: Awaited<ReturnType<typeof open>>) {
+  await h.type(review)
+  await h.press("Project")
+  await h.choose("Demo")
+}
+
+async function reopenNewChat(h: Awaited<ReturnType<typeof open>>, work: Partial<Work>, local: CodeClient) {
+  expect(h.client.words.key).toBe("preview")
+  const saved = localStorage.getItem(WORDS_KEY)!
+  expect(saved).toContain(review)
+  expect(saved).not.toContain(folderId)
+  expect(saved).not.toContain(nextId)
+  act(() => root!.unmount())
+  document.body.innerHTML = ""
+  const opened = await open(newChat, work, [], local)
+  expect(opened.client.words.key).toBe(h.client.words.key)
+  expect(opened.el.querySelector("textarea")!.value).toBe(review)
+  return opened
+}
+
+async function confirmMac(h: Awaited<ReturnType<typeof open>>) {
+  await h.enter()
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.button("Send")!.disabled).toBe(true)
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  await h.press("Choose a computer")
+  await h.choose("Studio")
+  expect(h.run).not.toHaveBeenCalled()
+  await h.press("Send")
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.start", project: "demo", repo: "demo/site", runner: "mac", agent: "remy", text: review })
+}
+
+it.each([false, true])("keeps Open folder available in New chat until the project is open (reloaded: %s)", async (reload) => {
+  const send = vi.fn().mockResolvedValue(undefined)
+  const local = { ...codeClient, send, connected: () => true }
+  let h = await open(newChat, checkout(), [], local)
+  await pickDemo(h)
+  if (reload) h = await reopenNewChat(h, checkout(), local)
+  expect(h.button("Send")!.disabled).toBe(true)
+  expect(h.button("Open folder on this Mac")).toBeDefined()
+  await h.press("Runs on")
+  await h.choose("Studio")
+  await h.enter()
+  expect(h.run).not.toHaveBeenCalled()
+  await h.press("Open folder on this Mac")
+  expect(send.mock.calls).toEqual([[{ type: "chooseFolder" }]])
+  await h.now(checkout(folderId))
+  await confirmMac(h)
+})
+
+it.each([false, true])("requires a fresh New chat choice for a different folder on the same Mac (reloaded: %s)", async (reload) => {
+  let h = await open(newChat, checkout(folderId))
+  await pickDemo(h)
+  await h.press("Runs on")
+  await h.choose("Studio")
+  expect(h.button("Send")!.disabled).toBe(false)
+  if (reload) h = await reopenNewChat(h, checkout(nextId), codeClient)
+  else await h.now(checkout(nextId))
+  await confirmMac(h)
+})
+
+it("does not guess the saved checkout after reopening New chat even when it still looks the same", async () => {
+  const h = await open(newChat, checkout(folderId))
+  await pickDemo(h)
+  expect(h.button("Send")!.disabled).toBe(false)
+  await confirmMac(await reopenNewChat(h, checkout(folderId), codeClient))
+})
+
+it("keeps a bot’s saved project and Mac separate from New chat selection", async () => {
+  const h = await open({ place: "bot:builder", agent: "builder", quiet: true }, {
+    ...checkout(folderId),
+    agents: [{ id: "builder", name: "Builder", kind: "code", role: "Build", face: 1, instructions: "Check the build", project: "demo", runner_id: "mac" }],
+  })
+  await h.type(review)
+  expect(h.button("Runs on Studio")).toBeDefined()
+  await h.enter()
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.start", agent: "builder", project: "demo", runner: "mac", text: review })
+})
+
+async function mention(h: Awaited<ReturnType<typeof open>>, name: string) {
+  await h.type(review + " @" + name)
+  const option = [...h.el.querySelectorAll("[role=option]")].find((o) => o.textContent!.startsWith(name))
+  await act(async () => { option!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })) })
+  expect(h.el.querySelector("textarea")!.value.trim()).toBe(review)
+  expect(h.run).not.toHaveBeenCalled()
+}
+
+it.each(["Repair", "Demo", "Other"])("keeps the chosen Mac only for the same project after @%s", async (name) => {
+  const demo = connected().projects![0]
+  const h = await open(newChat, {
+    coders: [...connected().coders!, { id: "book", name: "Laptop", kind: "mac", online: true }],
+    subscription: { macs: ["mac", "book"], offers: {
+      mac: [{ folder: "f", repo: "demo/site" }, { folder: "g", repo: "demo/other" }],
+      book: [{ folder: "b", repo: "demo/site" }],
+    } },
+    projects: [
+      { ...demo, folders: [...demo.folders!, { runner: "book", name: "site", folder: "b" }] },
+      { id: "other", key: "OTHER", name: "Other", branch: "main", repo: "demo/other", repos: [{ repo: "demo/other" }], folders: [{ runner: "mac", name: "other", folder: "g" }] },
+    ],
+    issues: [{ id: "repair", project: "demo", title: "Repair", key: "DEMO-1", state: "todo", priority: 0, labels: [], threads: [], at: 1 }],
+  })
+  await pickDemo(h)
+  expect(h.button("Runs on Studio")).toBeDefined()
+  await h.press("Runs on")
+  await h.choose("Laptop")
+  await mention(h, name)
+  await h.press("Send")
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.start", agent: "remy", text: review,
+    project: name === "Other" ? "other" : "demo", runner: name === "Other" ? "mac" : "book", issue: name === "Repair" ? "repair" : undefined })
+})
+
+it.each(["changed", "reopened", "missing"])("does not confirm a %s checkout by mentioning the same agent", async (state) => {
+  let h = await open(newChat, checkout(folderId))
+  await pickDemo(h)
+  if (state === "reopened") h = await reopenNewChat(h, checkout(folderId), codeClient)
+  else if (state === "missing") await act(async () => h.client.words.set("ask:new", { text: review, project: "demo" }))
+  else await h.now(checkout(nextId))
+  expect(h.button("Send")!.disabled).toBe(true)
+  await mention(h, "Remy")
+  await h.enter()
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.button("Send")!.disabled).toBe(true)
+  await h.press("Choose a computer")
+  await h.choose("Studio")
+  expect(h.run).not.toHaveBeenCalled()
+  await h.press("Send")
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.start", agent: "remy", project: "demo", runner: "mac", text: review })
+})
+
+it("binds Chat to the reviewed folder before a delayed refusal, not to the next offer", async () => {
+  const h = await open(reply, checkout(folderId))
+  let refuse!: (error: Error) => void
+  h.run.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+  await prepare(h)
+  await act(async () => startButton().click())
+  const [command] = h.run.mock.calls[0]
+  await h.now(checkout(nextId))
+  expect(startFolders.get(command)).toBe(folderId)
+  expect(localStorage.getItem(WORDS_KEY)).not.toContain(folderId)
+  await act(async () => refuse(new Refused("Choose again", "refused")))
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  expect(h.run).toHaveBeenCalledTimes(1)
+})
+
+it.each([false, true])("does not retarget an unanswered New chat press (reloaded: %s)", async (reload) => {
+  let h = await open(newChat, checkout(folderId))
+  await pickDemo(h)
+  h.run.mockRejectedValueOnce(new Error("No answer"))
+  await h.press("Send")
+  const [command] = h.run.mock.calls[0]
+  expect(startFolders.get(command)).toBe(folderId)
+  expect(JSON.stringify(command)).not.toContain(folderId)
+  h.run.mockClear()
+  if (reload) h = await reopenNewChat(h, checkout(nextId), codeClient)
+  else await h.now(checkout(nextId))
+  expect(h.run).not.toHaveBeenCalled()
+  h.run.mockRejectedValueOnce(new Refused("Choose again", "refused"))
+  await h.press("Send")
+  const [retry] = h.run.mock.calls[0]
+  expect(retry).toEqual(command)
+  expect(startFolders.get(retry)).toBe(reload ? null : folderId)
+  h.run.mockClear()
+  await confirmMac(h)
+  expect(startFolders.get(h.run.mock.calls[0][0])).toBe(nextId)
 })

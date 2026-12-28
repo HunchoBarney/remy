@@ -3,6 +3,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import { clock } from "@/lib/format"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
@@ -95,15 +96,15 @@ it("doesn't run a bot without what he is writing to it", async () => {
   expect(button("Run now")!.disabled).toBe(false)
 })
 
-it("takes a new time and says when it runs next", async () => {
+it("takes a new time and updates the next scheduled time", async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 14, 7, 0) })
   const { bot, part, type, leave, el } = await open("juno", ["bots.schedule"])
-  expect(part("Runs")?.textContent).toContain("Next run today at 8:00")
+  expect(part("Runs")?.textContent).toContain("Next on the schedule: today at 8:00")
   const time = el.querySelector('input[aria-label="Time"]')!
   await type(time, "06:15")
   await leave(time)
   expect(bot()?.schedule?.minute).toBe(6 * 60 + 15)
-  expect(part("Runs")?.textContent).toContain("Next run tomorrow at 6:15")
+  expect(part("Runs")?.textContent).toContain("Next on the schedule: tomorrow at 6:15")
   vi.useRealTimers()
 })
 
@@ -123,8 +124,84 @@ it("keeps a schedule's time zone when its time changes, and holds the field whil
 it("promises no time while bot schedules are off", async () => {
   const { part } = await open("juno")
   expect(part("Runs")?.textContent).toContain("Bot schedules are off, so it only runs when you ask.")
-  expect(part("Runs")?.textContent).not.toContain("Next run")
+  expect(part("Runs")?.textContent).not.toContain("Next on the schedule:")
 })
+
+it("keeps the previous scheduled outcome when paused or reopened without borrowing another bot’s history", async () => {
+  const at = Date.UTC(2026, 0, 6, 20)
+  const { part, route, press } = await open("juno", ["bots.schedule"], (work) => {
+    work.lastScheduledRuns = { juno: { at, state: "failed" } }
+  })
+  const last = () => part("Runs")!.querySelector("time")?.dateTime
+  expect(last()).toBe(new Date(at).toISOString())
+  expect(part("Runs")!.textContent).toContain("Failed")
+  await press("Pause")
+  expect(part("Runs")!.textContent).toContain("Paused")
+  expect(part("Runs")!.textContent).not.toContain("Next on the schedule:")
+  await act(async () => route.go({ area: "bots", id: "atlas" }))
+  expect(last()).toBeUndefined()
+  expect(part("Runs")!.textContent).toContain("No past run to show.")
+  expect(part("Runs")!.textContent).toContain("Next on the schedule:")
+  expect(part("Limits")!.textContent).toContain("Ask before it runsScheduled runs")
+  await act(async () => route.go({ area: "bots", id: "juno" }))
+  expect(last()).toBe(new Date(at).toISOString())
+  expect(part("Runs")!.textContent).toContain("Paused")
+})
+
+it("doesn’t give a next time when the bot loses access to its Mac", async () => {
+  const { part, source, button, el, route } = await open("pixel", ["bots.schedule"], (work) => {
+    const bot = work.agents.find((a) => a.id === "pixel")!
+    bot.runner_id = "mac"
+    bot.paused = false
+    work.coders = [{ id: "mac", name: "Mac", kind: "mac", online: true }]
+    work.projects.find((p) => p.id === bot.project)!.folders = [{ runner: "mac", name: "Project", folder: "project" }]
+    work.subscription = { macs: ["mac"], offers: { mac: [{ folder: "project" }] } }
+  })
+  expect(part("Runs")!.textContent).toContain("Next on the schedule:")
+  const plan = "You need a ChatGPT plan with Codex access and token sharing enabled."
+  await act(async () => {
+    source.read().subscription = { macs: [], problem: plan }
+    await source.run({ type: "agent.update", agent: "pixel", patch: { paused: false } })
+  })
+  expect(el.textContent).toContain(plan)
+  expect(button("Run now")).toMatchObject({ disabled: true })
+  expect(part("Runs")!.textContent).not.toContain("Next on the schedule:")
+  expect(part("Runs")!.textContent).toContain("Can’t run automatically right now.")
+  await act(async () => route.go({ area: "bots", id: "juno" }))
+  expect(part("Runs")!.textContent).not.toContain("Next on the schedule:")
+})
+
+it.each(["scheduled", "always", "never"] as const)("shows the next scheduled time in the room and Everyone after a missed slot (approval: %s)", async (approval) => {
+  const next = Date.UTC(2026, 9, 15, 6)
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 9, 14, 6, 1) })
+  try {
+    const { part, limits, el, route } = await open("juno", ["bots.schedule"], (work) => {
+      const bot = work.agents.find((a) => a.id === "juno")!
+      bot.asks = approval === "never" ? undefined : approval
+      bot.schedule = { minute: 480, time_zone: "Europe/Paris" }
+      work.threads.push({ id: "overlap", agent: bot.id, title: "Earlier run still going", state: "running", at: Date.UTC(2026, 9, 14, 5, 59) })
+    })
+    expect(el.textContent).toContain("Earlier run still going")
+    expect(part("Runs")!.textContent).toContain("Next on the schedule: tomorrow at " + clock(next))
+    expect(part("Runs")!.textContent).not.toContain("Asks to run")
+    expect(part("Runs")!.textContent).toContain("No past run to show.")
+    expect(el.querySelector('input[aria-label="Time"]')).toHaveProperty("value", "08:00")
+    expect(limits()!.textContent).toContain("Ask before it runs" + (approval === "scheduled" ? "Scheduled runs" : approval === "always" ? "Every run" : "Never"))
+
+    await act(async () => route.go({ area: "bots" }))
+    const scheduled = part("On the schedule")!
+    const row = [...scheduled.querySelectorAll("button")].find((b) => b.textContent?.includes("Juno"))
+    expect(row?.textContent).not.toContain("Every day at 8 AM")
+    if (approval === "never") expect(row?.textContent).not.toContain("Asks before running")
+    else expect(row?.textContent).toContain("Asks before running")
+    const slot = row?.querySelector("time")
+    expect(slot?.dateTime).toBe(new Date(next).toISOString())
+    expect(slot?.textContent).toBe("Tomorrow" + clock(next))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 
 it("renames a bot, and leaves Remy its name", async () => {
   const scout = await open("scout")

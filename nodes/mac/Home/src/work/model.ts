@@ -302,9 +302,15 @@ export interface Worker {
   blocked?: string
 }
 
+export interface ScheduledRun {
+  at: number
+  state: "done" | "failed" | "stopped"
+}
+
 export interface Work {
   workers?: Worker[]
   agents: Agent[]
+  lastScheduledRuns?: Record<string, ScheduledRun>
   /** Deleted bots, who are in no list or picker. */
   gone?: Agent[]
   threads: Thread[]

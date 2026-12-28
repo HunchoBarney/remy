@@ -4,6 +4,7 @@ import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import type { Agents } from "./agents.ts";
 import { completedCheckout, pairChanged, unavailable } from "./plan-checkout.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, type Work, wordsOf } from "./work.ts";
+import { pendingFolders } from "./projects.ts";
 
 export const RUNNER = "runner.v1";
 /** How deep runs may start runs: a lead, its helpers and theirs. */
@@ -178,12 +179,14 @@ export class Runners {
     const resolving = new Set(runs.filter((one) => one.active && (one.launched || one.in_flight)).map((one) => one.run));
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
-    this.hub.change((work) => {
+    const { value: reconnected } = this.hub.change((work) => {
       const about = { kind, name, engines, parallel, folders, pins: kind === "mac" ? pins : undefined, plan_pairs: kind === "mac" && pins ? plan_pairs : undefined, merges: kind === "mac" ? merges : undefined, files, online: true, seen_at: store.now, codex: kind === "mac" && engines.includes("codex") ? codex : undefined };
       const known = store.get("runner", runner);
+      const check = known && kind === "mac" && JSON.stringify(known.folders) !== JSON.stringify(folders) ? pendingFolders(work, runner) : undefined;
       if (known) store.set("runner", known, about);
       else store.add("runner", { id: runner, ...about });
       for (const folder of folders) if (store.firstSeen(runner, folder.folder)) work.placeFolder(runner, folder);
+      check?.();
       for (const run of work.activeRuns()) {
         if (run.runner !== runner || !run.sent) continue;
         const start = held.has(run.id) ? undefined : work.unanswered(run);
@@ -229,6 +232,7 @@ export class Runners {
         const wanted = run && run.runner === runner && isActive(run) && !run.stopping;
         if (active && !wanted && !store.ordersFor(id).some((command) => command.op === "stop")) store.order(runner, { command: crypto.randomUUID(), run: id, op: "stop" });
       }
+      return known?.kind === "mac" && !known.online;
     });
     const orders = store.orders(runner);
     this.sent.set(runner, orders.at(-1)?.n ?? 0);
@@ -240,6 +244,7 @@ export class Runners {
     });
     devices.send(runner, { type: "runner.ready", runner, commands, ...(questions.length && { receipts: questions }), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])), live: true });
     if (rechecking) this.hub.agents?.tick();
+    else if (this.hub.work.billing && reconnected) this.hub.agents?.tick(runner);
   }
 
   /** Nothing more comes of a run, so he keeps what it had written of its last message. */

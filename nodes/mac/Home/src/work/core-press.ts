@@ -8,6 +8,7 @@ import { PLAN, STOP_PICKED, TELL } from "./features"
 import * as from from "./from-core"
 import { cantCode, draftOf, samePieces, withRepo, type Answer, type Command, type FileInfo, type IssuePatch, type PlanDraftPiece, type Work } from "./model"
 import { Refused, UNSURE } from "./refused"
+import { startFolders } from "./start-folder"
 import { transient } from "./outbox"
 
 type Reply = Extract<CoreOutbound, { type: "core" }>
@@ -64,7 +65,7 @@ export class CorePress {
       case "thread.start": {
         this.saved(command.project ?? copy.get("issue", command.issue)?.project, command.issue, command.agent)
         await this.host.carrier.send(command.files)
-        const { made } = await this.host.change({ op: "thread.create", text: command.text, files: ids(command.files), agent: command.agent, project: command.project, issue: command.issue, runner: command.runner, repo: command.repo, about: command.about?.kind === "area" ? undefined : command.about as About | undefined, effort: command.effort, read_only: command.looks }, command.key)
+        const { made } = await this.host.change({ op: "thread.create", expect_folder: startFolders.get(command), text: command.text, files: ids(command.files), agent: command.agent, project: command.project, issue: command.issue, runner: command.runner, repo: command.repo, about: command.about?.kind === "area" ? undefined : command.about as About | undefined, effort: command.effort, read_only: command.looks }, command.key)
         return { id: made }
       }
       case "thread.rename": {
