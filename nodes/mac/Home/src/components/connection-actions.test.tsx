@@ -3,7 +3,7 @@ import { act, cloneElement, type ReactElement } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient, type RemyState } from "@/bridge/client"
-import { ANSWER_MS } from "@/bridge/client-state"
+import { ANSWER_MS, FEED_LATE_MS, FEED_RETRIES_MS } from "@/bridge/client-state"
 import type { ConnectedApp, Inbound } from "@/bridge/types"
 import { RemyProvider } from "@/state"
 import { AppConnections, BrokenApps, stoppedConnections } from "./connection-notice"
@@ -219,6 +219,84 @@ describe("Managing one connection", () => {
     expect(client.state.checks).toContainEqual({ ...check, channel: "feed", last_success: check.checked_at })
     expect(actions()).toContain("Check result unavailable")
     expect(actions()).not.toMatch(/App read checked|(?:App|Latest) read failed|Last successful read/)
+  })
+
+  it("shows a current Slack read in a mixed feed error, but not after a later error without checks", () => {
+    const gmail = { ...app, accounts: [{ ...work, status: personal.status }] }
+    const slack = { slug: "slack", name: "Slack", status: personal.status, accounts: [personal] }
+    const { client, el, push, send } = mountInventory([gmail, slack])
+    const request = () => send.mock.calls.filter(([message]) => message.type === "feed.get").at(-1)![0]
+    const [gmailManage, slackManage] = buttons("Manage", el)
+    const actions = () => document.querySelector('[aria-label="Actions in Home"]')?.textContent
+    act(() => client.refreshFeed(true))
+    const error = "Couldn't check Gmail. Try again."
+    const checked_at = Date.now()
+    const check = { slug: "slack", checked_at, status: "ok" as const }
+    push({ type: "error", id: request().id, error, checks: [
+      { slug: "gmail", key: work.key, checked_at, status: "failed" }, check,
+    ] })
+    expect(client.state.errors["load-feed"]).toBe(error)
+    click(gmailManage)
+    expect(actions()).toContain("Latest read failed")
+    click(gmailManage)
+    click(slackManage)
+    expect(actions()).toContain("App read checked, not this account")
+    expect(actions()).not.toMatch(/Check result unavailable|Last successful read/)
+
+    act(() => client.refreshFeed(true))
+    push({ type: "error", id: request().id, error: "Couldn't check the feed. Try again." })
+    expect(client.state.checks).toContainEqual({ ...check, channel: "feed", last_success: checked_at })
+    expect(actions()).toContain("Check result unavailable")
+    expect(actions()).not.toMatch(/App read checked|(?:App|Latest) read failed|Last successful read/)
+  })
+
+  it.each([
+    ["slack", "Slack"],
+    ["linear", "Linear"],
+    ["github", "GitHub"],
+  ])("stops showing a timed-out %s follow-up as checking, then recovers on retry", (slug, name) => {
+    const gmail = { ...app, accounts: [{ ...work, status: personal.status }] }
+    const { client, el, push, send } = mountInventory([gmail, { slug, name, status: personal.status, accounts: [personal] }])
+    const request = () => send.mock.calls.filter(([message]) => message.type === "feed.get").at(-1)![0]
+    const actions = () => document.querySelector('[aria-label="Actions in Home"]')?.textContent
+    act(() => client.refreshFeed(true))
+    const check = { slug, checked_at: Date.now(), status: "ok" as const }
+    push({ type: "feed", id: request().id, items: [], checks: [check] })
+    click(buttons("Manage", el)[1])
+    expect(actions()).toContain("App read checked, not this account")
+
+    vi.useFakeTimers()
+    try {
+      act(() => client.refreshFeed(true))
+      const slow = request().id
+      push({ type: "feed", id: slow, items: [], reading: [slug] })
+      expect(actions()).toContain("Checking app…")
+
+      act(() => { vi.advanceTimersByTime(FEED_LATE_MS) })
+      const followUp = request().id
+      expect(followUp).not.toBe(slow)
+      expect(actions()).toContain("Checking app…")
+      act(() => { vi.advanceTimersByTime(ANSWER_MS) })
+      expect(client.state.connection).toBe("online")
+      expect(client.state.reading).toContain(slug)
+      expect(client.state.checks).toContainEqual({ ...check, channel: "feed", last_success: check.checked_at })
+      expect(client.state.errors["load-feed"]).toContain("didn't answer in time")
+      expect(actions()).toContain("Check result unavailable")
+      expect(actions()).not.toMatch(/Checking app|App read checked|(?:App|Latest) read failed|Last successful read/)
+
+      act(() => { vi.advanceTimersByTime(FEED_RETRIES_MS[0]) })
+      const retry = request().id
+      expect(retry).not.toBe(followUp)
+      const recovered = { ...check, checked_at: Date.now() }
+      push({ type: "feed", id: retry, items: [], checks: [recovered] })
+      expect(client.state.errors["load-feed"]).toBeUndefined()
+      expect(client.state.reading).not.toContain(slug)
+      expect(client.state.checks).toContainEqual({ ...recovered, channel: "feed", last_success: recovered.checked_at })
+      expect(actions()).toContain("App read checked, not this account")
+      expect(actions()).not.toMatch(/Checking app|Check result unavailable|Last successful read/)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("keeps a successful list-only Calendar check separate from reading events or making changes", () => {

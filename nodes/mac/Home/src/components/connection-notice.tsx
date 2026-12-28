@@ -195,14 +195,18 @@ function ActionReadout({ row, state, saved }: { row: Connection; state: RemyStat
   const attempt = state.connectingApps[slug]
   const checkingAccount = (slug === "gmail" || slug === "outlook") && !!row.key && !row.ambiguous &&
     attempt?.phase === "reading" && attempt.key === row.key
-  const checkingApp = attempt?.phase === "reading" || (channel === "feed" && state.reading.includes(slug))
+  const feedFailure = calendar ? undefined : state.feedCheckFailure
+  const checkingApp = (attempt?.phase === "reading" && feedFailure?.attempts[slug] !== attempt) ||
+    (!calendar && !feedFailure && state.reading.includes(slug))
+  const appChecked = (!account || account.status === "unchecked") && provider?.status === "ok"
+  const checkUnavailable = (feedFailure || state.errors[`load-${channel}`]) && !(appChecked && feedFailure?.successfulApps.includes(slug))
   const status = saved ? "Read status unavailable" : state.paused ? "Checks paused" :
     checkingAccount ? "Checking this account…" : checkingApp ? "Checking app…" :
     state.stale[channel] !== undefined ? "Waiting for a fresh check" :
     account?.status === "failed" ? `Latest ${checkLabel} failed` : account?.status === "partial" ? `Latest ${checkLabel} incomplete` :
     !account && provider?.status === "failed" ? `App ${checkLabel} failed` : !account && provider?.status === "partial" ? `App ${checkLabel} incomplete` :
-    state.errors[`load-${channel}`] ? "Check result unavailable" :
-    (!account || account.status === "unchecked") && provider?.status === "ok" ? calendar ? "Calendar app checked, not this account" : "App read checked, not this account" :
+    checkUnavailable ? "Check result unavailable" :
+    appChecked ? calendar ? "Calendar app checked, not this account" : "App read checked, not this account" :
     account?.status === "unchecked" || !when ? "Not checked for this account" : undefined
   return (
     <section aria-label="Actions in Home" className="space-y-1.5 px-1.5 py-2 wrap-anywhere">
