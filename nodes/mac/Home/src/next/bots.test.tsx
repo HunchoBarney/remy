@@ -189,8 +189,11 @@ it.each(["scheduled", "always"] as const)("shows the next scheduled time separat
 
     await act(async () => route.go({ area: "bots" }))
     const scheduled = part("On the schedule")!
-    expect([...scheduled.querySelectorAll("button")].find((b) => b.textContent?.includes("Juno"))?.textContent)
-      .toContain("Asks before runningTomorrow")
+    const row = [...scheduled.querySelectorAll("button")].find((b) => b.textContent?.includes("Juno"))
+    expect(row?.textContent).toContain("Asks before running")
+    const slot = row?.querySelector("time")
+    expect(slot?.dateTime).toBe(new Date(next).toISOString())
+    expect(slot?.textContent).toBe("Tomorrow" + clock(next))
   } finally {
     vi.useRealTimers()
   }

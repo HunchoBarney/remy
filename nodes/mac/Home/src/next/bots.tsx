@@ -137,12 +137,18 @@ function Everyone({ route }: { route: Route }) {
         <div className="space-y-6">
         {coming.length > 0 && <section aria-label="On the schedule">
           <h3 className="mb-1 px-2 text-small font-semibold">On the schedule</h3>
-          {coming.map(({ agent, at }) => (
-            <button key={agent.id} onClick={() => route.go({ area: "bots", id: agent.id })} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
-              <Face agent={agent} size={22} /><span className="min-w-0 flex-1 truncate"><span className="font-medium">{agent.name}</span> <span className="text-small text-muted-foreground">{agent.asks ? "Asks before running" : scheduleWords(agent.schedule!)}</span></span>
-              <span className="shrink-0 text-small text-faint tabular">{dayLabel(at, now) === "Today" ? timeOf(at) : dayLabel(at, now)}</span>
-            </button>
-          ))}
+          {coming.map(({ agent, at }) => {
+            const day = dayLabel(at, now)
+            return (
+              <button key={agent.id} onClick={() => route.go({ area: "bots", id: agent.id })} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
+                <Face agent={agent} size={22} /><span className="min-w-0 flex-1 truncate"><span className="font-medium">{agent.name}</span> <span className="text-small text-muted-foreground">{agent.asks ? "Asks before running" : scheduleWords(agent.schedule!)}</span></span>
+                <time dateTime={new Date(at).toISOString()} className="shrink-0 text-right text-small leading-4 text-faint tabular">
+                  {day === "Today" ? timeOf(at) : day}
+                  {day !== "Today" && agent.asks && <span className="block">{timeOf(at)}</span>}
+                </time>
+              </button>
+            )
+          })}
         </section>}
         <Lately did={work.did} route={route} />
         </div>
