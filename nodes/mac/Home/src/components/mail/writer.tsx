@@ -84,12 +84,13 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return
-    const { overflow } = el.style
-    el.style.height = "0"
-    const height = Math.max(card ? 200 : 88, el.scrollHeight) + "px"
+    const min = card ? 200 : 88
+    el.style.height = needsReview ? min + "px" : "0"
+    if (roomInEditor) el.style.marginBottom = "var(--review-room)"
+    const height = Math.max(min, el.scrollHeight) + "px"
+    if (roomInEditor) el.style.marginBottom = ""
     el.style.height = roomInEditor ? `calc(${height} + var(--review-room))` : height
-    el.style.overflow = overflow
-  }, [composer.text, card, roomInEditor])
+  }, [composer.text, card, needsReview, roomInEditor])
 
   const focusComposer = useEffectEvent(() => {
     if (passing || composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
