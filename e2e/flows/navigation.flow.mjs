@@ -52,7 +52,7 @@ export async function run({ createSession, checkState }) {
       const email = "events@acme.co"
       await page.getByRole("button", { name: "New contact" }).waitFor({ state: "visible" })
       const list = page.getByRole("listbox", { name: "Contacts" })
-      const selected = list.getByRole("option", { name: /^events@acme.co,/, selected: true })
+      const selected = list.getByRole("option", { name: /^events@acme\.co,/, selected: true })
       const top = () => list.evaluate(el => el.scrollTop)
       await selected.waitFor()
       const initialTop = await top()
@@ -61,7 +61,7 @@ export async function run({ createSession, checkState }) {
       await coming.waitFor()
       await session.waitForContactMail(email)
       await list.getByRole("option", { name: "sam@ortiz.dev, Standup", exact: true }).waitFor()
-      await coming.getByRole("button", { name: /^Vendor demo/ }).filter({ hasText: "with Dana Wu" }).waitFor()
+      await coming.getByRole("button", { name: /^Vendor demo\b/ }).filter({ hasText: "with Dana Wu" }).waitFor()
       assert.equal(await selected.count(), 1)
       assert.equal(await top(), initialTop)
       await details.getByRole("heading", { name: email, exact: true }).waitFor()
