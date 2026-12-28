@@ -30,6 +30,7 @@ export function Palette({ open, microphone, onOpenChange, route, stop, dock, fee
   const { facts, turns, learning, appOnly, paused, settings } = useRemyState()
   const { notes } = useNotebook()
   const input = useRef<HTMLInputElement>(null)
+  const closingWithEnter = useRef(false)
   const [query, setQuery] = useState("")
   // Empty each time it opens, not as it closes, or the whole list flashes up while it goes.
   const [was, setWas] = useState(open)
@@ -63,10 +64,22 @@ export function Palette({ open, microphone, onOpenChange, route, stop, dock, fee
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange} title="Search Remy" description="Find anything, or run a command" className="sm:max-w-[620px]">
       <Command filter={matches} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) { e.preventDefault(); if (q) void ask() } }}>
-        <div className="flex items-center">
+        <div
+          className="flex items-center"
+          onKeyDown={(e) => {
+            if (e.key !== "Enter") return
+            const button = e.target instanceof HTMLButtonElement ? e.target : null
+            if (!e.repeat) closingWithEnter.current = Boolean(button)
+            if (!button && !closingWithEnter.current) return
+            e.preventDefault()
+            e.stopPropagation()
+            if (!e.repeat) button?.click()
+          }}
+          onKeyUp={(e) => { if (e.key === "Enter") closingWithEnter.current = false }}
+        >
           <div className="min-w-0 flex-1"><CommandInput ref={input} placeholder="Search or ask Remy" value={query} onValueChange={setQuery} /></div>
           {microphone && (
-            <div className="shrink-0 pt-1 pr-1" onKeyDown={(e) => { if (e.key === "Enter") e.stopPropagation() }} onClick={() => input.current?.focus()}>
+            <div className="shrink-0 pt-1 pr-1" onClick={() => input.current?.focus()}>
               {microphone}
             </div>
           )}
