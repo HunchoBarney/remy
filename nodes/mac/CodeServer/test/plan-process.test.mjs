@@ -23,6 +23,7 @@ async function mac(root, folder, url, scenario, prior) {
   };
   adapter.plan.observe(provider);
   const catalog = () => ({ providers: [provider] });
+  const joined = scenario.startsWith("joined");
   const client = {
     rpc: {
       "server.getConfig": catalog, "server.refreshProviders": catalog,
@@ -33,13 +34,19 @@ async function mac(root, folder, url, scenario, prior) {
     call: async (command) => {
       const { threadId } = command;
       const task = harness.task(threadId);
+      if (command.dispatchMode?.type === "steer_active") {
+        assert.equal(command.dispatchMode.targetRunId, "engine");
+        process.send({ event: "steer", piece: "B", messageId: command.messageId, text: command.text });
+      }
       if (command.type === "read") {
+        const running = adapter.activeByThread.get(threadId);
+        if (joined && running?.runId) return { runs: [{ id: running.runId, userMessageId: running.messageId, status: "running" }] };
         if (scenario === "dispatch" && task.title === "Task C") return { thread: { projectId: "p", runtimeMode: "approval-required" }, runs: [] };
         throw new Error("No orchestration projection exists for thread " + threadId + ".");
       }
       if (!command.modelSelection) return command;
       const piece = task.title.at(-1);
-      process.send({ event: "send", id: threadId, piece, route: command.type ?? "launch", path: task.path, messageId: command.initialMessage?.messageId ?? command.messageId });
+      process.send({ event: "send", id: threadId, piece, prompt: command.initialMessage?.text ?? command.text, route: command.type ?? "launch", path: task.path, messageId: command.initialMessage?.messageId ?? command.messageId });
       if (!prior && piece === "C") return new Promise(() => {});
     },
   };
@@ -54,8 +61,18 @@ async function mac(root, folder, url, scenario, prior) {
     return "p";
   };
   const old = prior && JSON.parse(prior);
+  let checked = false;
   adapter.conversation = async (id) => {
     const known = old?.id === id ? old : undefined;
+    if (known?.steers && !harness.task(id).sent?.some((one) => one.messageId === known.messageId)) {
+      const pending = known.unread && !checked;
+      checked = true;
+      return {
+        runs: [], providerTurns: [],
+        messages: known.steers.filter((key) => pending || key !== known.unread).map((key) => ({ id: key })),
+        turnItems: pending ? [{ type: "user_message", status: "pending", messageId: known.unread }] : [],
+      };
+    }
     return {
       runs: known?.running ? [{ id: "engine", userMessageId: known.messageId, status: "running" }] : [],
       messages: known?.read ? [{ id: known.messageId }] : [], turnItems: [], providerTurns: [],
@@ -63,13 +80,41 @@ async function mac(root, folder, url, scenario, prior) {
   };
   adapter.follow = (turn) => {
     const { threadId: id, messageId, turnId } = turn;
+    if (joined) Object.assign(turn, { runId: "engine", begun: Promise.resolve(), sent: true });
     core.launched(id);
     const task = harness.task(id);
     const run = [...core.runs.values()].find((one) => one.threadId === id && !one.journal.ended);
     process.send({ event: "follow", piece: task.title.at(-1), id, messageId, turnId, path: task.path, from: task.sent[0].from, attempts: run.journal.saved.attempts });
   };
   Object.assign(core.host, { changes: async () => undefined, usage: async () => undefined });
-  process.on("message", (id) => adapter.activeByThread.get(id).finish("completed"));
+  if (joined) {
+    const steer = core.host.steer;
+    core.host.steer = async (id, commandId, text) => {
+      await steer(id, commandId, text);
+      setImmediate(() => {
+        const run = [...core.runs.values()].find((one) => one.threadId === id && !one.journal.ended);
+        const word = run.journal.saved.said.find((one) => "core:" + one.key === commandId);
+        const sent = harness.task(id).sent.find((one) => one.commandId === commandId);
+        assert.ok(word.given && !word.queue && harness.had(commandId));
+        assert.equal(harness.state.command(commandId), undefined);
+        process.send({ event: "joined", piece: "B", turnId: sent.turnId, messageId: sent.messageId });
+      });
+    };
+  }
+  process.on("message", async (id) => {
+    if (id.check) {
+      const integrate = () => core.runs.get(id.check).integrated(core.runs);
+      if (id.stale) await assert.rejects(integrate(), /Both finished tasks/);
+      else assert.equal(await integrate(), id.revision);
+      return process.send({ piece: "C", event: "checked" });
+    }
+    const turn = adapter.activeByThread.get(id);
+    if (joined) {
+      const title = harness.task(id).title;
+      core.spoke(id, turn.turnId, "Result from " + title);
+    }
+    turn.finish("completed");
+  });
   const ws = new WebSocket(url);
   ws.onmessage = ({ data }) => core.receive(data, false);
   await once(ws, "open");
@@ -86,7 +131,8 @@ if (process.argv[2] === "mac") {
   const { bundle } = await import("../build.mjs");
   const { git, plainRepo, write } = await import("./repos.mjs");
 
-  for (const scenario of ["launch", "dispatch", "not sent", "repeat adoption"]) {
+  for (const scenario of ["launch", "dispatch", "not sent", "repeat adoption",
+    "joined steer", "joined twice", "joined after adoption", "joined first unread", "joined last unread"]) {
     test("pinned handoff across killed helper processes: " + scenario, async () => {
       const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-pair-"));
       const folder = plainRepo(root);
@@ -140,7 +186,46 @@ if (process.argv[2] === "mac") {
         finish(await take("A"));
         const b = await take("B");
         await brain.wait("A finished", () => pieces()[0].state === "done");
-        if (scenario === "repeat adoption") {
+        const joined = scenario.startsWith("joined");
+        if (joined) {
+          const thread = pieces()[1].thread;
+          const [run] = brain.runs(thread);
+          await brain.wait("B running", () => brain.get("run", run.id).state === "running");
+          const steers = [];
+          let turn = b, turns = 1;
+          const say = async (text) => {
+            brain.change({ op: "thread.send", thread, text });
+            const sent = await take("B", steers.length + 1, "steer");
+            const word = await take("B", steers.length + 1, "joined");
+            assert.deepEqual([sent.text, sent.messageId, word.turnId], [text, word.messageId, turn.turnId]);
+            steers.push(sent.messageId);
+          };
+          const adopt = async (unread) => {
+            await kill();
+            await start({ id: b.id, messageId: b.messageId, running: true, steers, unread });
+            turn = await take("B", ++turns);
+            assert.equal(turn.messageId, b.messageId);
+            assert.equal(turn.from[0], b.turnId);
+          };
+          await say("Also check the boundary.");
+          if (scenario === "joined after adoption") await adopt();
+          if (scenario !== "joined steer") await say("Include the last case too.");
+          const unread = scenario === "joined last unread" ? steers[1] : scenario === "joined first unread" ? steers[0] : undefined;
+          await adopt(unread);
+          if (scenario === "joined twice") await adopt();
+          if (unread) {
+            child.send(turn.id);
+            turn = await take("B", ++turns);
+            assert.equal(turn.messageId, unread);
+          }
+          finish(turn);
+          assert.equal((await brain.ended(run.id)).state, "done");
+          assert.equal(brain.runs(thread).length, 1);
+          assert.deepEqual(seen("B", "steer").map((one) => one.messageId), steers);
+          assert.deepEqual(seen("B", "send").map((one) => one.messageId), unread ? [b.messageId, unread] : [b.messageId]);
+          await brain.wait("tester start or refusal", () => seen("C", "send").length || pieces()[2].state === "blocked");
+          assert.notEqual(pieces()[2].state, "blocked", pieces()[2].reason);
+        } else if (scenario === "repeat adoption") {
           await kill();
           await start({ id: b.id, messageId: b.messageId, read: true });
           const go = await take("B", 2);
@@ -197,6 +282,23 @@ if (process.argv[2] === "mac") {
         child.send(c.id);
         await brain.wait("tester completed", () => pieces()[2].state === "done");
         assert.equal(brain.runs(pieces()[2].thread).length, 1);
+        if (joined) {
+          const [send] = seen("C", "send");
+          assert.ok(send.prompt.includes("Result from Task B") && send.prompt.indexOf("Result from Task B") < send.prompt.indexOf("Result from Task A"));
+          const check = pieces()[2].finished;
+          child.send({ check, revision: git(c.path, "rev-parse", "HEAD") });
+          await take("C", 1, "checked");
+          const thread = pieces()[1].thread;
+          const count = seen("B", "follow").length;
+          brain.change({ op: "thread.send", thread, text: "Start unrelated work." });
+          const next = await take("B", count + 1);
+          child.send(next.id);
+          const later = brain.runs(thread).find((one) => one.id !== pieces()[1].finished);
+          assert.equal((await brain.ended(later.id)).state, "done");
+          child.send({ check, stale: true });
+          await take("C", 2, "checked");
+          assert.equal(seen("C", "send").length, 1);
+        }
       } finally {
         if (child && child.exitCode === null && child.signalCode === null) await kill();
         await brain.down();
