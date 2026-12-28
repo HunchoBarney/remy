@@ -110,7 +110,7 @@ function CalendarArea({ route, container }: { route: Route; container: HTMLEleme
 function NotesArea({ route }: { route: Route }) {
   const place = useAreaPlace(route, "notes")
   const target = useMemo(() => { const { page, id } = place; return page === "find" ? { id: "", query: id, tab: "notes" as const } : id ? { id, ...(page === "note" && { tab: "notes" as const }) } : page === "memory" ? { id: "", tab: "memory" as const } : undefined }, [place])
-  return <NotesView entry={place} showingNote={route.showingNote} target={target} openCode={() => route.go({ area: "code", page: "local" })} />
+  return <NotesView canAddToDo entry={place} showingNote={route.showingNote} target={target} openCode={() => route.go({ area: "code", page: "local" })} />
 }
 
 /** The name of what is open, for the bar. Conversations carry their own title. */
