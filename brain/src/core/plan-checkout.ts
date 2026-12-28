@@ -79,11 +79,18 @@ export function pairChanged(store: CoreStore, thread: Thread, run: Run): string 
   if (!pin?.pair && !pin?.partial) return;
   const plan = thread.plan && store.get("plan", thread.plan);
   const piece = plan && plan.pieces.find((one) => one.thread === thread.id);
-  const current = plan && piece && planInput(store, plan, piece, !!pin.partial);
+  const changed = "The original plan or its inputs changed. Check the plan before starting new work.";
   if (!plan || !piece || plan.state !== "started" || plan.project !== thread.project || thread.agent !== run.agent ||
-      piece.agent !== run.agent || thread.runner !== run.runner || piece.runner !== run.runner || thread.base !== pin.head ||
-      !current || typeof current === "string" || current.folder !== pin.folder || current.repo !== pin.repo ||
-      current.head !== pin.head || JSON.stringify(current.partial) !== JSON.stringify(pin.partial) || JSON.stringify(current.pair) !== JSON.stringify(pin.pair)) return "The original plan or its inputs changed. Check the plan before starting new work.";
+      piece.agent !== run.agent || thread.runner !== run.runner || piece.runner !== run.runner || thread.base !== pin.head) return changed;
+  const at = thread.workspace;
+  const first = at && store.get("run", at.id);
+  if (!pin.refused && at?.runner === pin.runner && at.base && (!pin.partial || at.base === pin.head) &&
+      first?.thread === thread.id && first.runner === at.runner && store.all("run", { thread: thread.id }).some((prior) =>
+        prior.id !== run.id && !prior.merge && prior.runner === at.runner && prior.created_at >= first.created_at &&
+        prior.started_at !== undefined && prior.sent && !prior.pin_refused)) return;
+  const current = planInput(store, plan, piece, !!pin.partial);
+  if (!current || typeof current === "string" || current.folder !== pin.folder || current.repo !== pin.repo ||
+      current.head !== pin.head || JSON.stringify(current.partial) !== JSON.stringify(pin.partial) || JSON.stringify(current.pair) !== JSON.stringify(pin.pair)) return changed;
 }
 
 export function unavailable(store: CoreStore, pin: Pin, runner?: string, project?: string): string | undefined {

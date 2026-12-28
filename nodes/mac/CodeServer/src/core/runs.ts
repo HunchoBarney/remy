@@ -9,12 +9,10 @@ import { planRefusal, type CodexRoute } from "../plan.ts";
 import { Journal, saidCommand, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
 import { StaleJournal } from "./journalWrite.ts";
 import { readAll, readOne } from "./printed.ts";
-import { Run, messageOf, type Found } from "./run.ts";
+import { ATTEMPTS, Run, messageOf, type Found } from "./run.ts";
 import { RunLink } from "./runLink.ts";
 import { CLOSED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, failedOf } from "./words.ts";
 
-/** How often a run goes on by itself after it was cut off. */
-const ATTEMPTS = 5;
 /** How often what waits may fail to begin. */
 const STUCK = 3;
 /** How often it is tried to publish something while GitHub's answers get lost, and how long that waits in between. */
@@ -228,7 +226,7 @@ export class CoreRuns {
     });
     this.runs.set(runId, run);
     this.link.sent.set(runId, saved.seen);
-    if (!journal.ended) this.look(run);
+    if (!journal.ended) run.inFlight = this.look(run)?.unresolvedPin && saved.started && !saved.stopping ? "checking" : false;
     else if (journal.live) {
       if (saved.state === "done") run.held = this.look(run)?.held === true;
       if (saved.state === "failed") run.held = this.look(run)?.paused === true;

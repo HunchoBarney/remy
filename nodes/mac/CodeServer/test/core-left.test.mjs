@@ -1175,7 +1175,8 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
   "automatic recovery", "later work before Retry", "later work before Start anyway", "changed during Retry",
   "partial during setup", "partial during Retry", "partial after launch", "partial unsupported",
   "pair after launch", "pair before running report", "launch pending", "dispatch pending", "stop pending",
-  "unread replay", "adopt running", "partial then stopped", "partial then failed"]) {
+  "unread replay", "adopt running", "partial then stopped", "partial then failed",
+  "partial then A2 stopped", "partial then A2 failed"]) {
   test("two builders feed one pinned tester: " + scenario, (t) =>
     linkedReview(async ({ brain, project, agent, mac, folder, starts, actual, gate, restart }) => {
       const assertion = [
@@ -1478,6 +1479,8 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
           assert.equal(pieces()[2].state, outcome);
           gate.hold = false;
           gate.onLaunch = undefined;
+          const later = scenario.includes(" A2 ");
+          if (later) await laterWork(pieces()[0], mac, gate);
           const text = "Explain the previous result without running anything.";
           brain.change({ op: "thread.send", thread, text });
           const next = brain.runs(thread).find((one) => one.id !== first.id);
@@ -1485,7 +1488,7 @@ for (const scenario of ["finish", "restart", "overlap", "stale", "missing", "sto
           const order = starts.find((one) => one.run === next.id);
           assert.deepEqual([order.workspace.id, order.workspace.base, order.partial, order.pair, order.context], [workspace.id, pin.head, undefined, undefined, undefined]);
           const [prompt, model, revision] = actual.at(-1);
-          assert.deepEqual([actual.length, model, revision], [4, "m", pin.head]);
+          assert.deepEqual([actual.length, model, revision], [later ? 5 : 4, "m", pin.head]);
           assert.ok(prompt.endsWith(text) && !prompt.includes("Run node verify.cjs") && !prompt.includes("combined starting commit"));
           assert.equal(mac.state.command("core:" + next.id).threadId, tester.threadId);
           assert.equal(pieces()[2].state, outcome);

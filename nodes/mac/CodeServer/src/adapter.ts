@@ -345,6 +345,7 @@ export class Adapter extends TurnEngine {
         return {
           ...{ threadId, branch, base, outcome, carries },
           ...(task.pinned && { firstPinnedTurn: task.firstTurnId }),
+          ...(task.pinned && sent?.some((one) => one.checkPin && !one.over && one.turnId === task.turnId) && { unresolvedPin: true as const }),
           active: this.activeByThread.has(threadId),
           queued: !this.plan.needsSignOut && !this.plan.needsSignIn && nextQueued(task) !== undefined,
           paused: task.turnId === undefined && !!task.queue?.length,

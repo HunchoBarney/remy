@@ -54,7 +54,7 @@ export class RunLink {
   constructor(context: Context) {
     this.context = context;
     this.wire = new CoreWire({ engine: ENGINE, planPairs: !!context.host.combine,
-      inFlight: (runId) => this.context.runs.get(runId)?.inFlight === true,
+      inFlight: (runId) => this.context.runs.get(runId)?.inFlight || undefined,
       spec: (runId) => this.context.runs.get(runId)?.journal.saved.spec });
     this.files = new SentFiles({
       root: join(context.root, "..", "files"),

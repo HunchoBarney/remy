@@ -15,7 +15,7 @@ export interface CoreWireOptions {
   /** The engine for a run, which the Brain doesn't name. */
   engine: string;
   planPairs?: boolean;
-  inFlight?(runId: string): boolean;
+  inFlight?(runId: string): true | "checking" | undefined;
   /** The run as this runner has it. */
   spec(runId: string): RunSpec | FolderSpec | undefined;
 }
@@ -52,6 +52,10 @@ export class CoreWire {
     }
     if (message.type === "begin") return [this.begin(message)];
     if (message.type === "file") return [{ type: "runner.read", read: message.read, run: message.runId, file: message.file, offset: message.offset }];
+    const flight = (id: string) => {
+      const in_flight = this.options.inFlight?.(id);
+      return in_flight && { in_flight };
+    };
     const active = (run: { state: string }) => !["done", "failed", "stopped"].includes(run.state);
     const owed = (run: (typeof message.runs)[number]) => active(run) || run.begun !== undefined || run.seen < run.seq;
     const runs = [...message.runs].sort((a, b) => Number(owed(a)) - Number(owed(b)));
@@ -60,7 +64,7 @@ export class CoreWire {
     if (message.runner.kind === "pc" && message.files) this.failedRemovals ??= new Set();
     this.folders = message.folders?.slice(0, FOLDERS).map(({ folder, name, repo, branch }) => ({ folder, name: line(name) || folder, ...(repo && { repo }), ...(branch && { branch: line(branch) }) }));
     return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(this.folders && { pins: true }), ...(message.runner.kind === "mac" && this.folders && this.options.planPairs && { plan_pairs: true }), ...(message.merges && { merges: true }), ...(message.files && { files: true }), ...(message.runner.kind === "pc" && message.files && { checkedRemoval: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run),
-      ...(this.options.planPairs && message.runner.kind === "mac" && run.state === "queued" && this.options.inFlight?.(run.runId) && { in_flight: true }),
+      ...(this.options.planPairs && message.runner.kind === "mac" && run.state === "queued" && flight(run.runId)),
       ...(this.options.planPairs && message.runner.kind === "mac" && (run.state === "running" || run.state === "needs_you") && { launched: true }),
       ...(run.begun !== undefined && { begun: run.begun }) })) }];
   }

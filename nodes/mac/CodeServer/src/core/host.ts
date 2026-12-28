@@ -40,6 +40,7 @@ export interface Standing {
   /** The run whose words that its agent never read are dealt with in this task. */
   readonly carries?: string | undefined;
   readonly firstPinnedTurn?: string;
+  readonly unresolvedPin?: true;
 }
 
 export interface BuilderInput {

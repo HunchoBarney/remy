@@ -37,6 +37,8 @@ interface Context {
   readonly mayGo: (run: Run) => boolean;
 }
 
+export const ATTEMPTS = 5;
+
 export class Run {
   readonly journal: Journal;
   readonly work: string;
@@ -61,7 +63,7 @@ export class Run {
   recheck?: boolean;
   /** Its turn ended, or its helper did, and nobody has looked how yet. */
   fresh = false;
-  inFlight = false;
+  inFlight: boolean | "checking" = false;
   held = false;
   review?: string | undefined;
   resumePiece?: string | undefined;
@@ -107,10 +109,15 @@ export class Run {
     const last = saved.said.findLast(({ given }) => given);
     const receipt = state.command(last ? saidCommand(last) : "core:" + runId);
     if (!receipt || receipt.revoked || receipt.threadId !== this.threadId || typeof receipt.turnId !== "string") return;
-    const turns = [message.turnId, ...(message.from ?? [])];
-    if (turns.includes(receipt.turnId) || turns.includes(this.recoveryTurn()) ||
-        (saved.attempts > 0 && turns.includes(this.recoveryTurn(saved.attempts - 1))))
-      return this.recoveryTurn() + "-" + randomUUID();
+    const lineage = new Set([message.turnId, ...(message.from ?? [])]);
+    if (!lineage.has(receipt.turnId)) {
+      let continuation = false;
+      for (let attempt = 1; attempt <= Math.min(saved.attempts, ATTEMPTS); attempt++) {
+        if (lineage.has(this.recoveryTurn(attempt))) continuation = true;
+      }
+      if (!continuation) return;
+    }
+    return this.recoveryTurn() + "-" + randomUUID();
   }
 
   builders(runs: ReadonlyMap<string, Run>) {
