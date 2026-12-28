@@ -88,6 +88,11 @@ export class CorePress {
         const { made } = await this.host.change({ op: "run.tell", project: command.project, runs: command.runs, text: command.text }, command.key)
         return { id: made }
       }
+      case "plan.manual": {
+        this.saved(command.project)
+        const { made } = await this.host.change({ op: "plan.manual", project: command.project, goal: command.goal, pieces: command.pieces.map(draftOf) }, command.key)
+        return { id: made }
+      }
       case "plan.create": {
         await this.host.carrier.send(command.files)
         const { made } = await this.host.change({ op: "plan.create", project: command.project, goal: command.goal, files: ids(command.files) }, command.key)
@@ -104,8 +109,8 @@ export class CorePress {
       case "plan.start": {
         // His last edit is saved first, so what starts is what he saw.
         await this.inTurn(command.plan, async () => {
-          const plan = this.seenPlan(command.plan, command.pieces)
-          this.saved(plan.project)
+          const plan = this.seenPlan(command.plan, command.pieces, command.expect)
+          for (const piece of plan.pieces) this.saved(plan.project, undefined, piece.agent)
           await this.host.change({ op: "plan.start", plan: plan.id, expect: plan.revision })
         })
         return {}
@@ -357,10 +362,10 @@ export class CorePress {
   }
 
   /** This plan, unless its pieces are no longer the ones he saw. */
-  private seenPlan(id: string, pieces: PlanDraftPiece[]) {
+  private seenPlan(id: string, pieces: PlanDraftPiece[], expect?: number) {
     const plan = this.host.copy.get("plan", id)
     if (!plan) throw new Refused("That plan is gone.", "not_found")
-    if (!samePieces(plan.pieces, pieces)) throw new Refused("This plan changed somewhere else. Check it and try again.", "conflict")
+    if ((expect !== undefined && plan.revision !== expect) || !samePieces(plan.pieces, pieces)) throw new Refused("This plan changed somewhere else. Check it and try again.", "conflict")
     return plan
   }
 

@@ -1,5 +1,5 @@
 import { ArrowUp, CircleAlert, Clock, Cloud, Monitor, Paperclip, Plus, RotateCw, User, X } from "lucide-react"
-import { useState, type ReactNode } from "react"
+import { useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Textarea } from "@/components/ui/textarea"
@@ -8,8 +8,8 @@ import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { count as countFiles, type FileInfo } from "@/work/files"
 import { unfit } from "@/work/unfit"
-import { coderFor, codes, takes } from "@/work/from-core"
-import { BRAIN, draftOf, MAX_PIECES, samePieces, stepsOf, type Plan, type PlanDraftPiece, type Work } from "@/work/model"
+import { available, coderFor, codes, takes } from "@/work/from-core"
+import { BRAIN, draftOf, MAX_PIECES, samePieces, stepsOf, type Command, type Plan, type PlanDraftPiece, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { useBoxWords } from "../ask"
 import { agentChoices, Pick, useLine } from "../bits"
@@ -83,6 +83,64 @@ const SEND_FIRST = "Send or clear the change you’re writing first"
 type Typed = Record<string, { text: string; was: string }>
 const untyped: Typed = {}
 
+export function teamMacs(work: Work, project: string, id: string) {
+  const agent = work.agents.find((a) => a.id === id)
+  if (!agent || agent.no_code || agent.paused || agent.deleted || !work.subscription || work.subscription.problem) return []
+  const at = work.projects.find((p) => p.id === project)
+  return available(work, agent, project).filter((mac) => mac.online && mac.kind === "mac" && takes(mac, at))
+}
+
+const task = (text: string, runner: string): PlanDraftPiece => ({
+  id: "h" + crypto.randomUUID().slice(0, 8), title: text.split("
+")[0].replaceAll("	", " ").trim().slice(0, 120), text, agent: "remy", runner, after: [],
+})
+
+export function TeamPlan({ project, initial, cancel, review }: { project: string; initial: string; cancel: () => void; review: (id: string) => void }) {
+  const work = useWork(), run = useRun()
+  const [goal, setGoal] = useState("")
+  const [text, setText] = useState("")
+  const [runner, setRunner] = useState(initial)
+  const [saving, setSaving] = useState(false)
+  const last = useRef<Extract<Command, { type: "plan.manual" }>>(undefined)
+  const at = work.projects.find((p) => p.id === project)
+  const macs = teamMacs(work, project, "remy")
+  const mac = macs.find((m) => m.id === runner)
+  const ready = !saving && !work.offline && work.manualPlans && work.plans && mac && goal.trim() && text.trim()
+  const save = async () => {
+    if (!ready) return
+    setSaving(true)
+    const saved = last.current
+    if (!saved || saved.goal !== goal.trim() || saved.pieces[0].text !== text.trim() || saved.pieces[0].runner !== runner) {
+      last.current = { type: "plan.manual", project, goal: goal.trim(), pieces: [task(text.trim(), runner)], key: crypto.randomUUID() }
+    }
+    const answer = await run(last.current!)
+    setSaving(false)
+    if (answer?.id) review(answer.id)
+  }
+  return (
+    <section aria-label="Team plan" className="space-y-4">
+      <header>
+        <h2 className="wrap-anywhere text-lead font-semibold">Team plan · {at?.name ?? "Project unavailable"}</h2>
+        <p className="mt-1 text-small text-muted-foreground">Start with one task. Add the rest and choose who does what before anything runs.</p>
+      </header>
+      <label className="block text-body">Goal
+        <Textarea autoFocus rows={2} maxLength={4000} className="mt-1 max-h-32" value={goal} disabled={saving} onChange={(e) => setGoal(e.target.value)} />
+      </label>
+      <label className="block text-body">First task
+        <Textarea rows={3} maxLength={4000} className="mt-1 max-h-40" placeholder="What should the first agent do?" value={text} disabled={saving} onChange={(e) => setText(e.target.value)} />
+      </label>
+      {!mac && <p role="status" className="text-small text-muted-foreground">Choose a connected Mac with this project open.</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Pick label="Computer" value={runner} onPick={setRunner} choices={macs.map((m) => ({ value: m.id, label: m.name }))}>
+          <Button variant="ghost" size="sm" className="mr-auto max-w-full" disabled={saving || !macs.length}><Monitor /><span className="truncate">{mac?.name ?? "Choose Mac"}</span></Button>
+        </Pick>
+        <Button variant="ghost" size="sm" disabled={saving} onClick={cancel}>Cancel</Button>
+        <Button variant="primary" size="sm" disabled={!ready} onClick={() => void save()}>{saving ? "Saving…" : "Save draft"}</Button>
+      </div>
+    </section>
+  )
+}
+
 /** The plan before it starts, his to change. */
 export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void }) {
   const work = useWork()
@@ -101,22 +159,27 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
   const drafting = plan.state === "drafting"
   const pieces = plan.pieces.map(draftOf)
   const still = drafting || starting || Boolean(work.offline)
-  const save = (next: PlanDraftPiece[]) => run({ type: "plan.update", plan: plan.id, pieces: next, was: pieces })
-  const change = (id: string, patch: Partial<PlanDraftPiece>) => save(pieces.map((p) => (p.id === id ? { ...p, ...patch } : p)))
+  const sa[pending, setPending] = useState(0)
+  const save = async (next: PlanDraftPiece[]) => {
+    setPending((n) => n + 1)
+    try { return await run({ type: "plan.update", plan: plan.id, pieces: next, was: pieces }) }
+    finally { setPending((n) => n - 1) }
+  } const change = (id: string, patch: Partial<PlanDraftPiece>) => save(pieces.map((p) => (p.id === id ? { ...p, ...patch } : p)))
   const [saving, setSaving] = useState(false)
   /** What someone else made of a field while his words were in it, which only he can choose between. */
   const theirs = (piece: PlanDraftPiece, key: "title" | "text") => {
     const mine = typed[`${piece.id}.${key}`]
     return mine && !saving && mine.was !== piece[key] && mine.text.trim() !== piece[key] ? piece[key] : undefined
   }
-  const worded = pieces.map((p) => ({ ...p, title: typed[p.id + ".title"]?.text.trim() || p.title, text: typed[p.id + ".text"]?.text.trim() || p.text }))
-  const unsaved = !samePieces(worded, pieces)
+  const worded = pieces.map((p) => ({ ...p, title: typed[p.id + ".title"]?.text.trim() ||?? p.title, text: typed[p.id + ".text"]?.text.trim() ??.text }))
+  const unblank = worded.some((p) => !p.title || !p.text)
+  const saved = !samePieces(worded, pieces)
   /** His words for tasks that are no longer in the plan. */
   const gone = Object.entries(typed).filter(([key, { text }]) => text.trim() && !pieces.some((p) => key.startsWith(p.id + ".")))
   const torn = pieces.some((p) => theirs(p, "title") !== undefined || theirs(p, "text") !== undefined)
   /** Saves every field's words together, and keeps them in their fields if that fails. */
   const settle = async (mine = false) => {
-    if (saving || (torn && !mine)) return
+    if (sablank || ving || (torn && !mine)) return
     if (!unsaved) return setTyped(Object.fromEntries(gone))
     setSaving(true)
     const saved = await save(worded)
@@ -138,20 +201,20 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
   const remove = <Sure ask="Remove this plan?" yes="Remove" label="Remove plan" icon={<X />} disabled={work.offline} onYes={() => { removed?.(); return run({ type: "plan.delete", plan: plan.id }) }} />
   const add = (words: string) => {
     const at = work.projects.find((p) => p.id === plan.project), remy = work.agents.find((a) => a.id === "remy")
-    const id = "h" + crypto.randomUUID().slice(0, 8)
-    return save([...pieces, { id, title: words.slice(0, 120), text: words, agent: "remy", runner: codes(at, remy) ? coderFor(work.coders, at, remy)?.id ?? BRAIN : BRAIN, after: [] }])
+    const idrunner = work.subscription ? pieces[0].runner : codes(at, remy) ? coderFor(work.coders, at, remy)?.id ?? BRAIN : BRAIN
+    return save([...pieces, task(words, runner)
   }
   const start = async () => {
     setStarting(true)
-    await run({ type: "plan.start", plan: plan.id, pieces })
+    await run({ type: "plan.start", plan: plan.id, pieces }, expect: plan.revision)
     setStarting(false)
   }
   /** Words he meant for the plan come before Start: a task not added yet, or a change not asked for. */
   const adding = pieces.length < MAX_PIECES && Boolean(more.trim()), waits = Boolean(asking.trim())
-  const unsupported = work.subscription && pieces.some((p) => !work.subscription!.macs.includes(p.runner))
+  const unsupported = work.subscription && pieces.some((p) => !woteamMacs(work, plan.project, p.agent).some((mac) => mac.id === runner))
   const wrong = unsupported || pieces.some((p) => misplaced(work, p, plan.project) || unread(work, p, plan.files))
   const unused = drafting ? [] : (plan.files ?? []).filter(({ id }) => !pieces.some((p) => p.files?.includes(id)))
-  const notes = waits ? [SEND_FIRST] : [...outlook(work, pieces), ...(unused.length ? [`No task gets ${unused.length === 1 ? unused[0].name : countFiles(unused)}`] : [])]
+  const notes = wablank ? ["Give every task a title and instructions."] : its ? [SEND_FIRST] : [...outlook(work, pieces), ...(unused.length ? [`No task gets ${unused.length === 1 ? unused[0].name : countFiles(unused)}`] : [])]
   const project = work.projects.find((p) => p.id === plan.project)
   return (
     <>
@@ -161,7 +224,7 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         {remove}
       </header>
       {plan.reason && !drafting && <p className={cn("flex items-start gap-1.5 px-4 pb-2 text-small", warn)}><CircleAlert className="mt-px size-3.5 shrink-0" />{plan.reason}</p>}
-      {unsupported && <p role="status" className="px-4 pb-2 text-small text-muted-foreground">{work.subscription?.problem ?? "Choose a Mac with ChatGPT connected for every task."}</p>}
+      {unsupported && <p role="status" className="px-4 pb-2 text-small text-muted-foreground">{work.subscription?.problem ?? "Choose a Macoding agent and a connected Mac with this project open for eachask."}</p>}
       {!work.subscription && plan.state === "failed" && <div className="space-y-2 px-4 pb-3">{waits && <p className="text-small text-muted-foreground">{SEND_FIRST}</p>}<Button size="sm" variant="pill" className="rounded-full" disabled={work.offline || waits} onClick={() => void run({ type: "plan.draft", plan: plan.id, was: pieces })}><RotateCw />Try again</Button></div>}
       {pieces.length > 0 && <>
         <div className="min-h-0 flex-1 overflow-y-auto pb-2">
@@ -182,9 +245,9 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         {project && !project.repo && pieces.some((p) => misplaced(work, p, project.id) && work.coders.some((c) => c.id === p.runner)) && <div className="shrink-0 border-t px-1 py-1.5"><Repositories project={project} /></div>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-2.5 pr-4 pl-4">
           <div className="min-w-40 flex-1 text-small text-muted-foreground">{notes.map((line) => <p key={line} className="wrap-anywhere">{line}</p>)}</div>
-          {unsaved ? <Button key="save" size="sm" variant="primary" className="rounded-full" disabled={still || saving} onClick={() => void settle(true)}>Save changes</Button>
+          {unsaved ? <Button key="save" size="sm" variant="primary" className="rounded-full" disabled={still || saving}  || blankonClick={() => void settle(true)}>Save changes</Button>
             : adding ? <Button key="add" size="sm" variant="primary" className="rounded-full" disabled={still} onClick={() => void sendMore(add)}>Add this task</Button>
-            : <Button key="start" size="sm" variant="primary" className="rounded-full" disabled={still || wrong || waits} onClick={(e) => { if (e.detail < 2) void start() }}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
+            : <Button key="s{plan.revision ?? "start"} size="sm" variant="primary" className="rounded-full" disabled={still || wrong || waits || saving || pending > 0onClick={(e) => { if (e.detail < 2) void start() }}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
         </div>
       </>}
     </>
@@ -212,23 +275,31 @@ function Piece({ piece, all, files, project, still, title, text, change, remove 
   const before = all.filter((p) => piece.after.includes(p.id))
   const { theirs: newTitle, take: takeTitle, ...titled } = title, { theirs: newText, take: takeText, ...worded } = text
   const its = filesOf(piece, files), no = unread(work, piece, files)
-  const pill = "max-w-56 rounded-full font-normal text-muted-foreground"
-  return (
+  const pill = "max-w-56full rounded-full font-normal text-muted-foreground"
+  const agents = agentChoices(work, false, project).filter((a) => !work.subscription || teamMacs(work, project, a.value).length)
+  const computers = work.subscription ? teamMacs(work, project, piece.agent) : work.coders
+  const assign = (agent: string) => {
+    if (agent === piece.agent) return
+    if (!work.subscription) return change({ agent, ...(work.agents.find((a) => a.id === agent)?.no_code && { runner: BRAIN }) })
+    const macs = teamMacs(work, project, agent)
+    const mac = macs.find((m) => m.id === piece.runner) ?? macs[0]
+    if (mac) change({ agent, runner: mac.id })
+  } return (
     <li aria-label={piece.title} className="px-4 py-2">
       <div className="flex items-center gap-1">
         <input aria-label="Task" maxLength={120} {...titled} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur() }} className="-mx-1 h-7 min-w-0 flex-1 truncate rounded px-1 text-body font-medium outline-none hover:bg-muted/60 focus-visible:bg-muted/60" />
         {remove && <Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label={"Remove " + piece.title} disabled={still} onClick={remove}><X /></Button>}
       </div>
       <div className="-ml-2 flex flex-wrap items-center">
-        <Pick label="Who does it" value={piece.agent} choices={agentChoices(work, false, project)} onPick={(agent) => { if (agent !== piece.agent) change({ agent, ...(work.agents.find((a) => a.id === agent)?.no_code && { runner: BRAIN }) }) }}>
+        <Pick label="Who does it" value={piece.agent} choices={agentChs} onPick={assign
           <Button size="xs" variant="ghost" disabled={still} className={pill} aria-label={"Done by " + nameOf(work, piece)}><User /><span className="truncate">{nameOf(work, piece)}</span></Button>
         </Pick>
-        <Pick label="Computer" value={piece.runner} onPick={(runner) => { if (runner !== piece.runner) change({ runner }) }} choices={[{ value: BRAIN, label: "No computer", icon: <Cloud className="size-3.5" />, hint: "Can’t code" }, ...work.coders.map((c) => ({ value: c.id, label: c.name, icon: <Monitor className="size-3.5" />, hint: !takes(c, at) ? "No project" : c.online ? undefined : "Offline" }))]}>
+        <Pick label="Computer" value={piece.runner} onPick={(runner) => { if (runner !== piece.runner) change({ runner }) }} choices={[{ ...(work.subscription ? [] : [{ value: BRAIN, label: "No computer", icon: <Cloud className="size-3.5" />, hint: "Can’t code" }]), ...computs.map((c) => ({ value: c.id, label: c.name, icon: <Monitor className="size-3.5" />, hint: !takes(c, at) ? "No project" : c.online ? undefined : "Offline" }))]}>
           <Button size="xs" variant="ghost" disabled={still} className={cn(pill, wrong && warn)} aria-label={"Runs on " + (coder?.name ?? "no computer")}>{piece.runner === BRAIN ? <Cloud /> : <Monitor />}<span className="truncate">{wrong ?? coder?.name ?? "No computer"}</span></Button>
         </Pick>
         {(others.length > 0 || before.length > 0) && <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="xs" variant="ghost" disabled={still} className={pill} aria-label={before.length ? "Waits for " + before.map((p) => p.title).join(", ") : "Waits for nothing"}><Clock />{before.length > 0 && <span className="truncate">{before.length === 1 ? "After " + before[0].title : `After ${before.length} tasks`}</span>}</Button>
+            <Button size="xs" variant="ghost" disabled={still} className={pill} aria-label={before.length ? "Waits for " + before.map((p) => p.title).join(", ") : "Waits for nothing"}><Clock />{b<span className="truncate">{before.length ? "After " + before.map((p) => p.title).join(", ") : "Wait for…"}</span>Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-64">
             {others.map((p) => <DropdownMenuCheckboxItem key={p.id} checked={piece.after.includes(p.id)} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => change({ after: on ? [...piece.after, p.id] : piece.after.filter((id) => id !== p.id) })}><span className="truncate">{p.title}</span></DropdownMenuCheckboxItem>)}

@@ -273,6 +273,7 @@ export const MAX_TOLD = 24
 /** One goal split into pieces of work, which are his to change until he starts them. */
 export interface Plan {
   id: string
+  revision?: number
   at: number
   /** The start of `goal`. */
   title: string
@@ -333,6 +334,7 @@ export interface Work {
   files?: boolean
   /** Goals split into work for several agents, the newest first. Left out where the brain doesn't offer it. */
   plans?: Plan[]
+  manualPlans?: boolean
   /** How many tasks each computer does at once. */
   parallel?: Record<string, number>
   offline?: boolean
@@ -386,6 +388,7 @@ export type Command =
   | { type: "thread.archive"; threads: string[]; away: boolean }
   /** The same words to each of these runs of one project, and to nothing that starts after them. */
   | { type: "tell"; project: string; runs: string[]; text: string; key: string }
+  | { type: "plan.manual"; project: string; goal: string; pieces: PlanDraftPiece[]; key: string }
   /** Has Remy split a goal into pieces, and starts none of them. */
   | { type: "plan.create"; project: string; goal: string; files?: FileInfo[]; key: string }
   /** Has Remy write it again, with what he wants different from `was`, the pieces he saw. */
@@ -393,7 +396,7 @@ export type Command =
   /** `was` is what he started from: a change made to it meanwhile is never written over. */
   | { type: "plan.update"; plan: string; pieces: PlanDraftPiece[]; was: PlanDraftPiece[] }
   /** Starts exactly these `pieces`, the ones he saw, and never twice. */
-  | { type: "plan.start"; plan: string; pieces: PlanDraftPiece[] }
+  | { type: "plan.start"; plan: string; expect?: number; pieces: PlanDraftPiece[] }
   /** Starts a blocked piece without what it waits for. */
   | { type: "plan.go"; plan: string; piece: string }
   | { type: "plan.rename"; plan: string; title: string; was: string }

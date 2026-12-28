@@ -193,7 +193,7 @@ function buildFeatureList(home: IngressHost, ws: WebSocket, device: NonNullable<
     ...FEATURES,
     ...(current.bots ? ["bots.v1", ...(home.bots.billing ? ["bots.device-only"] : []), ...(env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []),
     ...(appOnly ? ["request.resume.v1"] : []),
-    ...(current.core ? [CORE, CORE_CONTACTS, CORE_DELETE, CORE_FILES, "issue.comment.update", "run.tell", "plan.start", "calendar.find", CORE_REMINDERS, "event.answer", "event.edit"] : []),
+    ...(current.core ? [CORE, CORE_CONTACTS, CORE_DELETE, CORE_FILES, "issue.comment.update", "run.tell", "plan.start", "plan.manual", "calendar.find", CORE_REMINDERS, "event.answer", "event.edit"] : []),
     ...(current.coreAlerts ? [CORE_ALERTS] : []),
     ...(current.runner ? [RUNNER] : []),
     ...(owner && home.phoneLine() ? ["phone.v1"] : []),

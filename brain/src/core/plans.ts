@@ -44,6 +44,14 @@ export class Plans {
 
   private get store() { return this.work.store; }
 
+  manual(project: string, goal: string, pieces: PlanDraftPiece[]): Plan {
+    if (!this.work.billing) throw new CoreError("refused", DEVICE_ONLY);
+    if (this.store.need("project", project).archived) throw new CoreError("refused", "This project is archived. Bring it back first.");
+    const plan = this.store.add("plan", { id: `pln_${crypto.randomUUID()}`, title: firstLine(goal, 160), goal, project, state: "ready", pieces });
+    this.check(plan, pieces);
+    return plan;
+  }
+
   create(project: string, goal: string, files?: readonly string[]): Plan {
     const { store } = this;
     const plan = store.add("plan", { id: `pln_${crypto.randomUUID()}`, title: firstLine(goal, 160), goal, project, state: "drafting", pieces: [] });

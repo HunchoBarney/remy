@@ -11,6 +11,7 @@ import { Ask, useBoxFiles, useBoxWords } from "../../ask"
 import { ConnectPlan } from "../../subscription"
 import { projectChoice, useProject } from "../../nav"
 import { addDevice, useAreaPlace, type Route } from "../../route"
+import { TeamPlan, teamMacs } from "../plan"
 import { NewProject } from "../project"
 import { Repositories } from "../repos"
 import { useHere } from "../here"
@@ -98,6 +99,7 @@ function Start({ goals, route }: { goals: Goal[]; route: Route }) {
   const work = useWork()
   const chosen = useProject()
   const [adding, setAdding] = useState(false)
+  const [team, setTeam] = useState<{ project: string; runner: string }>()
   const [held, hold] = useState<string>()
   const [kept, keep] = useWords<string>("goal project")
   const [words] = useBoxWords("code"), files = useBoxFiles("code")
@@ -122,11 +124,15 @@ function Start({ goals, route }: { goals: Goal[]; route: Route }) {
     <div className="overflow-y-auto">
       <div className="mx-auto w-full max-w-[680px] px-6 pt-[14vh] pb-8">
         {work.subscription?.problem ? <ConnectPlan problem={work.subscription.problem} />
+          : team ? <TeamPlan project={team.project} initial={team.runner} cancel={() => setTeam(undefined)} review={(id) => route.go({ area: "code", page: "goal", id })} />
           : adding || (!project && !work.loading) ? <NewProject cancel={project && (() => setAdding(false))} />
           : <Ask place="code" project={project?.id} team autoFocus={focusNewGoal} placeholder="What should we build?"
               onPlanned={(id) => route.go({ area: "code", page: "goal", id })} onStarted={route.open} onAddDevice={() => route.go(addDevice)}
-              onProject={projectChoice.set} onNewProject={() => setAdding(true)} extra={(at) => at && <Repos project={at} />} />}
-        {work.subscription?.macs.length ? <p className="mt-3 text-center text-small text-muted-foreground">One agent runs on your Mac with ChatGPT. Team planning isn’t supported.</p> : null}
+              onProject={projectChoice.set} onNewProject={() => setAdding(true)} extra={(at) => {
+                if (!at) return null
+                const mac = work.plans && work.manualPlans && work.subscription && teamMacs(work, at.id, "remy")[0]
+                return <><Repos project={at} />{mac && <Button type="button" variant="ghost" size="xs" className="rounded-full" onClick={() => setTeam({ project: at.id, runner: mac.id })}>Plan a team</Button>}</>
+              }} />}
         {Boolean(work.subscription?.macs.length) && <ConnectPlan />}
         {on.length > 0 && <Group title="In progress" className="mt-8">{on.map((g) => {
           const now = says(g)
