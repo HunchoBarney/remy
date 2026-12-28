@@ -70,8 +70,10 @@ export async function person(rig, { width = 1080, height = 720, shots = join(rep
       const answer = sent && frames.find(({ to, message }) => to === "page" && message.id === sent.id)
       if (answer?.message.type === "error") return { text: answer.message.error, refused: true, ms: answer.at - started }
       const log = sent?.command.thread ?? answer?.message.made
+      const previous = log && rig.mac.pageFrames.slice(0, from).reduce((seq, { to, message }) =>
+        to === "page" && Array.isArray(message.events) ? message.events.reduce((last, event) => event.log === log ? Math.max(last, event.seq) : last, seq) : seq, 0)
       const said = log && frames.flatMap(({ to, at, message }) => to === "page" && Array.isArray(message.events) ? message.events.map((event) => ({ at, event })) : [])
-        .find(({ event }) => event.log === log && event.body.type === "message" && event.body.from === "agent")
+        .find(({ event }) => event.log === log && event.seq > previous && event.body.type === "message" && event.body.from === "agent")
       if (said) return { text: said.event.body.text, ms: said.at - started }
       await page.waitForTimeout(50)
     }

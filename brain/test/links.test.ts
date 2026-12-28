@@ -441,7 +441,7 @@ const MAC = "a".repeat(64);
 const PC = "b".repeat(64);
 
 /** A home whose Directory knows two installs, a Mac and a PC, and the device-link calls it got. */
-function home(env: Record<string, unknown> = {}) {
+function home(env: Record<string, unknown> = {}, House: typeof Home = Home) {
   const stored = new Map<string, unknown>();
   const sockets: Socket[] = [];
   const work: Promise<unknown>[] = [];
@@ -481,7 +481,7 @@ function home(env: Record<string, unknown> = {}) {
     waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
   };
   const KEYS = { fetch: async () => new Response(null, { status: 200 }) };
-  const instance = new Home(ctx as never, {
+  const instance = new House(ctx as never, {
     KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "gpt-test", BRAIN_URL: "https://brain.test", DIRECTORY: { idFromName: () => "directory", get: () => directory }, ...env,
   } as never);
   const settled = async () => {
@@ -594,7 +594,7 @@ test("device.remove takes another device out and closes it, and its push registr
 
 test("work on a computer ends when that leaves his home, and what it had written stays", async () => {
   for (const way of ["removed", "signed out"]) {
-    const { instance, tell, connect } = home({ CORE: "on" });
+    const { instance, tell, connect } = home({ CORE: "on" }, (await import("./unbilled-home.ts")).UnbilledHome);
     const mac = await connect(MAC, { kind: "mac", name: "Mac" });
     const pc = await connect(PC, { kind: "windows", name: "PC" });
     for (const ws of [mac, pc]) await tell(ws, { type: "hello", tools: [], time_zone: "UTC", device: { kind: ws === mac ? "mac" : "windows", name: "PC" }, capabilities: ["core.v1", "runner.v1"] });

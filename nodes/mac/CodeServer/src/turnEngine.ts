@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { CommandId, MessageId, ProjectId, ThreadId, type ModelSelection, type OrchestrationV2RuntimeRequest, type RunId } from "@t3tools/contracts";
 import type { Options } from "./args.ts";
 import { Auth } from "./auth.ts";
+import { CodexPlan } from "./plan.ts";
 import type { CoreRuns } from "./core/runs.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import type { Children } from "./harness/children.ts";
@@ -71,6 +72,11 @@ export abstract class TurnEngine {
   /** Every thread T3 is working on, whether or not Swift started it. */
   protected readonly working = new WorkingThreads(() => this.workingChanged());
   protected readonly auth: Auth;
+  protected readonly plan = new CodexPlan((route) => {
+    this.core?.planChanged(route);
+    const auth = this.auth.planChanged();
+    if (auth) this.emit("auth", { ...auth });
+  });
   protected shutdownResult: Promise<boolean> | undefined;
   private approvalCounter = 0;
   protected readonly slots: Slots;
@@ -81,6 +87,7 @@ export abstract class TurnEngine {
     this.options = options;
     this.diagnostics = diagnostics;
     this.auth = new Auth({
+      plan: this.plan,
       call: (run, message) => this.call(run, message),
       log: (message) => diagnostics.log(message),
       changed: (auth, first) => {
@@ -168,6 +175,7 @@ export abstract class TurnEngine {
   private serverExited(connection: Connection, exit: { code: number | null; signal: string | null }) {
     if (this.connection !== connection) return;
     this.connection = undefined;
+    this.plan.observe();
     this.working.clear();
     if (!this.shutdownResult) this.diagnostics.log(`T3 exited unexpectedly (${exit.code ?? exit.signal})`);
     this.auth.releaseSignIn();
@@ -233,12 +241,26 @@ export abstract class TurnEngine {
 
   protected async codex() {
     const config = await this.look((client) => client.call(client.rpc["server.getConfig"]({})), "Could not read the provider.");
+    this.plan.observe(config.providers.find((provider) => provider.instanceId === CODEX));
     if (authFrom(config.providers).state === "signedOut") fail("authRequired", "Sign in with ChatGPT first.");
     return config.providers.find((provider) => provider.instanceId === CODEX);
   }
 
   protected async modelSelection(mode: TurnMode, asked: ModelChoice = {}, saved?: ModelChoice): Promise<ModelSelection> {
-    return selectModel((await this.codex())?.models ?? [], mode, asked, saved);
+    const provider = this.plan.require(await this.codex());
+    if (asked.model === undefined && saved?.model && !provider.models.some(({ slug }) => slug === saved.model)) {
+      const detail = "The previous model is unavailable. Choose a model for your next message to continue.";
+      return fail("invalid", detail, { reason: "unknownModel", detail });
+    }
+    return selectModel(provider.models, mode, asked, saved);
+  }
+
+  protected async checkPlan(client: T3Client, model?: string) {
+    const { providers } = await client.call(client.rpc["server.refreshProviders"]({ instanceId: CODEX })).catch((error) => {
+      this.plan.observe();
+      throw error;
+    });
+    this.plan.require(providers.find((provider) => provider.instanceId === CODEX), model);
   }
 
   protected async ensureProject(client: T3Client, cwd: string) {
@@ -279,6 +301,8 @@ export abstract class TurnEngine {
       decline: (requestId) => void this.declineAtIntake(turn, requestId),
     });
     void turn.finished.then((outcome) => {
+      this.note(() => this.plan.ended(outcome));
+      if (this.plan.needsSignOut) this.auth.blocked();
       if (this.activeByThread.get(threadId) === turn) this.activeByThread.delete(threadId);
       this.slots.leave(turn);
       // Its own message is settled with it, unless the engine may still hold it.
@@ -303,10 +327,29 @@ export abstract class TurnEngine {
 
   protected pictures = (threadId: string, text: string) => this.core?.files.attach(threadId, text) ?? [];
 
-  protected async launchThread(client: T3Client, turn: Turn, projectId: ProjectId, modelSelection: ModelSelection, prompt: string, title: string) {
+  private async handoff<T>(client: T3Client, turn: Turn, model: string, send: () => Promise<T>): Promise<T> {
+    const rejected = (error: unknown): never => {
+      if (isUnanswered(error) || (!(error instanceof ProtocolError) && this.connection?.client !== client)) throw error;
+      const harness = this.harness;
+      if (harness && turn.preparing && !turn.stopRequested && !turn.preparing.abort.signal.aborted) {
+        this.note(() => this.waits(harness, turn.threadId, harness.unsent(turn.threadId, turn.messageId)));
+      }
+      throw error;
+    };
+    await this.checkPlan(client, model).catch(rejected);
+    if (turn.stopRequested) return fail("stale", "This task was stopped.");
     if (turn.preparing) await this.verifyPin(turn);
+    try {
+      this.plan.requireCurrent();
+    } catch (error) {
+      return rejected(error);
+    }
     this.checkFolder(turn);
-    return client.call(
+    return send();
+  }
+
+  protected async launchThread(client: T3Client, turn: Turn, projectId: ProjectId, modelSelection: ModelSelection, prompt: string, title: string) {
+    return this.handoff(client, turn, modelSelection.model, () => client.call(
       client.rpc["orchestration.launchThread"]({
         commandId: CommandId.make(randomUUID()),
         threadId: ThreadId.make(turn.threadId),
@@ -318,7 +361,7 @@ export abstract class TurnEngine {
         workspaceStrategy: { type: "root" },
         initialMessage: { messageId: MessageId.make(turn.messageId), text: prompt, attachments: this.pictures(turn.threadId, prompt) },
       }),
-    );
+    ));
   }
 
   /** A task in its own worktree: checked first, then answered, then made while Swift watches. */
@@ -401,7 +444,13 @@ export abstract class TurnEngine {
   /** Says which turns messages have that went back into the queue, last one first, as each goes ahead of what waits. The Brain has its own. */
   protected waits(harness: Harness, threadId: string, turnIds: readonly string[]) {
     if (this.core?.drives(threadId)) return;
-    for (const { turnId, text } of (harness.task(threadId)?.queue ?? []).toReversed()) if (turnIds.includes(turnId)) this.emit("turn.waits", { turnId, threadId, text });
+    for (const message of (harness.task(threadId)?.queue ?? []).toReversed()) if (turnIds.includes(message.turnId)) this.waiting(harness, threadId, message);
+  }
+
+  protected waiting(harness: Harness, threadId: string, { turnId, text }: { turnId: string; text: string }) {
+    const task = harness.task(threadId);
+    const model = task?.commandId && this.core?.thread(task.commandId) ? task.model : undefined;
+    this.emit("turn.waits", { turnId, threadId, text, ...(model && { model }) });
   }
 
   /** Waits for a place to run, then gives the engine the turn's message. */
@@ -455,6 +504,9 @@ export abstract class TurnEngine {
       this.diagnostics.log(`launch failed: ${messageOf(error)}`);
       if (!this.shutdownResult && !unanswered) this.note(() => harness.overSent(threadId, { messageId: turn.messageId }));
       turn.preparing = undefined;
+      if (turn.stopRequested || signal.aborted) return turn.finish("stopped");
+      if (error instanceof ProtocolError && error.code === "authRequired") return turn.finish("authenticationRequired");
+      if (error instanceof ProtocolError && error.code === "limitReached") return turn.finish("limitReached");
       return turn.finish(unanswered ? "crashed" : signal.aborted ? "stopped" : "failed");
     }
     turn.preparing = undefined;
@@ -593,9 +645,7 @@ export abstract class TurnEngine {
         }),
       );
     }
-    if (turn.preparing) await this.verifyPin(turn);
-    this.checkFolder(turn);
-    await client.call(
+    await this.handoff(client, turn, modelSelection.model, () => client.call(
       client.rpc["orchestration.dispatchCommand"]({
         type: "message.dispatch",
         createdBy: "user",
@@ -608,7 +658,7 @@ export abstract class TurnEngine {
         modelSelection,
         dispatchMode: { type: "start_immediately" },
       }),
-    );
+    ));
   }
 
   /** Streams the thread into the turn until the turn finishes. */
@@ -673,8 +723,10 @@ export abstract class TurnEngine {
     approval.answered = true;
     try {
       await this.call(
-        (client) =>
-          client.call(
+        async (client) => {
+          if (allow || answers) await this.checkPlan(client);
+          if (!turn.running || turn.stopRequested || approval.resolved) return fail("stale", "This request ended.");
+          return client.call(
             client.rpc["orchestration.dispatchCommand"](
               {
                 type: "runtime-request.respond",
@@ -687,7 +739,8 @@ export abstract class TurnEngine {
                   : { decision: allow ? ("accept" as const) : ("decline" as const) }),
               },
             ),
-          ),
+          );
+        },
         "Could not answer the request.",
       );
     } catch {

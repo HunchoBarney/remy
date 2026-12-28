@@ -57,6 +57,7 @@ export type RunState = "queued" | "running" | "needs_you" | "done" | "failed" | 
 
 /** One conversation. With a project and a workspace it is a coding thread, which is not a different kind of thing. */
 export interface Thread extends Row {
+  subscription_only?: true;
   title: string;
   agent: string;
   project?: string;
@@ -125,6 +126,7 @@ export interface Run extends Row {
   root: string;
   depth: number;
   issue?: string;
+  retry?: true;
   /** A schedule started it, or the run it helps. */
   scheduled?: true;
   /** Why it is queued, or how it ended, in one plain sentence. */
@@ -277,6 +279,7 @@ export interface ShortlistOption {
 }
 
 export interface Runner extends Row {
+  codex?: "managed" | "refused" | "limited";
   kind: "brain" | "mac" | "pc" | "cloud";
   name: string;
   nickname?: string;
@@ -455,6 +458,7 @@ export type CoreCommand =
   /** `helpers`: the threads its agents started go with it. Refused while anything in what it deletes is still going. */
   | { op: "thread.delete"; thread: string; helpers?: true }
   /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */
+  | { op: "thread.retry"; thread: string; review: string; model?: string }
   | { op: "thread.send"; thread: string; text: string; files?: string[]; queue?: true }
   /** All or none, and starts nothing. One already here from the same `source` gets the messages it doesn't have, unless it went on here since. */
   | { op: "thread.import"; threads: ImportedThread[] }
@@ -585,7 +589,7 @@ export type RunnerCommand = { command: string; run: string } & (
   /** The thread was deleted. Remove its copy, unless something in it is only there. `run` was its last one on this runner. */
   | { op: "close"; thread: string; workspace: Workspace }
   | {
-      op: "start"; thread: string; title: string; text: string;
+      op: "start"; thread: string; title: string; text: string; review?: string; resume_piece?: true;
       agent: { id: string; name: string; instructions: string };
       model?: string; effort?: Effort;
       /** Even with `write`, merging, deploying and deleting need a request. */
@@ -621,7 +625,7 @@ export type RunnerCommand = { command: string; run: string } & (
 
 /** What happened in a run. `key` is the runner's own name for a request, a result or a step, up to 36 characters. */
 export type RunnerReport =
-  | { type: "state"; state: "running" | "done" | "failed" | "stopped"; reason?: string; cut?: true; checkout?: FolderCheckout; pin_refused?: true }
+  | { type: "state"; state: "running" | "done" | "failed" | "stopped"; reason?: string; cut?: true; checkout?: FolderCheckout; pin_refused?: true; held?: true }
   /** What a run that hasn't begun waits for on its device. Without `reason` it waits for nothing there any more. */
   | { type: "waiting"; reason?: string }
   /** With `from`, what he typed on the device itself to a run that is going. */
@@ -637,9 +641,9 @@ export type RunnerReport =
 /** Runner → brain. */
 export type RunnerInbound =
   /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `files`: it takes files and `forget`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; merges?: true; files?: true; runs: { run: string; active: boolean; begun?: string }[] }
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; merges?: true; files?: true; codex?: Runner["codex"]; receipts?: true; queue_review?: true; queue_continues?: true; runs: { run: string; active: boolean; begun?: string }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
-  | { type: "runner.accept"; command: string; waiting?: string; error?: string }
+  | { type: "runner.accept"; command: string; missed?: true; waiting?: string; error?: string }
   /**
    * A run that began there: a child agent (`parent`), a fix for a failing check, or one he started on the device
    * (`by: "me"`, with his `text`), perhaps with no connection. It names the run (`run_` and a UUID) and, for a new
@@ -658,7 +662,7 @@ export type RunnerInbound =
 /** Brain → runner. */
 export type RunnerOutbound =
   /** Answers `runner.hello`: its id, the commands it hasn't accepted, and the last report the brain has of each run it named. `live`: it reads `from` in `runner.live`. */
-  | { type: "runner.ready"; runner: string; commands: RunnerCommand[]; acked: Record<string, number>; live: true }
+  | { type: "runner.ready"; runner: string; commands: RunnerCommand[]; receipts?: { run: string; command: string }[]; acked: Record<string, number>; live: true }
   | { type: "runner.command"; command: RunnerCommand }
   | { type: "runner.ack"; run: string; seq: number }
   /** Say `runner.hello` again: the brain isn't sure what is still going. */

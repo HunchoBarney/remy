@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Ask, type Item, lab, say, tools, use } from "./agent-lab.ts";
+import { type Ask, type Item, scriptedLab as lab, say, tools, use } from "./agent-lab.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
 
 const bot = { avatar: 3, instructions: "Say what is due.", trigger: "manual", tasks: "off", calendar: "off" };

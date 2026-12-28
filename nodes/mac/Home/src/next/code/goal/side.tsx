@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useState } from "react"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
-import { CircleDot, GitPullRequest, Laptop, Plus, Search, X, type LucideIcon } from "lucide-react"
+import { CircleDot, GitPullRequest, Laptop, LockKeyhole, Plus, Search, X, type LucideIcon } from "lucide-react"
 import { closed, type Thread } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { Since } from "../../bits"
@@ -126,7 +126,7 @@ export function GoalSide({ route, native }: { route: Route; native: boolean }) {
       {native && page("local", "On this Mac", Laptop)}
     </>}>
       <div className="flex items-center gap-1">
-        <div className="min-w-0 flex-1">{page(undefined, "New goal", Plus)}</div>
+        <div className="min-w-0 flex-1">{work.subscription?.problem ? page(undefined, "ChatGPT setup", LockKeyhole) : page(undefined, "New goal", Plus)}</div>
         {goals.length > 0 && <button aria-label="Find a goal" title="Find a goal" aria-expanded={typed !== undefined} onClick={() => setTyped(typed === undefined ? "" : undefined)} className="grid size-[30px] shrink-0 place-items-center rounded-lg text-sidebar-foreground/70 outline-none transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{typed === undefined ? <Search className="size-4" strokeWidth={1.75} /> : <X className="size-4" strokeWidth={1.75} />}</button>}
       </div>
       {typed !== undefined && <Input autoFocus aria-label="Find a goal" placeholder="Find a goal" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === "Escape") { e.stopPropagation(); setTyped(undefined) } else if (e.key === "Enter" && words && found[0]) route.go(goalPlace(found[0])) }} className="mt-1 h-[30px]" />}

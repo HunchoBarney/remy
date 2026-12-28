@@ -337,8 +337,8 @@ describe("shutdown and exits", { timeout: 180_000 }, () => {
     const run = scratch();
     const helper = start(run, { idleExitSeconds: 2 });
     await greet(helper);
-    const pids = tree(helper, run);
     const repliedAt = Date.now();
+    const pids = tree(helper, run);
     await helper.event("idle.exit", () => true, 15_000);
     assert.ok(Date.now() - repliedAt >= 1900);
     assert.deepEqual(await helper.exited, { code: 0, signal: null });

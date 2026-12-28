@@ -12,6 +12,8 @@ import { MockWork } from "@/work/mock"
 import type { Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { sayRefused } from "./alerts"
+import { CodeHere } from "./code/here"
+import { codeClient, type CodeClient, type CodeThread } from "@/bridge/code"
 import { Ask, taker } from "./ask"
 import { addDevice, Route } from "./route"
 
@@ -21,7 +23,7 @@ let source: MockWork
 beforeEach(() => { source = new MockWork("live") })
 afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear(); source.dispose() })
 
-async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Partial<Work> = {}, features = ["devices.link"]) {
+async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Partial<Work> = {}, features = ["devices.link"], local: CodeClient = codeClient) {
   let tell = () => {}
   const subscribe = source.subscribe
   source.subscribe = (listener) => { tell = listener; return subscribe(listener) }
@@ -34,7 +36,7 @@ async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Part
   client.state = { ...client.state, features }
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
-  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Ask place="test" {...props} /></WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><CodeHere.Provider value={local}><Ask place="test" {...props} /></CodeHere.Provider></WorkProvider></RemyProvider></TooltipProvider>))
   const button = (name: string) => [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()).startsWith(name))
   const press = (name: string) => act(async () => button(name)!.click())
   /** Focus goes back to the button a moment after its list closes, which would close the next one. */
@@ -361,4 +363,50 @@ it("sets how hard a task thinks in its conversation, and only where that does so
   document.body.innerHTML = ""
   await open(...talk({ runner: undefined, runner_id: undefined }))
   expect(button("Effort")).toBeUndefined()
+})
+
+it("keeps a reply private while reviewing or discarding the exact messages waiting here", async () => {
+  const other = { turnId: "third", text: "Keep this private." }
+  const first = { turnId: "first", text: "Review my change.\n\nLeave the title." }
+  const second = { turnId: "second", text: "And this." }
+  const task: CodeThread = { id: "mac", core: "t", status: "completed", title: "Reader", steps: [], folderId: "app", branch: "b", queue: [first, second] }
+  const send = vi.fn().mockResolvedValue(undefined)
+  const listeners = new Set<() => void>()
+  let snapshot = { ...codeClient.getSnapshot(), offline: false, threads: [{ ...task, id: "other", core: "else", queue: [other] }, task] }
+  const local: CodeClient = { getSnapshot: () => snapshot, send, subscribe: (notify) => { listeners.add(notify); return () => { listeners.delete(notify) } }, consumeOpen: () => {} }
+  const threads: Work["threads"] = [{ id: "t", title: "Reader", agent: "patch", at: 1, runner_id: "mac", project: "app", state: "failed" }]
+  const { el, run, button, press, enter, type } = await open({ thread: "t", bar: "Mac" }, { threads, subscription: { macs: ["mac"] } }, [], local)
+  const held = el.querySelector('[aria-label="Waiting messages"]')!
+  expect([...held.querySelectorAll("li span")].map((one) => one.textContent)).toEqual([first.text, second.text])
+  expect(el.textContent).not.toContain(other.text)
+  for (const text of ["What happened?", "Retry.", first.text]) {
+    await type(text)
+    await enter()
+    expect(button("Send")!.disabled).toBe(true)
+    expect(run).not.toHaveBeenCalled()
+  }
+  await press("Retry all 2 messages")
+  await act(() => vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1)))
+  const retry = run.mock.calls[0]![0]
+  expect(retry).toEqual({ type: "thread.retry", thread: "t", review: expect.stringMatching(/^[a-f0-9]{64}$/) })
+  expect(send).not.toHaveBeenCalled()
+  const replace = async (queue: NonNullable<CodeThread["queue"]>) => {
+    snapshot = { ...snapshot, threads: [{ ...task, queue }] }
+    await act(async () => { for (const show of listeners) show() })
+  }
+  await replace([first])
+  await press("Retry this message")
+  await act(() => vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2)))
+  await replace([{ ...first, turnId: "replacement" }])
+  await press("Retry this message")
+  await act(() => vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3)))
+  expect(run.mock.calls[2]![0]).not.toEqual(run.mock.calls[1]![0])
+  expect(run.mock.calls[1]![0]).not.toEqual(retry)
+  await press("Discard")
+  expect(send.mock.calls).toEqual([[{ type: "unqueue", threadId: "mac", turnId: "replacement" }]])
+  await replace([])
+  expect(el.querySelector("textarea")!.value).toBe(first.text)
+  expect(run).toHaveBeenCalledTimes(3)
+  await enter()
+  expect(run.mock.calls.at(-1)![0]).toMatchObject({ type: "thread.say", text: first.text })
 })

@@ -5,6 +5,7 @@ import { instant, when } from "../calendar.ts";
 import type { Agent, CoreCommand, CoreObjects, Issue, Run, Runner, Thread } from "../core-contract.ts";
 import type { Ask } from "../core/agents.ts";
 import { apply, changeSchema } from "../core/commands.ts";
+import { CONNECT, DEVICE_ONLY, deviceProblem, folderProblem } from "../core/subscription.ts";
 import type { Core } from "../core/core.ts";
 import { covers, may } from "../core/grants.ts";
 import { MAX_DEPTH } from "../core/runners.ts";
@@ -63,13 +64,14 @@ function question(core: Core, command: CoreCommand): Ask | undefined {
 }
 
 /** The device for a coding task: the one named, else one that has the project, else one that can code. */
-export function coder(store: CoreStore, named: unknown, project?: string): Runner {
-  const devices = store.all("runner").filter((runner) => runner.id !== BRAIN_RUNNER && runner.engines.length > 0);
+export function coder(store: CoreStore, named: unknown, project?: string, billing?: "api"): Runner {
   const wanted = String(named ?? "").trim().toLowerCase();
-  const folders = project ? store.need("project", project).folders.map((folder) => folder.runner) : [];
-  const found = wanted ? devices.find((runner) => runner.id === named || runner.name.toLowerCase() === wanted)
+  const devices = store.all("runner").filter((runner) => runner.id !== BRAIN_RUNNER && runner.engines.length > 0 && (!billing || wanted || !deviceProblem(runner)));
+  const folders = billing ? devices.filter((runner) => !deviceProblem(runner) && !folderProblem(store, runner.id, project)).map((runner) => runner.id)
+    : project ? store.need("project", project).folders.map((folder) => folder.runner) : [];
+  const found = wanted ? devices.find((runner) => runner.id === named) ?? devices.find((runner) => runner.name.toLowerCase() === wanted)
     : [...devices].sort((a, b) => Number(folders.includes(b.id)) - Number(folders.includes(a.id)) || Number(b.online) - Number(a.online))[0];
-  if (!found) throw new CoreError("refused", wanted ? "There's no device called that which can code." : "None of his computers is set up for coding yet. He can do that in the app on his Mac.");
+  if (!found) throw new CoreError("refused", wanted ? "There's no device called that which can code." : billing ? CONNECT : "None of his computers is set up for coding yet. He can do that in the app on his Mac.");
   return found;
 }
 
@@ -267,7 +269,8 @@ function helperTools({ core, store, agent, run, readOnly, write, all, codes, rea
     if (issue) checkIssue(issue);
     checkLimits();
     const project = args.project ? store.need("project", String(args.project)).id : issue?.project ?? (run && store.need("thread", run.thread).project) ?? who.project;
-    const runner = args.code === true ? coder(store, args.runner, project).id : BRAIN_RUNNER;
+    const runner = args.code === true ? coder(store, args.runner ?? who.runner, project, core.work.billing).id : BRAIN_RUNNER;
+    if (core.work.billing && runner === BRAIN_RUNNER) throw new CoreError("refused", DEVICE_ONLY);
     const made = write((work) => {
       const thread = work.createThread({ title, agent: who.id, project, issue: issue?.id, parent: run?.thread, runner, read_only: readOnly || args.read_only === true || undefined, base: args.base ? String(args.base).slice(0, 200) : undefined });
       const said = work.say(thread.id, text, "agent", run);
@@ -299,6 +302,7 @@ function helperTools({ core, store, agent, run, readOnly, write, all, codes, rea
       const said = String(text ?? "").trim();
       if (!said) throw new CoreError("invalid", "Say something.");
       const going = core.work.taker(id);
+      if (core.work.billing && (going?.runner ?? runner ?? workspace?.runner ?? store.need("agent", owner).runner ?? BRAIN_RUNNER) === BRAIN_RUNNER) throw new CoreError("refused", DEVICE_ONLY);
       checkReach(store.need("agent", going?.agent ?? owner));
       if (!codes && (going?.runner ?? runner ?? workspace?.runner ?? BRAIN_RUNNER) !== BRAIN_RUNNER) throw new CoreError("refused", `${agent.name} isn't allowed to work on code.`);
       if (!going) {
@@ -330,6 +334,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     const parsed = typeof op === "string" && ops.includes(op) ? changeSchema(op).safeParse(change) : undefined;
     if (!parsed?.success) return `Not done: ${parsed ? z.prettifyError(parsed.error).slice(0, 600) : `op must be one of ${ops.join(", ")}`}.`;
     const command: CoreCommand = parsed.data;
+    if (command.op === "agent.create") core.work.requireBot(command.agent);
     if (command.op === "agent.create" && store.all("agent").some((other) => !other.deleted && other.name.toLowerCase() === command.agent.name.toLowerCase())) return "Not done: a bot already has that name.";
     const links = command.op === "issue.create" ? command.issue.links : command.op === "issue.update" ? command.set.links : undefined;
     if (links && !handed(links, [run?.issue, command.op === "issue.update" ? command.issue : undefined])) return "Not done: only he can link that email to an issue.";

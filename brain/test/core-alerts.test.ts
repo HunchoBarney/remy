@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lab, say, use } from "./agent-lab.ts";
+import { scriptedLab as lab, say, use } from "./agent-lab.ts";
 
 const MAC = ["core.v1", "core.alerts.v1"];
 const lists = (ws: { sent: any[] }) => ws.sent.filter(({ type }) => type === "core.alerts").map(({ open }) => open);

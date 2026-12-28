@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { globSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
@@ -24,7 +24,7 @@ const get = (query) => rig.mac.ask({ type: "core.get", query })
 const change = (command, key = randomUUID()) => rig.mac.ask({ type: "core.change", key, command })
 const thread = async (id) => { const { changes, events } = await get({ op: "read", kind: "thread", id }); return { ...changes.find((one) => one.kind === "thread").object, said: events.flatMap(({ body }) => body.type === "message" ? [body.from + ": " + body.text] : []) } }
 
-before(async () => { rig = await startRig({ core: true, connected: ["linear"], brainVars: { RUNNERS: "on" } }); await codes(); me = await person(rig) })
+before(async () => { rig = await startRig({ core: true, owner: true, connected: ["linear"], brainVars: { RUNNERS: "on" } }); await codes(); me = await person(rig) })
 after(async () => { await me?.close(); await rig?.stop() })
 
 const addRepository = async (typed, repo) => {
@@ -51,7 +51,8 @@ const alone = async () => {
 }
 
 test("a Linear issue starts coding work with the issue in it, and starting it twice makes no second issue", async () => {
-  const linear = { source: { app: "linear", id: "lin-1", url: "https://linear.app/acme/issue/ENG-7" }, key: "ENG-7", title: "Webhook retry fires twice when Stripe is slow", body: "Two rows appear in payments." }
+  const project = await until("missing open project", async () => (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.folders.some((f) => f.folder === "f1"))?.object.id)
+  const linear = { project, source: { app: "linear", id: "lin-1", url: "https://linear.app/acme/issue/ENG-7" }, key: "ENG-7", title: "Webhook retry fires twice when Stripe is slow", body: "Two rows appear in payments." }
   const [{ issue }] = (await change({ op: "issue.import", issues: [linear] })).imported
   assert.deepEqual((await change({ op: "issue.import", issues: [linear] })).imported, [{ issue, new: false }])
   const mac = (await get({ op: "open" })).changes.find((one) => one.kind === "runner" && one.object.id !== "brain").object
@@ -72,8 +73,20 @@ test("Chat knows about his coding tasks", async () => {
   assert.match(text, /Webhook retry fires twice when Stripe is slow: done/)
 })
 
-test("a coding task starts on the computer that has the project, or on the one he picks, with the repository he added", async () => {
+test("a coding task starts on the computer that has the project, or on the one he picks, with the repository he added", async (t) => {
   const pc = await addPc(rig, "Studio PC")
+  t.after(() => pc.close())
+  const refused = await change({ op: "thread.create", runner: pc.id, text: "Unsupported PC task" })
+  assert.equal(refused.code, "refused")
+  const studio = rig.makeMac("studio")
+  t.after(() => studio.stop())
+  await studio.signIn((await rig.invite()).code)
+  const second = studio.runner = Object.assign(new Runner(studio), { name: "Studio Mac", folders: [] })
+  await studio.start()
+  await until("Studio Mac never joined", () => studio.features?.includes("runner.v1"))
+  second.hello()
+  const status = async () => (await get({ op: "list", kind: "runner" })).changes.find(({ object }) => object.name === second.name)?.object
+  await until("Studio Mac has no plan", async () => (await status())?.codex === "managed")
   const main = me.page.getByRole("main"), box = main.getByRole("textbox").first(), option = (name) => me.page.getByRole("option", { name })
   const computer = (name) => main.getByRole("button", { name: "Runs on " + name, exact: true })
   const send = async (text) => { await box.fill(text); await me.page.keyboard.press("Enter") }
@@ -89,18 +102,33 @@ test("a coding task starts on the computer that has the project, or on the one h
   await me.go("Create")
   await alone()
   await computer("MacBook Pro").click()
-  await option("Studio PC").click()
+  await option(second.name).waitFor()
+  assert.equal(await option(pc.name).count(), 0)
+  await option(second.name).click()
   // The picker hands the focus back to its button once it has closed, which would take it from what he types next.
-  await computer("Studio PC").and(me.page.locator(":focus")).waitFor()
-  await send("Rename the seed job")
-  assert.deepEqual((await got(pc, "Rename the seed job")).project.repos.map(({ repo }) => repo), ["acme/notes-api"])
-  assert.deepEqual([runner.started.length, pc.started.length], [2, 1])
+  await computer(second.name).and(me.page.locator(":focus")).waitFor()
+  await main.getByText("Open this project’s folder in Remy on the selected Mac.").waitFor()
+  await box.fill("Rename the seed job")
+  assert.equal(await main.getByRole("button", { name: "Send", exact: true }).isDisabled(), true)
+  assert.equal(second.started.length, 0)
+  second.folders = [{ folder: "studio-notes", name: "notes-api", repo: "acme/notes-api" }]
+  second.hello()
+  await main.getByText("Open this project’s folder in Remy on the selected Mac.").waitFor({ state: "detached" })
+  await box.press("Enter")
+  const renamed = await got(second, "Rename the seed job")
+  assert.equal(renamed.folder, "studio-notes")
+  assert.deepEqual(renamed.project.repos.map(({ repo }) => repo), ["acme/notes-api"])
+  assert.deepEqual([runner.started.length, second.started.length, pc.started.length], [2, 1, 0])
+  assert.equal(rig.model.requests.some((request) => /Unsupported PC task|Rename the seed job|Add a test for empty notes/.test(JSON.stringify(request))), false)
 
-  pc.close()
+  studio.setOnline(false)
+  await until("Studio Mac still eligible", async () => (await status())?.online === false)
   await me.go("Create")
   await alone()
   await computer("MacBook Pro").click()
-  await option("Studio PC").getByText("Offline").waitFor()
+  await option("MacBook Pro").waitFor()
+  await option(second.name).waitFor({ state: "detached" })
+  assert.equal(await option(pc.name).count(), 0)
   await me.page.keyboard.press("Escape")
 })
 
@@ -135,6 +163,9 @@ test("Create makes a project, messages one helper and stops the group without st
   await button("Northstar").waitFor()
   const project = (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.name === "Northstar").object.id
   await addRepository("acme/northstar", "acme/northstar")
+  runner.folders.push({ folder: "north", name: "Northstar", repo: "acme/northstar" })
+  runner.hello()
+  await main.getByText("Open this project’s folder in Remy on the selected Mac.").waitFor({ state: "detached" })
   await alone()
   const box = main.getByRole("textbox").first()
   await box.fill("Check the launch plan")
@@ -477,6 +508,50 @@ test("Create keeps the selected helper and its draft while sizing the panes, inc
       await again.press("Tab")
       assert.ok(await button("Add pictures or files").evaluate((el) => el === document.activeElement))
     }
+    const needed = who.page.getByRole("region", { name: "Needs you" })
+    const consent = (name) => needed.getByRole("button", { name, exact: true })
+    const ask = (key) => runner.report(child.run, { type: "request", key, kind: "approval", title: "Check the headings?", yes: "Check headings" })
+    const request = async (key) => (await get({ op: "list", kind: "request" })).changes.find(({ object }) => object.id === child.run + ":" + key)?.object
+    const tap = async (control) => {
+      await needed.locator("[inert]").waitFor({ state: "detached" })
+      await control.scrollIntoViewIfNeeded()
+      assert.ok(await reachable(control))
+      await control.click()
+    }
+    runner.codex = "limited"
+    runner.hello()
+    const locked = who.page.getByRole("region", { name: title }).getByText(/Check Usage in ChatGPT/)
+    await locked.waitFor()
+    const count = runner.started.length
+    for (const w of [1263, 948, 947, 392]) {
+      await size(w)
+      await locked.scrollIntoViewIfNeeded()
+      assert.ok(await reachable(locked))
+      assert.ok(await button("Send").isDisabled())
+      assert.ok(await button("When done").isDisabled())
+      assert.ok(await button("Stop").isEnabled())
+      await button("Stop").scrollIntoViewIfNeeded()
+      assert.ok(await reachable(button("Stop")))
+      await again.press("Enter")
+      assert.equal(await again.inputValue(), draftLines)
+    }
+    ask("decline")
+    await consent("Not now").waitFor()
+    assert.equal((await change({ op: "request.answer", request: child.run + ":decline", yes: true })).code, "refused")
+    await tap(consent("Not now"))
+    await until("a decline must still work", async () => (await request("decline"))?.state === "declined")
+    assert.equal(runner.started.length, count)
+    assert.equal(runner.told.some((one) => one.run === child.run && one.text.includes("Check heading 1")), false)
+    await size(1263)
+    runner.codex = "managed"
+    runner.hello()
+    await locked.waitFor({ state: "hidden" })
+    ask("allow")
+    await consent("Check headings").waitFor()
+    await tap(consent("Check headings"))
+    await until("the Mac never got approval", async () => (await request("allow"))?.state === "approved")
+    assert.equal(await again.inputValue(), draftLines)
+    assert.ok(await button("Send").isEnabled())
     await pane("Details").press("End")
     assert.equal(await width("Details"), 615)
     await size(1100)
@@ -494,7 +569,7 @@ test("Create keeps the selected helper and its draft while sizing the panes, inc
 
 test("a task shows an unconfirmed file removal after reopening until the computer replies", async () => {
   const who = await person(rig, { width: 1263, height: 686, dark: true })
-  const { write, hear, take } = runner
+  const { write, hear, take, codex } = runner
   const file = "fil_" + randomUUID(), read = randomUUID(), title = "Review the sample guide"
   let received, order
   runner.write = (message) => write(message.type === "runner.hello" ? { ...message, files: true, parallel: 16 } : message)
@@ -516,6 +591,10 @@ test("a task shows an unconfirmed file removal after reopening until the compute
     const start = await until("task not started", () => runner.started.find((one) => one.thread === made))
     runner.write({ type: "runner.read", read, file, run: start.run, offset: 0 })
     await until("task did not read the attachment", () => received)
+    const starts = runner.started.length, messages = runner.told.length
+    runner.codex = "limited"
+    runner.hello()
+    await until("the Mac did not report its limit", async () => (await get({ op: "open" })).changes.some(({ kind, object }) => kind === "runner" && object.id === mac.id && object.codex === "limited"))
     const open = async () => {
       await who.go("Create")
       await who.page.getByRole("navigation", { name: "Create" }).getByRole("button", { name: /Review the sample guide/ }).first().click()
@@ -524,6 +603,7 @@ test("a task shows an unconfirmed file removal after reopening until the compute
     const notice = () => who.page.getByText(/You removed a file from Remy\. A computer hasn’t confirmed removal/)
     await open()
     await press("Open Guide.txt")
+    await who.page.getByRole("dialog").getByText("Sample", { exact: true }).waitFor()
     await press("Remove file")
     await who.page.setViewportSize({ width: 320, height: 686 })
     await press("Remove")
@@ -544,5 +624,133 @@ test("a task shows an unconfirmed file removal after reopening until the compute
     runner.write({ type: "runner.accept", command: order.command })
     await who.page.getByText("You removed a file from Remy", { exact: true }).waitFor()
     assert.equal(await notice().count(), 0)
-  } finally { Object.assign(runner, { write, hear, take }); await who.close() }
+    assert.equal(runner.started.length, starts)
+    assert.equal(runner.told.length, messages)
+  } finally { Object.assign(runner, { write, hear, take, codex }); runner.hello(); await who.close() }
 })
+
+test("Create shows a local queue and sends only a review of the selected turns", () => waitingOnMac(false))
+test("Create keeps the local queue until a replacement model and Retry are chosen separately", () => waitingOnMac(true))
+
+async function waitingOnMac(replace) {
+  const who = await person(rig, { width: 1263, height: 686, dark: true })
+  const { page } = who
+  const { write, codex } = runner
+  runner.write = (message) => write(message.type === "runner.hello" ? { ...message, queue_review: true, parallel: 17 } : message)
+  try {
+    runner.codex = "managed"
+    runner.hello()
+    const mac = await until("no connected Mac", async () => (await get({ op: "open" })).changes.find(({ kind, object }) => kind === "runner" && object.kind === "mac" && object.online && object.parallel === 17)?.object)
+    const project = (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.folders.some((f) => f.runner === mac.id && f.folder === mac.folders[0].folder)).object.id
+    const title = replace ? "Check the sample model" : "Inspect the sample build"
+    const { made } = await change({ op: "thread.create", runner: mac.id, project, title, text: title })
+    const start = await until("no test task", () => runner.started.find((one) => one.thread === made))
+    runner.report(start.run, { type: "workspace", id: start.run }, { type: "state", state: "done" })
+    await until("no workspace", async () => (await thread(made)).workspace)
+    await who.go("Create")
+    await page.getByRole("navigation", { name: "Create" }).getByRole("button", { name: replace ? /Check the sample model/ : /Inspect the sample build/ }).first().click()
+    const held = "Mac-only message\n\n" + "LongLabel".repeat(28)
+    const turn = randomUUID(), next = randomUUID()
+    const from = rig.mac.pageFrames.length
+    await page.evaluate(({ made, held, turn, next, replace }) => {
+      const detail = { revision: 1000, harness: true, codex: "ready", claude: "unavailable", modes: [], folders: [],
+        ...(replace && { models: [{ id: "b", name: "New model " + "LongName".repeat(24), efforts: [] }] }),
+        threads: [{ core: made, ...(replace && { model: "m" }), id: "local", folderId: "f1", branch: "feature", title: "Reader", status: "failed", steps: [],
+          queue: [{ turnId: "third", text: "Discard this." }, { turnId: "local-handle", reviewTurn: turn, text: held }, { turnId: next, text: "And this." }] }] }
+      window.holdAgain = (again) => {
+        const task = detail.threads[0]
+        const update = change => window.dispatchEvent(new CustomEvent("remy:code-update", {
+          detail: structuredClone({ since: detail.revision++, revision: detail.revision, ...change }),
+        }))
+        task.model = "b"
+        task.queue[0] = { turnId: again, text: held }
+        update({ threads: [{ id: task.id, model: task.model, queue: task.queue }] })
+        detail.models = [{ id: "m", name: "Original model", efforts: [] }]
+        update({ models: detail.models, defaultModel: "m" })
+      }
+      window.discarded = []
+      window.webkit.messageHandlers.remyCode = { postMessage: async ({ command }) => {
+        if (command.type === "unqueue") {
+          window.discarded.push(command)
+          detail.threads[0].queue = detail.threads[0].queue.filter((item) => item.turnId !== command.turnId)
+          detail.revision++
+        }
+        return structuredClone(detail)
+      } }
+      window.dispatchEvent(new Event("remy:code-ready"))
+    }, { made, held, turn, next, replace })
+    const review = page.getByRole("region", { name: "Waiting messages" })
+    await review.waitFor()
+    const all = review.getByRole("button", { name: "Retry all 3 messages" })
+    await all.waitFor()
+    const pick = review.getByRole("combobox", { name: "Model for retry" })
+    if (replace) {
+      assert.ok(await all.isDisabled())
+      await pick.selectOption("b")
+      assert.equal(await all.isDisabled(), false)
+    }
+    await review.getByRole("listitem").filter({ hasText: "Discard this." }).getByRole("button", { name: "Discard" }).click()
+    const retry = review.getByRole("button", { name: "Retry all 2 messages" })
+    await retry.waitFor()
+    if (replace) {
+      assert.equal(await pick.inputValue(), "")
+      assert.ok(await retry.isDisabled())
+      await pick.selectOption("b")
+      assert.equal(await pick.inputValue(), "b")
+      assert.equal(rig.mac.pageFrames.slice(from).filter(({ message }) => message.command?.op === "thread.retry").length, 0)
+    }
+    assert.deepEqual(await page.evaluate(() => window.discarded), [{ type: "unqueue", threadId: "local", turnId: "third" }])
+    const box = page.getByRole("main").locator("textarea:visible").last()
+    await box.fill("What happened?")
+    await box.press("Enter")
+    assert.equal(await box.inputValue(), "What happened?")
+    assert.equal(await review.getByRole("button", { name: "Discard" }).count(), 2)
+    assert.deepEqual(await review.locator("li span").allTextContents(), [held, "And this."])
+    for (const width of [1263, 320]) {
+      await page.setViewportSize({ width, height: 686 })
+      if (replace) await pick.click({ trial: true })
+      await retry.scrollIntoViewIfNeeded()
+      assert.ok(await review.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return r.left >= 0 && r.right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1
+      }))
+      await retry.click({ trial: true })
+      console.log("Create local review and discard controls fit", width)
+    }
+    assert.equal(runner.started.filter((one) => one.thread === made).length, 1)
+    await retry.click()
+    const sent = await until("no confirmed review", () => runner.started.find((one) => one.thread === made && one.run !== start.run))
+    const reviewId = createHash("sha256").update(JSON.stringify([turn, next])).digest("hex")
+    assert.deepEqual([sent.review, sent.text, sent.workspace.id], [reviewId, "", start.run])
+    assert.equal(await box.inputValue(), "What happened?")
+    const commands = rig.mac.pageFrames.slice(from).flatMap(({ message }) => ["thread.send", "thread.retry"].includes(message.command?.op) ? [message.command] : [])
+    if (replace) {
+      assert.deepEqual(commands, [{ op: "thread.retry", thread: made, review: reviewId, model: "b" }])
+      assert.equal(sent.model, "b")
+      console.log("Create model choice reset after discard; only Retry sent the model and ordered review")
+    } else assert.deepEqual(commands, [{ op: "thread.retry", thread: made, review: reviewId }])
+    if (!replace) return runner.report(sent.run, { type: "state", state: "done" })
+    runner.report(sent.run, { type: "state", state: "failed", reason: "The selected model is no longer available." })
+    const again = randomUUID()
+    await page.evaluate(id => window.holdAgain(id), again)
+    await review.getByText(/b is unavailable/).waitFor()
+    await until("replacement list never enabled", () => pick.isEnabled())
+    assert.equal(await pick.inputValue(), "")
+    assert.ok(await retry.isDisabled())
+    assert.deepEqual(await review.locator("li span").allTextContents(), [held, "And this."])
+    assert.deepEqual(await pick.locator("option").allTextContents(), ["Choose a model", "Original model"])
+    await pick.selectOption("m")
+    assert.equal(await pick.inputValue(), "m")
+    const presses = () => rig.mac.pageFrames.slice(from).flatMap(({ message }) => ["thread.send", "thread.retry"].includes(message.command?.op) ? [message.command] : [])
+    assert.deepEqual(presses(), commands)
+    assert.equal(runner.started.filter(one => one.thread === made).length, 2)
+    await retry.click()
+    const last = await until("no second reviewed retry", () => runner.started.find(one => one.thread === made && one.run !== start.run && one.run !== sent.run))
+    const changed = createHash("sha256").update(JSON.stringify([again, next])).digest("hex")
+    assert.deepEqual(presses(), [...commands, { op: "thread.retry", thread: made, review: changed, model: "m" }])
+    assert.deepEqual([last.model, last.review, last.text, last.workspace.id], ["m", changed, "", start.run])
+    assert.equal(await box.inputValue(), "What happened?")
+    runner.report(last.run, { type: "state", state: "done" })
+    console.log("Create second hold showed b missing, m unselected; only a fresh choice and Retry sent the new review on the same workspace")
+  } finally { Object.assign(runner, { write, codex }); runner.hello(); await who.close() }
+}

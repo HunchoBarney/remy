@@ -106,6 +106,7 @@ public actor HarnessSessions: CodeServing {
     private var attached: String?
     /// What he sent before Remy closed and the helper never answered, until there is a helper to send it to.
     var unsent: [HarnessStore.Start] = []
+    var modelRead = 0
     var authChanging = false
     var signingIn = false
     let signedInSink: AsyncStream<Void>.Continuation
@@ -679,8 +680,20 @@ public actor HarnessSessions: CodeServing {
     }
 
     /// The agent never got this message, so it waits again and is no part of the conversation. The list may have it already.
-    private func putBack(_ turn: String, _ text: String, on id: String) {
-        guard var live = lives[id], live.turn != turn, !live.messages.contains(where: { $0.turn == turn }) else { return }
+    private func putBack(_ turn: String, _ text: String, model: String?, on id: String) {
+        guard var live = lives[id], live.turn != turn else { return }
+        if let model, thread(id)?.core != nil { edit(id) { $0.model = model } }
+        if let current, live.turn == nil, thread(id)?.core != nil {
+            Task { await loadModels(on: current, refresh: true) }
+        }
+        if let i = live.messages.firstIndex(where: { $0.turn == turn }) {
+            guard thread(id)?.core != nil else { return }
+            var waiting = live.messages.remove(at: i)
+            waiting.text = text
+            live.messages.insert(waiting, at: 0)
+            lives[id] = live
+            return showQueue(id)
+        }
         let all = live.said.count
         // Others may have joined it while it waited for its place.
         let joined = (0...all).dropFirst().first { live.said.suffix($0).map(\.text).joined(separator: "\n\n") == text }
@@ -711,14 +724,14 @@ public actor HarnessSessions: CodeServing {
             if message.steer { return false }
             // Until its answer says which one it is, the same words in the helper's queue or in its turn are taken for it.
             return !message.again || message.turn != nil || (now != message.text && !messages.contains { $0.turn != nil && $0.text == message.text })
-        }.map { HarnessQueued(turnId: $0.id, text: $0.text) }
+        }.map { HarnessQueued(turnId: $0.id, text: $0.text, reviewTurn: $0.turn == $0.id ? nil : $0.turn) }
         return waiting.isEmpty ? nil : waiting
     }
 
     private func apply(_ event: HarnessEvent, turn: String, to id: String) {
         guard let live = lives[id] else { return }
         if let thread = event.thread { bind(id, to: thread) }
-        if case .waits(_, _, let text) = event { return putBack(turn, text, on: id) }
+        if case .waits(_, _, let text, let model) = event { return putBack(turn, text, model: model, on: id) }
         if live.turn != turn {
             if case .turn(_, .finished) = event {
                 lives[id]?.messages.removeAll { $0.turn == turn }
@@ -826,6 +839,9 @@ public actor HarnessSessions: CodeServing {
         if [.refused, .unsaved].contains(snapshot.threads[i].stop.state), snapshot.threads[i].stop.work == snapshot.threads[i].work { snapshot.threads[i].finish(.stopUnconfirmed) }
         if let fixing, byTurn[fixing.turnId] != nil || !ended.contains(fixing.turnId) { snapshot.threads[i].fixing = fixing }
         snapshot.threads[i].updatedAt = Self.now()
+        if let current, snapshot.threads[i].queue?.isEmpty == false {
+            Task { await loadModels(on: current, refresh: true) }
+        }
         if outcome == .authenticationRequired { snapshot.codex = .signedOut }
         if outcome == .limitReached { snapshot.codex = .limit }
         if outcome == .completed, snapshot.codex == .limit { snapshot.codex = .ready }
@@ -993,7 +1009,7 @@ extension HarnessEvent {
         switch self {
         case .turn(_, .thread(let thread)): thread
         case .workspace(_, let place): place.threadId
-        case .waits(_, let thread, _): thread
+        case .waits(_, let thread, _, _): thread
         default: nil
         }
     }

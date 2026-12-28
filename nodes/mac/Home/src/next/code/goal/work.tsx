@@ -89,7 +89,7 @@ function Tasks({ goal, route }: { goal: Goal; route: Route }) {
   const who = ({ piece }: Task) => agentOf(work, piece.agent)?.name
   const pull = ({ thread }: Task) => thread?.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={thread.pull} className="size-3" />{thread.pull.number}</span>
   const open = ({ thread }: Task) => thread && (() => route.go(agentPlace(goal, thread)))
-  const anyway = ({ piece, thread }: Task) => plan && piece.state === "blocked" && !live(thread?.state) && <button className={cn(plain, "h-[24px] shrink-0")} disabled={going === piece.id || work.offline} onClick={() => { setGoing(piece.id); void run({ type: "plan.go", plan: plan.id, piece: piece.id }).finally(() => setGoing(undefined)) }}>Start anyway</button>
+  const anyway = ({ piece, thread }: Task) => plan && piece.state === "blocked" && !live(thread?.state) && <button className={cn(plain, "h-[24px] shrink-0")} disabled={going === piece.id || work.offline || (work.subscription && !work.subscription.macs.includes(piece.runner))} onClick={() => { setGoing(piece.id); void run({ type: "plan.go", plan: plan.id, piece: piece.id }).finally(() => setGoing(undefined)) }}>Start anyway</button>
   const groups = columns.map((c) => ({ ...c, items: tasks.filter((t) => t.state === c.state) }))
   return (
     <>

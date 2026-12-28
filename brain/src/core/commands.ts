@@ -4,6 +4,7 @@ import { runNow } from "./agents.ts";
 import { MAX_FILE, MAX_FILES } from "./files.ts";
 import { CoreError } from "./store.ts";
 import { MAX_GOAL, MAX_PIECES, MAX_PIECE_WORDS } from "./plans.ts";
+import { retryFolder, retryPolicy } from "./subscription.ts";
 import { deleteProject } from "./projects.ts";
 import { isOpen, MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
 
@@ -153,6 +154,7 @@ const command = z.union([
     title: z.string().max(300), body_revision: z.number().int().positive().nullable(), assignee: issue.shape.assignee.unwrap().nullable(), instructions: z.string().max(8000),
   }) }),
   send.extend(beside),
+  z.strictObject({ op: z.literal("thread.retry"), thread: id, review: z.string().regex(/^[0-9a-f]{64}$/), model: line(80).optional() }),
   z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words, post: z.strictObject({ discussion: z.number().int().nonnegative(), id: z.uuid() }) }),
   z.strictObject({ op: z.literal("file.put"), file: fileId, name: line(200).regex(/^[^/\\]+$/), type: z.string().max(100).regex(/^[\w.+-]+\/[\w.+-]+$/), size: z.number().int().min(1).max(MAX_FILE * 100), at: z.number().int().nonnegative(), data: z.base64().min(1).max(700_000) }),
   z.strictObject({ op: z.literal("file.delete"), file: fileId }),
@@ -233,6 +235,25 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     }
     case "thread.update": return { made: work.updateThread(command.thread, command.set, command.expect).id };
     case "thread.delete": work.deleteThread(command.thread, command.helpers); return {};
+    case "thread.retry": {
+      const { thread, review } = command;
+      const place = work.store.need("thread", thread);
+      const { workspace, runner, project } = place;
+      const mac = workspace && work.store.get("runner", workspace.runner);
+      if (run || from !== "me" || !mac?.online || mac.kind !== "mac" || mac.codex !== "managed" || (runner && mac.id !== runner) || work.activeRuns(thread).length)
+        throw new CoreError("refused", "Open the idle task on its connected Mac and review the waiting messages again.");
+      if (!work.reviewers.has(mac.id)) throw new CoreError("refused", "Update Remy on this Mac and review the waiting messages again.");
+      const folder = retryFolder(work.store, place, mac.id);
+      if (!folder || !project || !workspace) throw new CoreError("refused", "Review the waiting messages in their original project folder on the Mac.");
+      const agent = work.agent(place.agent);
+      const model = command.model;
+      if (model && (place.model || agent.model)) throw new CoreError("refused", "This task has a required model. Use that model to retry.");
+      const piece = work.plans.retryPiece(place, folder);
+      if (typeof piece === "string") throw new CoreError("refused", piece);
+      const made = work.startRun(thread, { runner: mac.id, retry: true, title: "Retry the waiting messages reviewed on this Mac" });
+      work.reviews.set(made.id, { runner: mac.id, review, project, workspace: workspace.id, folder, policy: retryPolicy(place, agent), model, piece: !!piece });
+      return { made: made.id };
+    }
     case "thread.send": {
       const going = command.queue ? undefined : work.taker(command.thread);
       const files = work.files.claim(command.files, command.thread);
@@ -276,7 +297,11 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "issue.delete": work.deleteIssue(command.issue, command.expect); return {};
     case "request.answer": return { made: work.answer(command.request, "yes" in command ? { yes: command.yes, text: command.text } : { answers: command.answers }).id };
     case "agent.create": return { made: work.createAgent(command.agent).id };
-    case "agent.update": return { made: work.updateAgent(command.agent, command.set, command.expect).id };
+    case "agent.update": {
+      const updated = work.updateAgent(command.agent, command.set, command.expect);
+      if (updated.kind === "bot" && ("runner" in command.set || command.set.schedule || command.set.paused === null)) work.requireBot(updated);
+      return { made: updated.id };
+    }
     case "agent.delete": work.deleteAgent(command.agent); return {};
     case "agent.run": return { made: runNow(work, command.agent) };
     case "project.create": return { made: work.createProject(command.project).id };

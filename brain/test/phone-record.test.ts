@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Request, Thread } from "../src/core-contract.ts";
 import { type Errand, Line } from "../src/phone/line.ts";
-import { lab, last, say, tools, use, words } from "./agent-lab.ts";
+import { scriptedLab as lab, last, say, tools, use, words } from "./agent-lab.ts";
 import { memorySql } from "./sqlite.ts";
 
 const REMY = "+14157362100", HIM = "+14157362199", STORE = "+18007362150";

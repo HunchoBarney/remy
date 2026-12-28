@@ -116,7 +116,7 @@ export function BotApprovals({ openBots }: { openBots: () => void }) {
         {run.request !== bot.instructions && <p className="mt-1 line-clamp-3 text-small whitespace-pre-wrap text-muted-foreground">Instructions · {bot.instructions}</p>}
         <div className="mt-1.5 text-muted-foreground"><BotAccessSummary bot={bot} /></div>
         <div className="mt-2.5 flex gap-2">
-          <Button size="sm" className="rounded-full px-3.5" aria-label={`Allow ${bot.name} once`} disabled={!online || paused || stopping || writing["bots-change"]} onClick={() => client.bots({ op: "approve", run: run.id })}>Allow once</Button>
+          {!features.includes("bots.device-only") && <Button size="sm" className="rounded-full px-3.5" aria-label={`Allow ${bot.name} once`} disabled={!online || paused || stopping || writing["bots-change"]} onClick={() => client.bots({ op: "approve", run: run.id })}>Allow once</Button>}
           <Button size="sm" variant="ghost" className="rounded-full" aria-label={`Decline ${bot.name}`} disabled={!online || stopping} onClick={() => client.bots({ op: "stop", run: run.id })}>Decline</Button>
         </div>
         {errors[`bot-stop-${run.id}`] && <p role="alert" className="mt-1.5 text-small text-destructive">{errors[`bot-stop-${run.id}`]}</p>}

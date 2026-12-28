@@ -1,14 +1,15 @@
 import type {
   Agent, AgentDraft, Assignee, Contact, ContactDraft, CoreEvent, CoreFile, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
-import { CoreError, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
+import { CoreError, UNKNOWN_TAKER, type CoreStore, type StoredOrder } from "./store.ts";
 import { issueBrief, issueOutcome } from "./issue-text.ts";
 import { placesOf } from "./places.ts";
 import { Files } from "./files.ts";
 import { firstLine } from "./line.ts";
 import { lastEnd } from "./last-end.ts";
 import { Plans } from "./plans.ts";
-import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, neverBegan, NEXT, REMY_AGENT } from "./states.ts";
+import { ACTIVE, BRAIN_RUNNER, isActive, isCallThread, isOpen, neverBegan, NEXT, recordingCall, REMY_AGENT } from "./states.ts";
+import { botProblem, requireRoute, retryFolder, retryPolicy, routeProblem, subscriptionWork } from "./subscription.ts";
 import { dropFolders, expectCoder, expectRepo, folderOn, moveFolders, noCoder, PERSONAL, placeFolder, projectPrefix } from "./project-settings.ts";
 import { planPlace, unavailable } from "./plan-checkout.ts";
 
@@ -25,7 +26,7 @@ const ENDED: Partial<Record<RunState, string>> = { done: "It had already finishe
 const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To do", in_progress: "In progress", in_review: "In review", done: "Done", canceled: "Canceled" };
 
 /** What decides what an agent does and sees. */
-const REACH = ["ask_always", "instructions", "tools", "connections", "read_only", "glance"] as const;
+const REACH = ["ask_always", "instructions", "tools", "connections", "read_only", "glance", "runner", "project"] as const;
 /** The first request for his yes before `run` starts. When the work changes, the next one gets a number. */
 export const startOf = (run: Run) => `${run.id}:start`;
 /** Where the bot as it was when he said yes to `run` is kept, until the run ends. */
@@ -41,8 +42,8 @@ const backOf = (run: string) => `${run}:back`;
 /** What `run` was writing when its device went offline, in case that never comes back. */
 export const wordsOf = (run: string) => `${run}:words`;
 const AGAIN = "Remy checks this again before it runs, so it was queued again.";
-type TellOrder = Extract<RunnerCommand, { op: "message" }> & { instruction: string };
-const isTell = (command: RunnerCommand): command is TellOrder => command.op === "message" && command.instruction !== undefined;
+type TellOrder = Extract<StoredOrder, { op: "message" | "receipt" }> & { instruction: string };
+const isTell = (command: StoredOrder): command is TellOrder => (command.op === "message" || command.op === "receipt") && command.instruction !== undefined;
 export const START = "start:";
 /** The open questions whether a bot may run at all, which no run waits behind. */
 export const asksToRun = (store: CoreStore, agent: string) => store.all("request", { state: ["open"], agent }).filter((request) => request.id.startsWith(START) && !request.run);
@@ -73,6 +74,8 @@ const named = ({ name, company, emails, phones }: Pick<Contact, "name" | "compan
 
 /** `text`: what it is asked to do. */
 export interface NewRun { agent?: string; title?: string; text?: string; parent?: string; issue?: string; runner?: string;
+  retry?: true;
+  callRecord?: true;
   /** The run its runner already began by itself. */
   begun?: string;
   /** What he chose on the device where he started it. */
@@ -90,10 +93,24 @@ type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "comman
 
 /** What may happen to the home's threads, runs, issues, requests, agents and projects. Each method belongs inside `store.change`. */
 export class Work {
+  readonly reviewers = new Set<string>();
+  readonly reviews = new Map<string, { runner: string; review: string; project: string; workspace: string; folder: string; policy: string; model?: string; piece: boolean }>();
   readonly plans: Plans;
   readonly files: Files;
 
-  constructor(readonly store: CoreStore) { this.plans = new Plans(this); this.files = new Files(store); }
+  constructor(readonly store: CoreStore, readonly billing?: "api") { this.plans = new Plans(this); this.files = new Files(store); }
+
+  blocked(run: Run): string | undefined {
+    return this.billing && routeProblem(this.store, this.store.need("thread", run.thread), run);
+  }
+
+  botProblem(bot: Partial<AgentDraft>): string | undefined {
+    return this.billing && botProblem(this.store, bot);
+  }
+
+  requireBot(bot: Partial<AgentDraft>): void {
+    requireRoute(this.botProblem(bot));
+  }
 
   /** Remy and the Brain itself, which every home has. */
   seed(): void {
@@ -134,13 +151,13 @@ export class Work {
 
   createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "plan" | "about" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
     const { store } = this;
-    this.agent(draft.agent ?? REMY_AGENT);
+    const who = this.agent(draft.agent ?? REMY_AGENT);
     if (draft.project) store.need("project", draft.project);
     if (draft.runner) store.need("runner", draft.runner);
     const issue = draft.issue ? store.need("issue", draft.issue) : undefined;
     const thread = store.add("thread", {
       id: draft.id ?? id("thr"), title: draft.title ?? (firstLine(issue?.title ?? draft.text ?? "", 80) || "New thread"), agent: draft.agent ?? REMY_AGENT,
-      project: draft.project ?? issue?.project, issue: issue?.id, parent: draft.parent, plan: draft.plan, about: draft.about, runner: draft.runner,
+      project: draft.project ?? issue?.project ?? (this.billing && !issue && who.kind === "bot" ? who.project : undefined), issue: issue?.id, parent: draft.parent, plan: draft.plan, about: draft.about, runner: draft.runner,
       base: draft.base, include_uncommitted: draft.include_uncommitted, read_only: draft.read_only, model: draft.model, effort: draft.effort, state: "idle", active: 0, last_at: store.now,
     });
     if (issue) this.link(issue.id, { kind: "thread", id: thread.id });
@@ -150,6 +167,7 @@ export class Work {
   updateThread(name: string, set: Cleared<Pick<Thread, "title" | "agent" | "project" | "issue" | "runner" | "base" | "read_only" | "model" | "effort" | "pinned" | "archived">>, expect?: number): Thread {
     const thread = this.current("thread", name, expect);
     const changed = cleared<Thread>(set);
+    if (this.billing && subscriptionWork(thread)) changed.subscription_only = true;
     if ("agent" in changed) this.agent((changed.agent ??= REMY_AGENT));
     if ("title" in changed) changed.title ||= "New thread";
     if (changed.project) this.store.need("project", changed.project);
@@ -224,7 +242,7 @@ export class Work {
   }
 
   /** Queues a run in `thread`. Whoever executes runs picks it up from there. */
-  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, scheduled, said, owed }: NewRun = {}): Run {
+  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, scheduled, said, owed, callRecord, retry }: NewRun = {}): Run {
     const { store } = this;
     const thread = store.need("thread", name);
     const who = this.agent(agent ?? thread.agent);
@@ -234,6 +252,8 @@ export class Work {
     if (access === "write" && who.read_only) throw new CoreError("refused", `${who.name} may not change anything.`);
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
+    const recording = callRecord && isCallThread(name) && !begun && where === BRAIN_RUNNER;
+    if (this.billing && !owed) requireRoute(routeProblem(store, thread, { agent: who.id, runner: where, sent: begun ? true : undefined, parent: recording ? undefined : parent, scheduled, issue }));
     const on = issue ?? thread.issue;
     if (on && !owed) expectCoder(this.store, on, who.id);
     // What it would merge may change now, so a merge he hasn't said yes to is taken back.
@@ -244,7 +264,7 @@ export class Work {
     const may = access ?? (above?.access === "read" || !this.mayWrite(thread, who) ? "read" : "write");
     const started = store.add("run", {
       id: run, thread: name, agent: who.id, title: firstLine(title ?? text, 80) || thread.title, state: "queued", runner: where, repo, access: may, sent: begun ? true : undefined,
-      parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: on, scheduled: above ? above.scheduled : scheduled,
+      parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: on, ...(retry && { retry }), scheduled: above ? above.scheduled : scheduled,
     });
     store.setBody(run, text);
     // What an agent hands to itself is part of the run he said yes to.
@@ -297,16 +317,33 @@ export class Work {
   /** Hands a queued run to its device. */
   dispatch(run: Run): void {
     const { store } = this;
+    const reason = this.blocked(run);
+    if (reason) return void this.moveRun(run.id, "failed", { reason });
     const thread = store.need("thread", run.thread);
     const agent = store.need("agent", run.agent);
     const project = thread.project ? store.get("project", thread.project) : undefined;
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
     const settled = thread.workspace?.runner === run.runner;
+    const reviewed = this.reviews.get(run.id);
+    if (run.retry) {
+      if (!reviewed) return void this.moveRun(run.id, "failed", { reason: "The Mac reconnected. Review the waiting messages again." });
+      if (reviewed.policy !== retryPolicy(thread, agent))
+        return void this.moveRun(run.id, "failed", { reason: "The task, plan or model changed. Review the waiting messages again." });
+      if (!settled || reviewed.runner !== run.runner || reviewed.project !== thread.project || reviewed.workspace !== thread.workspace?.id ||
+          reviewed.folder !== retryFolder(store, thread, reviewed.runner))
+        return void this.moveRun(run.id, "failed", { reason: "Review the waiting messages in their original project folder on the Mac." });
+    }
     const repo = settled ? thread.workspace!.repo : run.repo;
     const pin = settled ? undefined : thread.pin;
     const blocked = thread.pin && unavailable(store, thread.pin, run.runner, thread.project);
     if (blocked) return void this.moveRun(run.id, "failed", { reason: blocked });
-    const folder = pin?.folder ?? folderOn(store, run.runner!, project, repo);
+    const folder = reviewed?.folder ?? pin?.folder ?? folderOn(store, run.runner!, project, repo);
+    if (run.retry && reviewed) {
+      const piece = this.plans.retryPiece(thread, reviewed.folder);
+      if (typeof piece === "string" || !!piece !== reviewed.piece)
+        return void this.moveRun(run.id, "failed", { reason: typeof piece === "string" ? piece : "The original plan changed. Review the task again." });
+      if (piece) this.plans.continuePiece(piece.plan, piece.piece);
+    }
     const place = planPlace(store, thread, run, folder);
     const asked = project?.repos.find(({ repo }) => repo.toLowerCase() === run.repo?.toLowerCase());
     if (run.repo && !asked && !folder && !settled) return void this.moveRun(run.id, "failed", { reason: `${run.repo} is no longer in ${project?.name ?? "its project"}, so this didn't start.` });
@@ -336,11 +373,18 @@ export class Work {
   /** Whether `start` is no longer what `run` would be sent now. */
   outdated(run: Run, start: Extract<RunnerCommand, { op: "start" }>): boolean {
     const agent = this.store.need("agent", run.agent);
+    const thread = this.store.need("thread", run.thread);
+    if (this.billing && !start.workspace && run.runner !== BRAIN_RUNNER) {
+      const project = thread.project ? this.store.get("project", thread.project) : undefined;
+      if (!start.folder || !this.store.need("runner", run.runner!).folders?.some(({ folder }) => folder === start.folder) ||
+          (thread.pin ? !start.pinned || start.folder !== thread.pin.folder || start.base !== thread.pin.head : start.folder !== folderOn(this.store, run.runner!, project, run.repo))) return true;
+    }
     return start.agent.instructions !== agent.instructions || (start.access === "write" && !this.mayWrite(this.store.need("thread", run.thread), agent));
   }
 
   /** Stops a run whose start wasn't answered. Once its device says it has stopped, the same work is queued as a new run, so whether it may start is decided anew. If it did all of it before that, that's it. */
   again(run: Run): void {
+    if (run.retry) return void this.stopRuns([run.id]);
     const added = this.store.ordersFor(run.id).flatMap((command) => (command.op === "message" && !command.instruction ? [command] : []));
     this.stopRuns([run.id]);
     this.store.setBody(nextOf(run.id), JSON.stringify([this.store.body(run.id), added.map(({ command, text }) => [command, text])]));
@@ -372,6 +416,8 @@ export class Work {
 
   /** What he adds to a run that is going, as the message `said` in its thread, and the command that takes it there. One nothing has started takes it with the rest of its text. */
   steer(run: Run, text: string, said: number, sent: readonly CoreFile[] = []): string | undefined {
+    if (run.retry && !run.started_at) throw new CoreError("refused", "Wait for the reviewed messages to start, or stop the retry first.");
+    if (!recordingCall(run)) requireRoute(this.blocked(run));
     const files = sent.length ? { files: this.files.refs(sent.map(({ id }) => id)) } : {};
     if (run.issue) expectCoder(this.store, run.issue, run.agent);
     let command: string | undefined;
@@ -392,7 +438,7 @@ export class Work {
       const now = store.get("run", run);
       if (!now) return { run, title: "", state: "missed", reason: "That task is gone." };
       const { title } = store.need("thread", now.thread);
-      const reason = this.untellable(now, project);
+      const reason = this.blocked(now) ?? this.untellable(now, project);
       if (reason) return { run, thread: now.thread, title, state: "missed", reason };
       this.order(now, { op: "message", text: now.runner === BRAIN_RUNNER ? text : TO_SEVERAL + text, instruction: name });
       return { run, thread: now.thread, title, state: "waiting" };
@@ -469,17 +515,29 @@ export class Work {
   }
 
   /** Moves a run on. Undefined when it already ended or can't go there, so a late or repeated report changes nothing. */
-  moveRun(name: string, state: RunState, { reason, runner, usage, cut, back }: { reason?: string; runner?: string; usage?: Usage; cut?: true; back?: true } = {}): Run | undefined {
+  moveRun(name: string, state: RunState, { reason, runner, usage, cut, back, held }: { reason?: string; runner?: string; usage?: Usage; cut?: true; back?: true; held?: true } = {}): Run | undefined {
     const { store } = this;
     const run = store.get("run", name);
     if (!run || !NEXT[run.state].includes(state)) return undefined;
+    if (this.billing && run.sent && !run.merge && (state === "failed" || (state === "done" && held)) && run.runner && store.get("runner", run.runner)?.kind === "mac") {
+      const detail = "Check the task, plan and model in Create, then send this message again.";
+      for (const order of store.ordersFor(name)) {
+        if (order.op !== "message" || order.instruction) continue;
+        store.accepted(run.runner, order.command);
+        store.append(run.thread, { type: "step", step: order.command, title: "That message couldn't start.", state: "failed", detail: reason ?? detail }, name);
+      }
+      for (const next of this.activeRuns(run.thread)) {
+        if (next.state === "queued" && !next.sent) this.moveRun(next.id, "stopped", { reason: "This didn't start. " + detail });
+      }
+    }
     const ended = !NEXT[state].length;
+    if (ended) this.reviews.delete(name);
     const next = ended && state === "stopped" ? store.body(nextOf(name)) : "", yes = store.body(yesTo(name)), took = back || Boolean(store.body(backOf(name)));
     if (next) reason = AGAIN;
     if (state === "done" && run.issue) reason = issueOutcome(store, run, reason);
     const moved = store.set("run", run, {
       state, reason, ...(runner ? { runner } : {}), ...(usage ? { usage } : {}), ...(cut && !next ? { cut } : {}), lost: undefined,
-      ...(state === "running" && !run.started_at ? { started_at: store.now } : {}), ...(ended ? { ended_at: store.now, stopping: undefined } : {}),
+      ...(state === "running" && !run.started_at ? { started_at: store.now } : {}), ...(ended ? { ended_at: store.now, stopping: undefined, retry: undefined } : {}),
     });
     store.append(run.thread, { type: "run", state, ...(reason ? { reason } : {}) }, name);
     if (ended) {
@@ -647,7 +705,7 @@ export class Work {
   start(run: Run): "yes" | "waits" | "ask" {
     const agent = this.store.need("agent", run.agent);
     const yes = this.store.body(yesTo(run.id));
-    const needed = agent.ask_always || (agent.ask_first && (yes || (run.scheduled && !run.parent)));
+    const needed = agent.ask_always || (agent.ask_first && (yes || run.retry || (run.scheduled && !run.parent)));
     if (!needed || yes === this.reach(agent)) return "yes";
     const asked = this.startRequest(run);
     return asked?.state === "open" && this.store.body(asked.id) === this.asksFor(run, agent) ? "waits" : "ask";
@@ -697,6 +755,10 @@ export class Work {
     }
     if (("yes" in answer) !== (request.kind === "approval")) throw new CoreError("invalid", "That doesn't answer this question.");
     const run = request.run ? this.store.get("run", request.run) : undefined;
+    if (!("yes" in answer) || answer.yes) {
+      if (run && !run.merge && !recordingCall(run)) requireRoute(this.blocked(run));
+      if (!run && request.agent && request.id.startsWith(START)) this.requireBot(this.agent(request.agent));
+    }
     const tell = (answer: { yes: boolean } | { answers: Record<string, string[]> }) => { if (run) this.order(run, { op: "answer", request: request.id.slice(run.id.length + 1), ...answer }); };
     if ("yes" in answer) {
       const { yes, text } = answer;
@@ -908,7 +970,7 @@ export class Work {
       store.setBlockers(held, blocked_by, blocked.blocked_by);
       this.ready(store.set("issue", blocked, { blocked_by }));
     }
-    for (const thread of store.all("thread", { issue: name })) store.set("thread", thread, { issue: undefined });
+    for (const thread of store.all("thread", { issue: name })) store.set("thread", thread, { issue: undefined, subscription_only: this.billing ? true : thread.subscription_only });
     for (const child of store.all("issue", { parent: name })) store.set("issue", child, { parent: undefined });
     store.setBody(name, "");
     store.dropLog(name);
@@ -945,6 +1007,7 @@ export class Work {
   }
 
   createAgent(draft: AgentDraft, old_bot?: string): Agent {
+    if (!old_bot) this.requireBot(draft);
     this.checkAgent(draft);
     return this.store.add("agent", { avatar: 0, tools: [], connections: [], ...draft, id: id("agt"), kind: "bot", old_bot });
   }

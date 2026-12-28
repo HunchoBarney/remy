@@ -5,6 +5,7 @@ import { planInput, unavailable } from "./plan-checkout.ts";
 import { CoreError } from "./store.ts";
 import { firstLine } from "./line.ts";
 import { BRAIN_RUNNER } from "./states.ts";
+import { DEVICE_ONLY, codingProblem } from "./subscription.ts";
 import type { Work } from "./work.ts";
 
 export const MAX_GOAL = 4000;
@@ -58,6 +59,7 @@ export class Plans {
   /** Has Remy write it. Whatever runs in this thread gets only the tools for that (tools/plan.ts). */
   private ask(plan: Plan, text: string, files?: readonly CoreFile[]): Plan {
     const { store, work } = this;
+    if (work.billing) throw new CoreError("refused", DEVICE_ONLY);
     if (store.need("project", plan.project).archived) throw new CoreError("refused", "This project is archived. Bring it back first.");
     const thread = plan.thread ?? work.createThread({ title: writing(plan.title), project: plan.project, runner: BRAIN_RUNNER, read_only: true }).id;
     const asked = store.set("plan", plan, { state: "drafting", reason: undefined, thread });
@@ -110,7 +112,31 @@ export class Plans {
     const { plan: name } = this.store.need("thread", thread);
     const plan = name ? this.store.get("plan", name) : undefined;
     const piece = plan?.pieces.find((piece) => piece.thread === thread);
-    if (plan && piece?.state === "stopped") this.again(plan, piece.id, { ...piece, state: "going", reason: undefined });
+    if (plan && piece?.state === "stopped") this.continuePiece(plan, piece);
+  }
+
+  retryPiece(thread: Thread, folder: string): { plan: Plan; piece: PlanPiece } | string | undefined {
+    const { store } = this;
+    const first = thread.workspace && store.get("run", thread.workspace.id);
+    if (!first || first.started_at || first.state !== "failed" || (!thread.plan && !thread.pin && !first.planPlace)) return;
+    if (store.all("run", { thread: thread.id }).some((other) => !other.merge && other.started_at)) return;
+    const plan = thread.plan && store.get("plan", thread.plan);
+    const piece = plan && plan.pieces.find((one) => one.thread === thread.id);
+    const stale = "The original plan or its checkout changed. Check the plan before starting new work.";
+    if (!plan || !piece || plan.state !== "started" || plan.project !== thread.project || !first.sent ||
+        (piece.state !== "failed" && piece.state !== "stopped") || piece.finished || piece.agent !== thread.agent ||
+        piece.agent !== first.agent || piece.runner !== first.runner || thread.runner !== piece.runner ||
+        !piece.after.every((id) => plan.pieces.some((prior) => prior.id === id && prior.state === "done"))) return stale;
+    const pin = planInput(store, plan, piece);
+    if (typeof pin === "string") return pin;
+    if (pin ? pin.head !== thread.pin?.head || pin.head !== thread.base || pin.folder !== folder || pin.repo !== thread.pin?.repo : thread.pin) return stale;
+    const reports = plan.pieces.some((next) => next.runner !== BRAIN_RUNNER && next.after.includes(piece.id));
+    if (reports && (first.planPlace?.workspace !== first.id || first.planPlace?.folder !== folder)) return stale;
+    return this.held(plan, piece) ?? { plan, piece };
+  }
+
+  continuePiece(plan: Plan, piece: PlanPiece): void {
+    this.again(plan, piece.id, { ...piece, state: "going", reason: undefined });
   }
 
   /** Puts `now` in the place of the piece `id`, and has what waits for that one wait again. */
@@ -234,15 +260,19 @@ export class Plans {
 
   /** Why `piece` of a started plan can't start now. */
   private held({ project }: Plan, piece: PlanDraftPiece): string | undefined {
-    return this.store.need("project", project).archived ? "This project is archived." : this.unable(piece);
+    return this.store.need("project", project).archived ? "This project is archived." : this.unable(project, piece);
   }
 
   /** Why `piece` can't start as it is. */
-  private unable({ agent, runner, files }: PlanDraftPiece): string | undefined {
+  private unable(project: string, { agent, runner, files }: PlanDraftPiece): string | undefined {
     const who = this.store.get("agent", agent), where = this.store.get("runner", runner);
     if (!who || who.deleted) return `${who?.name ?? "Its agent"} was deleted.`;
     if (who.paused) return `${who.name} is paused.`;
     if (!where) return "Its computer isn't connected to Remy any more.";
+    if (this.work.billing) {
+      const why = runner === BRAIN_RUNNER ? DEVICE_ONLY : codingProblem(this.store, { project }, { agent, runner });
+      if (why) return why;
+    }
     if (runner !== BRAIN_RUNNER && !may(who, "code")) return `${who.name} can't work on code, so it can't use ${where.name}.`;
     // Remy is told of one it can't open, because he may have meant it for the others.
     if (runner !== BRAIN_RUNNER) return this.work.files.unfit(runner, this.work.files.all(files));
@@ -253,7 +283,7 @@ export class Plans {
     if (left.size < pieces.length || pieces.some(({ id, after }) => after.includes(id) || after.some((before) => !left.has(before)))) throw new CoreError("invalid", "A piece can only wait for another piece of this plan.");
     if (pieces.some(({ files }) => this.work.files.all(files).some(({ parent }) => parent !== plan.id))) throw new CoreError("invalid", "A piece can only have files of its own goal.");
     for (const piece of pieces) {
-      const why = this.unable(piece);
+      const why = this.unable(plan.project, piece);
       if (why) throw new CoreError("refused", `“${piece.title}” can't start. ${why}`);
     }
     for (let size = -1; size !== left.size;) {
