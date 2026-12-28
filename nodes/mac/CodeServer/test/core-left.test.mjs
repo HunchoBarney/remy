@@ -850,7 +850,7 @@ function checkedMac(mac) {
   const catalog = (slug) => ({ providers: slug ? [{ ...PROVIDER, auth: account, models: [{ slug }] }] : [] });
   const client = {
     rpc: {
-      "orchestration.getThreadProjection": () => ({ type: "read" }),
+      "orchestration.getThreadProjection": ({ threadId }) => ({ type: "read", threadId }),
       "orchestration.dispatchCommand": (command) => command,
       "orchestration.launchThread": (command) => command,
       "server.getConfig": () => gate.config ? gate.config() : catalog(gate.cached),
@@ -861,11 +861,13 @@ function checkedMac(mac) {
     },
     subscribe: (_, update) => { finish = update; return async () => {}; },
     call: async (command) => {
+      if (command.type === "read" && gate.unknown?.(command.threadId)) throw new Error("No orchestration projection exists for thread " + command.threadId + ".");
       if (command.type === "read") return { thread: { projectId: "p", runtimeMode: "approval-required" }, runs: [] };
       if (command.type === "run.interrupt") return gate.active.finish("stopped");
       if (command.dispatchMode?.type === "steer_active") actual.push(["steer", command.text]);
       if (!command.modelSelection) return command;
       actual.push([command.initialMessage?.text ?? command.text, command.modelSelection.model, git(mac.state.task(command.threadId).path, "rev-parse", "HEAD")]);
+      gate.onSend?.(command);
     },
   };
   adapter.call = (go) => go(client);
@@ -1083,6 +1085,184 @@ for (const moved of [true, false]) test("recover a queue already saved with a st
     assert.deepEqual(replay.actual, moved ? [] : [[words.join("\n\n"), "m", base]]);
     assert.deepEqual(await later.waits(), moved ? words : undefined);
   }));
+
+
+const linkedReview = (check) => trial({ task: undefined }, async (mac, again) => {
+  const brain = await coreBrain(brainPath, "mac", true);
+  const folder = plainRepo(mac.root), runner = "dev_test", starts = [];
+  let socket, helper;
+  const connect = async (next) => {
+    helper = next;
+    const probe = checkedMac(next);
+    const ws = socket = new WebSocket(brain.url);
+    ws.onmessage = ({ data }) => {
+      const frame = JSON.parse(data);
+      for (const command of frame.commands ?? [frame.command]) if (command?.op === "start") starts.push(command);
+      next.core.receive(data, false);
+    };
+    await until(() => ws.readyState === WebSocket.OPEN);
+    const { result: { projectId } } = await next.ask("project.open", { path: folder });
+    next.core.link.context.send = (data) => ws.send(data);
+    await next.ask("runner.connect", { name: "Mac", folders: [projectId], app: "app" });
+    await until(() => next.core.ready);
+    return probe;
+  };
+  const restart = async () => {
+    helper.core.shut();
+    socket.close();
+    await until(() => !brain.get("runner", runner).online);
+    await brain.restart();
+    const probe = await connect(await again());
+    return { ...probe, helper };
+  };
+  try {
+    const probe = await connect(mac);
+    const root = brain.get("runner", runner).folders[0].folder;
+    const project = brain.change({ op: "project.create", project: { name: "App", repos: [], folders: [{ runner, folder: root, name: "app" }] } }).made;
+    const agent = brain.change({ op: "agent.create", agent: { name: "Builder", instructions: "Check the result.", tools: ["code"], project, runner } }).made;
+    await check({ brain, project, root, folder, runner, agent, mac, starts, restart, ...probe });
+  } finally {
+    helper?.core.shut();
+    socket?.close();
+    await brain.down();
+  }
+});
+
+test("a linked held message needs an explicit replacement model and a separate Retry", (t) =>
+  linkedReview(async ({ brain, project, folder, mac, starts, gate, actual, restart }) => {
+    const thread = brain.thread(project, "Begin.");
+    const [first] = brain.runs(thread);
+    assert.equal((await brain.ended(first.id)).state, "done");
+    const [task] = mac.state.tasks;
+    const base = git(folder, "rev-parse", "HEAD");
+    assert.deepEqual(actual, [["Begin.", "m", base]]);
+    gate.cached = gate.fresh = "b";
+    brain.change({ op: "thread.send", thread, text: "X" });
+    const held = brain.runs(thread).find((r) => r.id !== first.id);
+    assert.equal((await brain.ended(held.id)).state, "failed");
+    assert.deepEqual(await mac.waits(), ["X"]);
+    assert.equal(actual.length, 1);
+    const later = await restart();
+    later.gate.cached = later.gate.fresh = "b";
+    const review = reviewOn(later.helper, task.threadId);
+    const retry = (model) => brain.change({ op: "thread.retry", thread, review, model }).made;
+    assert.equal((await brain.ended(retry())).state, "failed");
+    assert.deepEqual(later.actual, []);
+    assert.deepEqual(await later.helper.waits(), ["X"]);
+    t.diagnostic("Missing m left X waiting with b available and no sends");
+    const id = retry("b");
+    assert.equal((await brain.ended(id)).state, "done");
+    const command = starts.find((one) => one.run === id);
+    assert.deepEqual([command.model, command.review, command.text, command.workspace.id], ["b", review, "", first.id]);
+    later.helper.core.receive(JSON.stringify({ type: "runner.command", command }), false);
+    await later.helper.rests();
+    assert.deepEqual(later.actual, [["X", "b", base]]);
+    assert.equal(brain.get("thread", thread).model, undefined);
+    assert.equal(await later.helper.waits(), undefined);
+    t.diagnostic("Selected model dispatch " + JSON.stringify(later.actual));
+  }));
+
+for (const action of ["finish", "moved", "deleted", "decline", "cancel", "policy"]) {
+  test("a held first launch keeps the parent and successor checkouts: " + action, (t) =>
+    linkedReview(async ({ brain, project, folder, agent, mac, starts, gate, actual, restart }) => {
+      const plan = brain.readyPlan(project, agent);
+      const current = () => brain.get("plan", plan.id);
+      const pieces = () => current().pieces;
+      const base = git(folder, "rev-parse", "HEAD");
+      const commit = (path, title) => {
+        git(path, "commit", "--allow-empty", "-qm", title);
+        return git(path, "rev-parse", "HEAD");
+      };
+      let parent;
+      gate.unknown = () => true;
+      gate.onSend = ({ threadId }) => {
+        parent = commit(mac.state.task(threadId).path, "Result of A");
+        gate.fresh = "different";
+      };
+      brain.change({ op: "plan.start", plan: plan.id, expect: plan.revision });
+      const thread = await brain.wait("task B", () => pieces()[1].thread);
+      const [first] = brain.runs(thread);
+      const held = await brain.ended(first.id);
+      assert.equal(held.state, "failed");
+      assert.ok(!held.started_at);
+      assert.equal(brain.get("thread", thread).workspace.id, first.id);
+      assert.deepEqual(pieces().map((p) => p.state), ["done", "failed", "blocked"]);
+      assert.deepEqual(actual.map((one) => one.slice(1)), [["m", base]]);
+      assert.notEqual(parent, base);
+      assert.equal(brain.get("run", pieces()[0].finished).checkout.head, parent);
+      const task = mac.state.tasks.find((one) => one.commandId === "core:" + first.id);
+      assert.equal(task.baseCommit, parent);
+      assert.equal(task.queue[0].checkPin, true);
+      assert.deepEqual(task.queue.map((one) => one.text), ["Do B."]);
+      const { helper, actual: sent, gate: next } = await restart();
+      next.unknown = () => true;
+      let result;
+      const launched = [];
+      next.onSend = ({ threadId, initialMessage }) => {
+        launched.push([threadId, !!initialMessage]);
+        if (threadId === task.threadId) result = commit(helper.state.task(threadId).path, "Result of B");
+      };
+      const review = reviewOn(helper, task.threadId);
+      const retry = (model) => brain.change({ op: "thread.retry", thread, review, model }).made;
+      assert.deepEqual(sent, []);
+      assert.ok(review);
+      if (action === "deleted") {
+        brain.change({ op: "plan.delete", plan: plan.id });
+        assert.throws(() => retry(), /plan/i);
+        assert.deepEqual(sent, []);
+        return;
+      }
+      if (action === "moved") commit(task.path, "Unexpected change");
+      if (["decline", "cancel", "policy"].includes(action)) {
+        brain.change({ op: "agent.update", agent, set: { ask_always: true } });
+        const id = retry();
+        const request = brain.requests().find((one) => one.run === id);
+        assert.ok(request);
+        assert.deepEqual(sent, []);
+        if (action === "policy") {
+          brain.change({ op: "agent.update", agent, set: { model: "other" } });
+          brain.change({ op: "request.answer", request: request.id, yes: true });
+        } else if (action === "cancel") brain.change({ op: "run.stop", run: id });
+        else brain.change({ op: "request.answer", request: request.id, yes: false });
+        assert.notEqual((await brain.ended(id)).state, "done");
+        assert.deepEqual(sent, []);
+        assert.equal(reviewOn(helper, task.threadId), review);
+        assert.equal(pieces()[2].thread, undefined);
+        if (action === "policy") {
+          assert.throws(() => retry("m"), /model/i);
+          return;
+        }
+        brain.change({ op: "agent.update", agent, set: { ask_always: null } });
+      }
+      const id = retry();
+      const end = await brain.ended(id);
+      t.diagnostic("Plan retry " + JSON.stringify({ action, state: end.state, reason: end.reason, parent, result, sent, pieces: pieces().map((p) => p.state) }));
+      if (action === "moved") {
+        assert.equal(end.state, "failed");
+        assert.match(end.reason, /checkout|commit|folder/i);
+        assert.deepEqual(sent, []);
+        assert.equal(pieces()[2].thread, undefined);
+        return;
+      }
+      assert.equal(end.state, "done");
+      const start = starts.find((one) => one.run === id);
+      assert.equal(start.workspace.id, first.id);
+      assert.equal(start.report_checkout, true);
+      assert.ok(sent[0][0].includes(plan.goal) && sent[0][0].includes(parent) && sent[0][0].endsWith("Do B."));
+      assert.equal(end.checkout.head, result);
+      assert.notEqual(result, parent);
+      assert.equal(pieces()[1].finished, id);
+      await brain.wait("task C finished", () => current().state === "done");
+      const [a, b, c] = pieces();
+      assert.deepEqual([a.state, b.state, c.state], ["done", "done", "done"]);
+      assert.deepEqual(sent.map((one) => one.slice(1)), [["m", parent], ["m", result]]);
+      assert.equal(launched[0][0], task.threadId);
+      assert.deepEqual(launched.map((one) => one[1]), [true, true]);
+      assert.ok(sent[1][0].includes(result) && sent[1][0].endsWith("Do C."));
+      assert.equal(git(helper.state.task(launched[1][0]).path, "rev-parse", "HEAD"), result);
+      t.diagnostic("Plan finished " + JSON.stringify({ action, base, parent, result, child: sent[1][2] }));
+    }));
+}
 
 describe("scheduled work on independent Brain links", { concurrency: 3 }, () => {
   for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart", "reconnect", "Run now", "accepted", "question", "identical", "literal", "discard", "replace", "approval", "decline", "lost", "stale yes", "local", "approved question", "Ask first", "old approval",

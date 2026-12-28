@@ -73,6 +73,10 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc", subscrip
     /** Hears nothing a runner says, and doesn't know it. */
     deaf: false,
     url: `ws://127.0.0.1:${port}`, heard, change, wait, listen: () => listen(port),
+    readyPlan: (project: string, agent: string) => it.store.change(() => it.store.add("plan", {
+      id: "pln_" + crypto.randomUUID(), project, title: "Three tasks", goal: "Repair the sample project.", state: "ready",
+      pieces: ["A", "B", "C"].map((id, i) => ({ id, title: "Task " + id, text: "Do " + id + ".", agent: i === 1 ? agent : "remy", runner: RUNNER, after: i ? [i === 1 ? "A" : "B"] : [] })),
+    })).value,
     tick: () => it.agents.tick(),
     online: () => wait("online", () => it.store.get("runner", RUNNER)?.online),
     standInPC(id: string, folders: { folder: string; name: string; repo: string }[]): Json[] {
