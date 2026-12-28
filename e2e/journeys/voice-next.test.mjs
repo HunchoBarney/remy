@@ -112,6 +112,65 @@ test("with the window closed, each talk is a new conversation, which opens with 
   assert.deepEqual(errors, [])
 })
 
+test("Close microphone works on the first press inside Search without losing the query or conversation", async () => {
+  const { page } = me
+  const chat = aim()
+  assert.ok(chat)
+  const from = rig.mac.pageFrames.length
+  const voice = () => rig.mac.pageFrames.slice(from).flatMap(({ to, message }) => to === "mac" && /^voice\./.test(message.type) ? [message.type] : [])
+  const input = page.getByPlaceholder("Search or ask Remy")
+  const close = page.locator('button[aria-label="Close microphone"]:visible')
+  const focused = (element) => element.evaluate((el) => document.activeElement === el)
+  const query = "Northwest quarterly planning"
+  const search = async (width) => {
+    await page.setViewportSize({ width, height: 686 })
+    rig.mac.talk("listening", "Find the most recent presentation from the Northwest quarterly planning meeting")
+    await pill().waitFor()
+    await page.keyboard.press("Meta+k")
+    await input.waitFor()
+    await until("Search never took focus", () => focused(input))
+    await input.fill(query)
+  }
+
+  await page.emulateMedia({ colorScheme: "dark" })
+  await search(1263)
+  const { x, y, width, height } = await close.boundingBox()
+  const press = () => page.mouse.click(x + width / 2, y + height / 2)
+  const send = rig.mac.send.bind(rig.mac), held = []
+  rig.mac.send = (message) => message.type === "voice" && message.state === "standby" ? held.push(message) : send(message)
+  try {
+    await press()
+    await until("the first click did nothing", async () => held.length || !(await input.isVisible()))
+    assert.deepEqual(voice(), ["voice.stop"])
+    await press()
+    assert.ok(await focused(input))
+    await page.keyboard.type(" notes")
+  } finally {
+    rig.mac.send = send
+    held.forEach(send)
+  }
+  await pill().waitFor({ state: "detached" })
+  assert.equal(await input.inputValue(), query + " notes")
+  assert.ok(await focused(input))
+  await page.keyboard.press("Escape")
+  await input.waitFor({ state: "detached" })
+  assert.deepEqual(voice(), ["voice.stop"])
+  assert.equal(aim(), chat)
+
+  await search(540)
+  await page.keyboard.press("Tab")
+  assert.ok(await focused(close))
+  await page.keyboard.press("Enter")
+  await pill().waitFor({ state: "detached" })
+  assert.ok(await focused(input))
+  assert.equal(await input.inputValue(), query)
+  await page.keyboard.press("Escape")
+  await input.waitFor({ state: "detached" })
+  assert.deepEqual(voice(), ["voice.stop", "voice.stop"])
+  assert.equal(aim(), chat)
+  assert.equal(rig.mac.talking, false)
+})
+
 test("a talk that starts as the window opens doesn't go on in the last one", async () => {
   for (const first of ["the talk", "the page"]) {
     const errors = [...me.errors]
