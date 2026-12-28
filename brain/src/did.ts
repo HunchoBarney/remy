@@ -171,9 +171,16 @@ export const unsubscribed = (id: string, of: number, { done, unsure }: { done: n
 /** An email's subject or a Slack channel's name. A promise's title is made of the message's own words, so it stays out. */
 const subjectOf = (item: Source) => item.kind !== "promised" && ["gmail", "outlook", "slack"].includes(item.app) ? plain(item.title) : undefined;
 
+const replyKey = (item: string, words: string) => keyOf({ type: "reply", item, words });
+
+export function homePressAt(id: string): number | undefined {
+  const press = /^write-home-[0-9]+-ui-([0-9a-z]+)-[0-9a-z]+$/.exec(id);
+  return press ? parseInt(press[1], 36) : undefined;
+}
+
 /** A reply he sent from Home: sent, not sent, or sent without the app ever saying so. */
 export const replied = (id: string, item: Source, words: string, state: DidState, url?: string): Row => ({
-  id, app: item.app, state, key: keyOf({ type: "reply", item: item.id, words }), from: fromIn(item.id),
+  id, app: item.app, state, key: replyKey(item.id, words), from: fromIn(item.id),
   text: told(`Sent your reply to ${plain(item.from?.name, 60) ?? "them"}`, state), bare: told("Sent a reply", state),
   about: subjectOf(item), item: { kind: item.app === "slack" ? "message" : "mail", id: item.id, title: subjectOf(item), url: url ?? item.url },
   why: state === "done" ? "You pressed Send." : state === "failed" ? `You pressed Send, but ${appName(item.app)} didn't take it.` : `You pressed Send, but ${appName(item.app)} didn't say whether it went out.`,
@@ -569,6 +576,28 @@ export class DidLog {
   private claimed(id: string): Partial<Entry> | undefined {
     const [row] = this.sql.exec("SELECT by FROM did_by WHERE id = ?", id).toArray();
     return row && JSON.parse(String(row.by));
+  }
+
+  priorReply(id: string, item: string, words: string): "same" | "other" | undefined {
+    const key = hashed(replyKey(item, words));
+    const rows = this.sql.exec("SELECT key FROM did WHERE (id = ? OR key = ?) AND json_extract(data, '$.state') = 'done'", `${id}:${item}`, key).toArray();
+    if (rows.some((row) => row.key === key)) return "same";
+    if (rows.length) return "other";
+  }
+
+  outsideHistory(press: number): boolean {
+    if (press < this.now - DID_DAYS * DAY) return true;
+    const oldest = this.sql.exec("SELECT at FROM did ORDER BY at DESC LIMIT 1 OFFSET ?", DID_ROWS - 1).toArray()[0];
+    return !!oldest && press < Number(oldest.at);
+  }
+
+  confirmReply(id: string, item: Source, words: string, url: string | undefined, gone: ReadonlySet<string>): boolean {
+    try {
+      this.record({ ...replied(`${id}:${item.id}`, item, words, "done", url), gone });
+      return this.priorReply(id, item.id, words) === "same";
+    } catch {
+      return false;
+    }
   }
 
   /** An account that came or went. Hearing the same again updates its row, and one that changed back gets a new row. */

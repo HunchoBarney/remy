@@ -9,7 +9,7 @@ import { contactWork, type ContactWork } from "./contacts.ts";
 import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
-import { draftChoices, messageAt, type Raw, sentReply, threadId, type UnsentDraft } from "./mail-read.ts";
+import { draftChoices, messageAt, type Raw, type Recheck, sentReply, threadId, type UnsentDraft } from "./mail-read.ts";
 import { type HomeReply, SavedReplies, type SavedReply } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
@@ -480,7 +480,7 @@ export const SOURCES: Record<string, {
   /** Sends `text` as the person's reply in the item's own thread, to whoever wrote it, and says whether the app showed it landed. */
   reply?(run: Execute, item: Kept, text: string): Promise<Proof>;
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
-  sent?(run: Execute, item: Kept, text: string, since: number, receipt?: { page?: Raw }): Promise<Proof | undefined>;
+  sent?(run: Execute, item: Kept, text: string, since: number, receipt?: Recheck): Promise<Proof | undefined>;
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
   detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** The unsent drafts in the conversation. */ drafts?: UnsentDraft[] }>;
 }> = {
@@ -810,8 +810,7 @@ export class Feed {
       return kept && current(key ? `${app}:${key}:` : app) && account?.allowed?.() !== false;
     });
     const items = active.flatMap(({ kept, key }) => kept ? readItems(kept).map((item) => key ? { ...item, connection_key: key } : item) : [])
-      .filter((item) => current(item.id))
-      .filter((item) => visible(item) && (!kinds?.length || kinds.includes(item.kind)))
+      .filter((item) => current(item.id) && visible(item) && (!kinds?.length || kinds.includes(item.kind)))
       .sort((a, b) => b.at - a.at).map((kept): FeedItem => {
         const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...item } = kept;
         const reason = why(item, now, timeZone);
@@ -850,6 +849,7 @@ export class Feed {
     const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...shown } = item;
     const account = gmailAccount ?? outlookAccount;
     if (account) shown.connection_key = await connectionKey(item.app, account);
+    if (item.app === "gmail" && ref?.thread) shown.conversation = ref.thread;
     const reason = why(item, now, timeZone);
     const base = (): FeedItem => ({ ...shown, ...(reason ? { why: reason } : {}), ...this.reply(item), ...(this.unsent(item.id) || this.legacyUnsent(item.id) ? { maybe_sent: true } : {}) });
     const read = SOURCES[item.app]?.detail;

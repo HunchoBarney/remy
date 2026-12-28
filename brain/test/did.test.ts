@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { onPress } from "./review-reply.ts";
 import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
@@ -53,11 +54,11 @@ function home(t: TestContext, accounts: FakeAccount[], env: Record<string, unkno
       const ws = { readyState: 1, send: (message: string) => { sent.push(JSON.parse(message)); }, close: () => {},
         serializeAttachment: (value: unknown) => { attachment = structuredClone(value); }, deserializeAttachment: () => structuredClone(attachment) };
       sockets.push(ws);
-      const say = async (message: Record<string, unknown>) => {
-        await instance.webSocketMessage(ws as never, JSON.stringify(message));
+      const say = (message: Record<string, unknown>) => onPress(instance, message, async (frame) => {
+        await instance.webSocketMessage(ws as never, JSON.stringify(frame));
         while (work.size) await Promise.all(work);
-        return sent.find((one) => one.id === message.id);
-      };
+        return sent.findLast((one) => one.id === frame.id);
+      });
       const did = async (query: object = {}): Promise<Did[]> => (await say({ type: "did.get", id: crypto.randomUUID(), ...query })).items;
       return { sent, say, did };
     };

@@ -20,6 +20,7 @@ import { Transcript } from "../src/transcript.ts";
 import { FORGET_ALL_QUESTION, forgetQuestion } from "../src/tools/memory.ts";
 import { GoogleEvents } from "./google-events.ts";
 import { memorySql } from "./sqlite.ts";
+import { onPress } from "./review-reply.ts";
 
 /** A model input sent inside untrusted(), without its tags. */
 const unwrapped = (input: string) => input.replace(/^<untrusted_data[^>]*>\n/, "").replace(/\n<\/untrusted_data>$/, "");
@@ -396,8 +397,12 @@ function home(env: Record<string, unknown> = {}) {
     };
     sockets.push(ws);
     const say = async (message: Record<string, unknown>) => {
-      await instance.webSocketMessage(ws as never, JSON.stringify(message));
-      while (work.length) await work.shift();
+      await onPress(instance, message, async (frame) => {
+        const start = sent.length;
+        await instance.webSocketMessage(ws as never, JSON.stringify(frame));
+        while (work.length) await work.shift();
+        return sent.slice(start).find((one) => one.id === frame.id);
+      });
     };
     return { ws, sent, say };
   };
@@ -636,7 +641,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["gmail.reply.once", "feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -1272,10 +1277,10 @@ test("feed.send sends one reply once however fast Send is tapped, and a send the
     const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "feed.get", id: "f1" });
     executed.length = 0;
-    await Promise.all([
-      say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] }),
-      say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] }),
-    ]);
+    const first = say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] });
+    for (let i = 0; i < 500 && !executed.some((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD"); i++) await new Promise((done) => setTimeout(done, 1));
+    await say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] });
+    await first;
     assert.equal(executed.filter((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD").length, 1);
     assert.deepEqual(sent.find((message) => message.id === "s2"), { type: "error", id: "s2", error: "That reply is already being sent." });
     sent.length = 0;
@@ -2646,7 +2651,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["gmail.reply.once", "feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] });
     await say({ type: "feed.get", id: "f1" });
     const pushed = sent.pop();
     const answered = sent.pop();
@@ -2728,10 +2733,10 @@ test("a nudge to a waiting thread goes once, as he wrote it, to the person he's 
     await Promise.all([say({ type: "feed.get", id: "f2" }), say({ type: "feed.draft", id: "r1", items: [`gmail:${gmailFixtureKey}:s9`] })]);
     assert.equal(models, 2);
     executed.length = 0;
-    await Promise.all([
-      say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:s9`, text: "Hi Lee, just checking in on this." }] }),
-      say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:s9`, text: "Hi Lee, just checking in on this." }] }),
-    ]);
+    const first = say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:s9`, text: "Hi Lee, just checking in on this." }] });
+    for (let i = 0; i < 500 && !executed.some((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD"); i++) await new Promise((done) => setTimeout(done, 1));
+    await say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:s9`, text: "Hi Lee, just checking in on this." }] });
+    await first;
     assert.deepEqual(executed.filter((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD").map((call) => call.arguments),
       [{ thread_id: "t9", recipient_email: "lee@example.com", message_body: "Hi Lee, just checking in on this.", is_html: false, include_signature: false }]);
     assert.deepEqual(sent.find((message) => message.id === "s2"), { type: "error", id: "s2", error: "That reply is already being sent." });
@@ -6081,7 +6086,7 @@ test("Home reads both active Gmail accounts independently of the default session
     assert.equal(detail?.item.thread[0].text, "Thread from ca-second");
     assert.ok(!("gmailAccount" in detail.item));
     await say({ type: "feed.send", id: "send-second", replies: [{ item: second.id, text: "Fixture reply." }] });
-    assert.deepEqual(sent.find((frame) => frame.id === "send-second")?.sent, [second.id]);
+    assert.deepEqual(sent.findLast((frame) => frame.id === "send-second")?.sent, [second.id]);
     assert.deepEqual(provider.calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD"), [
       { tool: "GMAIL_REPLY_TO_THREAD", account: "ca-second" },
     ]);
@@ -8098,7 +8103,7 @@ test("dismissing a stale Gmail card cannot clear its unresolved pre-upgrade send
     await say({ type: "feed.send", id: "retry", replies: [{ item: items[0].id, text: "Fixture reply." }] });
     assert.equal(provider.calls.some(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD"), false);
     assert.equal(items[0].maybe_sent, true);
-    assert.deepEqual(sent.find((frame) => frame.id === "retry")?.failed, [{
+    assert.deepEqual(sent.findLast((frame) => frame.id === "retry")?.failed, [{
       item: items[0].id, error: "It may already have sent. Check Gmail before sending again.", maybe_sent: true,
     }]);
   } finally {
@@ -8905,4 +8910,56 @@ test("an event on another account or calendar, one that changed, and an old wind
   const old = await editing(t, { node: "old" });
   assert.equal(old.sent.find((frame) => frame.type === "features").types.includes("event.edit"), false);
   assert.match((await old.ask({ type: "event.open", calendar: old.calendar, event: old.event })).error, /isn't on/);
+});
+
+for (const mixed of [false, true]) test(`Slack Send anyway after a successful empty check is separate from Gmail: mixed ${mixed}`, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const executed: any[] = [];
+  const ts = String((NOW - 2 * HOUR) / 1000);
+  const slack = { messages: { matches: [{ ts, user: "U2", username: "sam", text: "<@UME> can you look?", channel: { id: "C1", name: "eng" },
+    permalink: "https://acme.slack.com/archives/C1/p1?thread_ts=111.000&cid=C1" }] } };
+  const answers: Record<string, (args: any) => unknown> = {
+    SLACK_SEARCH_MESSAGES: () => slack,
+    SLACK_SEND_MESSAGE: () => 503,
+    SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION: () => ({ messages: [] }),
+    GMAIL_REPLY_TO_THREAD: () => ({ id: "m9", threadId: "t1", labelIds: ["SENT"] }),
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+    if (path.startsWith("/connected_accounts?")) return Response.json({ items: [{ id: "ca", toolkit: { slug: "gmail" }, status: "ACTIVE" }, { id: "cb", toolkit: { slug: "slack" }, status: "ACTIVE" }] });
+    if (path.startsWith("/tool_router/session/trs_1/toolkits?")) {
+      return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }, { slug: "slack", name: "Slack", connected_account: { id: "cb" } }] });
+    }
+    if (path.endsWith("/execute")) {
+      executed.push(body);
+      const data = answers[body.tool_slug] ? answers[body.tool_slug](body.arguments) : DATA[body.tool_slug] ?? {};
+      return typeof data === "number" ? Response.json({ error: { message: "upstream" } }, { status: data }) : Response.json({ result_type: "completed", data });
+    }
+    return Response.json({ error: { message: "unexpected" } }, { status: 500 });
+  }) as typeof fetch;
+  try {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "feed.get", id: "f1" });
+    const reply = { item: "slack:C1:" + ts, text: "Looking now" };
+    const tools = () => executed.map((one) => one.tool_slug).filter((name) => ["SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION", "GMAIL_REPLY_TO_THREAD"].includes(name));
+    executed.length = 0;
+    await say({ type: "feed.send", id: "s1", replies: [reply] });
+    assert.equal(sent.at(-1).failed[0].maybe_sent, true);
+    assert.deepEqual(tools(), ["SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
+    executed.length = 0;
+    answers.SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION = () => 503;
+    await say({ type: "feed.send", id: "s2", replies: [reply] });
+    assert.equal(sent.at(-1).failed[0].maybe_sent, true);
+    assert.ok(!tools().includes("SLACK_SEND_MESSAGE"));
+    executed.length = 0;
+    answers.SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION = () => ({ messages: [] });
+    answers.SLACK_SEND_MESSAGE = () => ({ ok: true, channel: "C1", ts: "222.333" });
+    const batch = mixed ? [reply, { item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] : [reply];
+    await say({ type: "feed.send", id: "s3", replies: batch });
+    assert.deepEqual(tools(), ["SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION", "SLACK_SEND_MESSAGE", ...(mixed ? ["GMAIL_REPLY_TO_THREAD"] : [])]);
+    assert.deepEqual(sent.at(-1).sent, batch.map(({ item }) => item));
+  } finally { globalThis.fetch = original; }
 });

@@ -225,6 +225,7 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
     for (const one of body.data?.messages ?? (body.data?.messageId ? [body.data] : [])) {
       const real = box.all.find((found) => found.messageId === one.messageId && found.curated)
       if (real && one.messageText) one.messageText = real.body
+      if (real?.labelIds.includes("SENT") && real.to && one.payload?.headers && !one.payload.headers.some((h) => h.name.toLowerCase() === "to")) one.payload.headers.push({ name: "To", value: real.to })
     }
     return [reply.status, body]
   }

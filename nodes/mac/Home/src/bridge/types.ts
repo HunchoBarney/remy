@@ -64,6 +64,7 @@ export interface TaughtSender { /** The mailbox he taught it in, as mail ids sta
 /** One conversation in his inbox, whether or not it needs him. */
 export interface MailRow extends FeedItem { mail_kind: string; matters: boolean; unread?: true; answered?: true; can_reply?: true; needed?: "said" | "sender"; /** He put it off, marked it done or answered it from Remy. */ dealt?: true }
 /** The version of his own unsent reply that a reply from Home is (`saved`, and `edited` once he changed it here), or that he saw and is answering over (`over`). */
+export type CardReply = ReplyBase & { item: string; text: string; seen?: string[]; route?: { account: string; thread: string; to: string; version: number | null }; retry?: true }
 export interface ReplyBase { saved?: number; edited?: true; over?: number; /** The message in Mail these words are, so it can't go from there too. */ key?: string }
 /** With a `key` the card shows the message in Mail. `typed`: he has written on the card since, and Mail hasn't got that yet. `kept`: he picked these words over that version. `other`: he has another reply there, and picks. */
 export interface KeptBase extends ReplyBase { typed?: true; kept?: true; other?: { text?: string } }
@@ -253,7 +254,7 @@ export type NodeIn =
   | { type: "tv.found"; id: string; tvs: Tv[]; done: boolean }
   /** length: how many characters the code shown on the TV has, while needs_code. */
   | { type: "tv.pairing"; id: string; host: string; state: TvPairState; brand?: TvBrand; length?: number; message?: string }
-  | { type: "ok"; id: string; made?: CardMade }
+  | { type: "ok"; id: string; made?: CardMade; permit?: string }
   /** The drive to an event's place from this Mac, or why there isn't one: Location off or no fix yet, a place Maps can't find, or Maps failing. */
   | ({ type: "travel"; id?: string; event: string } & Omit<Travel, "at" | "place" | "start">)
 
@@ -276,7 +277,9 @@ export type BrainOut =
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: FeedKind[]; retry?: true; contacts?: true; check?: true; mail?: true }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute" | "teach"; until?: number; answer?: "yes" | "no" | "maybe"; needs?: boolean | null; /** The invite as its row showed it; without it, Remy asks before accepting. */ shown?: { title: string; start?: number; end?: number; all_day?: boolean; from?: string } }
-  | { type: "feed.send"; id: string; replies: ({ item: string; text: string; seen?: string[] } & ReplyBase)[] }
+  | { type: "feed.send"; id: string; replies: CardReply[] }
+  | { type: "feed.prepare"; id: string; replies: CardReply[] }
+  | { type: "feed.commit"; id: string; replies: CardReply[]; permit: string }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.mutes"; id: string }
   | { type: "feed.unmute"; id: string; app: string; sender: string; taught?: string }

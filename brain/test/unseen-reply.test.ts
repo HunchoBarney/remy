@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import { connectionKey } from "../src/apps.ts";
 import { FakeComposio, FakeMailbox, type FakeMessage } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
+import { onPress } from "./review-reply.ts";
 
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
@@ -47,9 +48,11 @@ async function kay(t: TestContext) {
   let asked = 0;
   const say = async (message: Record<string, unknown>) => {
     const id = String(++asked);
-    await inside.webSocketMessage(ws as never, JSON.stringify({ id, ...message }));
-    await settle();
-    return sent.filter((answer) => answer.id === id).at(-1);
+    return onPress(inside, { id, ...message }, async (frame) => {
+      await inside.webSocketMessage(ws as never, JSON.stringify(frame));
+      await settle();
+      return sent.filter((answer) => answer.id === id).at(-1);
+    });
   };
   const writes = (id: string, from: string, text: string, more: Partial<FakeMessage> = {}) =>
     mine.add({ id, thread: "a", from, subject: "Contract", text, at: Date.now() - 1_000, labels: ["INBOX", "UNREAD"], ...more });
@@ -106,7 +109,8 @@ test("Mail: new mail, a forward and a reply from an older Home are sent without 
   await mail("forward-0001", undefined, { thread: undefined, forward: "a1", subject: "Fwd: Contract" });
   assert.equal(composio.of("GMAIL_FORWARD_MESSAGE").length, 1);
   assert.equal(reads(), before);
-  assert.equal((await mail("reply-0001")).state, "sent");
+  assert.equal((await mail("reply-0001", ["a1", "a2"])).state, "sent");
+  assert.ok(reads() > before);
 });
 
 for (const where of ["Mail", "Home"] as const) {

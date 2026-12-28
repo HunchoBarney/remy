@@ -1,19 +1,22 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "./client"
+import { reviewed } from "./reply-bridge.fixture"
 import type { FeedItem, Inbound, Outbound } from "./types"
 
 const review: FeedItem = { id: "github:current", title: "Current review", app: "github", kind: "review", at: 1 }
-const reply: FeedItem = { id: "mail", title: "Lunch?", app: "gmail", kind: "reply", at: 1 }
+const reply: FeedItem = { id: "mail", connection_key: "work", conversation: "t", from: { name: "Dana", handle: "dana@example.com" }, title: "Lunch?", app: "gmail", kind: "reply", at: 1 }
 const settings = (epoch: string, account_key: string): Inbound => ({ type: "settings", settings: { epoch, account_key, hotkey: "", apps: [] } })
 
-function open() {
+function open(auto = true) {
   let push!: (message: Inbound) => void
+  const accept = reviewed((frame) => push(frame))
   const sent: Outbound[] = []
-  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (listener) => { push = listener; return () => {} } })
+  const client = new RemyClient({ send: (m) => { sent.push(m); if (auto) accept(m) }, subscribe: (listener) => { push = listener; return () => {} } })
   const read = () => sent.filter((m) => m.type === "feed.get").at(-1)!.id
   client.start()
   push({ type: "connection", state: "online" })
+  push({ type: "features", types: ["gmail.reply.once"] })
   return { client, push, read, sent }
 }
 
@@ -122,6 +125,7 @@ it("reconciles a late send receipt without rolling back a newer queue", async ()
   const { client, push, sent } = open()
   push({ type: "feed", items: [reply] })
   const sending = client.sendReplies([{ item: reply.id, text: "Yes" }], "send")
+  await vi.dynamicImportSettled()
   const id = sent.at(-1)!.id
   vi.advanceTimersByTime(75_000)
   expect(await sending).toBeUndefined()
@@ -196,17 +200,18 @@ it("settles queued drafts on account change without requesting them for a matchi
 
 const BOX = "gmail:" + "a".repeat(64) + ":"
 const card = (id: string, at: number, who = "Dana", change: Partial<FeedItem> = {}): FeedItem =>
-  ({ id: BOX + id, title: "Contract", app: "gmail", kind: "reply", at, conversation: "c1", from: { name: who, handle: who.toLowerCase() + "@example.com" }, snippet: who + " " + id, ...change })
+  ({ id: BOX + id, connection_key: "work", title: "Contract", app: "gmail", kind: "reply", at, conversation: "c1", from: { name: who, handle: who.toLowerCase() + "@example.com" }, snippet: who + " " + id, ...change })
 const words = (client: RemyClient, id: string) => client.state.newerMail[id]?.messages.map(({ from, text }) => [from.name, text])
 
 it("keeps his words when someone wrote since, shows what they said, and sends on the next press", async () => {
   const { client, push, sent } = open()
   const first = card("1", 1, "Dana", { draft: "Yes" })
   push({ type: "feed", items: [first] })
-  const sends = () => sent.filter((m) => m.type === "feed.send")
+  const sends = () => sent.filter((m) => m.type === "feed.commit")
   const press = () => client.sendReplies([{ item: first.id, text: client.state.replyEdits[first.id] ?? "Yes" }], "send")
   const held = press()
-  expect(sends()[0].replies).toEqual([{ item: first.id, text: "Yes", seen: [] }])
+  await vi.dynamicImportSettled()
+  expect(sends()[0].replies).toEqual([{ item: first.id, text: "Yes", route: { account: "work", thread: "c1", to: "dana@example.com", version: null }, seen: [] }])
   const newer = { seen: ["1", "2"], messages: [{ from: { name: "Priya" }, at: 2, text: "Wait", app: "gmail" }] }
   const error = "Priya wrote after you opened this, so nothing was sent"
   push({ type: "feed", id: sends()[0].id, items: [card("2", 2, "Priya")], sent: [], failed: [{ item: first.id, error, newer }] })
@@ -217,8 +222,9 @@ it("keeps his words when someone wrote since, shows what they said, and sends on
   expect(client.state.feed.map(({ id }) => id)).toEqual([first.id, BOX + "2"])
   const again = press()
   void press()
+  await vi.dynamicImportSettled()
   expect(sends()).toHaveLength(2)
-  expect(sends()[1].replies).toEqual([{ item: first.id, text: "Yes", seen: ["1", "2"] }])
+  expect(sends()[1].replies).toEqual([{ item: first.id, text: "Yes", route: { account: "work", thread: "c1", to: "dana@example.com", version: null }, seen: ["1", "2"] }])
   push({ type: "feed", id: sends()[1].id, items: [], sent: [first.id] })
   await again
   expect(client.state.feed).toEqual([])
@@ -245,6 +251,7 @@ it("keeps his words when the conversation couldn't be read, and says nothing new
   push({ type: "feed", items: [first] })
   client.setReplyDraft(first.id, "Mine")
   const held = client.sendReplies([{ item: first.id, text: "Mine" }], "send")
+  await vi.dynamicImportSettled()
   const error = "That conversation couldn't be read, so nothing was sent"
   push({ type: "feed", id: sent.at(-1)!.id, items: [first], sent: [], failed: [{ item: first.id, error }] })
   await held
@@ -283,4 +290,27 @@ it("lets the card he was answering go once he marks it done", () => {
   client.send({ type: "feed.act", id: "done", item: first.id, action: "done" }, "act")
   push({ type: "feed", id: sent.at(-1)!.id, items: [card("2", 2)] })
   expect(client.state.feed.map(({ id }) => id)).toEqual([BOX + "2"])
+})
+
+it.each(["old Brain", "bare ok", "edit", "new session", "other account", "new incoming"])("never converts a delayed press into a send: %s", async (change) => {
+  const { client, push, sent } = open(false)
+  const first = card("1", 1, "Dana", { draft: "Yes" })
+  push({ type: "feed", items: [first] })
+  if (change === "old Brain") push({ type: "features", types: [] })
+  const sending = client.sendReplies([{ item: first.id, text: "Yes" }], "send")
+  await vi.dynamicImportSettled()
+  const request = sent.find((one) => one.type === "feed.prepare")
+  if (change === "old Brain") {
+    expect(request).toBeUndefined()
+    expect(client.state.errors.send).toMatch(/update Remy/)
+  } else {
+    expect(request).toBeDefined()
+    if (change === "edit") push({ type: "feed", items: [{ ...first, draft: "No", saved_reply: { thread: "c1", version: 2 } }] })
+    if (change === "new session") push({ type: "features", types: ["gmail.reply.once"] })
+    if (change === "other account") push({ type: "feed", items: [{ ...first, connection_key: "home" }] })
+    if (change === "new incoming") push({ type: "feed", items: [card("2", 2)] })
+    push({ type: "ok", id: request!.id, ...(change !== "bare ok" && { permit: "one" }) })
+  }
+  await sending
+  expect(sent.filter((one) => one.type === "feed.send" || one.type === "feed.commit")).toEqual([])
 })

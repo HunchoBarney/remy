@@ -21,14 +21,19 @@ after(async () => { await rig?.stop() })
 const inbox = async () => (await rig.mac.ask({ type: "mail.list", view: { label: "INBOX" } })).page.rows
 const find = async (subject) => (await inbox()).find((row) => row.subject === subject)
 const change = (command) => rig.mac.ask({ type: "core.change", key: randomUUID(), command })
-const reply = (thread, text, hold) => {
-  const compose = { key: randomUUID(), account, to: ["dana@acme.co"], subject: "Re: Contract redlines, need your OK", text, thread }
-  return rig.mac.ask({ type: "mail.send", compose, hold }).then((said) => { assert.equal(said.type, "mail.outbox", said.error); return compose.key })
+const reply = async (thread, text, hold) => {
+  const read = await rig.mac.ask({ type: "mail.thread", account, thread })
+  const compose = { key: randomUUID(), account, to: ["dana@acme.co"], subject: "Re: Contract redlines, need your OK", text, thread, shown: read.thread.seen }
+  const ready = await rig.mac.ask({ type: "mail.prepare", compose, hold })
+  assert.equal(ready.type, "mail.ready", ready.error)
+  const said = await rig.mac.ask({ type: "mail.commit", compose, hold, permit: ready.permit })
+  assert.equal(said.type, "mail.outbox", said.error)
+  return compose.key
 }
 const went = async (text, wait = 10_000, { services } = rig) => { for (const until = Date.now() + wait; Date.now() < until; await settle(100)) if (services.outbox.some((one) => one.body === text)) return true; return false }
 
 test("the Mac is offered Mail and the shared record", async () => {
-  for (const one of ["mail.v1", "core.v1"]) assert.ok(rig.mac.features.includes(one), one)
+  for (const one of ["mail.v1", "core.v1", "gmail.reply.once"]) assert.ok(rig.mac.features.includes(one), one)
   account = (await rig.mac.ask({ type: "mail.accounts" })).accounts[0].key
 })
 

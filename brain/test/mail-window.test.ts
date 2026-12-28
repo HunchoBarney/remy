@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import { connectionKey } from "../src/apps.ts";
 import { FakeComposio, FakeMailbox } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
+import { onPress } from "./review-reply.ts";
 
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
@@ -43,8 +44,11 @@ function brain(t: TestContext, env: Record<string, unknown> = { MAIL_VIEW: "on" 
   sockets.push(ws);
   const say = async (message: Record<string, unknown>) => {
     const from = sent.length;
-    await instance.webSocketMessage(ws as never, JSON.stringify(message));
-    while (work.length) await work.shift();
+    await onPress(instance, message, async (frame) => {
+      await instance.webSocketMessage(ws as never, JSON.stringify(frame));
+      while (work.length) await work.shift();
+      return sent.slice(from).filter((one) => one.id === frame.id).at(-1);
+    });
     return sent.slice(from);
   };
   return { composio, mine, say, stored, ws, sql, sent, alarms, settle: async () => { while (work.length) await work.shift(); }, sleep: (changed?: Record<string, unknown>) => { instance = wake(changed); }, inside: () => instance as any };
@@ -232,7 +236,7 @@ for (const [outcome, status, name] of [
     if (status) composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status } : undefined;
     composio.calls.length = 0;
     const from = sent.length;
-    await say({ type: "mail.send", id: "2", compose: { key: "reply-0001", account: work, to: ["priya@acme.example"], subject: "Re: Deck", text: "Sent.", thread: "a" }, hold: 0 });
+    await say({ type: "mail.send", id: "2", compose: { key: "reply-0001", account: work, to: ["priya@acme.example"], subject: "Re: Deck", text: "Sent.", thread: "a", shown: ["a1"] }, hold: 0 });
     const state = () => sent.slice(from).some((answer) => answer.type === "mail.outbox" && answer.items?.some((one: any) => one.state === outcome));
     for (let tries = 0; tries < 500 && !state(); tries++) await new Promise((done) => setTimeout(done, 20));
     await settle();
@@ -252,7 +256,7 @@ test("an older reply of the same words doesn't answer the newer email when the s
   await say({ type: "feed.get", id: "1", mail: true });
   composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 500 } : undefined;
   const from = sent.length;
-  await say({ type: "mail.send", id: "2", compose: { key: "reply-0001", account: work, to: ["priya@acme.example"], subject: "Re: Deck", text: "Sent.", thread: "a" }, hold: 0 });
+  await say({ type: "mail.send", id: "2", compose: { key: "reply-0001", account: work, to: ["priya@acme.example"], subject: "Re: Deck", text: "Sent.", thread: "a", shown: ["a1", "a3"] }, hold: 0 });
   const ended = () => sent.slice(from).some((answer) => answer.type === "mail.outbox" && answer.items?.some((one: any) => one.state === "sent" || one.state === "unsure"));
   for (let tries = 0; tries < 500 && !ended(); tries++) await new Promise((done) => setTimeout(done, 20));
   await settle();

@@ -163,3 +163,171 @@ test("at his window's size every drafted reply can be read with Send and Cancel 
     assert.deepEqual(own.errors, [])
   } finally { await own?.close(); await more.stop() }
 })
+
+test("a search-only reply with Mail open waits for Send anyway and keeps its composer", async () => {
+  await me.go("Mail")
+  await me.page.locator("[aria-label=Conversations] [role=listitem]").first().waitFor()
+  await me.go("Home")
+  const subject = "Cinnabar bicycle", text = "Friday is fine."
+  const question = rig.services.deliver({ from: "Dana Wu <dana@acme.co>", subject, body: "Can I borrow the bicycle on Friday?" })
+  question.at -= 45 * 86_400_000
+  question.messageTimestamp = new Date(question.at).toISOString()
+  const frames = (type, to = "mac") => rig.mac.pageFrames.filter((frame) => frame.to === to && frame.message.type === type).map((frame) => frame.message)
+  const dialog = me.page.getByRole("dialog")
+  const find = async () => {
+    const start = frames("feed.detail", "page").length
+    await me.page.keyboard.press("Meta+k")
+    await me.page.locator("[cmdk-input]").fill("Cinnabar")
+    await me.page.locator("[cmdk-item]").filter({ hasText: subject }).click()
+    await dialog.getByRole("textbox").first().waitFor()
+    await until(() => frames("feed.detail", "page").slice(start).some((frame) => frame.item?.title === subject))
+    assert.ok(frames("feed.detail", "page").slice(start).some((frame) => frame.item?.title === subject))
+  }
+  await find()
+  const row = frames("feed.found", "page").at(-1).items.find((one) => one.title === subject)
+  assert.ok(row?.conversation)
+  assert.ok(!frames("feed", "page").some((frame) => [...frame.items ?? [], ...frame.mail ?? []].some((one) => one.id === row.id)))
+  const commits = () => frames("feed.commit").filter((frame) => frame.replies[0]?.item === row.id)
+  const deliveries = () => rig.services.outbox.filter((mail) => mail.body === text)
+  const clear = rig.fault("GMAIL_REPLY_TO_THREAD", { status: 503, times: 1 })
+  await dialog.getByRole("textbox").first().fill(text)
+  await dialog.getByRole("button", { name: "Send", exact: true }).click()
+  await dialog.getByRole("button", { name: "Send anyway" }).waitFor()
+  clear()
+  const [first] = commits()
+  const [{ key, retry }] = first.replies
+  assert.ok(key && !retry)
+  assert.equal(frames("mail.draft.save").filter(({ compose }) => compose.key === key).length, 0)
+  assert.equal(deliveries().length, 0)
+  await me.page.keyboard.press("Escape")
+  await dialog.waitFor({ state: "detached" })
+  await find()
+  assert.equal(await dialog.getByRole("textbox").first().inputValue(), text)
+  await dialog.getByRole("button", { name: "Check in Gmail" }).waitFor()
+  assert.match(await dialog.innerText(), /May have sent/i)
+  assert.match(await dialog.innerText(), /two copies/i)
+  assert.equal(commits().length, 1)
+  await dialog.getByRole("button", { name: "Send anyway" }).click()
+  await until(() => commits().length === 2 && frames("feed", "page").some(({ id }) => id === commits()[1].id))
+  const [, second] = commits()
+  assert.notEqual(first.id, second.id)
+  assert.notEqual(first.permit, second.permit)
+  assert.deepEqual(second.replies, [{ ...first.replies[0], retry: true }])
+  assert.deepEqual(frames("feed", "page").find(({ id }) => id === second.id)?.sent, [row.id])
+  await dialog.waitFor({ state: "detached" })
+  assert.equal(deliveries().length, 1)
+  assert.equal(rig.services.world.gmail.all.filter((mail) => mail.threadId === question.threadId && mail.labelIds.includes("SENT")).length, 1)
+})
+
+test("checking an older uncertain reply settles its original key without another delivery", async () => {
+  const reader = await openInMail("Dinner")
+  const frames = (type, to = "mac") => rig.mac.pageFrames.filter((f) => f.to === to && f.message.type === type).map((f) => f.message)
+  const earlier = rig.services.outbox.find((one) => one.body === "We are in, book it.")
+  assert.ok(earlier?.threadId)
+  await reader.getByText(earlier.body).first().waitFor()
+  const dinner = frames("mail.thread", "page").map((f) => f.thread).findLast((t) => t?.id === earlier.threadId)
+  assert.ok(dinner?.seen.length)
+  const to = dinner.messages.find((m) => !m.labels.includes("SENT") && !m.labels.includes("DRAFT")).from.email
+  const mail = { key: "older-dinner", account: dinner.account, thread: dinner.id, to: [to], subject: earlier.subject, text: "See you at seven by the door." }
+  const start = rig.mac.pageFrames.length
+  await rig.cloud.olderReply(rig.account, mail, Date.now() - 5000)
+  const check = reader.getByRole("button", { name: "Check Sent", exact: true })
+  await check.waitFor()
+  const review = reader.getByRole("button", { name: "Review in Gmail" })
+  await review.waitFor()
+  const writes = rig.services.outbox.length
+  const calls = rig.services.calls.length
+  const response = (id) => rig.mac.pageFrames.slice(start).find((f) => f.to === "page" && f.message.id === id)?.message
+  const presses = (type) => frames(type).filter((f) => f.compose?.key === mail.key)
+  await check.click()
+  await until(() => presses("mail.commit").length && response(presses("mail.commit")[0].id))
+  const [first] = presses("mail.commit")
+  assert.deepEqual(first.compose, mail)
+  const unsure = response(first.id)?.items?.find((row) => row.key === mail.key)
+  assert.equal(unsure?.state, "unsure")
+  assert.deepEqual(unsure?.compose, mail)
+  await me.sees(/Couldn’t confirm delivery/)
+  await review.waitFor()
+  assert.equal(await reader.getByRole("button", { name: /^(Send again|Open)$/ }).count(), 0)
+  assert.equal(presses("mail.prepare").length, 1)
+  const copy = rig.services.deliver({ from: rig.services.signedIn.email, subject: mail.subject, body: mail.text, thread: dinner.id, labels: ["SENT"] })
+  copy.to = to
+  await check.click()
+  const press = (type) => presses(type)[1]
+  await until(() => press("mail.prepare"))
+  const ready = press("mail.prepare")
+  assert.deepEqual(ready.compose, mail)
+  assert.equal(ready.retry, true)
+  await until(() => response(ready.id))
+  assert.equal(response(ready.id)?.type, "mail.ready")
+  await until(() => press("mail.commit") && response(press("mail.commit").id))
+  const commit = press("mail.commit")
+  assert.deepEqual(commit.compose, mail)
+  assert.notEqual(commit.permit, first.permit)
+  assert.equal(presses("mail.commit").length, 2)
+  assert.equal(commit.permit, response(ready.id).permit)
+  assert.equal(response(commit.id)?.items?.find((row) => row.key === mail.key)?.state, "sent")
+  await check.waitFor({ state: "detached" })
+  const ran = rig.services.calls.slice(calls)
+  assert.ok(ran.some((c) => c.tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && c.args.message_id === copy.messageId))
+  assert.ok(!ran.some((c) => /GMAIL_(SEND|REPLY|DELETE|UPDATE_DRAFT|CREATE_EMAIL_DRAFT)/.test(c.tool)))
+  assert.equal(rig.services.outbox.length, writes)
+  assert.ok(!rig.mac.pageFrames.slice(start).some((f) => ["mail.outbox.clear", "mail.unsend"].includes(f.message.type)))
+})
+
+test("a failed reply needs current words before another press can reach a Mail hold", async () => {
+  const reader = await openInMail("Dinner")
+  const earlier = rig.services.outbox.find((one) => one.body === "We are in, book it.")
+  await reader.getByText(earlier.body).first().waitFor()
+  const mac = rig.mac, send = mac.send
+  const dinner = mac.pageFrames.findLast((f) => f.to === "page" && f.message.type === "mail.thread" && f.message.thread.id === earlier.threadId).message.thread
+  const to = dinner.messages.find((m) => !m.labels.includes("SENT") && !m.labels.includes("DRAFT")).from.email
+  const mail = { key: "failed-dinner", account: dinner.account, thread: dinner.id, to: [to], subject: earlier.subject, text: "Please book a table for three.", shown: dinner.seen }
+  const changed = { ...mail, text: "Please book a table for five." }
+  const start = mac.pageFrames.length, calls = rig.services.calls.length
+  const frames = (type, to = "mac") => mac.pageFrames.slice(start).filter((f) => f.to === to && f.message.type === type).map((f) => f.message)
+  const check = async () => (await mac.ask({ type: "mail.outbox.item", key: mail.key })).item
+  const retry = reader.getByRole("button", { name: "Send again", exact: true })
+  let paused
+  try {
+    await rig.cloud.failedReply(rig.account, mail)
+    await reader.getByText(mail.text).waitFor()
+    mac.send = function (frame) {
+      if (frame.type === "mail.ready" && !paused) { paused = frame; return }
+      send.call(this, frame)
+    }
+    await retry.click()
+    await until(() => paused)
+    assert.ok(paused?.permit)
+    await rig.cloud.failedReply(rig.account, changed, true)
+    await until(() => frames("mail.outbox", "page").some((frame) => frame.items.some((row) => row.key === mail.key && row.more)))
+    mac.send = send
+    mac.send(paused)
+    await retry.waitFor()
+    assert.equal(frames("mail.commit").length, 0)
+    assert.equal(frames("mail.outbox.item").length, 1)
+    assert.equal(frames("mail.outbox.item", "page")[0].item.compose.text, changed.text)
+    const pushed = () => frames("mail.outbox", "page").filter((frame) => !frame.id).length
+    const before = pushed()
+    await retry.click()
+    await until(() => frames("mail.outbox.item", "page").length >= 2 || frames("mail.outbox", "page").some((frame) => frame.items.some((row) => row.key === mail.key && row.state === "held")))
+    const after = await check()
+    assert.deepEqual([after.state, after.compose.text, frames("mail.commit").length], ["failed", changed.text, 0])
+    assert.equal(pushed(), before)
+    await reader.getByText(changed.text).waitFor()
+    assert.equal(await reader.getByText(mail.text).count(), 0)
+    await retry.click()
+    await until(() => frames("mail.outbox", "page").some((frame) => frame.items.some((row) => row.key === mail.key && row.state === "held")))
+    const held = await check()
+    assert.deepEqual([held.key, held.state, held.compose.text], [mail.key, "held", changed.text])
+    const commits = frames("mail.commit")
+    assert.equal(commits.length, 1)
+    assert.notEqual(commits[0].permit, paused.permit)
+    assert.equal(commits[0].compose.text, changed.text)
+    assert.equal(frames("mail.outbox.clear").length, 0)
+  } finally {
+    mac.send = send
+    if ((await check())?.state === "held") await mac.ask({ type: "mail.unsend", key: mail.key })
+  }
+  assert.equal(rig.services.calls.slice(calls).some((c) => /GMAIL_(SEND|REPLY|DELETE|UPDATE_DRAFT|CREATE_EMAIL_DRAFT)/.test(c.tool)), false)
+})

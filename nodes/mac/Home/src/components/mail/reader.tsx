@@ -160,7 +160,7 @@ function Conversation({ thread, row, drafting, asks }: { thread: MailThread; row
   const key = mailKey(thread)
   const mine = accounts.flatMap((account) => account.address?.toLowerCase() ?? [])
   const messages = thread.messages.filter((message) => message.draft === undefined)
-  const drafts = thread.messages.filter((message) => message.draft !== undefined && message.draft !== composer?.draft && !outbox.some((out) => out.compose?.draft === message.draft))
+  const drafts = thread.messages.filter((message) => message.draft !== undefined && message.draft !== composer?.draft && !outbox.some((out) => out.account === thread.account && (out.compose?.draft ?? out.draft) === message.draft))
   const [open, setOpen] = useState(() => shownAtFirst(messages))
   const [all, setAll] = useState(false)
   const newest = messages.at(-1)?.id

@@ -6,7 +6,7 @@ import type { FeedItem, KeptBase, ReplyBase } from "./types"
 import type { Words } from "./words"
 
 type Shown = Pick<RemyState, "features" | "feed" | "mail" | "foundMail" | "replyEdits" | "replyBases">
-type Reply = { item: string; text: string } & ReplyBase
+type Reply = { item: string; text: string; retry?: true } & ReplyBase
 
 /** What this needs of the rest of Home. */
 interface Home {
@@ -129,7 +129,7 @@ export class HomeReplies {
         continue
       }
       const its = await this.desk?.writing.press(composer.key, item)
-      if (its) pressed.push({ item: reply.item, text: reply.text, key: its.key, ...(its.base && { over: its.base }) } as unknown as T)
+      if (its) pressed.push({ item: reply.item, text: reply.text, key: its.key, ...(reply.retry && { retry: true }), ...(its.base && { over: its.base }) } as unknown as T)
       if (its?.text.trim() === reply.text) continue
       this.release(pressed)
       return

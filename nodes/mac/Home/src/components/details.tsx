@@ -134,6 +134,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   /** Older mail that only a search found is never listed on Home, so there is nothing to teach about it. */
   const searched = !listed && foundMail.some((row) => row.id === item.id)
   const replyable = (item.kind === "reply" && (answerable(item) || !reviewMail(item) || replyEdits[item.id] !== undefined)) || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
+  const maybeSent = client.maybeSent(item)
   const replyExpected = item.reply_expected !== false
   const [held, setHeld] = useState<string>()
   if (!open && held !== undefined) setHeld(undefined)
@@ -161,7 +162,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   }
   const name = app?.name ?? appName(item.app)
   const send = async () => {
-    const result = await client.sendReplies([{ item: item.id, text: text.trim(), ...base }], target)
+    const result = await client.sendReplies([{ item: item.id, text: text.trim(), ...base, ...(item.app === "gmail" && maybeSent && { retry: true as const }) }], target)
     if (result?.sent?.includes(item.id)) closeDetail(detail)
   }
   const draft = async () => {
@@ -186,7 +187,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
       info={item.why}
       footer={stale.feed !== undefined ? <StaleLine parts={["feed"]} /> : !unavailable && (
         <>
-          {replyable && item.maybe_sent ? (
+          {replyable && maybeSent ? (
             <>
               <Button size="sm" className="rounded-full px-3.5" onClick={openApp}>Check in {name} <ArrowUpRight /></Button>
               <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={!text.trim() || behind || sending} onClick={send}>{sending ? "Sending…" : "Send anyway"}</Button>
@@ -197,7 +198,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
           : item.kind === "invite" ? (
             <Button variant="primary" size="sm" className="rounded-full px-3.5" disabled={sending} onClick={async () => { if (await acceptInvite(client, item)) closeDetail(detail) }}>{sending ? "Accepting…" : "Accept"}</Button>
           ) : null}
-          {!item.maybe_sent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
+          {!maybeSent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
           <More>
             <DropdownMenuItem onSelect={async () => { if (await act("done")) toast("Cleared from Inbox") }}>Mark done</DropdownMenuItem>
             <SnoozeOptions snooze={snooze} />
@@ -248,13 +249,14 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
           {drafting ? (
             <div className="grid min-h-28 place-items-start rounded-card border px-3 py-2.5"><TextShimmer as="span" duration={1.4} className="text-body">Drafting</TextShimmer></div>
           ) : (
-            <DraftBox draft={{ app: item.app, to: from ? [from] : [], text }} text={text} onText={(next) => client.setReplyDraft(item.id, next)} onFocus={() => setHeld((was) => was ?? remysWords(answered, state))} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
+            <DraftBox draft={{ app: item.app, to: from ? [from] : [], text }} text={text} onText={(next) => client.setReplyDraft(item.id, next)} onFocus={() => setHeld((was) => was ?? remysWords(answered, state))} maybeSent={maybeSent} placeholder="Reply" caret={caret} />
           )}
-          {stale.feed === undefined && !unavailable && replyExpected && !drafting && !text && !item.saved_reply && (item.draft || replyEdits[item.id] === undefined) && !item.maybe_sent && (
+          {stale.feed === undefined && !unavailable && replyExpected && !drafting && !text && !item.saved_reply && (item.draft || replyEdits[item.id] === undefined) && !maybeSent && (
             <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" disabled={sending} onClick={draft}>
               <PenLine /> Draft
             </Button>
           )}
+          {item.app === "gmail" && maybeSent && <p role="status" className="mt-2 text-small text-muted-foreground">They could get two copies if you send again.</p>}
           <SavedReply item={item} disabled={sending || stale.feed !== undefined} onLeave={() => closeDetail(detail)} />
         </div>
       )}

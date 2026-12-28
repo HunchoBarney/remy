@@ -4,6 +4,7 @@ import { FRAME_BYTES, jsonBytes } from "./mail-read.ts";
 import type { WrittenDraft } from "./mail-send.ts";
 import type { Sql } from "./memory.ts";
 import { sameReceipt } from "./saved-replies.ts";
+import { replySnapshot, REVIEW_REPLY } from "./reply-checks.ts";
 
 /** A message that couldn't go out within this long of when it was due isn't sent later without him. */
 export const LATE_MS = 3 * 60_000;
@@ -74,6 +75,33 @@ export class MailOutbox {
 
   hasKey(key: string) { return this.row(key) !== undefined; }
 
+  olderReply(compose: MailCompose) {
+    const row = this.row(compose.key), mail = row?.mail;
+    if (row?.state !== "unsure" || !mail?.thread || mail.forward || mail.seen || mail.shown) return;
+    const { approved: _, repeat: __, disputed, ...original } = mail;
+    if (row.account !== compose.account || replySnapshot(original) !== replySnapshot(compose)) throw new Refusal(REVIEW_REPLY);
+    const since = row.tried;
+    return {
+      stamp: [row.at, row.tried],
+      proof: async () => {
+        if (disputed || !since || this.unchecked(row.key)) return false;
+        const copy = await this.courier.sent(original, since).catch(() => undefined);
+        return copy?.thread === mail.thread && !await this.courier.pendingHome?.(original);
+      },
+      confirm: () => {
+        if (JSON.stringify(this.row(row.key)) !== JSON.stringify(row)) throw new Refusal(REVIEW_REPLY);
+        if (!since || this.rivals(original).length || this.unsureFromHome(original.account, mail.thread!, original.to[0], original.text) ||
+            this.sentFromHome(original.account, mail.thread!, original.to[0], original.text, since)) return;
+        this.set(row.key, "sent", undefined, mail.thread);
+      },
+    };
+  }
+
+  undone(key: string, account: string) {
+    const row = this.row(key);
+    return row?.account === account && row.state === "gone" && row.error === UNDONE;
+  }
+
   /** Which of these keys are used up: their message went or was dealt with, so there's nothing left to send. One he took back isn't: its words are still his. */
   spent(keys: unknown): string[] {
     return Array.isArray(keys) ? keys.slice(0, KEYS_MAX).filter((key) => {
@@ -85,11 +113,12 @@ export class MailOutbox {
   /** Everything in it, newest first. What he wrote is left out of the older ones, marked `more`, when all of it is too big for one answer. */
   items(): MailOut[] {
     const items = this.whole();
-    let left = FRAME_BYTES - jsonBytes(items.map(({ compose: _, ...item }) => item));
+    const compact = ({ compose, ...item }: MailOut) => compose ? { ...item, more: true as const, draft: compose.draft } : item;
+    let left = FRAME_BYTES - jsonBytes(items.map(compact));
     return items.map(({ compose, ...item }) => {
       if (!compose) return item;
       left -= jsonBytes(compose);
-      return left > 0 ? { ...item, compose } : { ...item, more: true };
+      return left > 0 ? { ...item, compose } : compact({ ...item, compose });
     });
   }
 
@@ -101,20 +130,21 @@ export class MailOutbox {
   }
 
   /** Where a reply of his in this conversation is: one Gmail doesn't have for sure, or one it just got since the email from `asked`. */
-  replying(account: string, thread: string, asked: number): MailOut["state"] | "home" | undefined {
+  replying(account: string, thread: string, asked: number, key?: string): MailOut["state"] | "home" | undefined {
     if (this.fromHome.has(`${account}:${thread}`)) return "home";
     const states = this.rows().flatMap((row) => row.account === account && row.mail?.thread === thread && !row.mail.forward && row.state !== "gone"
+      && !(key && key !== row.key && row.state === "unsure" && row.tried === undefined && this.unchecked(row.key))
       && (row.state !== "sent" || row.at > Math.max(asked, this.now() - JUST_SENT_MS)) ? [row.state] : []);
-    return states.find((state) => state !== "sent") ?? states[0];
+    return states.find((state) => state === "sending" || state === "held") ?? states.find((state) => state === "unsure") ?? states.find((state) => state !== "sent") ?? states[0];
   }
 
   /** Home is sending a reply in this conversation, saved as `draft` if he wrote it in Mail, so nothing else can until it's settled. Call the answer then, with whether Gmail refused it, or didn't say. */
-  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string, subject?: string, competing = false): (refused: boolean, unsure?: boolean) => void {
+  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string, subject?: string, competing = false, at = this.now()): (refused: boolean, unsure?: boolean) => void {
     const key = `${account}:${thread}`;
     this.fromHome.add(key);
     const id = crypto.randomUUID();
     const prior = this.unsureFromHome(account, thread, person, text);
-    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, account, thread, person.toLowerCase(), text, draft ?? null, this.now(), prior || competing ? 2 : 1);
+    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, account, thread, person.toLowerCase(), text, draft ?? null, at, prior || competing ? 2 : 1);
     return (refused, unsure = false) => {
       this.fromHome.delete(key);
       if (refused) this.sql.exec("DELETE FROM mail_from_home WHERE id = ?", id);
@@ -153,6 +183,11 @@ export class MailOutbox {
     }
   }
 
+
+  sentFromHome(account: string, thread: string, person: string, text: string, after: number): boolean {
+    return this.sql.exec("SELECT text FROM mail_from_home WHERE key IS NULL AND unsure IS NULL AND account = ? AND thread = ? AND person = ? AND at >= ?", account, thread, person.toLowerCase(), after)
+      .toArray().some((row) => sameReceipt(row.text, text));
+  }
 
   /** When Home first sent these words here without Gmail saying whether they went. Call `settle` once Gmail's Sent has told. */
   unsureFromHome(account: string, thread: string, person: string, text: string): { at: number; text: string; disputed: boolean; dispute(): void; settle(went: boolean): void } | undefined {
@@ -223,9 +258,15 @@ export class MailOutbox {
     const now = this.now();
     if (mail.thread && !mail.forward && this.fromHome.has(`${mail.account}:${mail.thread}`)) throw new Refusal("Your reply from Home is already on its way");
     const due = now + Math.min(SEND_HOLD_MAX_MS, Math.max(0, typeof hold === "number" && Number.isFinite(hold) ? hold : SEND_HOLD_MS));
+    if (before?.state === "failed" && before.mail?.thread && !before.mail.forward) {
+      const { approved: _, repeat: __, disputed: ___, ...original } = before.mail;
+      const body = ({ shown: _shown, ...words }: MailCompose) => replySnapshot(words);
+      if (body(original) !== body(mail)) throw new Refusal(REVIEW_REPLY);
+    }
     if (before?.state === "unsure") {
       if (!before.mail) throw new Refusal(NO_ANSWER);
       const { approved: original, repeat: _, disputed: __, ...attempt } = before.mail;
+      if (attempt.thread && !attempt.forward && !attempt.seen && !attempt.shown && (mail.seen || mail.shown)) throw new Refusal(REVIEW_REPLY);
       const envelope = ({ seen: _seen, shown: _shown, draft, opened, ...body }: MailCompose) =>
         JSON.stringify(attempt.thread || attempt.draft ? { ...body, draft, opened } : body);
       if (envelope(attempt) !== envelope(mail)) throw new Refusal(NO_ANSWER);

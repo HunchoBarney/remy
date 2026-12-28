@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { toast } from "sonner"
+import { reviewed } from "./reply-bridge.fixture"
 import contract from "../../../../../brain/src/mail-contract.ts?raw"
 import homeLink from "../../../Sources/Remy/HomeLink.swift?raw"
 import type { MailAnswer, MailChange, MailCompose, MailOut, MailRequest, MailRow, MailThread } from "@/lib/mail"
@@ -28,13 +29,14 @@ const thread = (id: string, account = "work"): MailThread => ({
 })
 const gmail = (...keys: string[]): ConnectedApp => ({ slug: "gmail", name: "Gmail", status: "connected", accounts: keys.map((key) => ({ key, account: key + "@example.com", status: "connected" })) })
 
-function setup(keys = ["work", "home"]) {
+function setup(keys = ["work", "home"], auto = true) {
   const sent: Sent[] = []
-  const desk = new MailDesk((message) => { sent.push(message as Sent) })
-  const home = { connection: "online" as "online" | "offline", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null as HomeRow[] | null, reading: [] as string[] }
+  const accept = reviewed((frame) => desk.receive(frame))
+  const desk: MailDesk = new MailDesk((message) => { sent.push(message as Sent); if (auto) accept(message) })
+  const home = { connection: "online" as "online" | "offline", features: ["gmail.reply.once", "mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null as HomeRow[] | null, reading: [] as string[] }
   const sync = (change: Partial<typeof home> = {}) => desk.sync(Object.assign(home, change))
   sync()
-  const last = <T extends MailRequest["type"]>(type: T) => sent.filter((message): message is Extract<Sent, { type: T }> => message.type === type).at(-1)!
+  const last = <T extends MailRequest["type"]>(type: T) => sent.filter((message): message is Extract<Sent, { type: T }> => message.type === type || (type === "mail.send" && message.type === "mail.commit")).at(-1)!
   const say = (message: MailAnswer | Inbound) => desk.receive(message as Inbound)
   const page = (id: string, account: string, rows: MailRow[], left: number, next?: string) =>
     say({ type: "mail.page", id, page: { account, rows: rows.map((entry) => ({ ...entry, account })), ...(next && { next }) }, left })
@@ -44,7 +46,7 @@ function setup(keys = ["work", "home"]) {
     page(last("mail.list").id, "work", rows, 0, next)
     await flush()
   }
-  return { desk, sent, sync, last, say, page, ids, open, count: (type: string) => sent.filter((message) => message.type === type).length }
+  return { desk, sent, sync, last, say, page, ids, open, count: (type: string) => sent.filter((message) => message.type === type || (type === "mail.send" && message.type === "mail.commit")).length }
 }
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
 
@@ -215,6 +217,7 @@ describe("what Home has heard since a list was read", () => {
     t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks })], 0)
     await flush()
     void t.desk.sendMail({ key: "reply-1", account: "work", to: ["ana@example.com"], subject: "Re: Subject a", text: "Yes", thread: "a" })
+    await flush()
     const out = (state: MailOut["state"]): MailOut => ({ key: "reply-1", account: "work", state, to: ["ana@example.com"], subject: "Re: Subject a", at: NOW, thread: "a" })
     t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out("sending")] })
     await flush()
@@ -233,6 +236,7 @@ describe("what Home has heard since a list was read", () => {
     t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks })], 0)
     await flush()
     void t.desk.sendMail(reply)
+    await flush()
     t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [sent("sending", NOW + 2_000)] })
     await flush()
     t.say({ type: "mail.outbox", items: [sent("sent", NOW + 90_000)] })
@@ -591,6 +595,7 @@ for (const [account, id, revision] of [["work", "v1", "v1"], ["work", "v2", "v1"
   expect(writer.files?.[0].key).toBe(same ? "A" : undefined)
   expect(writer.kept?.[0].id).toBe(same ? undefined : "B")
   t.desk.submit(writer.key)
+  await flush()
   const mail = t.last("mail.send").compose
   expect([mail.account, mail.opened, mail.files?.[0].key, mail.draft_files]).toEqual([account, id, same ? "A" : undefined, same ? undefined : true])
 })
@@ -681,6 +686,7 @@ describe("writing", () => {
     await flush()
     t.desk.composer(t.key, { text: "Mine" })
     t.desk.submit(t.key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ text: "Mine", shown: ["a-1"] })
     t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { thread: "a" })] })
     await flush()
@@ -692,6 +698,7 @@ describe("writing", () => {
     await flush()
     expect(t.desk.snapshot().outbox).toMatchObject([{ state: "failed", compose: { text: "Mine" } }])
     t.desk.sendAgain(t.key)
+    await flush()
     expect(t.count("mail.send")).toBe(2)
     expect(t.last("mail.send").compose).toMatchObject({ key: t.key, text: "Mine", shown: ["a-1", "a-2"] })
   })
@@ -702,6 +709,7 @@ describe("writing", () => {
       const t = await reply()
       t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
       t.desk.submit(t.key)
+      await flush()
       const { compose } = t.last("mail.send")
       t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "failed", { thread: "a", compose })] })
       await flush()
@@ -712,11 +720,13 @@ describe("writing", () => {
       t.desk.sendAgain(t.key)
       t.desk.sendAgain(t.key)
       await flush()
+      await flush()
       expect(t.count("mail.send")).toBe(written ? 1 : 2)
       if (!written) continue
       expect(openMail).toHaveBeenCalledWith({ account: "work", thread: "a" })
       t.desk.go({ account: "work", id: "a" })
       t.desk.sendAgain(t.key)
+      await flush()
       expect(t.last("mail.send").compose).toMatchObject({ key: t.key, text: "Mine", shown: ["a-1", "a-2"] })
       expect(t.count("mail.send")).toBe(2)
     }
@@ -727,6 +737,7 @@ describe("writing", () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
     t.desk.submit(t.key)
+    await flush()
     const { compose, id } = t.last("mail.send")
     expect(compose.shown).toEqual(["a-1"])
     const failed = out(t.key, "failed", { thread: "a", more: true })
@@ -736,6 +747,7 @@ describe("writing", () => {
     t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: newer ? ["a-1", "a-2"] : ["a-1"] } })
     await flush()
     t.desk.sendAgain(t.key)
+    await flush()
     expect(t.count("mail.send")).toBe(1)
     if (newer === "opened later") t.desk.go({ account: "work", id: "a" })
     t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...failed, more: undefined, compose } })
@@ -749,6 +761,7 @@ describe("writing", () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
     t.desk.submit(t.key)
+    await flush()
     const { compose, id } = t.last("mail.send")
     const failed = out(t.key, "failed", { thread: "a", more: true })
     t.say({ type: "mail.outbox", id, items: [failed] })
@@ -757,6 +770,7 @@ describe("writing", () => {
     read(["a-1", "a-2"])
     await flush()
     t.desk.sendAgain(t.key)
+    await flush()
     expect(t.count("mail.send")).toBe(1)
     void t.desk.thread("work", "a", true)
     read(["a-1", "a-2", "a-3"])
@@ -772,6 +786,7 @@ describe("writing", () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
     t.desk.submit(t.key)
+    await flush()
     const { compose } = t.last("mail.send")
     t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "failed", { thread: "a", compose })] })
     await flush()
@@ -781,11 +796,13 @@ describe("writing", () => {
     await flush()
     t.desk.sendAgain(t.key)
     await flush()
+    await flush()
     expect(t.count("mail.send")).toBe(1)
     expect(openMail).toHaveBeenCalledWith({ account: "work", thread: "a" })
     const key = t.desk.answer(t.desk.threadOf({ account: "work", id: "a" }).thread!, "reply")!
     t.desk.composer(key, { text: "Another", shown: ["a-1"] })
     t.desk.submit(key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ shown: ["a-1"] })
   })
 
@@ -793,6 +810,7 @@ describe("writing", () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Mine" })
     t.desk.submit(t.key)
+    await flush()
     expect(t.last("mail.send").compose).not.toHaveProperty("shown")
     void t.desk.sendMail(compose({ key: "k9" }))
     expect(t.last("mail.send").compose).not.toHaveProperty("shown")
@@ -824,6 +842,7 @@ describe("writing", () => {
     t.desk.composer(t.key, { text: "Yes" })
     t.desk.submit(t.key)
     t.desk.submit(t.key)
+    await flush()
     expect(t.count("mail.send")).toBe(1)
     expect(t.writer()).toBeUndefined()
     t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { thread: "a" })] })
@@ -834,6 +853,7 @@ describe("writing", () => {
     expect(t.writer()).toMatchObject({ text: "Yes", kind: "reply" })
     expect(t.writer()!.key).not.toBe(t.key)
     t.desk.submit(t.writer()!.key)
+    await flush()
     expect(t.count("mail.send")).toBe(2)
   })
 
@@ -842,6 +862,7 @@ describe("writing", () => {
       const t = await reply()
       t.desk.composer(t.key, { text: "Yes" })
       t.desk.submit(t.key)
+      await flush()
       const words = t.last("mail.send").compose
       t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { compose: words })] })
       await flush()
@@ -854,6 +875,7 @@ describe("writing", () => {
       expect(t.last("mail.outbox.clear").key).toBe(t.key)
       expect(t.writer()!.key).not.toBe(t.key)
       t.desk.submit(t.writer()!.key)
+      await flush()
       expect(t.count("mail.send")).toBe(2)
     }
   })
@@ -1028,6 +1050,7 @@ describe("files", () => {
     await flush()
     expect(ready(t.writer())).toBe(true)
     t.desk.submit(t.key)
+    await flush()
     expect(t.last("mail.send").compose.files).toEqual([{ key: "k1", name: "Deck.pdf", mime: "application/pdf", size: 10 }, { key: "k2", name: "notes", mime: "text/plain", size: 5 }])
   })
 
@@ -1097,7 +1120,7 @@ describe("files", () => {
 
   it("submits the queued removal while the first upload save is being acknowledged", async () => {
     const t = await reply()
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
     t.desk.attach(t.key, [file("A.pdf")])
     await flush()
@@ -1124,7 +1147,7 @@ describe("files", () => {
 
   for (const bcc of [true, false]) it(`queues an edit to one of two native replies during replacement: bcc ${bcc}`, async () => {
     const t = setup(["work"])
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     const whole = thread("a")
     const draft = { ...whole.messages[0], id: "v0", draft: "d1", labels: ["DRAFT"], text: "Attached", to: [{ name: "", email: "ana@example.com" }] }
     const primary = { ...draft, id: "main", draft: "other", text: "Separate" }
@@ -1166,13 +1189,14 @@ describe("files", () => {
     t.say({ type: "mail.draft", id: next.id, draft: "d2", revision: "v3" })
     await flush()
     t.desk.submit(key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d2", opened: "v3", files: [], ...edit })
     expect(t.count("mail.draft.discard")).toBe(1)
   })
 
   for (const stop of ["remove", "switch"]) it(`abandons an upload while awaiting the first save: ${stop}`, async () => {
     const t = await reply()
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
     t.desk.attach(t.key, [file("A.pdf")])
     await flush()
@@ -1190,7 +1214,7 @@ describe("files", () => {
 
   for (const queued of [true, false, "before B"]) for (const pause of [true, false]) it(`waits for B's key after removing A across CREATE: queued ${queued}, pause ${pause}`, async () => {
     const t = await reply()
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
     t.desk.attach(t.key, [file("A.pdf")])
     await flush()
@@ -1219,13 +1243,14 @@ describe("files", () => {
       await flush()
     }
     t.desk.submit(t.key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", opened: pause ? "v2" : "v1", files: [{ key: "B" }] })
     expect(t.count("mail.draft.discard")).toBe(0)
   })
 
   for (const early of [true, false]) for (const pause of [false, true]) it(`replaces an upload before the next autosave: pause ${pause}, early ${early}`, async () => {
     const t = await reply()
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
     t.desk.attach(t.key, [file("A.pdf")])
     await flush()
@@ -1253,23 +1278,25 @@ describe("files", () => {
       await flush()
     }
     t.desk.submit(t.key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", opened: pause ? "v2" : "v1", files: [{ key: "B" }] })
     expect(t.count("mail.draft.discard")).toBe(0)
   })
 
-  it("carries the reviewed files and incoming IDs on a direct reply", () => {
+  it("carries the reviewed files and incoming IDs on a direct reply", async () => {
     const t = setup(["work"])
     const whole = thread("a")
     const files = [{ id: "one", name: "terms.pdf", mime: "application/pdf", size: 10 }]
     const draft = { ...whole.messages[0], id: "v1", draft: "d1", labels: ["DRAFT"], text: "Attached", to: [{ name: "", email: "ana@example.com" }], files }
     t.desk.resume({ ...whole, seen: ["a1", "a2"], saved: 1, messages: [...whole.messages, draft] }, draft)
     t.desk.submit(Object.keys(t.desk.snapshot().composers)[0])
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", draft_files: true, draft_evidence: files, shown: ["a1", "a2"], opened: "v1" })
   })
 
   for (const action of ["pause", "close", "send"]) it(`keeps the native PDF through a reply save: ${action}`, async () => {
     const t = setup(["work"])
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     const whole = thread("a")
     const files = [{ id: "one", name: "terms.pdf", mime: "application/pdf", size: 10 }]
     const draft = { ...whole.messages[0], id: "v1", draft: "d1", labels: ["DRAFT"], text: "Attached", to: [{ name: "", email: "ana@example.com" }], files }
@@ -1293,7 +1320,7 @@ describe("files", () => {
 
   for (const base of [1, undefined]) for (const action of ["during", "retry", "to", "bcc"]) it(`follows a file-free reply replacement: ${action}, base ${base}`, async () => {
     const t = await reply()
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
     t.desk.attach(t.key, [file("A.pdf")])
     await flush()
@@ -1324,6 +1351,7 @@ describe("files", () => {
     if (action !== "during") {
       t.desk.composer(t.key, { ...edit, touched: true })
       t.desk.submit(t.key)
+      await flush()
     }
     expect(t.count("mail.send")).toBe(1)
     const sent = t.last("mail.send").compose
@@ -1333,7 +1361,7 @@ describe("files", () => {
 
   for (const field of ["to", "bcc"]) for (const pause of [true, false]) it(`edits the secondary recipient after replacing its last upload: ${field}, pause ${pause}`, async () => {
     const t = setup(["work"])
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     const whole = thread("a")
     const draft = { ...whole.messages[0], id: "v0", draft: "d1", labels: ["DRAFT"], text: "Attached", to: [{ name: "", email: "ana@example.com" }] }
     const primary = { ...draft, id: "main", draft: "other", text: "Separate" }
@@ -1365,6 +1393,7 @@ describe("files", () => {
     t.desk.composer(key, { [field]: people, touched: true })
     if (pause) expect((await save("d2", "v3")).compose).toMatchObject({ draft: "d2", opened: "v2", [field]: people })
     t.desk.submit(key)
+    await flush()
     const sent = t.last("mail.send").compose
     expect(sent).toMatchObject({ draft: "d2", opened: pause ? "v3" : "v2", [field]: people, files: [] })
     expect(sent.base).toBeUndefined()
@@ -1510,6 +1539,7 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
     expect(t.count("mail.draft.save")).toBe(saves)
     t.desk.submit(writer().key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d9", draft_files: true, opened: "a-2" })
     expect(t.last("mail.send").compose.files).toBeUndefined()
   })
@@ -1593,6 +1623,7 @@ describe("sending again", () => {
     const t = await stuck("failed", { thread: "a", compose: mail })
     if (undo) {
       await t.desk.sendAgain("k1")
+      await flush()
       expect(t.last("mail.send").compose).toMatchObject(mail)
       t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...t.item, state: "held" }] })
       await flush()
@@ -1610,6 +1641,7 @@ describe("sending again", () => {
     const { t, writer, mail } = await restoreFailed(base, undo)
     t.desk.unattach(writer.key, writer.files![0].id)
     t.desk.submit(writer.key)
+    await flush()
     const sent = t.last("mail.send").compose
     expect(sent).toMatchObject({ key: writer.key, draft: "d1", opened: "v1", thread: "a", text: mail.text, files: [] })
     expect(sent.base).toBe(base)
@@ -1638,6 +1670,7 @@ describe("sending again", () => {
     const people = edit === "to" ? [...writer.to, ...added] : added
     t.desk.composer(writer.key, { [edit]: people, touched: true })
     t.desk.submit(writer.key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ key: writer.key, draft: "d1", opened: "v1", thread: "a", [edit]: people, files: edit === "cc" ? [] : mail.files })
     expect(t.count("mail.draft.save")).toBe(0)
   })
@@ -1806,7 +1839,404 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
     const from = homeLink.indexOf(name + ": Set<String> = [")
     return new Set([...homeLink.slice(from, homeLink.indexOf("]", from)).matchAll(/"([a-z.]+)"/g)].map((match) => match[1]))
   }
-  expect(sent).toHaveLength(15)
+  expect(sent).toHaveLength(17)
+  expect(sent).toContain("mail.prepare")
+  expect(sent).toContain("mail.commit")
   expect(sent.filter((type) => !set("toBrain").has(type))).toEqual([])
   expect([...set("loads")].filter((type) => type.startsWith("mail.")).sort()).toEqual(["mail.accounts", "mail.body", "mail.file", "mail.list", "mail.outbox", "mail.thread"])
+})
+
+it.each(["older Brain", "Undo", "new session", "bare response"])("does not queue a Gmail reply after %s while preparing", async (change) => {
+  const t = setup(["work"], false)
+  if (change === "older Brain") t.sync({ features: ["mail.v1"] })
+  const mail = { key: "test-undo", account: "work", to: ["ana@example.com"], subject: "Re: Lunch", text: "Yes", thread: "a", shown: ["a-1"] }
+  const pending = t.desk.sendMail(mail)
+  if (change === "older Brain") expect(t.count("mail.prepare")).toBe(0)
+  else {
+    const { id } = t.last("mail.prepare")
+    if (change === "Undo") expect((await t.desk.unsend(mail.key))?.text).toBe(mail.text)
+    if (change === "new session") t.sync({ features: ["gmail.reply.once", "mail.v1"] })
+    t.say({ type: "mail.ready", id, permit: change === "bare response" ? "" : "one" })
+  }
+  await pending
+  expect(t.count("mail.send")).toBe(0)
+  expect(t.count("mail.commit")).toBe(0)
+})
+
+it.each(["same", "changed", "held", "sent", "Undo", "spent"])("a Mail retry sees an outbox refresh during preparation: %s", async (change) => {
+  const t = setup(["work"], false)
+  const compose = { key: "old-failure", account: "work", thread: "a", shown: ["a-1"], text: "Yes", to: ["ana@example.com"], subject: "Re: A" }
+  const old: MailOut = { ...compose, state: "failed", at: NOW - 20, compose, error: "No connection" }
+  const another: MailOut = { ...old, key: "another", thread: "b", state: "sending", compose: undefined }
+  void t.desk.loadOutbox()
+  t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [old] })
+  await flush()
+  void t.desk.sendAgain(old.key)
+  await flush()
+  t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+  await flush()
+  const ready = t.last("mail.prepare")
+  expect(ready.compose.key).toBe(old.key)
+  if (change === "Undo") await t.desk.unsend(old.key)
+  else if (change === "spent") {
+    void t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [another], spent: [old.key] })
+  } else {
+    const current: MailOut = change === "changed" ? { ...old, compose: { ...compose, text: "No" } }
+      : change === "same" ? structuredClone(old) : { ...old, state: change === "sent" ? "sent" : "held" }
+    t.say({ type: "mail.outbox", items: [another, current] })
+  }
+  await flush()
+  t.say({ type: "mail.ready", id: ready.id, permit: "checked" })
+  await flush()
+  expect(t.count("mail.commit")).toBe(change === "same" ? 1 : 0)
+  if (change === "same") {
+    expect(t.last("mail.commit").compose).toEqual(compose)
+    expect(t.desk.snapshot().outbox.map((one) => one.state).sort()).toEqual(["held", "sending"])
+  }
+})
+
+it("can review an unchanged restored reply again after leaving before the Undo key arrives", async () => {
+  const t = setup(["work"], false)
+  await t.open([row("a", 1)])
+  const open = { account: "work", id: "a" }
+  t.desk.go(open)
+  t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: ["a-1"] } })
+  await flush()
+  const compose = { key: "cancelled", account: "work", thread: "a", shown: ["a-1"], text: "Seven?", to: ["ana@example.com"], subject: "Re: Dinner" }
+  const pending = t.desk.sendMail(compose, 10_000, true)
+  expect(t.last("mail.prepare")).toMatchObject({ resume: true })
+  t.desk.go(undefined)
+  t.say({ type: "mail.ready", id: t.last("mail.prepare").id, permit: "old", replacement: "after-undo" })
+  await pending
+  expect(t.count("mail.commit")).toBe(0)
+  expect(t.desk.snapshot().outbox).toMatchObject([{ key: compose.key, state: "failed", error: expect.stringMatching(/Review/) }])
+  t.desk.go(open)
+  await t.desk.sendAgain(compose.key)
+  await flush()
+  expect(t.count("mail.prepare")).toBe(2)
+  expect(t.last("mail.prepare")).toMatchObject({ resume: true, compose })
+  t.say({ type: "mail.ready", id: t.last("mail.prepare").id, permit: "fresh", replacement: "after-undo" })
+  await flush()
+  expect(t.count("mail.commit")).toBe(1)
+  expect(t.last("mail.commit")).toMatchObject({ permit: "fresh", compose: { ...compose, key: "after-undo" } })
+  t.say({ type: "mail.outbox", id: t.last("mail.commit").id, items: [{ ...compose, key: "after-undo", at: NOW, state: "sent" }] })
+  await flush()
+  expect(t.desk.snapshot().outbox).toMatchObject([{ key: "after-undo", state: "sent" }])
+})
+
+it.each(["same", "again", "changed", "Undo", "sent", "missing"])("a retry checks its exact body again when the list abbreviates it: %s", async (change) => {
+  const t = setup(["work"], false)
+  const meta = { key: "old-failure", account: "work", thread: "a", to: ["ana@example.com"], subject: "Re: A" }
+  const compose = { ...meta, text: "x".repeat(360_000), shown: ["a-1"] }
+  const old: MailOut = { ...meta, state: "failed", at: NOW - 20, more: true, error: "No connection" }
+  const newer: MailOut = { ...old, key: "second-failure", thread: "b", at: NOW - 10, more: undefined, compose: { ...compose, key: "second-failure", thread: "b", text: "y".repeat(360_000) } }
+  const full: MailOut = { ...old, more: undefined, compose }
+  void t.desk.loadOutbox()
+  t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [newer, old] })
+  await flush()
+  void t.desk.sendAgain(old.key)
+  t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: full })
+  await flush()
+  t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+  await flush()
+  const ready = t.last("mail.prepare")
+  expect(ready.compose.text.length).toBe(360_000)
+  const moving: MailOut = { ...meta, key: "third-mail", state: "sending", at: NOW, thread: "c" }
+  t.say({ type: "mail.outbox", items: [moving, newer, old] })
+  t.say({ type: "mail.ready", id: ready.id, permit: "once" })
+  await flush()
+  expect(t.count("mail.commit")).toBe(0)
+  expect(t.count("mail.outbox.item")).toBe(2)
+  if (change === "again") {
+    t.say({ type: "mail.outbox", items: [{ ...moving, state: "sent" }, newer, old] })
+    t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: full })
+    await flush()
+    expect(t.count("mail.commit")).toBe(0)
+    expect(t.count("mail.outbox.item")).toBe(3)
+  }
+  const id = t.last("mail.outbox.item").id
+  if (change === "Undo") await t.desk.unsend(old.key)
+  if (change === "sent") t.say({ type: "mail.outbox", items: [moving, newer, { ...old, state: "sent", more: undefined }] })
+  if (change === "missing") t.say({ type: "error", id, error: "Check this message again" })
+  else t.say({ type: "mail.outbox.item", id, item: change === "changed" ? { ...full, compose: { ...compose, text: "z".repeat(360_000) } } : full })
+  await flush()
+  const unchanged = change === "same" || change === "again"
+  expect(t.count("mail.commit")).toBe(unchanged ? 1 : 0)
+  if (unchanged) expect(t.last("mail.commit").compose).toEqual(compose)
+  const item = t.desk.snapshot().outbox.find((one) => one.key === old.key)
+  expect(item?.state).toBe(unchanged ? "held" : change === "Undo" ? undefined : change === "sent" ? "sent" : "failed")
+  if (change === "changed" || change === "missing") expect(item?.error).toMatch(/review|check/i)
+  if (change === "changed" || change === "missing") {
+    const next = change === "changed" ? { ...full, compose: { ...compose, text: "z".repeat(360_000) } } : full
+    const answer = async () => {
+      await flush()
+      t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+      await flush()
+      t.say({ type: "mail.ready", id: t.last("mail.prepare").id, permit: "another" })
+      await flush()
+    }
+    void t.desk.sendAgain(old.key)
+    await answer()
+    expect(t.count("mail.commit")).toBe(0)
+    expect(t.count("mail.outbox.item")).toBe(3)
+    if (change === "missing") {
+      t.say({ type: "error", id: t.last("mail.outbox.item").id, error: "Still unavailable" })
+      await flush()
+      expect(t.desk.snapshot().outbox.find((one) => one.key === old.key)).toMatchObject({ state: "failed", more: true })
+      void t.desk.sendAgain(old.key)
+      await answer()
+      expect(t.count("mail.commit")).toBe(0)
+      expect(t.count("mail.outbox.item")).toBe(4)
+    }
+    t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: next })
+    await flush()
+    if (change === "changed") {
+      expect(t.count("mail.prepare")).toBe(1)
+      expect(t.desk.snapshot().outbox.find((one) => one.key === old.key)).toEqual(next)
+      void t.desk.sendAgain(old.key)
+    }
+    await answer()
+    expect(t.count("mail.commit")).toBe(1)
+    expect(t.last("mail.commit")).toMatchObject({ compose: next.compose, permit: "another" })
+    expect(t.count("mail.unsend") + t.count("mail.outbox.clear")).toBe(0)
+  }
+})
+
+it.each(["Undo", "back", "compact", "other body", "other receipt", "other hydration", "other state"])("keeps the failed server reply through another review: %s", async (change) => {
+  const t = setup(["work"], false)
+  const meta = { key: "retry-words", account: "work", thread: "a", to: ["ana@example.com"], subject: "Re: A" }
+  const compose = { ...meta, draft: "d1", opened: "v1", base: 42, text: "Yes", shown: ["a-1"] }
+  const full: MailOut = { ...meta, state: "failed", at: NOW - 20, compose, error: "Refused" }
+  const compact: MailOut = { ...full, more: true, compose: undefined }
+  const other: MailOut = { ...meta, key: "another", thread: "b", state: "sending", at: NOW }
+  const push = (item: MailOut) => t.say({ type: "mail.outbox", items: [other, structuredClone(item)] })
+  const list = async (item: MailOut) => {
+    void t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [item] })
+    await flush()
+  }
+  const ready = async (permit: string) => {
+    t.say({ type: "mail.ready", id: t.last("mail.prepare").id, permit })
+    await flush()
+  }
+  const click = () => { void t.desk.sendAgain(meta.key) }
+  const read = async () => {
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: ["a-1"] } })
+    await flush()
+  }
+  const hydrate = async (item = full) => {
+    t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item })
+    await flush()
+  }
+  if (change === "back") {
+    await t.open([row("a", 1)])
+    const view = { account: "work", id: "a" }
+    t.desk.go(view)
+    await read()
+    await list(full)
+    click()
+    t.desk.go(undefined)
+    await ready("abandoned")
+    expect(t.count("mail.commit")).toBe(0)
+    expect(t.desk.snapshot().outbox[0].error).toMatch(/Review/)
+    t.desk.go(view)
+    click()
+    expect(t.count("mail.prepare")).toBe(2)
+    push(full)
+    await ready("fresh")
+  } else if (change === "Undo") {
+    await list(full)
+    click()
+    await read()
+    const action = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { label: string; onClick(): void }
+    expect(action.label).toBe("Undo")
+    action.onClick()
+    await flush()
+    await ready("cancelled")
+    expect(t.count("mail.commit") + t.count("mail.unsend") + t.count("mail.outbox.clear")).toBe(0)
+    expect(Object.values(t.desk.snapshot().composers)).toEqual([])
+    expect(t.desk.snapshot().outbox).toEqual([full])
+    await list(full)
+    t.desk.go({ account: "work", id: "a" })
+    await read()
+    expect(Object.values(t.desk.snapshot().composers)).toEqual([])
+    expect(t.desk.snapshot().outbox).toEqual([full])
+    click()
+    await ready("fresh")
+  } else {
+    await list(compact)
+    click()
+    push(compact)
+    await hydrate(change === "other hydration" ? { ...full, at: NOW } : full)
+    if (change === "other hydration") {
+      expect(t.count("mail.thread") + t.count("mail.prepare")).toBe(0)
+      return
+    }
+    push(change === "other receipt" ? { ...compact, at: NOW } : change === "other state" ? { ...compact, state: "unsure" } : compact)
+    await read()
+    if (change === "other receipt" || change === "other state") {
+      expect(t.count("mail.prepare")).toBe(0)
+      return
+    }
+    expect(t.count("mail.prepare")).toBe(1)
+    push(compact)
+    await ready("fresh")
+    expect(t.count("mail.commit")).toBe(0)
+    expect(t.count("mail.outbox.item")).toBe(2)
+    await hydrate(change === "other body" ? { ...full, compose: { ...compose, text: "No" } } : full)
+    if (change === "other body") {
+      expect(t.count("mail.commit")).toBe(0)
+      return
+    }
+  }
+  expect(t.count("mail.commit")).toBe(1)
+  expect(t.last("mail.commit")).toMatchObject({ compose, permit: "fresh" })
+  expect(t.last("mail.commit").retry).toBeUndefined()
+  const delivered: MailOut = { ...meta, at: NOW, state: "sent" }
+  t.say({ type: "mail.outbox", id: t.last("mail.commit").id, items: [delivered] })
+  await flush()
+  await list(delivered)
+  click()
+  expect(t.count("mail.commit")).toBe(1)
+  expect(t.desk.snapshot().outbox).toEqual([delivered])
+  expect(Object.values(t.desk.snapshot().composers)).toEqual([])
+})
+
+it.each(["full", "compact", "changed", "removed", "lost", "failed"])("reviewing a reply from before Mail tracked incoming IDs: %s", async (mode) => {
+  const t = setup(["work"], false)
+  const meta = { key: "older-key", account: "work", thread: "a", to: ["ana@example.com"], subject: "Re: A" }
+  const compose = { ...meta, text: "Friday", draft: "d1", opened: "v1", base: 43 }
+  const row: MailOut = { ...meta, compose, at: NOW - 10, state: mode === "failed" ? "failed" : "unsure" }
+  const compact: MailOut = { ...row, compose: undefined, draft: "d1", more: true }
+  void t.desk.loadOutbox()
+  t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [mode === "compact" ? compact : row] })
+  await flush()
+  t.desk.go({ account: "work", id: "a" })
+  t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: ["a1", "a2"] } })
+  await flush()
+  if (mode !== "failed") {
+    t.desk.reopen(row.key)
+    if (mode === "compact") t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: row })
+    await flush()
+    expect(t.desk.snapshot().outbox).toEqual([row])
+    expect(t.desk.snapshot().composers).toEqual({})
+    expect(t.count("mail.prepare")).toBe(0)
+  }
+  void t.desk.sendAgain(row.key)
+  await flush()
+  const ready = t.last("mail.prepare")
+  const expected = mode === "failed" ? { ...compose, shown: ["a1", "a2"] } : compose
+  expect(ready.compose).toEqual(expected)
+  if (mode !== "failed") {
+    expect(ready.retry).toBe(true)
+    expect(t.desk.snapshot().outbox).toEqual([row])
+  }
+  if (mode === "changed") t.say({ type: "mail.outbox", items: [{ ...row, compose: { ...compose, text: "Tuesday" } }] })
+  if (mode === "removed") t.say({ type: "mail.outbox", items: [] })
+  if (mode === "lost") t.sync({ features: ["mail.v1"] })
+  t.say({ type: "mail.ready", id: ready.id, permit: "once" })
+  await flush()
+  const commit = ["failed", "full", "compact"].includes(mode)
+  expect(t.count("mail.commit")).toBe(commit ? 1 : 0)
+  if (commit) {
+    const request = t.last("mail.commit")
+    expect(request.compose).toEqual(expected)
+    expect(request.permit).toBe("once")
+    expect(request.hold).toBe(mode === "failed" ? 8000 : 0)
+    t.say({ type: "mail.outbox", id: request.id, items: [row] })
+    await flush()
+    expect(t.desk.snapshot().outbox).toEqual([row])
+  }
+  expect(t.sent.filter(({ type }) => ["mail.outbox.clear", "mail.send", "mail.draft.discard", "mail.unsend"].includes(type))).toEqual([])
+})
+
+it.each(["again", "late", "removal", "refresh", "Open", "prepare error", "commit error", "Undo", "timeout", "changed", "full during read"])("a failed check stays unverified until a live body is reviewed: %s", async (mode) => {
+  const t = setup(["work"], false)
+  const meta = { key: "retry-verify", account: "work", thread: "a", subject: "Re: Lunch", to: ["ana@example.com"] }
+  const compose = { ...meta, text: "Friday", draft: "d1", opened: "v1", base: 41, shown: ["a1"] }
+  const old: MailOut = { ...meta, compose, state: "failed", error: "Refused", at: NOW - 80 }
+  const compact: MailOut = { ...old, more: true, draft: "d1", compose: undefined }
+  const changed = { ...old, compose: { ...compose, text: "Monday" } }
+  const push = (items: MailOut[]) => t.say({ type: "mail.outbox", items })
+  const view = { account: "work", id: "a" }
+  const click = () => { void t.desk.sendAgain(old.key) }
+  const ready = async (permit: string) => {
+    t.say({ type: "mail.ready", id: t.last("mail.prepare").id, permit })
+    await flush()
+  }
+  void t.desk.loadOutbox()
+  t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [old] })
+  await flush()
+  t.desk.go(view)
+  t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: ["a1", "a2"] } })
+  await flush()
+  click()
+  if (mode !== "commit error") push([compact])
+  if (mode === "prepare error") {
+    t.say({ type: "error", id: t.last("mail.prepare").id, error: "Review again" })
+    await flush()
+  } else {
+    await ready("first")
+    if (mode === "commit error") t.say({ type: "error", id: t.last("mail.commit").id, error: "Review again" })
+    else {
+      const id = t.last("mail.outbox.item").id
+      if (mode === "full during read") push([old])
+      if (mode === "timeout") await vi.advanceTimersByTimeAsync(16_000)
+      else if (mode === "changed") t.say({ type: "mail.outbox.item", id, item: changed })
+      else t.say({ type: "error", id, error: "Unavailable" })
+      if (mode === "late" || mode === "timeout") t.say({ type: "mail.outbox.item", id, item: old })
+    }
+    await flush()
+  }
+  const unverified = () => {
+    expect(t.desk.snapshot().outbox).toMatchObject([{ ...meta, at: old.at, state: "failed", compose, more: true }])
+    expect(t.count("mail.commit")).toBe(Number(mode === "commit error"))
+    expect(t.count("mail.outbox.clear") + t.count("mail.unsend")).toBe(0)
+    expect(t.desk.snapshot().composers).toEqual({})
+  }
+  unverified()
+  if (mode === "refresh") {
+    t.desk.go(undefined)
+    push([compact])
+    t.desk.go(view)
+    unverified()
+  }
+  const count = t.count("mail.outbox.item")
+  if (mode === "Open") t.desk.reopen(old.key)
+  else click()
+  expect(t.count("mail.outbox.item")).toBe(count + 1)
+  const read = t.last("mail.outbox.item")
+  if (mode === "removal") push([])
+  if (mode === "again") {
+    t.say({ type: "error", id: read.id, error: "No answer" })
+    await flush()
+    unverified()
+    click()
+    expect(t.count("mail.outbox.item")).toBe(count + 2)
+  }
+  t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: mode === "Undo" ? old : changed })
+  await flush()
+  if (mode === "removal") {
+    expect(t.desk.snapshot().outbox).toEqual([])
+    expect(t.count("mail.prepare")).toBe(1)
+    return
+  }
+  if (mode === "Undo") {
+    expect(t.count("mail.prepare")).toBe(2)
+    push([compact])
+    await t.desk.takeBack(old.key)
+    await ready("late")
+    unverified()
+    click()
+    t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: changed })
+    await flush()
+  }
+  expect(t.desk.snapshot().outbox).toEqual([changed])
+  expect(t.count("mail.prepare")).toBe(mode === "Undo" ? 2 : 1)
+  expect(t.count("mail.outbox.clear") + t.count("mail.unsend")).toBe(0)
+  click()
+  await ready("reviewed")
+  expect(t.count("mail.commit")).toBe(1 + Number(mode === "commit error"))
+  expect(t.last("mail.commit")).toMatchObject({ compose: { ...changed.compose, shown: ["a1", "a2"] }, permit: "reviewed" })
 })
