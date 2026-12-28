@@ -59,8 +59,31 @@ async function measure(box, stage, enabled) {
   return row
 }
 
-async function openReply(t, width) {
+function delayOffer(rig) {
+  const { messageId } = rig.services.world.gmail.inbox.find((mail) => mail.subject === "Dinner Saturday?")
+  const send = rig.mac.send.bind(rig.mac)
+  const dinner = (offer) => offer.id.endsWith(":" + messageId)
+  const suggestion = {
+    id: "gmail.next:gmail:" + messageId, kind: "offer", title: "Dinner Saturday?", at: Date.now(),
+    mail_actions: [{ kind: "draft_reply", label: "Draft reply" }],
+  }
+  let shown = false
+  rig.mac.send = (message) => {
+    if (message.type === "suggestion" && dinner(message.suggestion)) return
+    if (message.type !== "suggestions") return send(message)
+    const suggestions = message.suggestions.filter((offer) => !dinner(offer))
+    if (shown) suggestions.push(suggestion)
+    send({ ...message, suggestions })
+  }
+  return () => {
+    shown = true
+    send({ type: "suggestion", suggestion })
+  }
+}
+
+async function openReply(t, width, lateOffer = false) {
   const rig = await startRig({ connected: ["gmail"], next: true })
+  const showOffer = lateOffer && delayOffer(rig)
   const flow = width === 1280
   const me = await person(rig, { width, height: flow ? 800 : 686, dark: !flow })
   t.after(async () => { await me.close(); await rig.stop() })
@@ -73,7 +96,7 @@ async function openReply(t, width) {
   const words = box.getByRole("textbox", { name: "Message", exact: true })
   const send = box.getByRole("button", { name: /^Send/ })
   const review = box.getByRole("region", { name: "Gmail reply review" })
-  return { rig, flow, me, page, box, words, send, review }
+  return { rig, flow, me, page, box, words, send, review, showOffer }
 }
 
 for (const width of [1263, 420, 320]) test("Mail reply targets without a recipient at " + width, { timeout: 45_000 }, async (t) => {
@@ -205,7 +228,7 @@ for (const width of [1263, 420, 320, 1280]) test("Mail reply targets while check
 })
 
 for (const width of [1263, 420, 320]) test("Mail reply targets through upload and save at " + width, { timeout: 45_000 }, async (t) => {
-  const { rig, me, box, send, review } = await openReply(t, width)
+  const { rig, me, page, box, send, review, showOffer } = await openReply(t, width, width === 1263)
   const mac = rig.mac, receive = mac.receive.bind(mac)
   const file = Promise.withResolvers(), draft = Promise.withResolvers()
   const hold = holdReviews(mac)
@@ -234,6 +257,14 @@ for (const width of [1263, 420, 320]) test("Mail reply targets through upload an
   await box.getByText("Draft saved", { exact: true }).waitFor()
   const current = await hold()
   await box.getByText("Checking the conversation…").waitFor()
+  if (showOffer) {
+    const offer = page.locator("[data-mail-reader]").getByRole("button", { name: "Draft reply", exact: true })
+    assert.equal(await offer.count(), 0)
+    assert.deepEqual(await measure(box, width + " before-offer", false), uploading)
+    showOffer()
+    await offer.waitFor()
+    console.log(width, "offer", JSON.stringify(await offer.boundingBox()))
+  }
   assert.deepEqual(await measure(box, width + " file-review", false), uploading)
   current.ready()
   await review.waitFor()
