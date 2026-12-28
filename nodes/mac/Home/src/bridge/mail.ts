@@ -3,7 +3,7 @@ import { DRAFT_CHANGED, MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, show
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, missingFile, shownRevision, sourceRecipients, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { composeOf, composerOf, forReview, FILES_MAX, HeldReplies, filesOf, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, savedDraft, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
+import { composeOf, restoredComposer, forReview, FILES_MAX, HeldReplies, filesOf, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, savedDraft, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailCompose, MailFileOut, MailMessage, MailOut, MailRequest, MailThread } from "@/lib/mail"
 import { mailKey } from "@/lib/mail-rows"
 import { subscribeMailFallback } from "@/lib/mail-fallback"
@@ -476,33 +476,17 @@ export class MailDesk extends MailReader {
     const out = this.state.outbox.find((one) => one.key === key)
     if (!out) return
     let compose = this.wordsOf(out, true)
-    let receipt: MailCompose | undefined
-    let stop: (() => void) | undefined
-    if (out.state === "held" && out.compose?.opened && out.compose.opened_people === undefined && out.compose.opened_cc === undefined) {
-      let last = out
-      stop = this.subscribe(() => {
-        const current = this.state.outbox.find((one) => one.key === key)
-        if (!current) return stop?.()
-        if (current === last) return
-        last = current
-        if (this.heldReplies.identical(out, current)) return
-        receipt = this.heldReplies.take(out, current) === current ? current.compose : undefined
-        if (!receipt) stop?.()
-      })
-    }
+    const undo = this.heldReplies.duringUndo(out, this)
     try {
       compose ??= await this.askWords(out, false)
       if (out.more && !compose) return
-      const { items = [] } = await this.ask({ type: "mail.unsend", key }, "mail.outbox", stop ? () => {
-        stop?.()
-        return true
-      } : undefined)
+      const { items = [] } = await this.ask({ type: "mail.unsend", key }, "mail.outbox", undo?.finish)
       this.local.delete(key)
       this.takeOutbox(items)
       if (items.some((item) => item.key === key && item.state !== "failed")) throw new MailError("Already sent", "answer")
-      return items.some((item) => item.key === key) ? compose : receipt ?? compose
+      return items.some((item) => item.key === key) ? compose : undo?.receipt ?? compose
     } catch (error) {
-      stop?.()
+      undo?.finish()
       const { kind, message } = error as MailError
       if (compose && (kind === "timeout" || kind === "offline")) {
         this.unheard.set(key, compose)
@@ -517,22 +501,8 @@ export class MailDesk extends MailReader {
 
   private restore(compose: MailCompose, key: string, copy = false, review = false) {
     const from = copy ? undefined : this.sentFrom.get(compose.key)
-    if (copy) compose = { ...compose, draft: undefined, opened: undefined, draft_files: undefined, opened_cc: undefined, opened_people: undefined, opened_uploads: undefined, opened_files: undefined, opened_kept: undefined, updated_from: undefined, base: undefined }
     this.sentFrom.delete(compose.key)
-    const composer: Composer = from ? { ...from, key, opened: compose.opened ?? from.opened, shown: compose.shown ?? from.shown, draft: compose.draft ?? from.draft, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
-    if (copy && review) composer.touched = false
-    if (compose.thread && !compose.forward && (compose.draft || compose.base)) {
-      const sameSave = !review && !compose.opened && compose.base !== undefined && from?.base === compose.base && from.draft === compose.draft && from.account === compose.account && from.thread === compose.thread
-      if (!sameSave && (review || !from || from.draft !== compose.draft || (from.base ?? 0) <= (compose.base ?? 0))) {
-        composer.reviewed = undefined
-        composer.discardOnly = undefined
-        composer.opened = compose.opened
-        if (composer.sourceFiles?.id !== compose.opened) composer.sourceFiles = compose.opened && compose.opened_files ? { id: compose.opened, count: compose.opened_files, ...(compose.opened_uploads && { original: compose.opened_uploads }) } : undefined
-        if (composer.sourceRecipients?.id !== compose.opened) composer.sourceRecipients = compose.opened && (compose.opened_cc !== undefined || compose.opened_people !== undefined) ? { id: compose.opened, cc: compose.opened_cc, people: compose.opened_people } : undefined
-        composer.base = compose.base
-      }
-      if (review) composer.other = { version: 0, fresh: true }
-    }
+    const composer = restoredComposer(compose, key, from, copy, review)
     if (composer.thread && !composer.card) for (const other of Object.values(this.state.composers)) if (!other.card && other.thread === composer.thread && other.account === composer.account) this.close(other.key)
     this.composer(key, composer)
     if (composer.thread && !composer.card) openMail({ account: composer.account, thread: composer.thread })

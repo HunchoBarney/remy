@@ -1,4 +1,4 @@
-import type { Composer } from "@/bridge/mail"
+import type { Composer, MailDesk } from "@/bridge/mail"
 import type { MailAddress, MailCompose, MailMessage, MailOut, MailThread, MailUpload } from "./mail"
 
 const ADDRESS = /^[^\s@<>,;"]+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[\p{L}]{2,}$/u
@@ -117,7 +117,26 @@ const snapshot = (value: MailCompose | MailOut) => JSON.stringify(value, (_, par
 export class HeldReplies {
   private acknowledged = new WeakSet<MailOut>()
 
-  identical(item: MailOut, other: MailOut) {
+  duringUndo(out: MailOut, desk: Pick<MailDesk, "subscribe" | "snapshot">) {
+    if (out.state !== "held" || out.more || !out.compose?.opened || out.compose.opened_people !== undefined || out.compose.opened_cc !== undefined) return
+    let last = out
+    let receipt: MailCompose | undefined
+    const stop = desk.subscribe(() => {
+      const current = desk.snapshot().outbox.find((one) => one.key === out.key)
+      if (!current) return stop()
+      if (current === last) return
+      last = current
+      if (this.identical(out, current)) return
+      receipt = this.take(out, current) === current ? current.compose : undefined
+      if (!receipt) stop()
+    })
+    return {
+      finish: () => { stop(); return true },
+      get receipt() { return receipt },
+    }
+  }
+
+  private identical(item: MailOut, other: MailOut) {
     return snapshot(item) === snapshot(other)
   }
 
@@ -138,6 +157,25 @@ export class HeldReplies {
       ? { ...was.compose, opened_people: undefined, opened_cc: undefined } : was.compose
     return this.identical(item, { ...was, compose }) ? was : item
   }
+}
+
+export function restoredComposer(compose: MailCompose, key: string, from: Composer | undefined, copy: boolean, review: boolean) {
+  if (copy) compose = { ...compose, draft: undefined, opened: undefined, draft_files: undefined, opened_cc: undefined, opened_people: undefined, opened_uploads: undefined, opened_files: undefined, opened_kept: undefined, updated_from: undefined, base: undefined }
+  const composer: Composer = from ? { ...from, key, opened: compose.opened ?? from.opened, shown: compose.shown ?? from.shown, draft: compose.draft ?? from.draft, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
+  if (copy && review) composer.touched = false
+  if (compose.thread && !compose.forward && (compose.draft || compose.base)) {
+    const sameSave = !review && !compose.opened && compose.base !== undefined && from?.base === compose.base && from.draft === compose.draft && from.account === compose.account && from.thread === compose.thread
+    if (!sameSave && (review || !from || from.draft !== compose.draft || (from.base ?? 0) <= (compose.base ?? 0))) {
+      composer.reviewed = undefined
+      composer.discardOnly = undefined
+      composer.opened = compose.opened
+      if (composer.sourceFiles?.id !== compose.opened) composer.sourceFiles = compose.opened && compose.opened_files ? { id: compose.opened, count: compose.opened_files, ...(compose.opened_uploads && { original: compose.opened_uploads }) } : undefined
+      if (composer.sourceRecipients?.id !== compose.opened) composer.sourceRecipients = compose.opened && (compose.opened_cc !== undefined || compose.opened_people !== undefined) ? { id: compose.opened, cc: compose.opened_cc, people: compose.opened_people } : undefined
+      composer.base = compose.base
+    }
+    if (review) composer.other = { version: 0, fresh: true }
+  }
+  return composer
 }
 
 export function forReview(composer: Composer, key: string) {
