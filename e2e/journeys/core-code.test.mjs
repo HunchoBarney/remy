@@ -631,7 +631,7 @@ test("a task shows an unconfirmed file removal after reopening until the compute
 
 test("Create shows a local queue and sends only a review of the selected turns", () => waitingOnMac(false))
 test("Create keeps the local queue until a replacement model and Retry are chosen separately", () => waitingOnMac(true))
-for (let i = 2; i <= 7; i++) test("Create fresh trial " + i, () => waitingOnMac(true, i))
+for (let i = 2; i <= 9; i++) test("Create fresh trial " + i, () => waitingOnMac(true, i))
 
 async function waitingOnMac(replace, trial = 1) {
   const who = await person(rig, { width: 1263, height: 686, dark: true })
@@ -753,7 +753,7 @@ async function waitingOnMac(replace, trial = 1) {
     assert.ok(await retry.isDisabled())
     assert.deepEqual(await review.locator("li span").allTextContents(), [held, "And this."])
     assert.deepEqual(await pick.locator("option").allTextContents(), ["Choose a model", "Original model"])
-    if (trial >= 4) await pick.click()
+    if (trial === 9) await pick.click()
     await pick.selectOption("m")
     assert.equal(await pick.inputValue(), "m")
     const presses = () => rig.mac.pageFrames.slice(from).flatMap(({ message }) => ["thread.send", "thread.retry"].includes(message.command?.op) ? [message.command] : [])
