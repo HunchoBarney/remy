@@ -47,7 +47,7 @@ export const unansweredAt = (row: MailRow, now = clock(), fallback = false) =>
 export const unanswered = (row: MailRow) => unansweredAt(row)
 
 const APPROVAL_REQUEST = /\bneed your (?:ok|approval|decision)\b/i
-const asksInSubject = (title: string) => title.trimEnd().endsWith("?") || APPROVAL_REQUEST.test(title)
+const asksInSubject = (title: string) => /(?:^|\s)(?!\S*:\/\/)\S*\?(?=\s|$)/.test(title) || APPROVAL_REQUEST.test(title)
 const asksInPreview = (snippet = "") => APPROVAL_REQUEST.test(snippet)
   || /(?:^|[.!?:,]\s+)(?:are|can|could|did|do|does|have|how|is|should|what|when|where|which|who|why|will|would)\b[^.!?]*\?(?=\s|$)/i.test(snippet)
 

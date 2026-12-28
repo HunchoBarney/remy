@@ -141,6 +141,30 @@ test("Home recognizes a question in the middle of a visible preview", () => {
   expect(homeDecision(item, undefined, false, now + MAIL_FALLBACK_MS)).toBe("possible")
 })
 
+test.each(["4 pm or 5 pm? Please choose by noon", "Can we move the call? The agenda is attached"])(
+  "Home keeps a question with follow-up text in the feed subject until Mail gives a verdict (%s)", (title) => {
+    const item: FeedItem = { id: "gmail:hash:meeting", connection_key: "conn", app: "gmail", kind: "reply", title, at: now, reply_expected: null }
+    const late: HomeMailRow = { ...item, title: "Friday reservation", mail_kind: "person", matters: true }
+    const grace = now + MAIL_FALLBACK_MS
+    expect(homeDecision(item, undefined, false, now)).toBe("pending")
+    expect(homeDecision(item, undefined, false, grace - 1)).toBe("pending")
+    expect(homeDecision(item, undefined, false, grace)).toBe("possible")
+    expect(homeDecision(item, undefined, false, grace + 10_000)).toBe("possible")
+    expect(homeDecision(item, late, false, grace + 10_000)).toBe("possible")
+    expect(homeDecision(item, { ...late, reply_expected: true }, false, grace + 10_000)).toBe("show")
+    expect(homeDecision(item, { ...late, reply_expected: false }, false, grace + 10_000)).toBe("hide")
+    expect(homeDecision(item, { ...late, mail_kind: "newsletter" }, false, grace + 10_000)).toBe("hide")
+  },
+)
+
+test.each([
+  "FYI: The room map https://example.com/map?room=4 is posted",
+  "FYI: The room map https://example.com/map? is posted",
+])("Home does not mistake a URL in the subject for a question (%s)", (title) => {
+  const item: FeedItem = { id: "gmail:hash:map", connection_key: "conn", app: "gmail", kind: "reply", title, at: now, reply_expected: null }
+  expect(homeDecision(item, undefined, false, now + MAIL_FALLBACK_MS)).toBe("hide")
+})
+
 test("Home and Mail share the fallback grace key across mailbox hashes", () => {
   const item: FeedItem = { id: "gmail:hash:maya", connection_key: "conn", app: "gmail", kind: "reply", title: "Hi", at: now, reply_expected: null }
   const mail: HomeMailRow = { ...item, mail_kind: "person", matters: true, asks: true }

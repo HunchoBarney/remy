@@ -265,17 +265,21 @@ it.each(["feed first", "mail first"])("counts only the urgent question after gra
   }
 })
 
-it.each(["approval without Mail", "preview without Mail", "preview with Mail"])("uses visible evidence after grace until Mail gives a verdict (%s)", async (scenario) => {
+it.each([
+  { scenario: "approval without Mail", title: "Contract redlines, need your OK" },
+  { scenario: "preview without Mail", title: "Christmas Eve", preview: true },
+  { scenario: "preview with Mail", title: "Christmas Eve", preview: true, withMail: true },
+  { scenario: "subject with follow-up text on Home", title: "4 pm or 5 pm? Please choose by noon", lateTitle: "Friday reservation" },
+  { scenario: "subject with follow-up text on Needs you", title: "4 pm or 5 pm? Please choose by noon", lateTitle: "Friday reservation", page: "needs" },
+])("uses visible evidence after grace until Mail gives a verdict ($scenario)", async ({ title, preview, withMail, lateTitle, page }) => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
   resetMailFallback()
   try {
-    const preview = scenario !== "approval without Mail"
-    const withMail = scenario === "preview with Mail"
-    const item = mail(64, { id: "gmail:a:decision", connection_key: "conn", title: preview ? "Christmas Eve" : "Contract redlines, need your OK", snippet: preview ? "Are you still coming for Christmas Eve? Dad wants to know if you're bringing the pie. Call" : undefined, reply_expected: null })
+    const item = mail(64, { id: "gmail:a:decision", connection_key: "conn", title, snippet: preview ? "Are you still coming for Christmas Eve? Dad wants to know if you're bringing the pie. Call" : undefined, reply_expected: null })
     const fyi = mail(65, { id: "gmail:a:finished", connection_key: "conn", title: "FYI: Room layout is finalized", reply_expected: null })
-    const row = { ...item, snippet: undefined, mail_kind: "person", matters: true }
+    const row = { ...item, title: lateTitle ?? title, snippet: undefined, mail_kind: "person", matters: true }
     const other = { ...fyi, mail_kind: "person", matters: true }
-    const el = await open(undefined, new MockWork("empty"), gmail)
+    const el = await open(page, new MockWork("empty"), gmail)
     const needs = () => el.querySelector('main section[aria-label="Needs you"]')!
     const decisions = () => [...needs().querySelectorAll("[data-item]")].map((item) => item.getAttribute("data-item"))
     const count = () => [...el.querySelectorAll("[role=navigation] button")].find((item) => item.textContent?.startsWith("Needs you"))!.textContent
