@@ -11,7 +11,7 @@ import { Plans } from "./plans.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, isCallThread, isOpen, neverBegan, NEXT, recordingCall, REMY_AGENT } from "./states.ts";
 import { botProblem, requireRoute, retryFolder, retryPolicy, routeProblem, subscriptionWork } from "./subscription.ts";
 import { dropFolders, expectCoder, expectRepo, folderOn, moveFolders, noCoder, PERSONAL, placeFolder, projectPrefix } from "./project-settings.ts";
-import { planPlace, unavailable } from "./plan-checkout.ts";
+import { pairChanged, planPlace, unavailable } from "./plan-checkout.ts";
 
 export * from "./states.ts";
 export { firstLine };
@@ -335,7 +335,7 @@ export class Work {
     }
     const repo = settled ? thread.workspace!.repo : run.repo;
     const pin = settled ? undefined : thread.pin;
-    const blocked = thread.pin && unavailable(store, thread.pin, run.runner, thread.project);
+    const blocked = thread.pin && (unavailable(store, thread.pin, run.runner, thread.project) ?? pairChanged(store, thread, run));
     if (blocked) return void this.moveRun(run.id, "failed", { reason: blocked });
     const folder = reviewed?.folder ?? pin?.folder ?? folderOn(store, run.runner!, project, repo);
     if (run.retry && reviewed) {
@@ -359,8 +359,8 @@ export class Work {
       op: "start", thread: thread.id, title: run.title, text: this.files.words(run, store.body(run.id)), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access,
       project: project && { id: project.id, name: project.name, repos: repos! }, folder, repo: repo ?? null,
-      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: pin?.head ?? thread.base, issue: run.issue, ...(context ? { context } : {}), ...(files.length ? { files } : {}), parent: run.parent,
-      ...(pin && { pinned: true }), ...(place && { report_checkout: true }),
+      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.pin?.pair ? thread.workspace?.base : pin?.head ?? thread.base, issue: run.issue, ...(context ? { context } : {}), ...(files.length ? { files } : {}), parent: run.parent,
+      ...(pin && { pinned: true, pair: pin.pair }), ...(place && { report_checkout: true }),
     });
   }
 
@@ -377,7 +377,7 @@ export class Work {
     if (this.billing && !start.workspace && run.runner !== BRAIN_RUNNER) {
       const project = thread.project ? this.store.get("project", thread.project) : undefined;
       if (!start.folder || !this.store.need("runner", run.runner!).folders?.some(({ folder }) => folder === start.folder) ||
-          (thread.pin ? !start.pinned || start.folder !== thread.pin.folder || start.base !== thread.pin.head : start.folder !== folderOn(this.store, run.runner!, project, run.repo))) return true;
+          (thread.pin ? !start.pinned || start.folder !== thread.pin.folder || start.base !== thread.pin.head || JSON.stringify(start.pair) !== JSON.stringify(thread.pin.pair) : start.folder !== folderOn(this.store, run.runner!, project, run.repo))) return true;
     }
     return start.agent.instructions !== agent.instructions || (start.access === "write" && !this.mayWrite(this.store.need("thread", run.thread), agent));
   }

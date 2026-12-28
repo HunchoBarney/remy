@@ -19,6 +19,7 @@ import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
 import { applyUncommitted, choosePlace, createWorktree, removeWorktree, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
+import { combinePlanRevisions } from "./planIntegration.ts";
 import { taskCheckout } from "./planCheckout.ts";
 
 export type { Plan };
@@ -340,6 +341,22 @@ export class Harness {
     const offset = params.offset ?? 0;
     if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) return fail("invalid", "offset must be a position in the diff.");
     return this.diffs.read(this.git, this.present(params), text(params.path, "path"), offset);
+  }
+
+  async combine(folder: string, inputs: readonly { workspace: string; run: string; head: string }[]) {
+    const builders = inputs.map(({ workspace, run, head }) => {
+      const command = this.state.command("core:" + run);
+      const task = typeof command?.threadId === "string" && this.task(command.threadId);
+      if (!task || task.commandId !== "core:" + workspace || typeof command?.turnId !== "string" || task.queue?.length || task.sent?.length) {
+        return refuse("unknownBase", "Check both completed tasks in their original folder.");
+      }
+      return { task, checkout: { threadId: task.threadId, turnId: command.turnId, head, folder } };
+    });
+    const result = await combinePlanRevisions(this.git, builders);
+    if (result.folder !== folder || builders.some(({ task }) => this.task(task.threadId)?.turnId !== task.turnId)) {
+      return refuse("unknownBase", "The earlier work changed. Check both tasks before trying again.");
+    }
+    return result.commit;
   }
 
   async checkout(threadId: string) {

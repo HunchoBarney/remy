@@ -437,6 +437,7 @@ export class Adapter extends TurnEngine {
         return stopped === true;
       },
       changes: (threadId) => harness.changes(threadId),
+      combine: (folder, inputs) => harness.combine(folder, inputs),
       checkout: (threadId) => harness.checkout(threadId),
       diff: (threadId) => harness.wholeDiff(threadId),
       step: (threadId, id) => this.call((client) => readStep(client, threadId, id, (text) => this.diagnostics.hide(text)), "Remy couldn't read that on this computer."),

@@ -443,8 +443,15 @@ export class CoreRuns {
         else if (!spec.workspace || at) {
           const prompt = await run.brought.whole(journal.runId, { text: spec.prompt, files: spec.files });
           if (prompt === undefined) continue;
-          if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: prompt, ...choice }, spec, this.link.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
-          else {
+          if (!spec.workspace) {
+            if (spec.pair && !spec.base) {
+              const base = await run.integrated(this.runs);
+              if (!this.mayGo(run)) return;
+              journal.save({ spec: { ...spec, base } });
+            }
+            if (!this.mayGo(run)) return;
+            begin(started, await this.host.begin({ commandId, text: prompt, ...choice }, journal.saved.spec!, this.link.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
+          } else {
             const reviewing = run.review !== undefined || (!spec.prompt && !spec.files?.length);
             const reviewed = (firstWaiting: boolean) => {
               if (!this.mayGo(run)) return;
@@ -1086,6 +1093,10 @@ export class CoreRuns {
       if (!same) run.writing.keep();
       if (run.journal.saved.state !== "queued") return this.link.report(run);
       this.place(run, at);
+      const first = this.runs.get(run.work)?.journal.saved.spec;
+      if (first?.pair && first.base === at.base && (run.work === run.journal.runId || run.resumePiece)) {
+        run.journal.add("step", { title: `Started at ${at.base} from ${first.pair.map(({ head }) => head).join(" and ")}` });
+      }
       run.journal.add("state", { state: "running" });
       this.link.report(run);
     });
@@ -1096,7 +1107,9 @@ export class CoreRuns {
     const run = this.at(threadId);
     if (!run) return undefined;
     const { spec, cut } = run.journal.saved;
-    const ahead = [spec?.instructions && `How to work:\n${spec.instructions}`, spec?.context && `What this work is about:\n${spec.context}`].filter(Boolean).join("\n\n");
+    const first = this.runs.get(run.work)?.journal.saved.spec;
+    const combined = first?.pair && first.base ? `The combined starting commit is ${first.base}.` : "";
+    const ahead = [combined, spec?.instructions && `How to work:\n${spec.instructions}`, spec?.context && `What this work is about:\n${spec.context}`].filter(Boolean).join("\n\n");
     run.telling = ahead;
     const before = [...this.runs.values()].filter((other) => other.work === run.work).findLast(({ journal }) => journal.saved.gave !== undefined)?.journal.saved.gave;
     const room = MESSAGE_CHARS - taken - CUT.length;

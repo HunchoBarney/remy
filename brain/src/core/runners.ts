@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CoreOutbound, PullRequest, Run, Runner, RunnerCommand, RunnerInbound, RunnerOutbound, RunnerReport, Workspace } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import type { Agents } from "./agents.ts";
-import { completedCheckout, unavailable } from "./plan-checkout.ts";
+import { completedCheckout, pairChanged, unavailable } from "./plan-checkout.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, type Work, wordsOf } from "./work.ts";
 
 export const RUNNER = "runner.v1";
@@ -48,7 +48,7 @@ const inbound = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("runner.hello"), name: line, engines: z.array(line).max(20), parallel: z.number().int().min(1).max(64),
     folders: z.array(z.object({ folder: line, name: line, repo: line.optional(), branch: line.optional() })).max(200),
-    merges: on.optional(), pins: on.optional(), receipts: on.optional(), queue_review: on.optional(), queue_continues: on.optional(),
+    merges: on.optional(), pins: on.optional(), plan_pairs: on.optional(), receipts: on.optional(), queue_review: on.optional(), queue_continues: on.optional(),
     codex: z.enum(["managed", "refused", "limited"]).optional(),
     files: on.optional(),
     runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
@@ -170,7 +170,7 @@ export class Runners {
     for (const [run, pending] of reviews) if (pending.runner === runner) reviews.delete(run);
   }
 
-  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs, codex, receipts, queue_review, queue_continues }: Extract<Sent, { type: "runner.hello" }>): void {
+  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, plan_pairs, merges, files, runs, codex, receipts, queue_review, queue_continues }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
     if (!queue_continues || !queue_review || kind !== "mac" || codex !== "managed" || !engines.includes("codex") || !this.sent.has(runner)) this.expireReviews(runner);
     const rechecking = this.checking.delete(runner);
@@ -178,7 +178,7 @@ export class Runners {
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
     this.hub.change((work) => {
-      const about = { kind, name, engines, parallel, folders, pins: kind === "mac" ? pins : undefined, merges: kind === "mac" ? merges : undefined, files, online: true, seen_at: store.now, codex: kind === "mac" && engines.includes("codex") ? codex : undefined };
+      const about = { kind, name, engines, parallel, folders, pins: kind === "mac" ? pins : undefined, plan_pairs: kind === "mac" && pins ? plan_pairs : undefined, merges: kind === "mac" ? merges : undefined, files, online: true, seen_at: store.now, codex: kind === "mac" && engines.includes("codex") ? codex : undefined };
       const known = store.get("runner", runner);
       if (known) store.set("runner", known, about);
       else store.add("runner", { id: runner, ...about });
@@ -188,7 +188,7 @@ export class Runners {
         const start = held.has(run.id) ? undefined : work.unanswered(run);
         if (!run.stopping && !run.merge && (held.get(run.id) || start)) {
           const thread = store.need("thread", run.thread);
-          const blocked = thread.pin && unavailable(store, thread.pin, runner, thread.project);
+          const blocked = thread.pin && (unavailable(store, thread.pin, runner, thread.project) ?? pairChanged(store, thread, run));
           if (blocked) {
             work.moveRun(run.id, "failed", { reason: blocked });
             continue;

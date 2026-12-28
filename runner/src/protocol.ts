@@ -70,6 +70,7 @@ export interface FolderSpec extends Omit<RunSpec, "repo" | "base" | "branch"> {
   /** Left out, it starts from what he has checked out. */
   base?: string;
   pinned?: true;
+  pair?: { run: string; head: string }[];
   reportCheckout?: true;
   review?: string;
   resumePiece?: string;

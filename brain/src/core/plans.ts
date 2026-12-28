@@ -129,7 +129,8 @@ export class Plans {
         !piece.after.every((id) => plan.pieces.some((prior) => prior.id === id && prior.state === "done"))) return stale;
     const pin = planInput(store, plan, piece);
     if (typeof pin === "string") return pin;
-    if (pin ? pin.head !== thread.pin?.head || pin.head !== thread.base || pin.folder !== folder || pin.repo !== thread.pin?.repo : thread.pin) return stale;
+    if (pin ? pin.head !== thread.pin?.head || pin.head !== thread.base || pin.folder !== folder || pin.repo !== thread.pin?.repo ||
+        JSON.stringify(pin.pair) !== JSON.stringify(thread.pin?.pair) || (pin.pair && !thread.workspace?.base) : thread.pin) return stale;
     const reports = plan.pieces.some((next) => next.runner !== BRAIN_RUNNER && next.after.includes(piece.id));
     if (reports && (first.planPlace?.workspace !== first.id || first.planPlace?.folder !== folder)) return stale;
     return this.held(plan, piece) ?? { plan, piece };
@@ -215,7 +216,7 @@ export class Plans {
     if (blocked) store.set("thread", thread, { pin: { ...pin!, refused: true } });
     else if (busy) return;
     const how = run.stopping ? "stopped" : blocked ? "blocked" : state as "done" | "failed" | "stopped";
-    if (how === "blocked") reason = `${reason ?? "This couldn't start."} Check the original folder and commit ${pin!.head.slice(0, 12)}, then try again.`;
+    if (how === "blocked") reason = `${reason ?? "This couldn't start."} Check the original folder and ${pin!.pair ? "both task commits" : "commit " + pin!.head!.slice(0, 12)}, then try again.`;
     this.advance(plan, plan.pieces.map((other) => (other === piece ? { ...piece, state: how, reason: how === "done" ? undefined : reason, finished: how === "done" ? id : undefined } : other)));
   }
 
@@ -303,18 +304,20 @@ export class Plans {
     const before = piece.after.flatMap((id) => plan.pieces.find((other) => other.id === id && other.state === "done") ?? []);
     return [
       `This work is one piece of a plan. The goal of the whole plan:\n${plan.goal}`,
-      thread.pin ? `Your own copy starts at the earlier work's commit ${thread.pin.head}. Use that revision, not a branch from the notes. Automatic package installation was skipped.` : "",
+      thread.pin?.pair ? "Your copy starts at a local integration of the following two commits, in order. Use that checkout, not a branch from the notes. Automatic package installation was skipped."
+        : thread.pin ? `Your own copy starts at the earlier work's commit ${thread.pin.head}. Use that revision, not a branch from the notes. Automatic package installation was skipped.` : "",
       others.length ? `Other agents do the other pieces, so do only yours:\n${others.map(({ title }) => `- ${title}`).join("\n")}` : "",
-      ...before.map((earlier) => this.outcome(earlier)),
+      ...before.map((earlier, i) => this.outcome(earlier, thread.pin?.pair?.[i]?.head)),
     ].filter(Boolean).join("\n\n");
   }
 
-  private outcome({ title, thread: name }: PlanPiece): string {
+  private outcome({ title, thread: name, finished }: PlanPiece, head?: string): string {
     const { store } = this;
     const thread = name ? store.get("thread", name) : undefined;
-    const said = thread && store.events(thread.id, { limit: 200 }).events.flatMap(({ body }) => (body.type === "message" && body.from === "agent" ? [body.text] : [])).at(-1);
-    const results = thread ? store.list("result", { thread: thread.id, limit: 20 }).objects.flatMap(({ title, url }) => (url ? [`${title} ${url}`] : [])) : [];
+    const said = thread && store.events(thread.id, { limit: 200, run: head ? finished : undefined }).events.flatMap(({ body }) => (body.type === "message" && body.from === "agent" ? [body.text] : [])).at(-1);
+    const results = thread ? store.list("result", { thread: thread.id, limit: 20 }).objects.flatMap(({ title, url, run }) => (url && (!head || run === finished) ? [`${title} ${url}`] : [])) : [];
     const { repo, branch } = thread?.workspace ?? {};
+    if (head) return `The piece “${title}” is done. Commit: ${head}.\n` + untrusted("an agent", [said?.slice(0, MAX_SAID) ?? "It said nothing.", ...results].join("\n"));
     return [
       `The piece “${title}” is done. ${branch ? "Its changes may not be merged yet, so check for what you need from them." : ""}`.trim(),
       untrusted("an agent", [said?.slice(0, MAX_SAID) ?? "It said nothing.", ...results, branch ? `Branch: ${branch}${repo ? ` of ${repo}` : ""}` : ""].filter(Boolean).join("\n")),

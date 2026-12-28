@@ -14,6 +14,7 @@ const isApproval = (answer: Extract<RunnerCommand, { op: "answer" }>): answer is
 export interface CoreWireOptions {
   /** The engine for a run, which the Brain doesn't name. */
   engine: string;
+  planPairs?: boolean;
   /** The run as this runner has it. */
   spec(runId: string): RunSpec | FolderSpec | undefined;
 }
@@ -57,7 +58,7 @@ export class CoreWire {
     const { name, engines, parallel }: RunnerInfo = message.runner;
     if (message.runner.kind === "pc" && message.files) this.failedRemovals ??= new Set();
     this.folders = message.folders?.slice(0, FOLDERS).map(({ folder, name, repo, branch }) => ({ folder, name: line(name) || folder, ...(repo && { repo }), ...(branch && { branch: line(branch) }) }));
-    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(this.folders && { pins: true }), ...(message.merges && { merges: true }), ...(message.files && { files: true }), ...(message.runner.kind === "pc" && message.files && { checkedRemoval: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
+    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(this.folders && { pins: true }), ...(message.runner.kind === "mac" && this.folders && this.options.planPairs && { plan_pairs: true }), ...(message.merges && { merges: true }), ...(message.files && { files: true }), ...(message.runner.kind === "pc" && message.files && { checkedRemoval: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
   }
 
   /** The Brain drops one with a field that doesn't fit, and with it everything the run reports, so each is made to fit. */
@@ -167,7 +168,13 @@ export class CoreWire {
       const why = this.misplaced(start, this.folders?.find((one) => one.folder === first.folder));
       if (why) return why;
     }
-    if (start.pinned && (!this.folders || workspace || start.include_uncommitted || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(start.base ?? ""))) return "This task needs the exact commit in its original folder.";
+    if (start.pair !== undefined) {
+      const pair = start.pair;
+      if (!this.options.planPairs || !this.folders || !start.pinned || !start.folder || workspace || start.base !== undefined ||
+          start.include_uncommitted || !start.context || !Array.isArray(pair) || pair.length !== 2 ||
+          !pair.every((one) => one?.run && /^[0-9a-f]{40}$/.test(one.head)) || pair[0].run === pair[1].run || pair[0].head === pair[1].head)
+        return "This task needs both finished commits in the original folder on their Mac.";
+    } else if (start.pinned && (!this.folders || workspace || start.include_uncommitted || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(start.base ?? ""))) return "This task needs the exact commit in its original folder.";
     const repos = start.project?.repos ?? [];
     const folder = workspace ? undefined : this.folders?.find((one) => one.folder === start.folder);
     // The project's list may have changed since he sent it, so on his own computer it never says what the work is for.
@@ -193,7 +200,7 @@ export class CoreWire {
         ...(start.review !== undefined && { review: start.review, prompt: "", ...(start.resume_piece && { resumePiece: start.base ?? "" }) }),
         ...(!workspace && { folder: start.folder }), ...(repo && { repo }), ...(base && { base }), ...(workspace?.branch && { branch: workspace.branch }),
         ...(start.include_uncommitted && { includeUncommitted: true }),
-        ...(start.pinned && { pinned: true }), ...(start.report_checkout && { reportCheckout: true }),
+        ...(start.pinned && { pinned: true }), ...(start.pair && { pair: start.pair }), ...(start.report_checkout && { reportCheckout: true }),
       };
     }
     if (!repo) return "This work has no repository.";

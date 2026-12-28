@@ -1,4 +1,5 @@
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import { ProtocolError } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
 import { Brought, type SentFiles } from "./files.ts";
 import type { Changes, Host } from "./host.ts";
@@ -73,6 +74,31 @@ export class Run {
     this.work = journal.saved.merge?.work ?? journal.saved.spec?.workspace ?? journal.runId;
     this.writing = new Writing(journal, context.live, (work) => this.guard(work));
     this.brought = new Brought(context.files, journal.runId, this.work);
+  }
+
+  async integrated(runs: ReadonlyMap<string, Run>): Promise<string> {
+    const { host } = this.context;
+    const spec = this.journal.saved.spec!;
+    const { pair, folder } = spec;
+    const missing = "Both finished tasks and their commits must be available on this Mac.";
+    if (!host.combine || !spec.pinned || !folder || pair?.length !== 2 || spec.workspace || spec.includeUncommitted)
+      throw new ProtocolError("stale", missing, { pinRefused: true });
+    const inputs = pair.map(({ run, head }) => {
+      const source = runs.get(run);
+      const receipt = source?.journal.checkout;
+      const saved = source?.journal.saved;
+      const first = source && runs.get(source.work)?.journal.saved.spec;
+      if (!source || !first || !saved?.spec?.reportCheckout || saved.state !== "done" || saved.stopping || !saved.started ||
+          saved.spec.runId !== run || first.thread !== saved.spec.thread || first.folder !== folder ||
+          receipt?.workspace !== source.work || receipt.folder !== folder || !receipt.head || receipt.head !== head)
+        throw new ProtocolError("stale", missing, { pinRefused: true });
+      return { run, head, workspace: source.work };
+    });
+    try {
+      return await host.combine(folder, inputs);
+    } catch (error) {
+      throw new ProtocolError("stale", error instanceof ProtocolError ? error.message : missing, { pinRefused: true });
+    }
   }
 
   /** The agent has read what it was told. What it still says while this helper closes doesn't mean that it got to its end, unless its turn is `over`. */
