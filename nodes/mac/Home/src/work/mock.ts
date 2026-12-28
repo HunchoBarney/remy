@@ -280,6 +280,7 @@ export class MockWork implements WorkSource {
         })
         return {}
       }
+      case "stop.picked": return { unreached: true }
       case "stop": {
         const ids = new Set<string>()
         const add = (id: string) => { ids.add(id); this.work.threads.filter((t) => t.parent === id).forEach((t) => add(t.id)) }

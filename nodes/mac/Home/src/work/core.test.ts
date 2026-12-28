@@ -3649,3 +3649,43 @@ it("shows a plan's files, and sends which task gets which", async () => {
   await h.store.run({ type: "plan.update", plan: id!, was, pieces: [{ ...was[0], files: [file.id] }] })
   expect(h.core.store.need("plan", id!).pieces[0].files).toEqual([file.id])
 })
+
+it("never resends a picked Stop after a lost reply or guesses that an ended run confirmed", async () => {
+  const h = await open()
+  const features = [CORE, "run.stop.picked"]
+  await h.connect(features)
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const threads = [await h.start("Write", { project }), await h.start("Read", { project })]
+  const ids = threads.map((thread) => h.runOf(thread).id)
+  h.core.change((work) => {
+    for (const thread of threads) {
+      work.dispatch(h.runOf(thread))
+      work.moveRun(h.runOf(thread).id, "running")
+    }
+  })
+  await vi.waitFor(() => expect(h.read().workers?.filter((one) => !one.queued)).toHaveLength(2))
+  const scope = h.read().workers!.map(({ id, revision }) => ({ id, revision, picked: true as const }))
+  const stop = () => h.store.run({ type: "stop.picked", project, scope })
+  const presses = () => h.mac.sent.filter((m) => m.type === "core.change" && m.command.op === "run.stop")
+  h.hold()
+  const lost = stop()
+  h.take()
+  h.drop()
+  h.release()
+  expect(await lost).toBeUndefined()
+  expect(await stop()).toEqual({ unreached: true })
+  await h.connect([CORE])
+  expect(h.read().workers).toBeUndefined()
+  expect(await stop()).toEqual({ unreached: true })
+  h.drop()
+  await h.connect(features)
+  expect(presses()).toHaveLength(1)
+  const pending = stop()
+  await vi.waitFor(() => expect(h.runOf(threads[0]).stopping).toBe(true))
+  h.core.change((work) => {
+    work.moveRun(ids[0], "stopped")
+    work.moveRun(ids[1], "done")
+  })
+  expect(await pending).toEqual({ unconfirmed: [ids[1]] })
+  expect(presses()).toHaveLength(2)
+})
