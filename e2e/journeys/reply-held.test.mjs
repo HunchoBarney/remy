@@ -16,6 +16,7 @@ const traceHome = (rig, mode, start, next) => {
   const submitted = frames.filter((m) => m.type === "feed.submit")
   const trace = []
   for (const m of frames) {
+    if (m.type === "mail.draft.save" || m.type === "mail.draft") trace.push([m.type, !!m.version, !!m.changed])
     if (m.type === "feed.detail") trace.push(m.item?.seen ? ["detail", seen(m.item.seen)] : ["load", !!m.fresh])
     if (m.type === "feed" && m.items) trace.push(["list", ...[m.items, m.mail].map(list => list?.some(x => x.id.endsWith(":" + next.messageId)))])
     if (m.type === "feed.review") trace.push(m.review ? ["review", m.review.messages.some(x => x.text.includes(next.body)), submitted.some(s => s.replies[0].ticket === m.review.ticket)] : ["prepare", seen(m.reply?.seen)])
@@ -122,12 +123,12 @@ test("in Mail and on Home", async (t) => {
   assert.deepEqual(me.errors, [])
 })
 
-test("Home: latest mail check between typing and the first press", async (t) => {
+for (const mode of ["read", "saved", "old"]) test("Home review order: " + mode, async (t) => {
   const rig = await startRig({ connected: ["gmail", "googlecalendar"], next: true, keysVars })
   const { mac } = rig
   const receive = mac.receive.bind(mac)
-  const checks = []
-  mac.receive = (m) => m.type === "feed.get" && m.check ? checks.push(m) : receive(m)
+  const reads = []
+  if (mode === "read") mac.receive = (m) => m.type === "feed.detail" ? reads.push(m) : receive(m)
   const me = await person(rig, { width: 1263, height: 686, dark: true })
   t.after(async () => { await me.close(); await rig.stop() })
   me.page.setDefaultTimeout(15_000)
@@ -140,12 +141,22 @@ test("Home: latest mail check between typing and the first press", async (t) => 
   await dialog.getByText("send it for signature today").waitFor()
   const box = dialog.getByRole("textbox").first()
   await box.fill(HIS)
+  const review = dialog.getByRole("region", { name: "Gmail reply review" })
+  const frames = () => mac.pageFrames.slice(start).map(({ message }) => message)
+  if (mode === "old") await review.getByText("send it for signature today").waitFor()
   const next = rig.services.deliver({ from: DANA, subject: "Re: " + CONTRACT, body: NEW, thread: threadOf(rig, DANA, CONTRACT) })
-  t.after(() => traceHome(rig, "checked", start, next))
+  t.after(() => traceHome(rig, mode, start, next))
   mac.receive = receive
-  await mac.ask({ type: "feed.get", check: true, mail: true, contacts: true })
-  for (const check of checks) receive(check)
-  await dialog.getByRole("region", { name: "Gmail reply review" }).getByText(NEW).first().waitFor()
+  for (const read of reads) receive(read)
+  if (mode === "saved") {
+    const save = await until("missing draft save", () => frames().find(m => m.type === "mail.draft.save"))
+    await until("missing draft receipt", () => frames().find(m => m.id === save.id && m.type === "mail.draft"))
+    await mac.ask({ type: "feed.get", mail: true, contacts: true })
+  }
+  if (mode !== "old") {
+    await until("missing newer detail", () => frames().some(m => m.type === "feed.detail" && m.item?.seen?.includes(next.messageId)))
+    await review.getByText(NEW).first().waitFor()
+  }
   await dialog.getByRole("button", { name: /^Send/ }).first().click()
   await dialog.getByText(/Dana Wu wrote after you opened this, so nothing was sent/).waitFor()
   assert.deepEqual([rig.services.outbox, await box.inputValue()], [[], HIS])
