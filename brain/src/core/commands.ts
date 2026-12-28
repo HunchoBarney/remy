@@ -5,7 +5,7 @@ import { MAX_FILE, MAX_FILES } from "./files.ts";
 import { CoreError } from "./store.ts";
 import { MAX_GOAL, MAX_PIECES, MAX_PIECE_WORDS } from "./plans.ts";
 import { retryFolder, retryPolicy } from "./subscription.ts";
-import { deleteProject } from "./projects.ts";
+import { deleteProject, expectFolder } from "./projects.ts";
 import { isActive, isOpen, MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
 
 /** The most a contact's picture may take, as a data URL. */
@@ -150,6 +150,8 @@ export const changeSchema = (op: string) => changes.options.find((option) => opt
 const command = z.union([
   changes,
   create.extend(beside),
+  create.extend({ project: id, runner: id, expect_folder: device.nullable(), text: words }),
+  create.extend({ ...beside, project: id, runner: id, expect_folder: device.nullable() }),
   create.extend({ issue: id, agent: id, text: words, expect_issue: z.strictObject({
     title: z.string().max(300), body_revision: z.number().int().positive().nullable(), assignee: issue.shape.assignee.unwrap().nullable(), instructions: z.string().max(8000),
   }) }),
@@ -250,6 +252,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
         if (work.agent(command.agent!).instructions !== seen.instructions)
           throw new CoreError("refused", "The bot’s instructions changed. Check them and try again.");
       }
+      if (command.expect_folder !== undefined) expectFolder(work.store, command.project!, command.runner!, command.expect_folder);
       if (command.repo) work.expectRepo(command.repo, command.project ?? (command.issue && work.store.need("issue", command.issue).project));
       const { id: made, title } = work.createThread({ ...command, text: command.text || work.files.name(command.files) });
       if (command.text !== undefined) {

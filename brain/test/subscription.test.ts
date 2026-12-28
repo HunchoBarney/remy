@@ -375,3 +375,105 @@ test("a read-only Create start is one fresh Mac root, not a hosted reply or dele
   assert.equal(h.object("run", order.run).state, "stopped");
   assert.deepEqual([h.asks.length - before, h.ran.length, h.list("plan").length, h.list("run", { thread: made }).length, mac.started.length], [0, 0, 0, 1, 1]);
 });
+
+async function copies(t: TestContext) {
+  const context = await setup(t);
+  const { h, mac, project, runner } = context;
+  const repo = "HunchoBarney/remy";
+  const hello = mac.link!;
+  const offer = async (...ids: string[]) => {
+    const folders = ids.map((folder) => ({ folder, name: "remy", repo }));
+    mac.link = (message) => hello({ ...message, codex: "managed", folders });
+    mac.hello();
+    await h.until(() => h.object("runner", runner).codex === "managed" &&
+      JSON.stringify(h.object("runner", runner).folders?.map((f) => f.folder)) === JSON.stringify(ids));
+    mac.link = hello;
+  };
+  await offer("f1", "f2");
+  const choose = (...ids: string[]) => h.change({ op: "project.update", project, set: {
+    folders: ids.map((folder) => ({ runner, folder, name: "remy", repo })),
+  } });
+  await choose("f1");
+  const start = { op: "thread.create", agent: "remy", text: "Check the build", project, runner, repo, expect_folder: "f1" } as const;
+  return { ...context, start, choose, offer };
+}
+
+test("a first delivery needs the reviewed folder; a receipt still names only the original task", async (t) => {
+  const { h, mac, start, choose, refused } = await copies(t);
+  const key = crypto.randomUUID();
+  const press = (expect_folder: string | null) => h.core.handle({ type: "core.change", id: crypto.randomUUID(), key,
+    command: { ...start, read_only: true, expect_folder } }, "test");
+  await choose("f2");
+  assert.equal(press("f1").code, "refused");
+  await choose();
+  refused(start, /folder/);
+  await choose("f1");
+  assert.equal(press(null).code, "refused");
+  assert.equal(h.list("thread").length, 0);
+  const { made } = press("f1");
+  assert.ok(made);
+  await h.until(() => mac.started.length === 1);
+  await choose("f2");
+  assert.equal(press("f1").made, made);
+  assert.equal(press(null).made, made);
+  assert.deepEqual(mac.started.map(({ folder, access }) => [folder, access]), [["f1", "read"]]);
+  assert.equal(h.list("run").length, 1);
+  assert.equal(h.asks.length, 0);
+});
+
+test("queued work waits for the same copy through reconnect, never a replacement", async (t) => {
+  const { h, mac, runner, start, choose, offer } = await copies(t);
+  await h.change(start);
+  await h.until(() => mac.started.length === 1);
+  const pending = async () => {
+    const { made } = await h.change(start);
+    const [run] = h.list("run", { thread: made });
+    assert.equal(run.sent, undefined);
+    return run.id;
+  };
+  for (const folders of [["f2"], []]) {
+    const run = await pending();
+    await choose(...folders);
+    assert.equal(h.object("run", run).state, "failed");
+    assert.match(h.object("run", run).reason!, /folder/);
+    await choose("f1");
+  }
+  await choose("f1", "f2");
+  const changed = await pending();
+  h.core.runners.gone(runner);
+  await offer("f2");
+  assert.equal(h.object("run", changed).state, "failed");
+  await offer("f1", "f2");
+  const same = await pending();
+  h.core.runners.gone(runner);
+  await offer("f1", "f2");
+  mac.report(mac.started[0].run, { type: "state", state: "done" });
+  await h.until(() => mac.started.length === 2);
+  assert.deepEqual(mac.started.map(({ folder, access }) => [folder, access]), [["f1", "write"], ["f1", "write"]]);
+  assert.equal(mac.started[1].run, same);
+  assert.equal(h.asks.length, 0);
+});
+
+test("a missed start cannot be requeued on a different copy after a late stop", async (t) => {
+  const { h, mac, runner, start, choose, offer } = await copies(t);
+  const hear = mac.hear.bind(mac);
+  let missed: string | undefined;
+  mac.hear = (message) => {
+    if (message.type === "runner.command" && message.command.op === "start" && !missed) missed = message.command.command;
+    else hear(message);
+  };
+  const { made } = await h.change(start);
+  await h.until(() => missed);
+  h.core.runners.gone(runner);
+  await choose("f2");
+  await offer("f1", "f2");
+  await h.ended(made);
+  mac.link!({ type: "runner.accept", command: missed });
+  await offer("f1", "f2");
+  const runs = h.list("run", { thread: made });
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].state, "stopped");
+  assert.match(runs[0].reason!, /folder/);
+  assert.equal(mac.started.length, 0);
+  assert.equal(h.asks.length, 0);
+});
