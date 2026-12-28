@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
-import { Words } from "@/bridge/words"
+import { Words, WORDS_KEY } from "@/bridge/words"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { Refused } from "@/work/core"
@@ -584,4 +584,84 @@ it("leaves another draft alone and ignores confirmation after the home changes",
   await act(async () => finish({ id: "task" }))
   expect(onStarted).not.toHaveBeenCalled()
   expect(h.client.words.get("ask:thread:personal")).toEqual({ text: "New home" })
+})
+
+const newChat = { place: "new" }
+const folderId = "original-checkout"
+const nextId = "replacement-checkout"
+function checkout(folder?: string): Partial<Work> {
+  return {
+    ...connected(),
+    subscription: { macs: ["mac"], offers: { mac: folder ? [{ folder, repo: "demo/site" }] : [] } },
+    projects: [{ ...connected().projects![0], folders: [folderId, nextId].map((id) => ({ runner: "mac", name: "site", folder: id, repo: "demo/site" })) }],
+  }
+}
+
+async function pickDemo(h: Awaited<ReturnType<typeof open>>) {
+  await h.type(review)
+  await h.press("Project")
+  await h.choose("Demo")
+}
+
+async function reopenNewChat(h: Awaited<ReturnType<typeof open>>, work: Partial<Work>, local: CodeClient) {
+  await act(async () => h.client.words.keep("test-home"))
+  const saved = localStorage.getItem(WORDS_KEY)!
+  expect(saved).toContain(review)
+  expect(saved).not.toContain(folderId)
+  expect(saved).not.toContain(nextId)
+  act(() => root!.unmount())
+  document.body.innerHTML = ""
+  const opened = await open(newChat, work, [], local)
+  await act(async () => opened.client.words.keep("test-home"))
+  expect(opened.el.querySelector("textarea")!.value).toBe(review)
+  return opened
+}
+
+async function confirmMac(h: Awaited<ReturnType<typeof open>>) {
+  await h.enter()
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.button("Send")!.disabled).toBe(true)
+  expect(h.el.querySelector("textarea")!.value).toBe(review)
+  await h.press("Choose a computer")
+  await h.choose("Studio")
+  expect(h.run).not.toHaveBeenCalled()
+  await h.press("Send")
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.start", project: "demo", repo: "demo/site", runner: "mac", agent: "remy", text: review })
+}
+
+it.each([false, true])("keeps Open folder available in New chat until the project is open (reloaded: %s)", async (reload) => {
+  const send = vi.fn().mockResolvedValue(undefined)
+  const local = { ...codeClient, send, connected: () => true }
+  let h = await open(newChat, checkout(), [], local)
+  await pickDemo(h)
+  if (reload) h = await reopenNewChat(h, checkout(), local)
+  expect(h.button("Send")!.disabled).toBe(true)
+  expect(h.button("Open folder on this Mac")).toBeDefined()
+  await h.press("Runs on")
+  await h.choose("Studio")
+  await h.enter()
+  expect(h.run).not.toHaveBeenCalled()
+  await h.press("Open folder on this Mac")
+  expect(send.mock.calls).toEqual([[{ type: "chooseFolder" }]])
+  await h.now(checkout(folderId))
+  await confirmMac(h)
+})
+
+it.each([false, true])("requires a fresh New chat choice for a different folder on the same Mac (reloaded: %s)", async (reload) => {
+  let h = await open(newChat, checkout(folderId))
+  await pickDemo(h)
+  await h.press("Runs on")
+  await h.choose("Studio")
+  expect(h.button("Send")!.disabled).toBe(false)
+  if (reload) h = await reopenNewChat(h, checkout(nextId), codeClient)
+  else await h.now(checkout(nextId))
+  await confirmMac(h)
+})
+
+it("does not guess the saved checkout after reopening New chat even when it still looks the same", async () => {
+  const h = await open(newChat, checkout(folderId))
+  await pickDemo(h)
+  expect(h.button("Send")!.disabled).toBe(false)
+  await confirmMac(await reopenNewChat(h, checkout(folderId), codeClient))
 })

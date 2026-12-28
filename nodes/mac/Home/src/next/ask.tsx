@@ -12,7 +12,7 @@ import { CodeHere } from "./code/here"
 import type { CodeClient, CodeThread } from "@/bridge/code"
 import { isActive, useActions, useCode } from "@/views/code/parts"
 import { available, coderFor, codes as isCoding, NO_CODER, OPEN_FOLDER, refusal } from "@/work/from-core"
-import { closed, type About, type Agent, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
+import { closed, type About, type Agent, type Coder, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
 import type { FileInfo } from "@/work/files"
 import { unfit, unfitGoal } from "@/work/unfit"
 import { useRun, useStore, useWork } from "@/work/store"
@@ -209,13 +209,20 @@ function selection(draft: Kept): Kept {
   return { text, agent, project: project ?? null, issue, effort, looks, runner: runner ? { id: runner, project, agent } : undefined }
 }
 
-function useStaleChoice(kept: ReturnType<typeof drafts>, place: string, draft: Kept, stale: boolean, work: Work) {
-  const clear = stale && !work.loading && !work.syncing && !work.offline && !draft.sent && draft.runner?.id
-  useEffect(() => {
-    if (clear && draft.runner && kept.get(place) === draft) {
-      kept.set(place, { ...draft, runner: { ...draft.runner, id: "" }, pressed: undefined })
-    }
-  }, [clear, draft, kept, place])
+const checkouts = new WeakMap<NonNullable<Kept["runner"]>, string>()
+
+function checkout(coder: Coder, project: Project) {
+  const folders = project.folders?.filter((f) => f.runner === coder.id).flatMap((f) => {
+    const offer = coder.offered?.find((o) => o.folder === f.folder)
+    return offer ? [[f.folder, offer.repo ?? f.repo]] : []
+  })
+  return JSON.stringify([project.repo, project.branch, folders])
+}
+
+function choice(id: string, coder?: Coder, project?: Project, agent?: Agent) {
+  const runner = { id, project: project?.id, agent: agent?.id, plan: Boolean(coder?.offered) }
+  if (coder?.offered && project && !refusal(coder, project)) checkouts.set(runner, checkout(coder, project))
+  return runner
 }
 
 function chosen(work: Work, draft: Kept, patch: Partial<Kept>, given?: string) {
@@ -226,7 +233,7 @@ function chosen(work: Work, draft: Kept, patch: Partial<Kept>, given?: string) {
   const agent = who ?? taker(work, project?.id)
   if (!work.subscription || !project || !isCoding(project, agent)) return { ...patch, runner: undefined }
   const coder = coderFor(available(work, agent, project.id), project, agent)
-  return { ...patch, runner: { project: project.id, agent: agent?.id, plan: true, id: coder?.id ?? "" } }
+  return { ...patch, runner: choice(coder?.id ?? "", coder, project, agent) }
 }
 
 function CreateFromReply({ place, composer, onStarted }: {
@@ -274,16 +281,19 @@ function targets(work: Work, draft: Kept, { thread, about, agent: given, project
   const issue = work.issues.find((i) => i.id === shown.issue)
   const splits = Boolean(team && work.plans && !work.subscription && project && !issue && !shown.agent)
   const codes = splits ? false : sent ? Boolean(sent.runner) : !thread && !about && isCoding(project, agent)
-  const on = (id: string) => ({ id, project: project?.id, agent: agent?.id, plan: Boolean(work.subscription) })
   const picked = codes && (sent || shown.runner?.project === project?.id && shown.runner?.agent === agent?.id) ? shown.runner : undefined
   // One he picked that is gone since is his to replace.
   const devices = available(work, agent, project?.id)
-  const coder = picked ? devices.find((c) => c.id === picked.id) : codes ? coderFor(devices, project, agent) : undefined
+  const on = (id: string) => choice(id, devices.find((c) => c.id === id), project, agent)
+  const current = picked ? devices.find((c) => c.id === picked.id) : codes ? coderFor(devices, project, agent) : undefined
   const direct = !thread && !about && !home && !team && !onProject
+  const unverified = direct && !draft.sent && project && current?.offered && !refusal(current, project) &&
+    (!picked || checkouts.get(picked) !== checkout(current, project))
+  const coder = unverified ? undefined : current
   const stale = !thread && !about && !draft.sent && Boolean(
-    intended && !project || (shown.agent ?? given) && !who || shown.issue && !issue ||
+    unverified || intended && !project || (shown.agent ?? given) && !who || shown.issue && !issue ||
     shown.runner && (direct || picked) && (!picked || !coder || shown.runner.plan && !work.subscription || work.subscription && !coder.online))
-  return { sent, shown, guess, project, agent, issue, splits, codes, on, picked, devices, coder, direct, stale }
+  return { sent, shown, guess, project, agent, issue, splits, codes, on, picked, devices, coder, direct, stale, unverified }
 }
 
 function useAskComposer(props: AskProps) {
@@ -303,7 +313,7 @@ function useAskComposer(props: AskProps) {
   useGrow(area, draft.text, 180)
 
   const text = draft.text
-  const { sent, shown, guess, project, agent, issue, splits, codes, on, picked, devices, coder, direct, stale } = targets(work, draft, props)
+  const { sent, shown, guess, project, agent, issue, splits, codes, on, picked, devices, coder, direct, stale, unverified } = targets(work, draft, props)
   const here = thread ? work.threads.find((t) => t.id === thread) : undefined
   const local = useContext(CodeHere)
   const linked = here?.runner_id && thread
@@ -311,8 +321,12 @@ function useAskComposer(props: AskProps) {
     linked ? local.getSnapshot().threads.find((t) => t.core === linked && !t.parentId) : undefined)
   const waiting = task?.queue?.length && !isActive(task) ? task : undefined
   const needsPlan = thread ? here && (here.project || here.runner_id || here.agent !== "remy") : team || place.startsWith("bot:") || project || issue || codes || agent && agent.id !== "remy"
-  useStaleChoice(kept, place, draft, Boolean(direct && (stale || picked && work.subscription && refusal(coder, project))), work)
-  const cannot = stale ? work.subscription?.problem ?? "Choose the project, agent or computer again." : work.subscription && needsPlan
+  const invalid = direct && !draft.sent && (stale || picked && work.subscription && refusal(coder, project))
+  useEffect(() => {
+    if (invalid && draft.runner) checkouts.delete(draft.runner)
+  }, [invalid, draft.runner])
+  const cannot = unverified ? "Choose a computer again to confirm the project folder."
+    : stale ? work.subscription?.problem ?? "Choose the project, agent or computer again." : work.subscription && needsPlan
     ? work.subscription.problem ?? (draft.sent?.type === "plan.create" ? "Edit this goal to send it to one coding agent."
       : thread ? here?.runner_id && work.subscription.macs.includes(here.runner_id) ? undefined : "Start a new coding task in Create on your connected Mac."
       : agent && agent.id !== "remy" && !devices.length ? "Choose this bot’s saved project and reconnect its Mac, or choose Remy."
@@ -321,7 +335,7 @@ function useAskComposer(props: AskProps) {
   const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, sent: undefined, pressed: undefined,
     ...(direct ? chosen(work, d, patch, given) : patch) }))
   /** Picking what is already there leaves the press as it was. */
-  const pick = (patch: Partial<Kept>, same: boolean) => (same && !stale ? setDraft((d) => ({ ...d, ...patch })) : edit(patch))
+  const pick = (patch: Partial<Kept>, same: boolean) => (same && (!stale || unverified) ? setDraft((d) => ({ ...d, ...patch })) : edit(patch))
   /** An issue brings its own project, so it doesn't stay in another. */
   const into = (id: string | null): Partial<Kept> => ({ project: id && onProject ? undefined : id, ...(issue?.project && issue.project !== id && { issue: undefined }) })
 
