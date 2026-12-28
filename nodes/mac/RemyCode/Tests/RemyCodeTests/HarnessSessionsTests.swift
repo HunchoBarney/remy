@@ -490,12 +490,13 @@ func aPullRequestThatChangedIsShownAgainInsteadOfMerged(_ code: String, _ reason
     let folder = try await trial.ready(sessions)
     let task = try await trial.start(sessions, folder, "Fix the cart")
     try await sessions.run(["type": "open", "threadId": task.id])
+    let prompt = trial.world.conversation(task.thread)
     trial.world.helper.on("thread.read") { helper, id, _ in
-        let items: [Fields] = [
+        let replies: [Fields] = [
             ["id": "old", "kind": "assistant", "text": "Old reply."],
             ["id": "verified", "kind": "assistant", "text": "Verified reply.", "reportedModel": "reported-c"]
         ]
-        helper.reply(id, ["items": items, "more": false])
+        helper.reply(id, ["items": prompt + replies, "more": false])
     }
     trial.world.helper.finish(task.thread)
     try await sessions.until { $0.thread(task.id)?.status == .completed && $0.thread(task.id)?.steps.last?.reportedModel == "reported-c" }
