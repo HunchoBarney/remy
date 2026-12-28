@@ -69,6 +69,7 @@ async function home() {
   const listeners = new Set<(message: Inbound) => void>()
   let held: (() => void)[] | undefined
   let before: (message: CoreInbound) => void = () => {}
+  let holdAnswer: (message: CoreInbound, reply: CoreOutbound) => boolean = () => false
   const push = (message: unknown) => listeners.forEach((l) => l(message as Inbound))
   const window = { logs: [] as string[], send: (message: CoreOutbound) => { if (mac.online) push(message) } }
   /** The Mac between them: it can lose the connection, or lose only the answers. */
@@ -88,7 +89,7 @@ async function home() {
         if (message.type === "core.fetch" && "file" in message) return void core.fetch(message).then((reply) => { if (!mac.deaf) push(reply) })
         const reply = core.handle(message, "mac")
         if (message.type === "core.watch") window.logs = message.logs
-        if (!mac.deaf) queueMicrotask(() => push(reply))
+        if (!mac.deaf && !holdAnswer(message, reply)) queueMicrotask(() => push(reply))
         if (message.type === "core.watch") for (const live of core.written(message.logs)) queueMicrotask(() => push({ type: "core.live", ...live }))
       }
       if (held) held.push(deliver)
@@ -114,7 +115,7 @@ async function home() {
   const take = () => held!.splice(0)
   const release = () => { const late = held; held = undefined; late?.forEach((deliver) => deliver()) }
   const runOf = (thread: string) => core.store.all("run", { thread }).at(0)!
-  return { core, mac, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, take, release, before: (then: typeof before) => { before = then }, runOf, read: store.read }
+  return { core, mac, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, take, release, before: (then: typeof before) => { before = then }, holdAnswer: (when: typeof holdAnswer) => { holdAnswer = when }, runOf, read: store.read }
 }
 /** Longer than the core holds changes to send them together. */
 const settle = () => new Promise((done) => setTimeout(done, 70))
@@ -132,6 +133,7 @@ it("loads a saved hosted receipt beyond the newest 50 runs with its own Earlier 
     const run = work.startRun(thread, { text: "Check the list" })
     h.core.store.set("run", run, { sent: true, ...(n !== 1 && { usage: { input: 800 + n, cached: 43, output: 70, cents: 0.38 } }) })
     work.moveRun(run.id, "running")
+    for (const step of ["look", "check"]) h.core.store.append(thread, { type: "step", step, title: step, state: "done" }, run.id)
     work.say(thread, "Answer " + n, "agent", run)
     work.moveRun(run.id, "done")
     return run.id
@@ -176,8 +178,66 @@ it("loads a saved hosted receipt beyond the newest 50 runs with its own Earlier 
       expect(run).not.toBe(unrelated)
     }
   }
+  const newest = h.core.handle({ type: "core.get", id: "last200", query: { op: "events", log: id, limit: 200 } }, "mac")
+  expect(newest).toMatchObject({ type: "core", more: true })
+  if (newest.type !== "core") throw new Error("Page refused")
+  expect(newest.events).toHaveLength(200)
+  expect(newest.events?.some(({ run }) => run === runs[0])).toBe(false)
+  const reset = async (offline?: () => void) => {
+    const start = h.mac.sent.length
+    h.drop()
+    offline?.()
+    const { changes } = h.core.change(() => {
+      for (let n = 0; n < 501; n++) h.core.store.add("contact", { id: crypto.randomUUID(), name: "Contact " + n, emails: [], phones: [] })
+    })
+    expect(changes).toHaveLength(501)
+    await settle()
+    await h.connect()
+    const sync = h.mac.sent.slice(start).find((sent) => sent.type === "core.get" && sent.query.op === "sync")
+    expect(sync).toBeDefined()
+    expect(h.core.handle(sync!, "mac")).toMatchObject({ type: "core", reset: true })
+    return start
+  }
+  expect(replies()?.[2]).toMatchObject({ text: "Answer 2", hostedUsage: { input: 802 } })
+  const start = await reset(() => {
+    complete(id, 51)
+    h.core.change(() => {
+      const oldest = h.core.store.need("run", runs[0])
+      h.core.store.set("run", oldest, { usage: { input: 1200, output: 92 } })
+      h.core.store.remove("run", runs[2])
+    })
+  })
+  await vi.waitFor(() => expect(replies()?.[0]).toMatchObject({ text: "Answer 0", hostedUsage: { input: 1200, output: 92 } }))
+  expect(replies()?.[1].hostedUsage).toBeUndefined()
+  expect(replies()?.[2]).toMatchObject({ text: "Answer 2" })
+  expect(replies()?.[2].hostedUsage).toBeUndefined()
+  expect(replies()?.at(-1)).toMatchObject({ text: "Answer 51", hostedUsage: { input: 851 } })
+  const checks = h.mac.sent.slice(start).flatMap((sent) => sent.type === "core.get" && sent.query.op === "events" &&
+    sent.query.before !== undefined && sent.query.after !== undefined ? [sent.query] : [])
+  expect(checks).toHaveLength(1)
+  expect(checks[0]).toMatchObject({ log: id, limit: expect.any(Number) })
+  expect(checks[0].limit).toBeLessThanOrEqual(200)
+  expect(checks[0].before! - checks[0].after!).toBeLessThanOrEqual(201)
+
+  let delayed: CoreOutbound | undefined
+  h.holdAnswer((sent, reply) => {
+    if (delayed || sent.type !== "core.get" || sent.query.op !== "events" || sent.query.log !== id || reply.type !== "core" ||
+        !reply.hosted_usage?.some(([run]) => run === runs[0])) return false
+    delayed = reply
+    return true
+  })
+  await reset()
+  await vi.waitFor(() => expect(delayed).toBeDefined())
+  expect(replies()?.[0]).toMatchObject({ text: "Answer 0" })
+  expect(replies()?.[0].hostedUsage).toBeUndefined()
   h.core.change(() => h.core.store.remove("run", runs[0]))
-  await vi.waitFor(() => expect(replies()?.[0].hostedUsage).toBeUndefined())
+  await settle()
+  h.push(delayed)
+  await settle()
+  expect(replies()?.[0].hostedUsage).toBeUndefined()
+  expect(replies()?.[1].hostedUsage).toBeUndefined()
+  expect(replies()?.[2].hostedUsage).toBeUndefined()
+  expect(replies()?.at(-1)).toMatchObject({ text: "Answer 51", hostedUsage: { input: 851 } })
 })
 
 it("asks a brain without the core for nothing, and says so when a press can't be sent", async () => {
