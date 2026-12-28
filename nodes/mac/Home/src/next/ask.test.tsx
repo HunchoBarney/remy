@@ -604,7 +604,7 @@ async function pickDemo(h: Awaited<ReturnType<typeof open>>) {
 }
 
 async function reopenNewChat(h: Awaited<ReturnType<typeof open>>, work: Partial<Work>, local: CodeClient) {
-  await act(async () => h.client.words.keep("test-home"))
+  expect(h.client.words.key).toBe("preview")
   const saved = localStorage.getItem(WORDS_KEY)!
   expect(saved).toContain(review)
   expect(saved).not.toContain(folderId)
@@ -612,7 +612,7 @@ async function reopenNewChat(h: Awaited<ReturnType<typeof open>>, work: Partial<
   act(() => root!.unmount())
   document.body.innerHTML = ""
   const opened = await open(newChat, work, [], local)
-  await act(async () => opened.client.words.keep("test-home"))
+  expect(opened.client.words.key).toBe(h.client.words.key)
   expect(opened.el.querySelector("textarea")!.value).toBe(review)
   return opened
 }
