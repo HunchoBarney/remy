@@ -133,7 +133,7 @@ export async function run({ createSession, step }) {
       if (!matches(message)) return originalForward(message)
       assert.equal(held, undefined)
       held = message
-      return !denied
+      return denied ? originalForward({ ...message, command: { ...message.command, expect: 0 } }) : true
     }
     mac.waitForPageReply = (id, ...args) => {
       const reply = originalWait(id, ...args)
@@ -149,15 +149,16 @@ export async function run({ createSession, step }) {
     }
     try {
       await Promise.all([
-        denied ? assert.rejects(verify(), { name: "AssertionError", message: new RegExp("^" + action + " failed: Remy can't reach its home right now") }) : verify(),
+        denied ? assert.rejects(verify(), { name: "AssertionError", message: new RegExp("^" + action + " failed: That changed since you opened it") }) : verify(),
         (async () => {
           const http = await accepted
           assert.equal(http.status(), 200)
           assert.equal(http.request().postDataJSON().id, held.id)
           assert.equal(await waiting.promise, held.id)
           if (denied) {
-            assert.equal(findReply(held.id)?.type, "error")
-            await enabled(action).waitFor()
+            const error = await originalWait(held.id, from)
+            assert.equal(error.type, "error")
+            assert.equal(error.code, "conflict")
             await checkOld()
           } else {
             await enabled(newButton).waitFor()
@@ -169,7 +170,7 @@ export async function run({ createSession, step }) {
           }
         })(),
       ])
-      console.log("ack probe: " + action + (denied ? " HTTP 200 with matching error; rejected before either persistence read; old value kept" :
+      console.log("ack probe: " + action + (denied ? " HTTP 200 with matching Core conflict; rejected before either persistence read; old value kept" :
         " HTTP 200 and optimistic controls with old value; both persistence reads waited for matching success"))
     } finally {
       mac.forward = originalForward
@@ -214,6 +215,11 @@ export async function run({ createSession, step }) {
       await readAgent(target.id)
       await readAgent(other.id)
     })
+    await session.area("People")
+    await session.reopen()
+    await session.area("Bots")
+    await inEveryone(target.name).click()
+    await heading().getByText(target.name, { exact: true }).waitFor()
     await setPaused("Pause", target.id, true)
     await enabled("Resume").waitFor()
     await exerciseWrite("Resume", null, true, async () => {
