@@ -1145,7 +1145,7 @@ test("a linked held message needs an explicit replacement model and a separate R
     const later = await restart();
     later.gate.cached = later.gate.fresh = "b";
     const review = reviewOn(later.helper, task.threadId);
-    const retry = (model) => brain.change({ op: "thread.retry", thread, review, model }).made;
+    const retry = (model) => brain.change({ op: "thread.retry", thread, review, ...(model && { model }) }).made;
     assert.equal((await brain.ended(retry())).state, "failed");
     assert.deepEqual(later.actual, []);
     assert.deepEqual(await later.helper.waits(), ["X"]);
@@ -1203,7 +1203,7 @@ for (const action of ["finish", "moved", "deleted", "decline", "cancel", "policy
         if (threadId === task.threadId) result = commit(helper.state.task(threadId).path, "Result of B");
       };
       const review = reviewOn(helper, task.threadId);
-      const retry = (model) => brain.change({ op: "thread.retry", thread, review, model }).made;
+      const retry = (model) => brain.change({ op: "thread.retry", thread, review, ...(model && { model }) }).made;
       assert.deepEqual(sent, []);
       assert.ok(review);
       if (action === "deleted") {
