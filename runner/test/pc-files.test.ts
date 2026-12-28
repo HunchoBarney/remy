@@ -6,7 +6,9 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { FileStore } from "../src/files.ts";
 import { Journal } from "../src/journal.ts";
+import { checkSpec } from "../src/protocol.ts";
 import { download } from "../src/pc-copy.ts";
 import { PcFiles } from "../src/pc-files.ts";
 import { retireProofs } from "../src/retire-proofs.ts";
@@ -884,3 +886,87 @@ for (const change of ["edited", "partial", "populated", "replaced"] as const) {
     }
   });
 }
+
+for (const empty of [false, true]) {
+  for (const checked of [false, true]) {
+    test(`${checked ? "checked PC" : "original file store"} confirms absence beside an ${empty ? "empty" : "ordinary"} legacy workspace`, (t) => {
+      const { root, id, work, path, record, begin, restart } = fixture(t);
+      const files = join(root, "files");
+      const legacy = join(files, checkSpec(spec(work, [], { workspace: "legacy" })).workspace!);
+      mkdirSync(legacy);
+      const keep = join(legacy, "keep.txt");
+      if (!empty) writeFileSync(keep, "keep");
+      if (checked) {
+        const copy = begin();
+        copy.publish();
+        copy.close();
+      } else writeFileSync(path, "first");
+      const open = () => checked ? restart() : new FileStore(files, () => assert.fail());
+      open().forget([id]);
+      assert.equal(existsSync(path), false);
+      assert.equal(existsSync(record), false);
+      open().forget([id]);
+      if (!empty) assert.equal(readFileSync(keep, "utf8"), "keep");
+      else if (checked) assert.deepEqual(readdirSync(legacy), []);
+    });
+  }
+}
+
+for (const partial of [false, true]) {
+  test(`a real legacy ${partial ? "partial" : "download"} stays unconfirmed alongside a verified PC copy`, (t) => {
+    const { root, work, id, path, record, begin, restart } = fixture(t);
+    const files = join(root, "files");
+    const request = checkSpec(spec(work, [], { workspace: "Legacy-1_A", files: [{ id, name: "old.txt", type: "text/plain", size: 5 }] }));
+    const legacy = join(files, request.workspace!);
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      const [source, files, input, stop] = process.argv.slice(1);
+      const { FileStore } = await import(source);
+      const store = new FileStore(files, ({ read, offset }) => {
+        if (offset) process.exit(71);
+        const data = Buffer.from(stop ? "fi" : "first").toString("base64");
+        store.got({ type: "file", read, data, ...(stop && { next: 2 }) });
+      });
+      await store.bring({ ...JSON.parse(input), text: "Read", signal: new AbortController().signal });
+    `, new URL("../src/files.ts", import.meta.url).href, files, JSON.stringify({ runId: work, work: request.workspace, files: request.files }), partial ? "stop" : ""], { encoding: "utf8" });
+    assert.equal(child.status, partial ? 71 : 0, child.stderr);
+    const dir = join(legacy, id);
+    if (partial) fs.rmdirSync(dir);
+    const target = partial ? join(legacy, id + "." + child.pid + ".1") : join(dir, "old.txt");
+    const copy = begin();
+    copy.publish();
+    copy.close();
+    assert.throws(() => restart().forget([id]), /confirm/);
+    assert.ok(!existsSync(path) && !existsSync(record));
+    assert.throws(() => restart().forget([id]), /confirm/);
+    assert.equal(readFileSync(target, "utf8"), partial ? "fi" : "first");
+    rmSync(target);
+    if (!partial) fs.rmdirSync(dir);
+    restart().forget([id]);
+    assert.deepEqual(readdirSync(legacy), []);
+  });
+}
+
+test("an unreadable legacy workspace cannot confirm absence", (t) => {
+  const { root, id, path, record, begin, restart } = fixture(t);
+  const legacy = join(root, "files", "legacy");
+  mkdirSync(legacy);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  const store = restart();
+  const read = fs.readdirSync;
+  const stop = t.mock.method(fs, "readdirSync", (dir: string) => {
+    if (dir === legacy) throw new Error("unreadable");
+    return read(dir);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => store.forget([id]), /confirm/);
+    assert.ok(!existsSync(path) && !existsSync(record));
+  } finally {
+    stop.mock.restore();
+    syncBuiltinESMExports();
+  }
+  restart().forget([id]);
+  assert.deepEqual(readdirSync(legacy), []);
+});
