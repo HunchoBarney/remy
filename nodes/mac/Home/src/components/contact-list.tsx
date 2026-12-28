@@ -72,6 +72,7 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
   const offset = useRef(scroll)
   const chosenId = chosen?.ids[0]
   const shown = useRef<{ id: string | undefined; top: number | undefined }>({ id: chosenId, top: undefined })
+  const painted = useRef(false)
   useLayoutEffect(() => {
     const el = box.current!
     let placed = false
@@ -88,8 +89,13 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => { painted.current = true })
+    })
     return () => {
       observer.disconnect()
+      cancelAnimationFrame(frame)
+      painted.current = false
       shown.current.top = undefined
     }
   }, [])
@@ -103,7 +109,7 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
     shown.current = { id: chosenId, top }
     if (top === undefined) return
     const start = el.scrollTop
-    const movedInView = previous.top !== undefined && previous.top !== top &&
+    const movedInView = painted.current && previous.top !== undefined && previous.top !== top &&
       previous.top < start + height && previous.top + ROW > start
     if (previous.id === chosenId && !movedInView) return
     const above = top - (items[selected - 1]?.head ? HEAD : 0)
