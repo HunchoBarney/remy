@@ -1,6 +1,7 @@
 import type { RemyState } from "@/bridge/client"
 import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from "@/bridge/types"
 import type { Agent as CoreAgent, Contact, ContactDraft, CoreEvent, CoreFile, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import { BRAIN_RUNNER, isCallThread, REMY_AGENT } from "../../../../../brain/src/core/states"
 import { computerLabels, deviceRunner, distinctNames, pairs } from "@/lib/computer-names"
 import { doneRows } from "@/lib/did"
 import { dueAt } from "@/lib/format"
@@ -306,6 +307,10 @@ export class Stops extends Map<string, number> {
 /** A log as a conversation: his words, theirs, and the work between them folded into one line. `changed` is when the plan written there last changed, `halted` the runs he stopped himself. */
 export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>, changed = 0, halted?: ReadonlySet<string>): Entry[] {
   const out: Entry[] = []
+  const chat = from.get("thread", events[0]?.log)
+  const personal = chat?.agent === REMY_AGENT && !isCallThread(chat.id) && !chat.source && !chat.about && !chat.parent &&
+    !chat.project && !chat.issue && !chat.plan && !chat.runner && !chat.workspace && !chat.pin && !chat.base && !chat.include_uncommitted && !chat.subscription_only
+  const replies = new Map<string, Extract<Entry, { kind: "say" }>>()
   const steps = new Map<string, { entry: Extract<Entry, { kind: "steps" }>; at: number }>()
   const results = new Map<string, Result>()
   for (const { body } of events) if (body.type === "result") {
@@ -333,7 +338,12 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
           const words = { id, at, kind: "you" as const, text: body.text, ...(files.length && { files }), ...(removed && { removed }), ...(removed && from.removing?.(log, seq) && { removing: true as const }) }
           out.push(words)
           if (!run) loose = words
-        } else out.push(body.from === "other" ? { id, at, kind: "other", name: body.name ?? "Someone else", text: body.text } : { id, at, kind: "say", agent: body.agent ?? by, text: body.text })
+        } else if (body.from === "other") out.push({ id, at, kind: "other", name: body.name ?? "Someone else", text: body.text })
+        else {
+          const reply = { id, at, kind: "say" as const, agent: body.agent ?? by, text: body.text }
+          out.push(reply)
+          if (personal && chat.id === log && run && reply.agent === REMY_AGENT && !body.comment && !body.post) replies.set(run, reply)
+        }
         break
       case "step": {
         wrote = body.tool === "draft_plan" && body.state === "done" ? { run, at } : undefined
@@ -368,6 +378,16 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         break
       }
       case "run": {
+        if (run && body.state === "done" && personal && chat.id === log) {
+          const reply = replies.get(run), recorded = reply && from.get("run", run)
+          if (reply && recorded?.thread === log && recorded.agent === REMY_AGENT && recorded.runner === BRAIN_RUNNER &&
+              recorded.state === "done" && recorded.sent && recorded.root === run && !recorded.parent && !recorded.scheduled &&
+              !recorded.issue && !recorded.cut && !recorded.lost && recorded.usage && recorded.usage.session === undefined) {
+            const { input, cached, output, cents } = recorded.usage
+            reply.hostedUsage = { input, cached, output, cents }
+          }
+          replies.delete(run)
+        }
         const words = run ? asked.get(run) : undefined
         const again = back && back.at === at && !from.get("run", back.run)?.cut ? back.words : undefined
         const own = said ?? again

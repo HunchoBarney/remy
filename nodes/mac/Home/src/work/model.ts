@@ -1,4 +1,4 @@
-import type { Contact, ContactDraft, CoreCommand, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
+import type { Contact, ContactDraft, CoreCommand, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto, Usage } from "../../../../../brain/src/core-contract"
 import type { FileInfo } from "./files"
 export type { ContactDraft, ContactValue, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
 
@@ -141,7 +141,7 @@ type Base = { id: string; at: number }
 export type Entry = Base & (
   /** `run` is the work these words started. `unsent` when that was stopped before anyone read them. */
   | { kind: "you"; text: string; run?: string; unsent?: true; files?: FileInfo[]; /** How many of its files he removed. */ removed?: number; removing?: true }
-  | { kind: "say"; agent: string; text: string }
+  | { kind: "say"; agent: string; text: string; hostedUsage?: Pick<Usage, "input" | "cached" | "output" | "cents"> }
   | { kind: "steps"; agent: string; label: string; items: Step[] }
   | { kind: "team"; text: string; threads: string[] }
   | { kind: "request"; request: string }
