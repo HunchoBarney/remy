@@ -44,13 +44,13 @@ const useSchedules = () => useRemyState().features.includes("bots.schedule")
 const botBlock = (work: Work, agent: Agent) => work.subscription && (work.subscription.problem ?? (agent.kind !== "code" || !agent.runner_id ? "Create a coding bot with a project on your connected Mac. Server bots aren’t supported."
     : !work.subscription.macs.includes(agent.runner_id) ? "Reconnect ChatGPT on this bot’s Mac."
     : !botMac(work, agent.project, agent) ? "Open this project’s folder in Create on this bot’s Mac." : undefined))
-const startsAt = (agent: Agent, now: number, on: boolean, blocked?: string) =>
+const scheduledAt = (agent: Agent, now: number, on: boolean, blocked?: string) =>
   on && !agent.paused && agent.schedule && !blocked ? nextAt(agent.schedule, now) : undefined
 
 function idleLine(work: Work, agent: Agent, now: number, on: boolean) {
   if (agent.paused) return "Paused"
-  const next = startsAt(agent, now, on, botBlock(work, agent))
-  return next ? (agent.asks ? "Asks " : "Next ") + (dayLabel(next, now) === "Today" ? "at " : dayLabel(next, now).toLowerCase() + " at ") + timeOf(next) : "Idle"
+  const next = scheduledAt(agent, now, on, botBlock(work, agent))
+  return next ? "Scheduled " + (dayLabel(next, now) === "Today" ? "at " : dayLabel(next, now).toLowerCase() + " at ") + timeOf(next) : "Idle"
 }
 
 /** In a conversation, the bot it is with. */
@@ -90,7 +90,7 @@ function Everyone({ route }: { route: Route }) {
   const work = useWork()
   const now = useMinute()
   const on = useSchedules()
-  const coming = work.agents.flatMap((agent) => { const at = startsAt(agent, now, on, botBlock(work, agent)); return at ? [{ agent, at }] : [] }).sort((a, b) => a.at - b.at)
+  const coming = work.agents.flatMap((agent) => { const at = scheduledAt(agent, now, on, botBlock(work, agent)); return at ? [{ agent, at }] : [] }).sort((a, b) => a.at - b.at)
   const finished = work.threads.filter((t) => t.state && !live(t.state)).sort((a, b) => b.at - a.at).slice(0, 6)
   return (
     <div ref={wide} className="group/wide h-full overflow-y-auto px-6 pb-10">
@@ -135,8 +135,8 @@ function Everyone({ route }: { route: Route }) {
           ))}
         </section>}</div>
         <div className="space-y-6">
-        {coming.length > 0 && <section aria-label="Coming up">
-          <h3 className="mb-1 px-2 text-small font-semibold">Coming up</h3>
+        {coming.length > 0 && <section aria-label="On the schedule">
+          <h3 className="mb-1 px-2 text-small font-semibold">On the schedule</h3>
           {coming.map(({ agent, at }) => (
             <button key={agent.id} onClick={() => route.go({ area: "bots", id: agent.id })} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
               <Face agent={agent} size={22} /><span className="min-w-0 flex-1 truncate"><span className="font-medium">{agent.name}</span> <span className="text-small text-muted-foreground">{agent.asks ? "Asks before running" : scheduleWords(agent.schedule!)}</span></span>
@@ -272,13 +272,13 @@ function When({ agent, blocked, last }: { agent: Agent; blocked?: string; last?:
     const picked = next === "daily" ? undefined : next.split(",").map(Number)
     void set(!next ? undefined : schedule ? { minute: schedule.minute, time_zone: schedule.time_zone, ...(picked && { days: picked }) } : every(9 * 60, picked))
   }
-  const next = startsAt(agent, now, on, blocked)
+  const next = scheduledAt(agent, now, on, blocked)
   const day = next && dayLabel(next, now)
   const status = agent.paused ? "Paused, so it won’t run until you resume it."
     : !on ? (schedule && !blocked ? "Bot schedules are off, so it only runs when you ask." : "Bot schedules are off.")
     : !schedule ? undefined
     : blocked ? "Can’t run automatically right now."
-    : next && (agent.asks ? "Asks to run " : "Next run ") + (day === "Today" || day === "Tomorrow" ? day.toLowerCase() : "on " + day) + " at " + timeOf(next) + "."
+    : next && "Next on the schedule: " + (day === "Today" || day === "Tomorrow" ? day.toLowerCase() : "on " + day) + " at " + timeOf(next) + "."
   return (
     <section aria-label="Runs">
       <h3 className="mb-1 text-small font-semibold">Runs</h3>
