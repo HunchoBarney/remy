@@ -92,11 +92,11 @@ export function savedSource(row: SavedReply, mail: MailCompose, base?: number, p
   const first = row.revisions?.[0];
   if (row.state !== "saved" || row.version !== base || !row.to || !row.draft || !first?.id || first.draft !== row.draft
     || !row.text || row.copies[0] !== row.text || mail.opened_kept !== undefined
-    || !mail.shown?.length || mail.seen || mail.draft_files || mail.files?.length || mail.opened_files !== undefined
+    || !mail.shown?.length || mail.seen || mail.draft_files || mail.opened_files !== undefined
     || mail.opened_people !== undefined || mail.opened_cc !== undefined || mail.opened_uploads !== undefined) return;
   if (mail.draft && mail.draft !== row.draft) return;
   if (mail.opened !== (mail.draft && purpose === "send" ? first.id : undefined)) return;
-  return { ...mail, to: [row.to], cc: [], bcc: [] };
+  return { ...mail, to: [row.to], cc: [], bcc: [], files: undefined };
 }
 export function reviewable(row: SavedReply, to?: string): string | undefined {
   const copy = row.copies[0];

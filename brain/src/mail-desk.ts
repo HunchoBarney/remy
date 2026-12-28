@@ -14,7 +14,7 @@ import { changeOf, changeThread, composeOf, deliver, DraftSaves, fileOf, replyHi
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
-import { AGENT_DRAFT, isOver, quotedDraft, reviewable, sameNative, type SavedReply, SavedReplies, unchanged } from "./saved-replies.ts";
+import { AGENT_DRAFT, isOver, quotedDraft, reviewable, savedSource, sameNative, type SavedReply, SavedReplies, unchanged } from "./saved-replies.ts";
 
 const draftProof = async (mail: MailCompose, draft: string, message: string) => "draft:" + await sha256(JSON.stringify([mail.account, draft, message, mail.files?.map(({ key }) => key) ?? []]));
 
@@ -649,7 +649,8 @@ export class MailDesk {
       this.drafts.delete(given.key);
       given = { ...given, draft: undefined };
     }
-    const mail = other?.text && other.draft && !given.draft && !given.files?.length ? { ...given, draft: other.draft } : given;
+    const mail = other?.text && other.draft && !given.draft
+      && (!given.files?.length || savedSource(other, given, base, "save")) ? { ...given, draft: other.draft } : given;
     const row = (other || confirmed) ? this.replies.row(mailbox, thread) : undefined;
     const native = other?.state === "native" && other.revisions?.length === 1 ? other.revisions[0] : undefined;
     const beside = native?.id && other && !given.draft && !(mail.to.length === 1 && reviewable(other, mail.to[0]))

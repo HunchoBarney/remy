@@ -72,7 +72,7 @@ export function withTyped(composer: Composer): Composer {
 
 /** Gmail's limit for everything attached to one message. */
 export const FILES_MAX = 20 * 1024 * 1024
-const uploaded = (composer: Composer): MailUpload[] => (composer.files ?? []).flatMap(({ key, name, mime, size }) => key ? [{ key, name, mime, size }] : [])
+const uploaded = (composer: Composer): MailUpload[] => (composer.files ?? []).flatMap(({ key, name, mime, size }) => key ? [{ key, name: name.slice(0, 255), mime, size }] : [])
 export const filesOf = (files: MailUpload[] = []) => files.map((file) => ({ ...file, id: newKey() }))
 export const uploading = (composer: Composer) => (composer.files ?? []).some((file) => !file.key && !file.error)
 
@@ -146,7 +146,9 @@ export function forReview(composer: Composer, key: string) {
 }
 
 export const composeOf = (composer: Composer): MailCompose =>
-  messageOf(composer.kind === "reply" || composer.kind === "all" ? { ...composer, ...replyRecipients(composer) } : composer)
+  messageOf(composer.kind === "reply" || composer.kind === "all" ? {
+    ...composer, ...replyRecipients(composer), subject: composer.subject.replace(/[\p{Cc}]+/gu, " ").trim().slice(0, 900).trimEnd(),
+  } : composer)
 
 const messageOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,

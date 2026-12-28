@@ -234,9 +234,9 @@ for (const change of ["none", "mapping", "revision", "duplicate", "copied", "inc
   for (const tool of ["GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_SEND_DRAFT"]) assert.equal(composio.of(tool).length, 0);
 });
 
-for (const cold of [false, true]) for (const action of ["save", "bound save", "restored save", "send"]) for (const change of ["to", "cc", "bcc", "revision", "mapping", "incoming", "base", "missing", "wrong revision", "invalid revision", "wrong draft"]) {
+for (const upload of [false, true]) for (const cold of [false, true]) for (const action of ["save", "bound save", "restored save", "send"]) for (const change of ["to", "cc", "bcc", "revision", "mapping", "incoming", "base", "missing", "wrong revision", "invalid revision", "wrong draft"]) {
   if (action === "send" && ["missing", "wrong revision", "invalid revision", "wrong draft"].includes(change)) continue;
-  test(`a plain Mail reply chosen on Home, ${action} with edited recipients: ${change}, restarted: ${cold}`, async (t) => {
+  test(`a plain Mail reply chosen on Home, ${action} with edited recipients: ${change}, restarted: ${cold}${upload ? ", first upload" : ""}`, async (t) => {
     const { say, compose, open, mine, composio, restart, mailed, out, sent } = await both(t);
     const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
     const { draft, opened } = first, key = "compose-2", to = "dana@acme.example", add = ["pat@acme.example"];
@@ -260,6 +260,7 @@ for (const cold of [false, true]) for (const action of ["save", "bound save", "r
     const writes = () => [...mutations(composio), composio.of("GMAIL_CREATE_EMAIL_DRAFT").length];
     const before = writes(), save = action !== "send", allowed = ["to", "cc", "bcc"].includes(change);
     const mail = compose(NEW, { key, ...edit, ...(change !== "missing" && { shown: ["a1"] }),
+      ...(upload && { files: [{ key: "new", name: "terms.pdf", mime: "application/pdf", size: 10 }] }),
       ...(action === "bound save" && { draft }), ...(action === "restored save" && { draft, opened, opened_people: { to: [to], bcc: [] }, opened_cc: [] }),
       ...(change === "wrong revision" && { opened: "a1" }),
       ...(change === "invalid revision" && { opened: "?" }),
@@ -279,6 +280,9 @@ for (const cold of [false, true]) for (const action of ["save", "bound save", "r
     const calls = composio.of(save ? "GMAIL_UPDATE_DRAFT" : "GMAIL_REPLY_TO_THREAD");
     assert.equal(calls.length, 1);
     const args = calls[0].args;
+    assert.deepEqual(args.attachment, upload ? [{ s3key: "new", name: "terms.pdf", mimetype: "application/pdf" }] : undefined);
+    assert.equal(composio.of("GMAIL_UPDATE_DRAFT").length, Number(save));
+    if (save) assert.equal(args.draft_id, draft);
     assert.deepEqual([args.recipient_email, args.extra_recipients, args.cc ?? [], args.bcc ?? [], args.body ?? args.message_body],
       [to, change === "to" ? add : undefined, edit.cc ?? [], edit.bcc ?? [], NEW]);
     assert.deepEqual(out(), save ? [] : [NEW]);

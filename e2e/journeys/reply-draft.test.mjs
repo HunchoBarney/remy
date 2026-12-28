@@ -30,7 +30,7 @@ const holdFeed = (mac) => {
   }
 }
 
-const choose = async (t, scenario) => {
+const choose = async (t, scenario, cached) => {
   const { rig, me, outbox } = await start(t, { next: true })
   const { page } = me, dana = mail(rig, "Dana Wu", "Contract")
   const deferred = scenario === "deferred", conflict = scenario === "Mail conflict"
@@ -57,8 +57,9 @@ const choose = async (t, scenario) => {
       await page.getByRole("button", { name: /^Drafts/ }).first().click()
       await page.getByRole("button", { name: /^Inbox/ }).first().click()
     }
-    await page.locator("[aria-label=Conversations] [role=list]:not([aria-busy])").getByRole("button", { name: /Contract redlines/ }).first().click()
-    await reader.getByRole("heading", { name: /Contract redlines/ }).waitFor()
+    const name = cached === "subjectless" ? /No subject|Contract redlines/ : /Contract redlines/
+    await page.locator("[aria-label=Conversations] [role=list]:not([aria-busy])").getByRole("button", { name }).first().click()
+    await reader.getByRole("heading", { name: cached === "subjectless" ? /No subject/ : name }).waitFor()
   }
   const reader = page.locator("[data-mail-reader]"), writer = reader.locator("[data-mail-writer]"), box = writer.locator("textarea")
   const bound = scenario === "bound" || scenario === "incoming", copy = scenario === "copy", mine = "I'll check by Friday."
@@ -79,6 +80,20 @@ const choose = async (t, scenario) => {
       held.clear()
     }
   })
+  let seed, release
+  const saveElsewhere = (account) => rig.mac.ask({ type: "mail.draft.save", base: 0,
+    compose: { key: "compose-other", account, thread: dana.thread, text: BEGUN, subject: "Re: Contract redlines", to: [dana.to] } })
+  if (cached) {
+    const account = await until("no account", () => frames("feed").flatMap(({ items }) => items ?? []).find((one) => one.conversation === dana.thread)?.connection_key)
+    seed = await saveElsewhere(account)
+    assert.ok(seed.opened && seed.version)
+    if (cached === "subjectless") for (const one of rig.services.world.gmail.all) if (one.threadId === dana.thread) one.subject = ""
+    await open()
+    const held = reads().at(-1)
+    assert.deepEqual([held.saved, held.saved_draft, held.saved_opened, await box.count()], [seed.version, seed.draft, undefined, 0])
+    if (cached === "subjectless") assert.equal(held.subject, "")
+    await me.go("Home")
+  }
   if (copy || bound) {
     await open()
     await reader.getByRole("button", { name: /^Draft / }).first().waitFor()
@@ -100,8 +115,11 @@ const choose = async (t, scenario) => {
   if (deferred) rig.services.begins({ ...dana, body: BEGUN })
   await card.click()
   const dialog = page.getByRole("dialog"), input = dialog.getByRole("textbox").first()
-  let seed, release
-  if (deferred) {
+  if (cached) {
+    await until("no saved question", () => frames("feed.detail").some(({ item }) => item?.saved_reply?.version === seed.version && item.seen?.length))
+    await until("no saved words on Home", async () => await input.inputValue() === BEGUN)
+    await input.fill(mine)
+  } else if (deferred) {
     await input.fill(mine)
     await until("no deferred detail", () => frames("feed.detail").some(({ item }) => item?.saved_reply?.gmail === BEGUN))
     details()
@@ -109,8 +127,7 @@ const choose = async (t, scenario) => {
     const item = await until("Home hasn't loaded the question", () => frames("feed.detail").map(({ item }) => item).findLast((one) => one?.connection_key && one.seen?.some((id) => rig.services.world.gmail.all.some((message) => message.messageId === id && message.threadId === dana.thread))))
     await input.fill(mine)
     if (conflict) release = holdFeed(rig.mac)
-    seed = await rig.mac.ask({ type: "mail.draft.save", base: 0,
-      compose: { key: "compose-other", account: item.connection_key, thread: dana.thread, text: BEGUN, subject: "Re: Contract redlines", to: [dana.to] } })
+    seed = await saveElsewhere(item.connection_key)
     assert.ok(seed.opened && seed.version)
     if (conflict) {
       await page.evaluate(() => window.resumeDrafts(true))
@@ -121,7 +138,7 @@ const choose = async (t, scenario) => {
     await dialog.getByText(/Your unsent reply is in/).waitFor()
     await input.fill(mine)
   }
-  await dialog.getByText(BEGUN, { exact: true }).waitFor()
+  if (!cached) await dialog.getByText(BEGUN, { exact: true }).waitFor()
   assert.equal(await input.inputValue(), mine)
   const choice = seed ?? await until("no Home frame for the displayed draft", () =>
     [...frames("feed").flatMap((one) => [...one.items ?? [], ...one.mail ?? []]), ...frames("feed.detail").map(({ item }) => item)]
@@ -129,8 +146,10 @@ const choose = async (t, scenario) => {
   assert.ok(choice?.version)
   if (bound) assert.ok(choice.version > previous.saved)
   if (copy) assert.equal(choice.version, previous.saved)
-  if (!bound && !copy) assert.equal(reads().length, 0)
-  await dialog.getByRole("button", { name: "Keep this one" }).click()
+  if (!cached) {
+    if (!bound && !copy) assert.equal(reads().length, 0)
+    await dialog.getByRole("button", { name: "Keep this one" }).click()
+  }
   if (release) release()
   await page.keyboard.press("Escape")
   await dialog.waitFor({ state: "hidden" })
@@ -256,9 +275,19 @@ const dismissOther = async (mac, page, frames, held, order) => {
   assert.ok(Date.now() < held.due)
 }
 
-const editMail = async (t, bound, cache, order) => {
-  const { rig, me, outbox, page, dana, frames, reads, open, writer, box, mine, choice } = await choose(t, bound ? "Mail conflict" : "Mail")
-  const attempts = () => frames("mail.draft.save").slice(bound ? 1 : 0)
+const first = { name: "note.txt", mime: "text/plain", key: "upload-1", size: 4 }
+const cachedCases = ["normal", "subjectless"].flatMap((subject) => [false, true].map((upload) => ({ subject, upload })))
+const label = ({ subject, upload }) => subject ? `, cached ${subject}, upload: ${upload}` : ""
+const reviewed = (frames, press) => {
+  const reviews = frames("mail.review")
+  const answer = reviews.find((one) => one.review?.ticket === press.ticket)
+  assert.ok(press.ticket && answer)
+  assert.deepEqual(reviews.find((one) => one.compose && one.id === answer.id)?.compose, press.compose)
+}
+
+const editMail = async (t, bound, cache, order, { subject, upload }) => {
+  const { rig, me, outbox, page, dana, frames, reads, open, writer, box, mine, choice } = await choose(t, bound ? "Mail conflict" : "Mail", subject)
+  const attempts = () => frames("mail.draft.save").slice(bound && !subject ? 1 : 0)
   if (cache === "cold") {
     if (order) await holdOther(rig, frames)
     await rig.cloud.crash()
@@ -269,6 +298,17 @@ const editMail = async (t, bound, cache, order) => {
   const current = reads().at(-1)
   assert.deepEqual([current.saved, current.saved_draft, current.saved_opened], [choice.version, choice.draft, undefined])
   assert.ok(current.messages.some((one) => one.id === choice.opened && one.draft === choice.draft))
+  if (upload) {
+    const mac = rig.mac, receive = mac.receive.bind(mac)
+    mac.receive = (message) => message.type === "mail.attach" ? mac.send({ type: "mail.attached", id: message.id, key: first.key }) : receive(message)
+    const buffer = Buffer.from("note")
+    await writer.locator("input[type=file]").setInputFiles({ name: first.name, mimeType: first.mime, buffer })
+    const file = await until("no upload", () => frames("mail.attach")[0])
+    mac.receive = receive
+    assert.deepEqual([file.name, file.mime, file.data], [first.name, first.mime, buffer.toString("base64")])
+    await writer.getByRole("progressbar", { name: /Attaching/ }).waitFor({ state: "hidden" })
+    await writer.getByRole("button", { name: "Remove " + first.name }).waitFor()
+  }
   await writer.getByLabel("To", { exact: true }).fill("pat@example.com,")
   await writer.getByRole("button", { name: "Cc Bcc" }).click()
   await writer.getByLabel("Cc", { exact: true }).fill("ana@example.com,")
@@ -278,17 +318,25 @@ const editMail = async (t, bound, cache, order) => {
   assert.equal(before, 1)
   const writes = () => changes(rig).slice(before)
   const revise = () => rig.services.begins({ ...dana, body: BEGUN, replace: choice.draft })
-  return { rig, me, outbox, page, dana, frames, writer, box, mine, choice, attempts, writes, revise }
+  const check = (compose, args) => {
+    assert.deepEqual([compose.files, compose.opened_files, compose.opened_uploads, compose.draft_files], [upload ? [first] : undefined, undefined, undefined, undefined])
+    if (subject === "subjectless") assert.equal(compose.subject, "Re:")
+    if (args) assert.deepEqual(args.attachment, upload ? [{ s3key: first.key, name: first.name, mimetype: first.mime }] : undefined)
+  }
+  return { rig, me, outbox, page, dana, frames, writer, box, mine, choice, attempts, writes, revise, check }
 }
 
-for (const cache of ["warm", "cold", "stale"]) for (const action of ["save", "bound save", "send"]) test(`Mail reply chosen on Home: edit To, Cc and Bcc and ${action}, ${cache}`, async (t) => {
-  const bound = action === "bound save"
-  const { me, outbox, page, dana, frames, writer, mine, choice, attempts, writes, revise } = await editMail(t, bound, cache)
+const edits = ["warm", "cold", "stale"].flatMap((cache) => ["save", "bound save", "send"].map((action) => ({ cache, action })))
+for (const fixture of cachedCases) for (const cache of ["warm", "cold"]) for (const action of ["bound save", "send"]) edits.push({ ...fixture, cache, action })
+for (const edit of edits) test(`Mail reply chosen on Home: edit To, Cc and Bcc and ${edit.action}, ${edit.cache}${label(edit)}`, async (t) => {
+  const { action, cache } = edit, bound = action === "bound save"
+  const { me, outbox, page, dana, frames, writer, mine, choice, attempts, writes, revise, check } = await editMail(t, bound, cache, undefined, edit)
   const send = action === "send", stale = cache === "stale"
   let compose
   if (send) {
     await writer.getByRole("button", { name: /^Send/ }).first().click()
     compose = await until("Mail never handed off the edited reply", () => frames("mail.submit").at(-1)?.compose)
+    reviewed(frames, frames("mail.submit").at(-1))
     assert.deepEqual([compose.base, compose.draft, frames("mail.draft.save").length], [choice.version, choice.draft, 0])
     if (stale) {
       revise()
@@ -318,14 +366,19 @@ for (const cache of ["warm", "cold", "stale"]) for (const action of ["save", "bo
     const { recipient_email, extra_recipients, cc, bcc, message_body, body } = writes()[0].args
     assert.deepEqual([[recipient_email, ...extra_recipients], cc, bcc, message_body ?? body], [...recipients, mine])
   }
-  t.diagnostic(JSON.stringify({ scenario: "Mail", cache, action, base: choice.version, draft: compose.draft, original: { opened: choice.opened, to: [dana.to], cc: [], bcc: [] }, recipients, writes: writes().map(({ tool }) => tool) }))
+  check(compose, writes()[0]?.args)
+  assert.equal(frames("mail.submit").length, Number(send))
+  t.diagnostic(JSON.stringify({ scenario: "Mail", ...edit, base: choice.version, draft: compose.draft, original: { opened: choice.opened, to: [dana.to], cc: [], bcc: [] }, recipients, writes: writes().map(({ tool }) => tool) }))
   assert.deepEqual(me.errors, [])
 })
 
 const undoCases = [["warm"], ["cold"], ["incoming"], ["revision"], ["cold", "response-first"], ["cold", "push-first"], ["incoming", "push-first"], ["revision", "response-first"]]
-for (const bound of [false, true]) for (const [after, order] of undoCases) test(`Undo a held Mail reply chosen on Home, then autosave the edited recipients: ${after}, bound: ${bound}${order ? `, Dismiss ${order}` : ""}`, async (t) => {
-  const cache = after === "warm" ? "warm" : "cold"
-  const { rig, me, outbox, page, dana, frames, writer, box, mine, choice, attempts, writes, revise } = await editMail(t, bound, cache, order)
+const holds = [false, true].flatMap((bound) => undoCases.map(([after, order]) => ({ bound, after, order })))
+for (const fixture of cachedCases) for (const order of ["response-first", "push-first"]) holds.push({ ...fixture, bound: true, after: "cold", order })
+for (const after of ["incoming", "revision"]) holds.push({ subject: "subjectless", upload: true, bound: true, after, order: "push-first" })
+for (const edit of holds) test(`Undo a held Mail reply chosen on Home, then autosave the edited recipients: ${edit.after}, bound: ${edit.bound}${edit.order ? `, Dismiss ${edit.order}` : ""}${label(edit)}`, async (t) => {
+  const { after, order, bound } = edit, cache = after === "warm" ? "warm" : "cold"
+  const { rig, me, outbox, page, dana, frames, writer, box, mine, choice, attempts, writes, revise, check } = await editMail(t, bound, cache, order, edit)
   const recipients = [[dana.to, "pat@example.com"], ["ana@example.com"], ["ben@example.com"]]
   const payload = (mail) => [mail.to, mail.cc, mail.bcc, mail.text, mail.draft, mail.shown]
   await writer.getByRole("button", { name: /^Send/ }).first().click()
@@ -336,6 +389,9 @@ for (const bound of [false, true]) for (const [after, order] of undoCases) test(
   const held = await until("no held acknowledgment", () => frames("mail.outbox").find((one) => one.id === press.id)?.items.find((one) => one.key === key && one.state === "held"))
   assert.deepEqual([held.compose.base, held.compose.opened, ...payload(held.compose)], [choice.version, choice.opened, ...payload(press.compose)])
   assert.deepEqual([held.compose.opened_people, held.compose.opened_cc], [{ to: [dana.to], bcc: [] }, []])
+  reviewed(frames, press)
+  check(press.compose)
+  check(held.compose)
   if (order) await dismissOther(rig.mac, page, frames, held, order)
   await page.getByRole("button", { name: "Undo", exact: true }).first().click()
   const undo = await until("Undo didn't reach Brain", () => frames("mail.unsend").find((one) => one.key === key))
@@ -360,7 +416,8 @@ for (const bound of [false, true]) for (const [after, order] of undoCases) test(
     assert.deepEqual([writes(), dana.drafts(), await box.inputValue()], [[], [BEGUN], mine])
   }
   assert.deepEqual([attempts().length, frames("mail.submit").length, frames("mail.send").length, outbox, me.errors], [1, 1, 0, [], []])
-  t.diagnostic(JSON.stringify({ scenario: "Undo", bound, cache, after, order, opened: choice.opened, saves: attempts().length, writes: writes().map(({ tool }) => tool), delivered: outbox.length }))
+  check(request.compose, writes()[0]?.args)
+  t.diagnostic(JSON.stringify({ scenario: "Undo", ...edit, cache, opened: choice.opened, saves: attempts().length, writes: writes().map(({ tool }) => tool), delivered: outbox.length }))
 })
 
 test("on Home, his words wait on the card for that draft, and go once it's gone or he keeps them over it", async (t) => {
