@@ -75,6 +75,10 @@ export class CodexPlan {
     }
   }
 
+  get planUnavailable() {
+    return this.current === "refused" && !this.denied;
+  }
+
   get needsSignOut() {
     return this.denied !== undefined;
   }

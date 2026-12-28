@@ -657,6 +657,17 @@ async function waitingOnMac(replace) {
         ...(replace && { models: [{ id: "b", name: "New model " + "LongName".repeat(24), efforts: [] }] }),
         threads: [{ core: made, ...(replace && { model: "m" }), id: "local", folderId: "f1", branch: "feature", title: "Reader", status: "failed", steps: [],
           queue: [{ turnId: "third", text: "Discard this." }, { turnId: "local-handle", reviewTurn: turn, text: held }, { turnId: next, text: "And this." }] }] }
+      window.holdAgain = (again) => {
+        const task = detail.threads[0]
+        const update = change => window.dispatchEvent(new CustomEvent("remy:code-update", {
+          detail: structuredClone({ since: detail.revision++, revision: detail.revision, ...change }),
+        }))
+        task.model = "b"
+        task.queue[0] = { turnId: again, text: held }
+        update({ threads: [{ id: task.id, model: task.model, queue: task.queue }] })
+        detail.models = [{ id: "m", name: "Original model", efforts: [] }]
+        update({ models: detail.models, defaultModel: "m" })
+      }
       window.discarded = []
       window.webkit.messageHandlers.remyCode = { postMessage: async ({ command }) => {
         if (command.type === "unqueue") {
@@ -718,6 +729,28 @@ async function waitingOnMac(replace) {
       assert.equal(sent.model, "b")
       console.log("Create model choice reset after discard; only Retry sent the model and ordered review")
     } else assert.deepEqual(commands, [{ op: "thread.retry", thread: made, review: reviewId }])
-    runner.report(sent.run, { type: "state", state: "done" })
+    if (!replace) return runner.report(sent.run, { type: "state", state: "done" })
+    runner.report(sent.run, { type: "state", state: "failed", reason: "The selected model is no longer available." })
+    const again = randomUUID()
+    await page.evaluate(id => window.holdAgain(id), again)
+    await review.getByText(/b is unavailable/).waitFor()
+    await until("replacement list never enabled", () => pick.isEnabled())
+    assert.equal(await pick.inputValue(), "")
+    assert.ok(await retry.isDisabled())
+    assert.deepEqual(await review.locator("li span").allTextContents(), [held, "And this."])
+    assert.deepEqual(await pick.locator("option").allTextContents(), ["Choose a model", "Original model"])
+    await pick.selectOption("m")
+    assert.equal(await pick.inputValue(), "m")
+    const presses = () => rig.mac.pageFrames.slice(from).flatMap(({ message }) => ["thread.send", "thread.retry"].includes(message.command?.op) ? [message.command] : [])
+    assert.deepEqual(presses(), commands)
+    assert.equal(runner.started.filter(one => one.thread === made).length, 2)
+    await retry.click()
+    const last = await until("no second reviewed retry", () => runner.started.find(one => one.thread === made && one.run !== start.run && one.run !== sent.run))
+    const changed = createHash("sha256").update(JSON.stringify([again, next])).digest("hex")
+    assert.deepEqual(presses(), [...commands, { op: "thread.retry", thread: made, review: changed, model: "m" }])
+    assert.deepEqual([last.model, last.review, last.text, last.workspace.id], ["m", changed, "", start.run])
+    assert.equal(await box.inputValue(), "What happened?")
+    runner.report(last.run, { type: "state", state: "done" })
+    console.log("Create second hold showed b missing, m unselected; only a fresh choice and Retry sent the new review on the same workspace")
   } finally { Object.assign(runner, { write, codex }); runner.hello(); await who.close() }
 }

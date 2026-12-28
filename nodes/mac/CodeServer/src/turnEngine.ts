@@ -72,7 +72,11 @@ export abstract class TurnEngine {
   /** Every thread T3 is working on, whether or not Swift started it. */
   protected readonly working = new WorkingThreads(() => this.workingChanged());
   protected readonly auth: Auth;
-  protected readonly plan = new CodexPlan((route) => this.core?.planChanged(route));
+  protected readonly plan = new CodexPlan((route) => {
+    this.core?.planChanged(route);
+    const auth = this.auth.planChanged();
+    if (auth) this.emit("auth", { ...auth });
+  });
   protected shutdownResult: Promise<boolean> | undefined;
   private approvalCounter = 0;
   protected readonly slots: Slots;
@@ -440,7 +444,13 @@ export abstract class TurnEngine {
   /** Says which turns messages have that went back into the queue, last one first, as each goes ahead of what waits. The Brain has its own. */
   protected waits(harness: Harness, threadId: string, turnIds: readonly string[]) {
     if (this.core?.drives(threadId)) return;
-    for (const { turnId, text } of (harness.task(threadId)?.queue ?? []).toReversed()) if (turnIds.includes(turnId)) this.emit("turn.waits", { turnId, threadId, text });
+    for (const message of (harness.task(threadId)?.queue ?? []).toReversed()) if (turnIds.includes(message.turnId)) this.waiting(harness, threadId, message);
+  }
+
+  protected waiting(harness: Harness, threadId: string, { turnId, text }: { turnId: string; text: string }) {
+    const task = harness.task(threadId);
+    const model = task?.commandId && this.core?.thread(task.commandId) ? task.model : undefined;
+    this.emit("turn.waits", { turnId, threadId, text, ...(model && { model }) });
   }
 
   /** Waits for a place to run, then gives the engine the turn's message. */

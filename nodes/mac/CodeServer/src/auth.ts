@@ -73,13 +73,24 @@ export class Auth {
     this.context.changed(auth, first);
   }
 
+  planChanged() {
+    if (this.lastAuth?.state !== "connected" || this.lastAuth.disconnectRequired || this.context.plan?.needsSignOut) return;
+    const { planUnavailable, ...account } = this.lastAuth;
+    const next = this.display(account);
+    if (next.planUnavailable === planUnavailable) return;
+    this.lastAuth = next;
+    return next;
+  }
+
   blocked() {
-    this.noteAuth({ ...(this.lastAuth ?? { state: "signedOut" }), disconnectRequired: true });
+    const { planUnavailable: _, ...account } = this.lastAuth ?? { state: "signedOut" };
+    this.noteAuth({ ...account, disconnectRequired: true });
   }
 
   private display(auth: AuthState): AuthState {
     if (this.context.plan?.needsSignOut) return { ...auth, disconnectRequired: true };
-    return this.context.plan?.needsSignIn ? { state: "signedOut" } : auth;
+    if (this.context.plan?.needsSignIn) return { state: "signedOut" };
+    return auth.state === "connected" && this.context.plan?.planUnavailable ? { ...auth, planUnavailable: true } : auth;
   }
 
   private refreshAuth() {

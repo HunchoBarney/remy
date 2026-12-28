@@ -109,6 +109,64 @@ func aWaitingLinkedTaskKeepsItsModelWhileTheCatalogChanges(_ change: String) asy
     #expect(await sessions.close())
 }
 
+@MainActor
+@Test(arguments: [false, true])
+func aSecondHoldShowsTheTasksNewModelWithoutChangingTheCatalogDefault(_ sameTurn: Bool) async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let link = Link(trial.account)
+    trial.world.record("t9", ["title": "Sample", "status": "completed", "commandId": "core-r1", "core": "thread-1", "model": "m", "effort": "high"])
+    let sessions = try trial.sessions(brain: link.runner)
+    _ = try await trial.ready(sessions)
+    try await sessions.until { $0.threads.first?.core == "thread-1" && $0.defaultModel == "gpt-5.5" }
+    let helper = trial.world.helper
+    func hold(_ turn: String, _ model: String, catalog: String) {
+        helper.on("models.list") { helper, id, _ in
+            helper.reply(id, ["models": [["id": catalog, "name": catalog, "efforts": ["high"]]], "defaultModel": catalog])
+        }
+        helper.event("turn.waits", ["turnId": turn, "threadId": "t9", "text": "X", "model": model])
+    }
+    hold("old", "m", catalog: "b")
+    try await sessions.until { $0.threads.first?.queue?.first?.turnId == "old" && $0.defaultModel == "b" }
+    let old = await sessions.snapshot
+    if !sameTurn { helper.event("turn.finished", ["turnId": "old", "outcome": "stopped"]) }
+    let turn = sameTurn ? "old" : "again"
+    hold(turn, "b", catalog: "m")
+    try await sessions.until { $0.threads.first?.model == "b" && $0.defaultModel == "m" }
+    let now = await sessions.snapshot
+    let task = try #require(now.threads.first)
+    #expect(task.queue?.count == 1 && task.queue?.first?.turnId == turn && task.queue?.first?.text == "X")
+    #expect(task.effort == "high" && task.mode == .edit)
+    #expect(now.models?.map { $0.id } == ["m"])
+    let update = try #require(try JSONSerialization.jsonObject(with: now.payload(since: old)) as? Fields)
+    #expect((update["threads"] as? [Fields])?.first?["model"] as? String == "b")
+    #expect(helper.calls("turn.start").isEmpty && helper.calls("turn.message").isEmpty)
+    #expect(await sessions.close())
+}
+
+@MainActor
+@Test func anUnsupportedLocalPlanIsStillConnected() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    _ = try await trial.ready(sessions)
+    try await sessions.until { $0.codex == .ready && $0.defaultModel == "gpt-5.5" }
+    let helper = trial.world.helper
+    let old = await sessions.snapshot
+    helper.event("auth", ["state": "connected", "account": "Plus", "planUnavailable": true])
+    try await sessions.until { $0.planUnavailable == true }
+    let refused = await sessions.snapshot
+    #expect(refused.codex == .ready && refused.disconnectRequired == nil && refused.defaultModel == old.defaultModel)
+    let update = try #require(try JSONSerialization.jsonObject(with: refused.payload(since: old)) as? Fields)
+    #expect(update["planUnavailable"] as? Bool == true)
+    helper.event("auth", ["state": "connected", "account": "Plus"])
+    try await sessions.until { $0.planUnavailable == nil }
+    let cleared = try #require(try JSONSerialization.jsonObject(with: await sessions.snapshot.payload(since: refused)) as? Fields)
+    #expect(cleared["planUnavailable"] is NSNull)
+    #expect(helper.calls("turn.start").isEmpty && helper.calls("turn.message").isEmpty)
+    #expect(await sessions.close())
+}
+
 private extension HarnessWorld {
     var heard: [Fields] { calls("runner.receive") }
     func connected(_ count: Int, line: Int = #line) async throws -> Fields {

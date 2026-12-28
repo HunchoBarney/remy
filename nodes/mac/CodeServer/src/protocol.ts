@@ -46,6 +46,7 @@ export type AuthState = {
   readonly state: "connected" | "signedOut" | "unavailable";
   readonly account?: string;
   readonly disconnectRequired?: true;
+  readonly planUnavailable?: true;
 };
 
 export type TurnMode = "readOnly" | "workspaceWrite";

@@ -373,7 +373,7 @@ export class Adapter extends TurnEngine {
         const task = harness.task(threadId);
         if (task && !nextQueued(task) && task.queue?.length && !this.core?.drives(threadId)) {
           this.waits(harness, threadId, task.queue.map(({ turnId }) => turnId));
-          for (const message of this.core?.left(threadId)?.turns.toReversed() ?? []) this.emit("turn.waits", { ...message, threadId });
+          for (const message of this.core?.left(threadId)?.turns.toReversed() ?? []) this.waiting(harness, threadId, message);
         }
       },
       parked: (commandId) => harness.parked(commandId),
@@ -426,7 +426,7 @@ export class Adapter extends TurnEngine {
       retirePin: (threadId, left) => this.note(() => harness.retirePin(threadId, left)),
       take: (threadId, turnIds) => {
         for (const turnId of turnIds) harness.unqueue(threadId, turnId);
-        for (const message of this.core?.left(threadId)?.turns.toReversed() ?? []) this.emit("turn.waits", { ...message, threadId });
+        for (const message of this.core?.left(threadId)?.turns.toReversed() ?? []) this.waiting(harness, threadId, message);
       },
       answer: async (params) => (await this.turnAnswer(params)).result.accepted === true,
       stop: async (threadId) => {

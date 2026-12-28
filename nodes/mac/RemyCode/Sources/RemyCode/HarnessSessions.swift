@@ -680,8 +680,9 @@ public actor HarnessSessions: CodeServing {
     }
 
     /// The agent never got this message, so it waits again and is no part of the conversation. The list may have it already.
-    private func putBack(_ turn: String, _ text: String, on id: String) {
+    private func putBack(_ turn: String, _ text: String, model: String?, on id: String) {
         guard var live = lives[id], live.turn != turn else { return }
+        if let model, thread(id)?.core != nil { edit(id) { $0.model = model } }
         if let current, live.turn == nil, thread(id)?.core != nil {
             Task { await loadModels(on: current, refresh: true) }
         }
@@ -730,7 +731,7 @@ public actor HarnessSessions: CodeServing {
     private func apply(_ event: HarnessEvent, turn: String, to id: String) {
         guard let live = lives[id] else { return }
         if let thread = event.thread { bind(id, to: thread) }
-        if case .waits(_, _, let text) = event { return putBack(turn, text, on: id) }
+        if case .waits(_, _, let text, let model) = event { return putBack(turn, text, model: model, on: id) }
         if live.turn != turn {
             if case .turn(_, .finished) = event {
                 lives[id]?.messages.removeAll { $0.turn == turn }
@@ -1008,7 +1009,7 @@ extension HarnessEvent {
         switch self {
         case .turn(_, .thread(let thread)): thread
         case .workspace(_, let place): place.threadId
-        case .waits(_, let thread, _): thread
+        case .waits(_, let thread, _, _): thread
         default: nil
         }
     }

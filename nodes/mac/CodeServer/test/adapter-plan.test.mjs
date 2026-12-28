@@ -18,7 +18,10 @@ for (const [catalog, block] of [["managed"], ["refused"], ["managed", "limited"]
       await helper.exited;
       removeScratch(run);
     });
-    assert.equal((await helper.ok("hello", { protocol: 1 }, 60_000)).auth.state, "connected");
+    const { auth } = await helper.ok("hello", { protocol: 1 }, 60_000);
+    assert.equal(auth.state, "connected");
+    assert.equal(auth.planUnavailable, catalog === "refused" ? true : undefined);
+    assert.equal(auth.disconnectRequired, block ? true : undefined);
     await helper.ok("runner.connect", { name: "Studio Mac", folders: [] });
     const { params } = await helper.event("runner.send", ({ text }) => JSON.parse(text).type === "runner.hello");
     if (block) assert.equal("codex" in JSON.parse(params.text), false);
@@ -34,7 +37,11 @@ for (const [catalog, block] of [["managed"], ["refused"], ["managed", "limited"]
       assert.ok(reply.result?.turnId, reply.error?.code);
       const turn = await helper.event("turn.finished", (event) => event.turnId === reply.result.turnId);
       assert.equal(turn.params.outcome, "completed");
-    } else assert.equal(reply.error?.code, "authRequired");
+    } else {
+      assert.equal(reply.error?.code, "authRequired");
+      assert.equal(new State(file).codexBlock, undefined);
+      assert.deepEqual(await helper.ok("auth.disconnect", {}, 60_000), { state: "signedOut" });
+    }
     const starts = codexFrames(run).filter(({ direction, frame }) => direction === "in" && frame.method === "turn/start");
     assert.equal(starts.length, !block && catalog === "managed" ? 1 : 0);
   });
