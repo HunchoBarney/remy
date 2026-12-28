@@ -10,7 +10,6 @@ after(async () => { await rig?.stop() })
 
 const macNames = ["Moved the design review", "Added the release reminder"]
 const brainNames = ["Drafted the weekly recap", "Filed the planning notes"]
-const delivered = (texts, make) => texts.map((text, i) => make(text, i))
 
 function history(first) {
   const now = Date.now()
@@ -18,10 +17,10 @@ function history(first) {
   const send = mac.send
   const received = new EventEmitter()
   const clock = (newer, index) => now - (newer ? 1 : 4) * 60_000 - index * 10_000
-  mac.activity = delivered(macNames, (text, i) => ({
+  mac.activity = macNames.map((text, i) => ({
     id: "mac-lately-" + i, text, at: clock(first === "did", i), app: "Calendar", verified: true, undoable: true,
   }))
-  const did = delivered(brainNames, (text, i) => ({
+  const did = brainNames.map((text, i) => ({
     id: "lately-" + i, text, at: clock(first === "activity", i), state: "done", agent: "remy", why: "This was part of the weekly review.",
   }))
   const last = first === "activity" ? "did" : "activity"
@@ -47,14 +46,21 @@ function history(first) {
 const lately = (page) => page.getByRole("region", { name: "Lately" })
 const names = (region) => region.locator("button[aria-expanded], button:disabled").allInnerTexts()
 const bot = (page) => page.getByRole("list", { name: "Everyone" }).getByRole("button", { name: "Remy", exact: true }).last()
+const activity = (page) => page.locator('[data-shell="home"]')
 const px = (value) => Math.round(value * 100) / 100
+
+const push = (id, text) => rig.mac.send({ type: "did", items: [
+  { id, text, at: Date.now(), state: "done", agent: "remy" },
+] })
 
 async function measure(me, frames, first) {
   const { page } = me
-  await me.go("Bots")
-  const region = lately(page)
   const start = first === "activity" ? macNames : brainNames
   const added = first === "activity" ? brainNames : macNames
+  await me.go("Activity")
+  await activity(page).getByText(start[1], { exact: true }).waitFor()
+  await me.go("Bots")
+  const region = lately(page)
   await region.getByText(start[1], { exact: true }).waitFor()
   assert.deepEqual(await names(region), start)
   const target = first === "activity" ? region.getByRole("button", { name: "Undo", exact: true }).first()
@@ -64,7 +70,7 @@ async function measure(me, frames, first) {
   const before = await target.boundingBox(), botBefore = await bot(page).boundingBox()
   const x = before.x + before.width / 2, y = before.y + before.height / 2
   await page.mouse.move(x, y)
-  await target.evaluate((node) => {
+  if (first === "activity") await target.evaluate((node) => {
     const onClick = (event) => {
       if (!event.detail) return
       node.dataset.probeClicked = "yes"
@@ -74,25 +80,63 @@ async function measure(me, frames, first) {
   })
   await page.mouse.down()
   await frames.release()
-  await region.getByText(added[1], { exact: true }).waitFor()
-  assert.deepEqual(await names(region), [...added, ...start])
+  await activity(page).getByText(added[1], { exact: true }).waitFor({ state: "attached" })
+  const whilePressed = await names(region)
   const after = await target.boundingBox(), botAfter = await bot(page).boundingBox()
   const underPointer = await target.evaluate((node, [x, y]) => node.contains(document.elementFromPoint(x, y)), [x, y])
   await page.mouse.up()
-  const pointerClick = await target.getAttribute("data-probe-clicked") === "yes"
+  const pointerClick = first === "activity" ? await target.getAttribute("data-probe-clicked") === "yes"
+    : await target.getAttribute("aria-expanded") === "true"
   const focusKept = await target.evaluate((node) => document.activeElement === node)
-  console.log("Lately", JSON.stringify({ first, viewport: page.viewportSize(), receiptDy: px(after.y - before.y),
-    botDy: px(botAfter.y - botBefore.y), underPointer, pointerClick, focusKept }))
+  const receiptDx = px(after.x - before.x), receiptDy = px(after.y - before.y), botDy = px(botAfter.y - botBefore.y)
+  console.log("Lately", JSON.stringify({ first, viewport: page.viewportSize(), receiptDx, receiptDy, botDy,
+    underPointer, pointerClick, focusKept }))
+  assert.deepEqual(whilePressed, start)
+  assert.ok(Math.abs(receiptDx) <= 0.5 && Math.abs(receiptDy) <= 0.5)
+  assert.ok(Math.abs(botDy) <= 0.5)
+  assert.equal(underPointer, true)
+  assert.equal(pointerClick, true)
   assert.equal(focusKept, true)
+  await region.getByText(added[1], { exact: true }).waitFor()
+  const sorted = [...added, ...start]
+  assert.deepEqual(await names(region), sorted)
   if (first === "did") {
-    await target.press("Enter")
-    assert.equal(await target.getAttribute("aria-expanded"), "true")
     await region.getByText("This was part of the weekly review.", { exact: true }).waitFor()
+    await target.press("Enter")
+    assert.equal(await target.getAttribute("aria-expanded"), "false")
+  }
+
+  const live = "Checked the launch checklist"
+  push("lately-live", live)
+  await region.getByText(live, { exact: true }).waitFor()
+  assert.deepEqual(await names(region), [live, ...sorted])
+
+  if (first === "did") {
+    await bot(page).focus()
+    await target.scrollIntoViewIfNeeded()
+    await target.evaluate((node) => node.addEventListener("pointerdown", (event) => {
+      node.dataset.pressedPointer = String(event.pointerId)
+    }, { once: true }))
+    const box = await target.boundingBox()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    const arrived = "Sent the launch summary"
+    push("lately-cancelled", arrived)
+    await activity(page).getByText(arrived, { exact: true }).waitFor({ state: "attached" })
+    assert.deepEqual(await names(region), [live, ...sorted])
+    const pointerId = Number(await target.getAttribute("data-pressed-pointer"))
+    assert.ok(pointerId > 0)
+    await target.dispatchEvent("pointercancel", { pointerId, bubbles: true })
+    await region.getByText(arrived, { exact: true }).waitFor()
+    assert.deepEqual(await names(region), [arrived, live, ...sorted])
+    await page.mouse.move(1, 1)
+    await page.mouse.up()
+    assert.equal(await target.getAttribute("aria-expanded"), "false")
   }
 }
 
 for (const options of [{ width: 1263, height: 686, dark: true }, { width: 375, height: 686, dark: false }]) {
-  test(`Lately combines both histories at ${options.width}px without losing the focused receipt`, { timeout: 60_000 }, async () => {
+  test(`Lately keeps a pressed receipt in place at ${options.width}px`, { timeout: 60_000 }, async () => {
     let me, frames = history("activity")
     try {
       me = await person(rig, options)
