@@ -753,12 +753,20 @@ async function waitingOnMac(replace, trial = 1) {
       for (const type of ["change", "mousemove", "mousedown", "mouseup", "click", "focus", "blur", "scroll", "pointerdown", "pointerup"]) document.addEventListener(type, sample, true)
       new MutationObserver(() => sample({type:"disabled"})).observe(button, {attributes:true, attributeFilter:["disabled"]})
     })
+    await pick.click({ trial: true })
     await pick.selectOption("m")
     assert.equal(await pick.inputValue(), "m")
     const presses = () => rig.mac.pageFrames.slice(from).flatMap(({ message }) => ["thread.send", "thread.retry"].includes(message.command?.op) ? [message.command] : [])
     assert.deepEqual(presses(), commands)
     assert.equal(runner.started.filter(one => one.thread === made).length, 2)
+    await retry.scrollIntoViewIfNeeded()
+    await retry.click({ trial: true })
+    await retry.evaluate(button => {
+      window.retryClicks = 0
+      button.addEventListener("click", event => { if (event.isTrusted) window.retryClicks++ })
+    })
     await retry.click()
+    assert.equal(await page.evaluate(() => window.retryClicks), 1, "the new Retry button did not receive exactly one click")
     const last = await until("no second reviewed retry", () => runner.started.find(one => one.thread === made && one.run !== start.run && one.run !== sent.run)).finally(async () => {
       const frames = rig.mac.pageFrames.slice(from)
       const attempts = frames.filter(f => f.message.command?.op === "thread.retry")
