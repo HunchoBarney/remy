@@ -83,7 +83,7 @@ export async function takeReply(session: Session, source: ReviewSource, ticket: 
     current();
     let dispatched = false;
     return {
-      current, release,
+      current, release, checkOnly: row.snapshot === "check",
       canDispatch() {
         current();
         dispatched = true;

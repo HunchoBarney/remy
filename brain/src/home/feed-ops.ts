@@ -102,12 +102,13 @@ export async function mailReplied(host: FeedHost, home: string | undefined, item
   // Before anything is waited for, so nothing else can send it again or save into its draft.
   const mail = { text, to: [item.from?.handle ?? ""] };
   // An older Home sends over a reply it can't show without asking him, so that one stays.
-  const over = saved && saved.version === used?.version && (saved.text || key || unchanged(saved.copies[0], text)) ? used : undefined;
-  if (saved && over) host.feed.saved.end(saved.mailbox, thread, saved, mail);
+  const over = used?.revisions?.[0]?.id && saved && saved.version === used.version && saved.draft === used.draft
+    && saved.revisions?.[0]?.id === used.revisions?.[0]?.id && (used.text || key || unchanged(used.copies[0], text)) ? used : undefined;
+  if (saved && over) host.feed.saved.end(saved.mailbox, thread, over, mail);
   if (!over && saved?.composer === key) key = undefined;
   const account = await connectionKey("gmail", item.gmailAccount);
   if (key) desk?.outbox.spend(key, account);
-  const gone = over && await desk?.over(account, thread, over);
+  const gone = over && await desk?.over(account, thread, over, key ? mail.to[0] : undefined);
   host.tellReplied(home, account, thread, { ...(key ? { key } : {}), ...gone });
 }
 
@@ -118,11 +119,10 @@ export function tellReplied(host: FeedHost, home: string | undefined, account: s
   for (const socket of host.homeCtx.getWebSockets()) if (attached(socket).home === home) host.pushToSocket(socket, frame);
 }
 
-/** A reply went from Chat or an agent through Gmail's own tools: what he had saved of it is over. */
 export async function mailSentBy(host: FeedHost, home: string | undefined, { tool, account, arguments: args }: AppAction): Promise<void> {
   if (tool !== "GMAIL_REPLY_TO_THREAD" && tool !== "GMAIL_SEND_DRAFT") return;
   const said = (value: unknown) => typeof value === "string" && value ? value : undefined;
-  await host.deskOf(home)?.sentElsewhere(account?.id, { thread: said(args.thread_id), draft: said(args.draft_id), text: said(args.message_body), to: said(args.recipient_email) })
+  await host.deskOf(home)?.sentElsewhere(account?.id, { thread: said(args.thread_id), draft: said(args.draft_id) })
     .catch((error) => console.warn(JSON.stringify({ event: "mail_reply_end_failed", ...feedFailure(error) })));
 }
 

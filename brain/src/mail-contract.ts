@@ -11,6 +11,8 @@ export type MailKind =
 export const MAIL_CAPABILITY = "mail.v1";
 /** A conversation has one reply he hasn't sent, wherever he writes it: drafts take a `base`, Home's replies a `key`, and `over` and `changed` are answered. */
 export const ONE_DRAFT = "mail.one_draft";
+export const DRAFT_INCOMING = "Check the latest message in this conversation before saving.";
+export const DRAFT_CHANGED = "You changed this draft somewhere else. Open it again to check it, then send";
 /** Why a reply that is over can't be sent or saved. */
 export const OVER_ERROR: Record<"refused" | "sent" | "discarded", string> = { refused: "You sent another reply instead of this one", sent: "You already sent this", discarded: "You discarded this draft" };
 
@@ -99,7 +101,7 @@ export interface MailMessage {
   /** A draft: its Gmail draft id, which mail.send and mail.draft.* take as `draft`; "" when Gmail didn't say. */
   draft?: string;
 }
-export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort; /** Every message there was when it was read, those left out here too. A reply sends them back as `shown`. */ seen?: string[]; /** The version of the reply he has begun here, when there is one: what he saves next builds on it. */ saved?: number; /** The Gmail draft that reply is in, among the others here. */ saved_draft?: string }
+export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort; /** Every message there was when it was read, those left out here too. A reply sends them back as `shown`. */ seen?: string[]; /** The version of the reply he has begun here, when there is one: what he saves next builds on it. */ saved?: number; /** The Gmail draft that reply is in, among the others here. */ saved_draft?: string; saved_opened?: string }
 
 export type LabelEdit =
   | { kind: "create"; name: string; threads: string[] }
@@ -135,6 +137,12 @@ export interface MailCompose {
   /** The Gmail draft it was saved as, deleted once it's sent. */
   draft?: string;
   opened?: string;
+  updated_from?: { opened: string; base?: number; tracked: boolean };
+  opened_cc?: string[] | string;
+  opened_people?: { to: string[]; bcc: string[] } | string;
+  opened_files?: number;
+  opened_uploads?: MailUpload[] | string;
+  opened_kept?: MailFile[] | string;
   /** On mail.send, the version of the conversation's reply these words build on. A later one from another window stays. */
   base?: number;
   /** Sends the files that draft already has in Gmail, as they are there. Not together with `files`, which would replace them. */
@@ -184,7 +192,7 @@ export type GmailReview = {
 export type MailRequest =
   | { type: "mail.accounts"; id: string; checks?: { account: string; label: string }[] }
   | { type: "mail.list"; id: string; accounts?: string[]; view: MailView; /** By account: only the mailboxes named here are read, each from its cursor. */ cursors?: Record<string, string> }
-  | { type: "mail.thread"; id: string; account: string; thread: string }
+  | { type: "mail.thread"; id: string; account: string; thread: string; resume?: { key: string; draft: string; opened: string; base?: number } }
   | { type: "mail.body"; id: string; account: string; message: string }
   | { type: "mail.file"; id: string; account: string; message: string; file: MailFile; /** A small picture's bytes as a data: URL instead of a link. */ inline?: true }
   | { type: "mail.label"; id: string; account: string; address: string; edit: LabelEdit }
@@ -200,7 +208,7 @@ export type MailRequest =
   | { type: "mail.outbox.clear"; id: string; key: string }
   /** `base`: the version of the conversation's reply these words build on, 0 when there was none. With another there by now, nothing is saved. */
   | { type: "mail.draft.save"; id: string; compose: MailCompose; base?: number; replaces?: { draft: string; opened: string } }
-  | { type: "mail.draft.discard"; id: string; account: string; draft: string | { id: string; opened: string } }
+  | { type: "mail.draft.discard"; id: string; account: string; draft: string | { id: string; opened: string }; opened?: string }
   | { type: "mail.upload"; id: string; account: string; name: string; mime: string; md5: string; size: number }
   | { type: "mail.help"; id: string; account: string; thread: string; kind: MailHelp["kind"]; /** What he wants the reply to say, in his words. */ note?: string };
 
@@ -210,7 +218,7 @@ export type MailAnswer =
   | { type: "mail.accounts"; id: string; accounts: MailAccount[] }
   /** One per mailbox as it arrives, `left` counting down to 0. With no mailbox connected: one with no page. */
   | { type: "mail.page"; id: string; page?: MailPage; left: number }
-  | { type: "mail.thread"; id: string; thread: MailThread }
+  | { type: "mail.thread"; id: string; thread: MailThread; uploads?: { id: string; count: number; original: string } }
   | { type: "mail.body"; id: string; message: MailMessage }
   /** `url` is an https link, or a data: URL for a picture asked for `inline` and for a small file Gmail sent inside the message. */
   | { type: "mail.file"; id: string; name: string; mime: string; url: string }

@@ -13,7 +13,8 @@ import { RANK, type Rank } from "../line.ts";
 import { OVER_ERROR } from "../mail-contract.ts";
 import type { MailDesk } from "../mail-desk.ts";
 import { approvalHashes, homeReplyText, resolveApproval } from "../mail-outbox.ts";
-import { DisputedCopy, gmailId, messageAt, deliveryText, unseen } from "../mail-read.ts";
+import { gmailLabels } from "../gmail-metadata.ts";
+import { DisputedCopy, deliveryText, gmailId, type Held, messageAt, messageId as gmailMessageId, type Raw, unseen, unseenIn } from "../mail-read.ts";
 import type { MailSource } from "../mail-source.ts";
 import type { MailTaught } from "../mail-taught.ts";
 import type { OpenMail, RecentMails } from "../recent-mail.ts";
@@ -277,6 +278,9 @@ async function precheckFeedReply(
   answered: (proof: Proof, text: string, used: SavedReply | undefined, recorded?: boolean, done?: boolean, key?: string) => void,
 ): Promise<{ stop: true; refused: boolean; repeated?: true } | { stop: false; approvals?: Awaited<ReturnType<typeof homeApprovals>>; mailbox?: string; thread?: string; used?: ReturnType<Feed["savedFor"]> }> {
   const unsent = host.feed.unsent(item.id), before = host.feed.savedFor(item);
+  const revision = desk?.mailboxRevision;
+  let snapshot: Raw[] | undefined;
+  const inspect = (all: Raw[]) => { snapshot = all; };
   const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
   const approvals = approval ? await homeApprovals(host.feed, desk, item, mailbox, reply.text) : undefined;
   const replay = approvals?.find(approval);
@@ -299,7 +303,7 @@ async function precheckFeedReply(
     }
     const scope = overlap ? { after: earlier.at + 1 } : attempt;
     const read = await within(source.sent!(run, sinceApproval(item, scope), earlier.text, earlier.at,
-      (through, at, other) => (hidden && hiddenOverlap(host, item, earlier.at, at, other)) || !!attempt?.disputed(through)), SEND_TIMEOUT_MS)
+      (through, at, other) => (hidden && hiddenOverlap(host, item, earlier.at, at, other)) || !!attempt?.disputed(through), undefined, inspect), SEND_TIMEOUT_MS)
       .then((proof) => ({ proof }), (error) => distinct && error instanceof DisputedCopy ? { proof: undefined } : undefined);
     const found = unsent?.confirmed && unsent.at === earlier.at && unsent.text === earlier.text ? { proof: { verified: true } } : read;
     const conflict = replay && !replay.confirmed && unsent && deliveryText(unsent.text) !== deliveryText(replay.text);
@@ -329,44 +333,58 @@ async function precheckFeedReply(
       return { stop: true, refused: false };
     }
   }
-  const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
   let reviewed: SavedReply["reviewed"];
-  const review = async (): Promise<{ stop: true; refused: boolean } | undefined> => {
-    reviewed = undefined;
-    const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
-      { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }, (drafts) => {
-        if (drafts.length === 1) reviewed = drafts[0];
-        return host.feed.hisDrafts(item, reply, drafts);
-      }) : undefined;
-    const over = mine && host.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), saved = host.feed.savedFor(item);
-    const stale = over ? OVER_ERROR[over] : mailbox && staleReply(reply, saved, saved && host.feed.reply(item).draft, host.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined);
+  const draftsForItem = (drafts: NonNullable<SavedReply["reviewed"]>[]) => {
+    reviewed = drafts.length === 1 ? drafts[0] : undefined;
+    return host.feed.hisDrafts(item, reply, drafts);
+  };
+  const seen = [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])];
+  const his = { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at, draft: before?.state === "native" || before?.state === "saved" };
+  const incoming = () => snapshot && unseenIn(snapshot, seen, his, draftsForItem);
+  const latest = () => item.app === "gmail" && thread
+    ? unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, seen, undefined, his, draftsForItem)
+    : undefined;
+  const waiting = snapshot ? undefined : approvals?.find();
+  const unshown = waiting ? undefined : await incoming() ?? await latest();
+  const saved = host.feed.savedFor(item);
+  const shown = saved && host.feed.reply(item).draft;
+  const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
+  const outdated = () => {
+    if (item.app === "gmail" && desk?.mailboxRevision !== revision) return "Check your mailbox before sending.";
+    const opened = before?.revisions?.[0]?.id;
+    if (snapshot && his.draft && (before?.state === "saved" || reply.over !== undefined || reply.saved !== undefined) && opened && !snapshot.some((raw) => gmailMessageId(raw) === opened && gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH"))) return "Review your unsent reply in Mail before sending.";
+    const over = mine && host.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), now = host.feed.savedFor(item);
+    if (now?.version !== before?.version || now?.revisions?.[0]?.id !== before?.revisions?.[0]?.id) return "Your reply changed in Mail. Check it, then send.";
+    return over ? OVER_ERROR[over] : mailbox && staleReply(reply, now, now && host.feed.reply(item).draft, host.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined, item.from?.handle);
+  };
+  const check = (unshown?: Held): { stop: true; refused: boolean } | undefined => {
+    const stale = outdated();
     if (stale) {
       failed.push({ item: item.id, error: stale });
       return { stop: true, refused: true };
     }
-    if (!unshown) return;
-    if (unshown.drafts && reply.shows && (saved || reply.text !== host.feed.draft(item)?.trim())) host.feed.heldForDraft(item, unshown.drafts);
-    if (unshown.drafts && unsent) {
-      // Nothing went this time, but the one before it still may have.
-      host.feed.unsure(item.id, unsent.text, unsent.at);
-      if (before?.tried === item.id) host.feed.saved.tried(before.mailbox, before.thread, before.version, item.id, !!before.triedHere);
-      failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again. ${unshown.why}.`, maybe_sent: true });
+    if (unshown) {
+      if (unshown.drafts && reply.shows && (saved || reply.text !== host.feed.draft(item)?.trim())) host.feed.heldForDraft(item, unshown.drafts);
+      if (unshown.drafts && unsent) {
+        // Nothing went this time, but the one before it still may have.
+        host.feed.unsure(item.id, unsent.text, unsent.at);
+        if (before?.tried === item.id) host.feed.saved.tried(before.mailbox, before.thread, before.version, item.id, !!before.triedHere);
+        failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again. ${unshown.why}.`, maybe_sent: true });
+        return { stop: true, refused: reply.shows };
+      }
+      if (reply.shows && unshown.newer.length) host.feed.heldBack(item, Math.max(...unshown.newer.map(messageAt)));
+      failed.push({ item: item.id, error: totalReplies > 1 ? `${unshown.why}, so that reply wasn't sent` : unshown.text, ...(unshown.newer.length ? { newer: { seen: unshown.seen, messages: unshown.newer.slice(-5).map((raw) => mailMessage(raw)) } } : {}) });
       return { stop: true, refused: reply.shows };
     }
-    if (reply.shows && unshown.newer.length) host.feed.heldBack(item, Math.max(...unshown.newer.map(messageAt)));
-    failed.push({ item: item.id, error: totalReplies > 1 ? `${unshown.why}, so that reply wasn't sent` : unshown.text, ...(unshown.newer.length ? { newer: { seen: unshown.seen, messages: unshown.newer.slice(-5).map((raw) => mailMessage(raw)) } } : {}) });
-    return { stop: true, refused: reply.shows };
   };
-  const held = await review();
+  const held = check(unshown);
   if (held) return held;
-  const saved = host.feed.savedFor(item);
-  const shown = saved && host.feed.reply(item).draft;
   const used = shown !== undefined || reply.over !== undefined ? saved : undefined;
   const tried = used?.tried ? host.feed.unsent(used.tried) : undefined;
-  const unsure = approvals?.find();
+  const unsure = approvals?.find() ?? waiting;
   const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.triedHere)) ? tried : undefined);
   if (doubt) {
-    const found = await within(source.sent!(run, { ...item, at: unsure?.after ?? 0 }, doubt.text, doubt.at, unsure?.disputed, []), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+    const found = await within(source.sent!(run, { ...item, at: unsure?.after ?? 0 }, doubt.text, doubt.at, unsure?.disputed, [], inspect), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
     if (!found || (found.proof && unsure?.disputed())) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
@@ -379,8 +397,8 @@ async function precheckFeedReply(
       failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
       return { stop: true, refused: true };
     }
-    const changed = await review();
-    if (changed) return changed;
+    const stopped = check(await incoming() ?? await latest());
+    if (stopped) return stopped;
   }
   if (used?.draft && used.version === reply.saved && used.text === reply.text && reviewed && quotedDraft(reviewed.text, used.text)
     && !host.feed.saved.messageIn(used.draft)) used.reviewed = reviewed;
@@ -453,7 +471,7 @@ async function sendSingleFeedReply(
     if (!writer) throw new Refusal(REVIEW_REPLY);
     await permit?.verify();
     started = Date.now();
-    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.version, approval, approvals?.markers, started) : undefined;
+    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.version, approval, approvals?.markers, started, used) : undefined;
     if (approval && approvals && !desk) {
       const marker = `approval:${approval}`;
       host.feed.unsure(marker, approvals.hash, started);

@@ -11,13 +11,14 @@ import { useMail } from "./use-mail"
 export interface Settles { settle(): boolean }
 
 /** One line of addresses, completed from his contacts and from who he's written with. With `without`, the addresses go to a list of the caller's instead of staying in the line. */
-export function Recipients({ ref, label, value, onChange, text: typed = "", onText, autoFocus, without, children }: { ref?: Ref<Settles>; label: string; value: string[]; onChange: (value: string[], known: Map<string, Known>) => void; text?: string; onText: (text?: string) => void; autoFocus?: boolean; without?: string[]; children?: ReactNode }) {
+export function Recipients({ ref, label, value, onChange, text: typed = "", onText, keepQuery, autoFocus, without, children }: { ref?: Ref<Settles>; label: string; value: string[]; onChange: (value: string[], known: Map<string, Known>) => void; text?: string; onText: (text?: string) => void; keepQuery?: boolean; autoFocus?: boolean; without?: string[]; children?: ReactNode }) {
   const rows = useMail((_, desk) => desk.recipientRows)
   const { people } = useDirectory()
   const accounts = useMail((state) => state.accounts)
   const [on, setOn] = useState(false)
   const [choice, setChoice] = useState<{ email: string; auto?: true }>()
   const [search, setSearch] = useState("")
+  const restored = useRef(keepQuery && isAddress(typed))
   const text = search || typed
   const field = useRef<HTMLInputElement>(null)
   const id = useId()
@@ -28,7 +29,9 @@ export function Recipients({ ref, label, value, onChange, text: typed = "", onTe
   const found = on ? matches : []
   const choose = at < 0 && (!!search || !isAddress(text))
   const update = (rest: string, emails?: string[]) => {
-    if (emails) onChange([...value, ...emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)], known)
+    restored.current = false
+    const added = emails?.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)
+    if (added?.length) onChange([...value, ...added], known)
     setSearch("")
     onText(rest || undefined)
     setChoice(undefined)
@@ -41,8 +44,8 @@ export function Recipients({ ref, label, value, onChange, text: typed = "", onTe
     const options = matchPeople(known, rest, [...(without ?? value), ...(found ?? [])])
     if (options.length === 1) setChoice({ email: options[0].email, auto: true })
   }
-  const commit = () => {
-    if (search) return false
+  const commit = (explicit = false) => {
+    if (search || (restored.current && !explicit)) return false
     const { found, rest } = readAddresses(text)
     if (found.length) update(rest, found)
     return !rest
@@ -72,14 +75,14 @@ export function Recipients({ ref, label, value, onChange, text: typed = "", onTe
               const next = at < 0 ? (down ? 0 : found.length - 1) : (at + (down ? 1 : -1) + found.length) % found.length
               if (!search && isAddress(text)) {
                 setSearch(text)
-                onText()
+                if (!keepQuery) onText()
               }
               setChoice({ email: found[next].email })
             } else if ((e.key === "Enter" && !e.metaKey) || (e.key === "Tab" && text.trim())) {
               if (found[at]) { e.preventDefault(); take(found[at]) }
-              else if (!search && isAddress(text)) { e.preventDefault(); commit() }
+              else if (!search && isAddress(text)) { e.preventDefault(); commit(true) }
               else if ((found.length || search) && e.key === "Enter") e.preventDefault()
-            } else if (e.key === "Backspace" && !text) onChange(value.slice(0, -1), known)
+            } else if (e.key === "Backspace" && !text && value.length) onChange(value.slice(0, -1), known)
             else if (e.key === "Escape" && (found.length || search)) { e.stopPropagation(); e.preventDefault(); edit("") }
           }} />
       </div>

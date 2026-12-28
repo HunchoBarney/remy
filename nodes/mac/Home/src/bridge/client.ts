@@ -636,13 +636,18 @@ export class RemyClient {
     if (replies.some((reply) => this.session.sending.has(reply.item))) return this.fail(target, "A reply is already being sent.")
     const generation = this.state.homeGeneration
     const done = () => replies.forEach(({ item }) => this.session.sending.delete(item))
-    for (const reply of replies) this.session.sending.add(reply.item)
+    const cards = [this.state.feed, this.state.mail ?? [], this.state.foundMail].flat()
+    const seen = new Map<string, string[]>()
+    for (const { item } of replies) {
+      this.session.sending.add(item)
+      if (cards.find(({ id }) => id === item)?.app === "gmail") seen.set(item, [...this.state.newerMail[item]?.seen ?? []])
+    }
     const pressing = this.replies.press(replies)
     const pressed = pressing instanceof Promise ? await pressing : pressing
     if (generation !== this.state.homeGeneration) return
     if (!pressed) return done(), this.replies.follow(), this.fail(target, "Your reply changed in Mail. Check it, then send.")
     let i = 0
-    const shown = pressed.map((reply) => gmail(reply) ? { ...reply, seen: this.state.newerMail[reply.item]?.seen ?? [], ticket: approvals?.[i++]?.ticket } : reply)
+    const shown = pressed.map((reply) => gmail(reply) ? { ...reply, seen: seen.get(reply.item) ?? [], ticket: approvals?.[i++]?.ticket } : reply)
     if (i !== required || required && (!this.canReviewGmail() || this.state.connection !== "online")) {
       done()
       this.replies.settled(pressed, new Set(), this.session.unsureReplies)
@@ -674,7 +679,7 @@ export class RemyClient {
     const { [item.id]: _edit, ...replyEdits } = this.state.replyEdits
     const { [item.id]: _base, ...replyBases } = this.state.replyBases
     if (!keep) this.set({ replyEdits, replyBases })
-    else if (item.saved_reply) this.set({ replyBases: { ...replyBases, [item.id]: { over: item.saved_reply.version, kept: true } } })
+    else if (item.saved_reply) this.set({ replyBases: { ...replyBases, [item.id]: this.replies.defer(item, { over: item.saved_reply.version, kept: true }) } })
   }
 
   private feedWithReceipts(items: FeedItem[]) {

@@ -1,5 +1,5 @@
 import { toast } from "sonner"
-import type { LabelEdit, MailAccount, MailChange, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
+import type { LabelEdit, MailAccount, MailChange, MailFile, MailFileOut, MailHelp, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
 import type { UnsentMail } from "./mail-unsent"
 import { changeLabel, changeRow, changeThread, enters, inLabel, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
 import { startWaits } from "@/lib/mail-fallback"
@@ -822,7 +822,7 @@ export abstract class MailReader {
       if (this.threads.get(key)?.asked !== asked) return
       for (const entry of this.settled) if (entry.seq > at && entry.keys.has(key)) thread = entry.changes.reduce(changeThread, thread)
       const bodies = new Map(held?.thread?.messages.map((message) => [message.id, message]))
-      thread = { ...thread, messages: thread.messages.map((message) => message.more && bodies.get(message.id) && !bodies.get(message.id)!.more ? bodies.get(message.id)! : message) }
+      thread = { ...thread, messages: thread.messages.map((message) => message.more && message.draft === undefined && bodies.get(message.id) && !bodies.get(message.id)!.more ? bodies.get(message.id)! : message) }
       if (session === this.session && this.readable(account) && !this.known.has(key)) this.known.set(key, rowOf(thread))
       put({ thread, loading: false })
       const { open, list, online } = this.state
@@ -846,16 +846,6 @@ export abstract class MailReader {
   prefetch(row?: Place) {
     if (!row || !this.state.online || this.threads.get(mailKey(row))) return
     if ([...this.threads.values()].filter((entry) => Boolean(entry.asked)).length < 2) void this.thread(row.account, row.id)
-  }
-
-  async body(account: string, message: string): Promise<MailMessage> {
-    const { message: whole } = await this.ask({ type: "mail.body", account, message }, "mail.body")
-    for (const [key, held] of this.threads) {
-      if (!held.thread || held.thread.account !== account || !held.thread.messages.some((entry) => entry.id === message)) continue
-      this.threads.set(key, { ...held, thread: { ...held.thread, messages: held.thread.messages.map((entry) => entry.id === message ? { ...whole, labels: entry.labels } : entry) } })
-      this.set({})
-    }
-    return whole
   }
 
   /** A file's link, or with `inline` a small picture's bytes, kept so reading a message again doesn't fetch it again. */

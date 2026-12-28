@@ -35,7 +35,8 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
     if (!boxes.has(row.mailbox)) boxes.set(row.mailbox, makeMailbox(row.mailbox, now, row.state.val.displayName))
     return boxes.get(row.mailbox)
   }
-  const mail = (one) => ({ messageId: one.messageId, threadId: one.threadId, sender: one.sender, to: one.to, subject: one.subject, labelIds: one.labelIds, messageTimestamp: one.messageTimestamp, preview: { subject: one.subject, body: one.body.slice(0, 90) }, messageText: one.body })
+  const mail = (one) => ({ messageId: one.messageId, threadId: one.threadId, sender: one.sender, to: one.to, cc: one.cc, bcc: one.bcc, subject: one.subject, labelIds: one.labelIds, messageTimestamp: one.messageTimestamp, preview: { subject: one.subject, body: one.body.slice(0, 90) }, messageText: one.body,
+    ...(one.labelIds.includes("DRAFT") && { payload: { mimeType: "text/plain", body: { data: Buffer.from(one.body).toString("base64url") } } }) })
   const deliver = (to, subject, body, threadId, quoted) => {
     const messageId = "19sent" + (++made).toString(16).padStart(6, "0")
     const at = Date.now()
@@ -59,7 +60,7 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
     const at = Date.now()
     const threadId = args.thread_id ?? messageId
     const subject = args.subject ?? "Re: " + (world.gmail.all.find((one) => one.threadId === threadId)?.subject ?? "").replace(/^Re: /, "")
-    world.gmail.all.unshift({ messageId, threadId, sender: ME.name + " <" + ME.email + ">", to: args.recipient_email ?? "", subject, labelIds: ["DRAFT"], messageTimestamp: new Date(at).toISOString(), at, body: args.body ?? "", from: ME.email, curated: true })
+    world.gmail.all.unshift({ messageId, threadId, sender: ME.name + " <" + ME.email + ">", to: args.recipient_email ?? "", cc: args.cc?.join(", "), bcc: args.bcc?.join(", "), subject, labelIds: ["DRAFT"], messageTimestamp: new Date(at).toISOString(), at, body: args.body ?? "", from: ME.email, curated: true })
     drafts[id] = messageId
     return { id, message: { id: messageId, threadId } }
   }
@@ -71,8 +72,9 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
   }
 
   /** A reply he begins in Gmail itself, in the conversation `thread`, and leaves there. Call the answer to delete it. */
-  state.begins = ({ to, body, thread }) => {
-    const id = "r-" + ++made
+  state.begins = ({ to, body, thread, replace }) => {
+    if (replace) dropDraft(replace)
+    const id = replace ?? "r-" + ++made
     writeDraft(id, { recipient_email: to, body, thread_id: thread })
     return () => dropDraft(id)
   }
@@ -223,6 +225,10 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
     for (const one of body.data?.messages ?? (body.data?.messageId ? [body.data] : [])) {
       const real = box.all.find((found) => found.messageId === one.messageId && found.curated)
       if (real && one.messageText) one.messageText = real.body
+      if (real?.labelIds.includes("DRAFT") && slug === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.format === "full") {
+        const full = mail(real)
+        Object.assign(one, full, { payload: { ...one.payload, ...full.payload } })
+      }
     }
     return [reply.status, body]
   }

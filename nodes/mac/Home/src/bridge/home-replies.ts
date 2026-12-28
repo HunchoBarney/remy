@@ -5,7 +5,7 @@ import type { Composer } from "./mail-unsent"
 import type { FeedItem, KeptBase, ReplyBase } from "./types"
 import type { Words } from "./words"
 
-type Shown = Pick<RemyState, "features" | "feed" | "mail" | "foundMail" | "replyEdits" | "replyBases">
+type Shown = Pick<RemyState, "features" | "feed" | "mail" | "foundMail" | "newerMail" | "replyEdits" | "replyBases">
 type Reply = { item: string; text: string } & ReplyBase
 
 /** What this needs of the rest of Home. */
@@ -45,6 +45,7 @@ const blank = (composer: Composer) => !composer.text.trim()
  */
 export class HomeReplies {
   private seen: unknown[] = []
+  private pending = new WeakMap<KeptBase, string[]>()
 
   constructor(private home: Home) {
     home.mail.subscribe(() => {
@@ -98,7 +99,7 @@ export class HomeReplies {
         continue
       }
       if (blank(composer) && !composer.draft && edits[id] === undefined) continue
-      const base: KeptBase = { key: composer.key, ...(composer.base && { over: composer.base }), ...(composer.other && { other: { text: composer.other.text } }) }
+      const base: KeptBase = { key: composer.key, ...(composer.base && { over: composer.base }), ...(composer.other && { other: { text: composer.other.text, version: composer.other.version } }) }
       if (edits[id] === composer.text && JSON.stringify(bases[id]) === JSON.stringify(base)) continue
       edits[id] = composer.text
       bases[id] = base
@@ -107,13 +108,27 @@ export class HomeReplies {
     if (changed) this.home.set({ replyEdits: edits, replyBases: bases })
   }
 
+  private shown(item: FeedItem) {
+    return this.home.state().newerMail[item.id]?.seen ?? item.seen
+  }
+
+  defer(item: FeedItem, base: KeptBase) {
+    if (item.app === "gmail") this.pending.set(base, this.shown(item)?.slice() ?? [])
+    return base
+  }
+
   /** What he typed on a card before Mail's store was here. With other words in Mail by now, he picks. */
   private adopt(item: FeedItem, sending = this.home.busy(item.id)) {
     const { replyEdits, replyBases } = this.home.state()
     const { [item.id]: text } = replyEdits, { [item.id]: base } = replyBases
     if (text === undefined || (base?.key && !base.typed) || sending) return
     const composer = this.composer(item)
-    if (!composer) return void (text.trim() && this.desk!.writing.fromHome(item, text, base?.saved ?? (base?.kept && base.over)))
+    if (!composer) {
+      const version = base?.saved ?? (base?.kept && base.over)
+      const shown = version && base ? this.pending.get(base) ?? [] : undefined
+      if (text.trim()) this.desk!.writing.fromHome(item, text, version, shown)
+      return
+    }
     if (composer.text.trim() === text.trim()) return
     if (blank(composer) || base?.key === composer.key) return this.desk!.composer(composer.key, { text, touched: true })
     if (!text.trim()) return
@@ -124,15 +139,16 @@ export class HomeReplies {
   /** He typed on a card. Answers with whether Mail has it, or the base to keep with it on the card. */
   type(item: FeedItem | undefined, text: string, { saved }: ReplyBase): true | KeptBase | undefined {
     if (!item) return
-    if (this.desk && (text.trim() || this.composer(item)) && this.desk.writing.fromHome(item, text, saved)) return true
+    if (this.desk && (text.trim() || this.composer(item)) && this.desk.writing.fromHome(item, text, saved, this.shown(item))) return true
     const kept = this.home.state().replyBases[item.id]
+    if (saved && !kept && this.home.state().replyEdits[item.id] === undefined) return this.defer(item, { saved })
     return kept?.key ? { ...kept, typed: true } : undefined
   }
 
   /** He picked between the reply on the card and another. Answers with whether that was Mail's to settle. */
   settle(item: FeedItem, keep: boolean) {
     const key = this.composer(item)?.key
-    if (key) this.desk!.writing.settle(key, keep)
+    if (key) this.desk!.writing.settle(key, keep, item, this.shown(item))
     return key !== undefined
   }
 
@@ -146,6 +162,7 @@ export class HomeReplies {
   }
 
   private async take<T extends Reply>(replies: T[]): Promise<T[] | undefined> {
+    const { newerMail } = this.home.state()
     if (!this.home.mail.desk && this.one) await this.home.mail.load().catch(() => {})
     const pressed: T[] = []
     for (const { key: _, ...reply } of replies as (T & { key?: string })[]) {
@@ -156,7 +173,7 @@ export class HomeReplies {
         pressed.push(reply as unknown as T)
         continue
       }
-      const its = await this.desk?.writing.press(composer.key)
+      const its = await this.desk?.writing.press(composer.key, newerMail[reply.item]?.seen)
       if (its) pressed.push({ item: reply.item, text: reply.text, key: its.key, ...(its.base && { over: its.base }) } as unknown as T)
       if (its?.text.trim() === reply.text) continue
       this.release(pressed)

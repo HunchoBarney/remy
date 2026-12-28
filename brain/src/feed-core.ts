@@ -49,7 +49,7 @@ export interface FeedItem {
   /** Remy's suggested reply, once the window asked for one with feed.draft. */
   draft?: string;
   /** He has begun a reply himself, in Mail or in Gmail: `draft` is then his own words, or nothing when only Mail can show them. A Send names the `version` he saw. */
-  saved_reply?: { version: number; thread: string; /** The message in Mail it was saved from. */ key?: string };
+  saved_reply?: { version: number; thread: string; gmail?: string; unconfirmed?: true; /** The message in Mail it was saved from. */ key?: string };
   reply_expected?: boolean | null;
   /** A send to it timed out and Remy couldn't yet tell whether it posted; a Send checks the thread first. */
   maybe_sent?: boolean;
