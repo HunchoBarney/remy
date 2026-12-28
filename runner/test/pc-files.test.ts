@@ -970,3 +970,49 @@ test("an unreadable legacy workspace cannot confirm absence", (t) => {
   restart().forget([id]);
   assert.deepEqual(readdirSync(legacy), []);
 });
+
+for (const state of ["verified", "edited", "replaced", "older", "uncertain"] as const) {
+  test(`a checked PC workspace closes before file removal: ${state} copy`, (t) => {
+    const { root, work, id, path, begin, restart, saved, run } = fixture(t);
+    if (state === "older") writeFileSync(path, "first");
+    else {
+      const copy = begin();
+      copy.publish();
+      copy.close();
+    }
+    if (state === "edited") writeFileSync(path, "edited");
+    if (state === "replaced") {
+      renameSync(path, join(root, "original"));
+      writeFileSync(path, "first");
+    }
+    const before = saved();
+    const pc = restart();
+    if (state === "uncertain") {
+      const stop = t.mock.method(fs, "readSync", () => { throw new Error("busy"); });
+      syncBuiltinESMExports();
+      try {
+        pc.clear(work);
+        assert.ok(stop.mock.callCount());
+      } finally {
+        stop.mock.restore();
+        syncBuiltinESMExports();
+      }
+    } else pc.clear(work);
+    run.delete();
+    if (state === "uncertain") {
+      assert.equal(readFileSync(path, "utf8"), "first");
+      assert.deepEqual(saved(), before);
+    } else {
+      assert.equal(saved(), undefined);
+      assert.equal(existsSync(path), state !== "verified");
+    }
+    if (state === "verified" || state === "uncertain") {
+      restart().forget([id]);
+      assert.ok(!existsSync(path) && !saved());
+    } else {
+      assert.throws(() => restart().forget([id]), /confirm/);
+      assert.equal(readFileSync(path, "utf8"), state === "edited" ? "edited" : "first");
+      if (state === "replaced") assert.equal(readFileSync(join(root, "original"), "utf8"), "first");
+    }
+  });
+}
