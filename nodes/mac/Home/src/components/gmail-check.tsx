@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react"
+import { cn } from "@/lib/utils"
 import type { RemyClient } from "@/bridge/client"
 import type { GmailReview, ReviewReply } from "@/bridge/types"
 
@@ -73,20 +74,23 @@ export function useGmailReview<T>(requests: T[], session: string, prepare: (valu
   }
 }
 
-export function GmailCheck({ review, error, refresh, unsure }: { review?: GmailReview; error?: string; refresh: () => void; unsure?: boolean }) {
-  if (!review) return <p role="status" className="my-2 text-small text-muted-foreground">{error ?? "Checking the conversation…"}{error && <button type="button" className="ml-2 underline" onClick={refresh}>Check again</button>}</p>
-  return <section aria-label="Gmail reply review" className="my-2 space-y-1.5 text-small">
+export function GmailCheck({ review, error, refresh, unsure, inline }: { inline?: boolean; review?: GmailReview; error?: string; refresh: () => void; unsure?: boolean }) {
+  if (!review) return <p role="status" className={cn("text-small text-muted-foreground", inline ? "max-h-full overflow-y-auto break-words" : "my-2")}>{error ?? "Checking the conversation…"}{error && <button type="button" className="ml-2 underline" onClick={refresh}>Check again</button>}</p>
+  const details = <>
     <p className="break-words text-muted-foreground">From {review.from} · To {review.to.join(", ")}
       {review.cc && <> · Cc {review.cc.join(", ")}</>}{review.bcc && <> · Bcc {review.bcc.join(", ")}</>}
     </p>
     {review.subject !== undefined && <p className="whitespace-pre-wrap break-words text-muted-foreground">Subject: {review.subject || "(no subject)"}</p>}
-    {review.signature && <p className="max-h-16 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground">Gmail signature: {review.signature}</p>}
-    <div className="max-h-40 space-y-2 overflow-y-auto rounded-lg bg-muted/60 p-2.5">
+    {review.signature && <p className={cn("whitespace-pre-wrap break-words text-muted-foreground", !inline && "max-h-16 overflow-y-auto")}>Gmail signature: {review.signature}</p>}
+    <div className={cn("space-y-2 rounded-lg bg-muted/60 p-2.5", !inline && "max-h-40 overflow-y-auto")}>
       {review.messages.slice().reverse().map((line) => <div key={line.id} className="break-words">
         <div className="text-muted-foreground">{line.sent ? "You" : line.from}</div>
         <p dir="auto" className="whitespace-pre-wrap">{line.text || "Open Gmail to read this message."}</p>
       </div>)}
     </div>
+  </>
+  return <section aria-label="Gmail reply review" className={inline ? "flex h-full flex-col gap-1.5 text-small" : "my-2 space-y-1.5 text-small"}>
+    {inline ? <div tabIndex={0} className="min-h-0 space-y-1.5 overflow-y-auto rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/60">{details}</div> : details}
     <p className={unsure ? "text-coral" : "text-muted-foreground"}>{unsure ? "Delivery unconfirmed. Sending again could deliver twice." : "If you’ve already replied, sending again could deliver twice."}</p>
   </section>
 }

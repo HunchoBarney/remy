@@ -21,9 +21,9 @@ function RemyLine({ composer }: { composer: Composer }) {
   const desk = useDesk()
   const { key, note = "" } = composer
   const ask = async () => { if ((await desk.draftReply(key, note)) !== false) desk.composer(key, { note: undefined }) }
-  if (composer.drafting) return <div role="status" className="flex h-7 min-w-0 flex-1 items-center gap-2 px-1.5"><RemyMark size={16} /><TextShimmer as="span" className="text-small">Drafting</TextShimmer></div>
+  if (composer.drafting) return <div role="status" className="flex h-7 min-w-0 flex-1 items-center gap-2 basis-48 px-1.5"><RemyMark size={16} /><TextShimmer as="span" className="text-small">Drafting</TextShimmer></div>
   return (
-    <div className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-full bg-foreground/[0.05] pr-0.5 pl-2 focus-within:bg-foreground/[0.08]">
+    <div className="flex h-7 min-w-0 flex-1 items-center gap-2 basis-48 rounded-full bg-foreground/[0.05] pr-0.5 pl-2 focus-within:bg-foreground/[0.08]">
       <RemyMark size={16} blink={false} className="shrink-0" />
       <input aria-label="What Remy’s draft should say" placeholder="Draft with Remy" value={note} onChange={(e) => desk.composer(key, { note: e.target.value || undefined })} className="h-full min-w-0 flex-1 bg-transparent text-small outline-none placeholder:text-muted-foreground"
         onKeyDown={(e) => { if (e.key === "Enter" && !e.metaKey && !e.nativeEvent.isComposing) { e.preventDefault(); void ask() } }} />
@@ -83,11 +83,10 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return
-    const { overflow } = el.style
-    el.style.height = "0"
-    el.style.height = Math.max(card ? 200 : 88, el.scrollHeight) + "px"
-    el.style.overflow = overflow
-  }, [composer.text, card])
+    const min = card ? 200 : 88
+    el.style.height = needsReview ? min + "px" : "0"
+    el.style.height = Math.max(min, el.scrollHeight) + "px"
+  }, [composer.text, card, needsReview])
 
   const focusComposer = useEffectEvent(() => {
     if (passing || composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
@@ -128,7 +127,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       onDragOver={(e) => { if (takes && carriesFiles(e.dataTransfer)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setOver(true) } }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false) }}
       onDrop={(e) => { if (!takes || !carriesFiles(e.dataTransfer)) return; e.preventDefault(); setOver(false); desk.attach(key, [...e.dataTransfer.files]) }}
-      className={cn("flex flex-col", over && (card ? "rounded-xl shadow-[0_0_0_2px_var(--ring)]" : "ring-2 ring-ring"), !card && "rounded-2xl border bg-background/80 px-4 pt-2 pb-3 shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-16px_rgb(0_0_0/0.18)] dark:bg-card/80")}>
+      className={cn("flex flex-col", needsReview && "[--review-room:10rem] @max-[470px]:[--review-room:14rem] @max-[300px]:[--review-room:17rem]", over && (card ? "rounded-xl shadow-[0_0_0_2px_var(--ring)]" : "ring-2 ring-ring"), !card && "rounded-2xl border bg-background/80 px-4 pt-2 pb-3 shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-16px_rgb(0_0_0/0.18)] dark:bg-card/80")}>
       <Recipients ref={to} label="To" value={composer.to} onChange={(to) => edit({ to })} {...half("to")} autoFocus={!composer.to.length && !passing}>
         {!copies && <button type="button" className="h-6 shrink-0 rounded px-1 text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => setCopies(true)}>Cc Bcc</button>}
         {!card && <Button size="icon-xs" variant="ghost" aria-label="Close reply" className="-mr-1.5 rounded-full text-muted-foreground" onClick={onClose}><X /></Button>}
@@ -150,7 +149,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
           <input aria-label="Subject" placeholder="Subject" value={composer.subject} onChange={(e) => edit({ subject: e.target.value })} className="h-9 border-b border-border/60 bg-transparent font-medium outline-none placeholder:font-normal placeholder:text-muted-foreground" />
         </>
       )}
-      <textarea ref={area} aria-label="Message" dir="auto" value={composer.text} onChange={(e) => edit({ text: e.target.value })} className="mt-2 w-full resize-none overflow-hidden bg-transparent text-lead leading-[1.5] tracking-normal outline-none" />
+      <textarea ref={area} id={key + "-message"} aria-label="Message" dir="auto" value={composer.text} onChange={(e) => edit({ text: e.target.value })} className="mt-2 w-full resize-none overflow-hidden bg-transparent text-lead leading-[1.5] tracking-normal outline-none" />
       {!needsReview && from?.signature && <p className="mt-1 text-body whitespace-pre-wrap text-faint">{from.signature}</p>}
       {composer.forward && <p className="mt-3 flex items-center gap-2 text-small text-muted-foreground"><Forward className="size-3.5 shrink-0" /><span className="truncate">{composer.subject.replace(/^\s*fwd?\s*:\s*/i, "")}</span></p>}
       {kept && kept.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{kept.map((file) => { const Icon = fileIcon(file); return <li key={file.id} title={file.name} className="flex h-8 max-w-64 min-w-0 items-center gap-2 rounded-lg bg-foreground/[0.05] px-2 text-small"><Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} /><span className="truncate">{file.name}</span><span className="shrink-0 text-muted-foreground">{fileSize(file.size)}</span></li> })}</ul>}
@@ -166,19 +165,27 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
         </div>
       )}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />
-      {checking && <GmailCheck review={check.reviews?.[0]} error={check.error} refresh={check.refresh} />}
-      <div className="mt-3 flex items-center gap-2">
+      {needsReview && (
+        <div className="h-(--review-room) py-2">
+          {checking
+            ? <GmailCheck inline review={check.reviews?.[0]} error={check.error} refresh={check.refresh} />
+            : <label htmlFor={key + "-message"} className="block h-full cursor-text" aria-hidden="true" />}
+        </div>
+      )}
+      <div className={cn("mt-3 flex items-center gap-2", needsReview && "flex-wrap")}>
         <Button variant="primary" size="sm" className="rounded-full pr-1.5 pl-3.5" disabled={!able || (needsReview && (!checking || !check.ready))} onClick={send}>Send <Kbd className="h-4.5 bg-background/20 text-inherit">⌘↩</Kbd></Button>
         {reply ? <RemyLine composer={composer} /> : <span className="flex-1" />}
         {composer.before !== undefined && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => edit({ text: composer.before, before: undefined })}><Undo2 /> Mine</Button>}
-        <span role="status" className={cn("shrink-0 text-small text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : paused ? "Saving paused" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>
-        {takes && (
-          <>
-            <input ref={picker} type="file" multiple hidden onChange={(e) => { desk.attach(key, [...e.target.files ?? []]); e.target.value = "" }} />
-            <Act label="Attach" onClick={() => picker.current?.click()}><Paperclip /></Act>
-          </>
-        )}
-        <Act label="Discard" disabled={paused} onClick={() => { desk.discard(key); if (card) onClose() }}><Trash2 /></Act>
+        <div className={needsReview ? "ml-auto flex items-center gap-2" : "contents"}>
+          <span role="status" className={cn("shrink-0 text-small text-muted-foreground", needsReview && "min-w-24 text-right", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : paused ? "Saving paused" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>
+          {takes && (
+            <>
+              <input ref={picker} type="file" multiple hidden onChange={(e) => { desk.attach(key, [...e.target.files ?? []]); e.target.value = "" }} />
+              <Act label="Attach" onClick={() => picker.current?.click()}><Paperclip /></Act>
+            </>
+          )}
+          <Act label="Discard" disabled={paused} onClick={() => { desk.discard(key); if (card) onClose() }}><Trash2 /></Act>
+        </div>
       </div>
     </div>
   )

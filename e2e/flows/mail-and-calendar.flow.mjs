@@ -37,6 +37,14 @@ export async function run({ createSession, checkState }) {
   // Edit draft text before sending
   await msgBox.fill("Yes, count both of us in for Saturday at 7!")
   assert.equal(await msgBox.inputValue(), "Yes, count both of us in for Saturday at 7!")
+  const reply = page.getByRole("group", { name: "Reply", exact: true })
+  await reply.getByText("Draft saved", { exact: true }).waitFor()
+  const review = reply.getByRole("region", { name: "Gmail reply review" })
+  await review.getByText("From sam@riverastudio.dev · To jordan.lee@gmail.com", { exact: true }).waitFor()
+  await review.getByText(/They need a number by tonight/).waitFor()
+  assert.equal(await msgBox.inputValue(), "Yes, count both of us in for Saturday at 7!")
+  assert.ok(await reply.getByRole("button", { name: /^Send/ }).isEnabled())
+  assert.equal(session.services.outbox.length, 0)
   await checkState(session, "mail-reply-draft", { expectArea: "mail" })
 
   await page.getByRole("button", { name: /^Send/ }).first().click()
