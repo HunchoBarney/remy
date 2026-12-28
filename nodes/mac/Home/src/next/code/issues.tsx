@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { afterPress } from "@/lib/after-press"
 import { cn } from "@/lib/utils"
 import { dayLabel, whenOf } from "@/lib/format"
-import { quickTodo } from "@/lib/quick-todo"
+import { addToDo, IssueEntry } from "./issue-entry"
 import { isTask } from "@/work/from-core"
 import { blocked, closed, live, issueThread, type Issue, type IssuePatch, type IssueState } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
@@ -163,8 +163,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
   const own = current && !isTask(current)
   const open = (id: string) => { setCursor(id); route.go({ area, page, id }) }
   const create = () => sendTitle(async (text, key) => {
-    const { title, due } = todos ? quickTodo(text, Date.now()) : { title: text }
-    const answer = await run({ type: "issue.create", key, title, patch: todos ? { assignee: "me", ...(due && { due }) } : { ...(show === "mine" && { assignee: "me" }), project: into } })
+    const answer = todos ? await addToDo(run, text, key) : await run({ type: "issue.create", key, title: text, patch: { ...(show === "mine" && { assignee: "me" }), project: into } })
     if (answer?.id) setCursor(answer.id)
     return answer
   })
@@ -196,11 +195,8 @@ export function Issues({ route, container, todos }: { route: Route; container: H
         <Button size="sm" variant="pill" className="rounded-full" title={(todos ? "New to-do" : "New issue") + " (C)"} onClick={() => { setAdding(true); box.current?.focus() }}><Plus /> {todos ? "New to-do" : "New issue"}</Button>
       </div>
       {(adding || title.trim()) && (todos || !work.loading) && (
-        <form className="mx-4 mb-2 flex h-10 shrink-0 items-center gap-2.5 rounded-card border bg-card px-3 focus-within:ring-2 focus-within:ring-ring/40" onSubmit={(e) => { e.preventDefault(); void create() }}>
-          <IssueGlyph state="todo" />
-          <input ref={box} autoFocus aria-label={todos ? "New to-do" : "New issue"} placeholder={todos ? "New to-do" : "New issue in " + (project ?? work.projects[0])?.name} value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setTitle(""); setAdding(false) } }} onBlur={(e) => { if (!title.trim()) afterPress(e.currentTarget, () => setAdding(false)) }} className="min-w-0 flex-1 bg-transparent text-body outline-none" />
-          <Button variant="primary" size="xs" disabled={!title.trim()} className="rounded-full px-3">Add</Button>
-        </form>
+        <IssueEntry input={box} label={todos ? "New to-do" : "New issue"} placeholder={todos ? "New to-do" : "New issue in " + (project ?? work.projects[0])?.name} title={title} change={setTitle} add={create}
+          cancel={() => { setTitle(""); setAdding(false) }} onBlur={(e) => { if (!title.trim()) afterPress(e.currentTarget, () => setAdding(false)) }} className="mx-4 mb-2" />
       )}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
