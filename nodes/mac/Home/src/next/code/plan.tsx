@@ -10,6 +10,7 @@ import { count as countFiles, type FileInfo } from "@/work/files"
 import { unfit } from "@/work/unfit"
 import { available, coderFor, codes, takes } from "@/work/from-core"
 import { BRAIN, draftOf, MAX_PIECES, samePieces, stepsOf, type Command, type Plan, type PlanDraftPiece, type Work } from "@/work/model"
+import { UNSURE } from "@/work/refused"
 import { useRun, useWork } from "@/work/store"
 import { ConnectPlan } from "../subscription"
 import { useBoxWords } from "../ask"
@@ -101,6 +102,7 @@ export function TeamPlan({ project, initial, cancel, review }: { project: string
   const [text, setText] = useState("")
   const [runner, setRunner] = useState(initial)
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string>()
   const active = useRef(false)
   useLayoutEffect(() => {
     active.current = true
@@ -115,11 +117,12 @@ export function TeamPlan({ project, initial, cancel, review }: { project: string
   const save = async () => {
     if (!ready) return
     setSaving(true)
+    setError(undefined)
     const saved = last.current
     if (!saved || saved.project !== project || saved.goal !== goal.trim() || saved.pieces[0].text !== text.trim() || saved.pieces[0].runner !== runner) {
       last.current = { type: "plan.manual", project, goal: goal.trim(), pieces: [task(text.trim(), runner)], key: crypto.randomUUID() }
     }
-    const answer = await run(last.current!)
+    const answer = await run(last.current!, setError)
     setSaving(false)
     if (active.current && answer?.id) review(answer.id)
   }
@@ -135,6 +138,7 @@ export function TeamPlan({ project, initial, cancel, review }: { project: string
       <label className="block text-body">First task
         <Textarea rows={3} maxLength={4000} className="mt-1 max-h-40" placeholder="What should the first agent do?" value={text} disabled={saving} onChange={(e) => setText(e.target.value)} />
       </label>
+      {error && <p role="status" className={cn("text-small wrap-anywhere", warn)}>{error === UNSURE ? "Save not confirmed. Check your plans or save again without changes. Saving edits creates a new plan." : error}</p>}
       {!mac && <p role="status" className="text-small text-muted-foreground">Choose a connected Mac with this project open.</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Pick label="Computer" value={runner} onPick={setRunner} choices={macs.map((m) => ({ value: m.id, label: m.name }))}>
@@ -193,6 +197,7 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
     return mine && !saving && mine.was !== piece[key] && mine.text.trim() !== piece[key] ? piece[key] : undefined
   }
   const worded = pieces.map((p) => ({ ...p, title: typed[p.id + ".title"]?.text.trim() ?? p.title, text: typed[p.id + ".text"]?.text.trim() ?? p.text }))
+  const matched = stale && repair?.revision !== plan.revision && samePieces(original, worded)
   const blank = worded.some((p) => !p.title || !p.text)
   const unsaved = Boolean(repair) || !samePieces(worded, pieces)
   /** His words for tasks that are no longer in the plan. */
@@ -245,8 +250,8 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         {remove}
       </header>
       {plan.reason && !drafting && <p className={cn("flex items-start gap-1.5 px-4 pb-2 text-small", warn)}><CircleAlert className="mt-px size-3.5 shrink-0" />{plan.reason}</p>}
-      {error && <p role="alert" className={cn("px-4 pb-2 text-small wrap-anywhere", warn)}>{error}</p>}
-      {stale && <p role="alert" className={cn("px-4 pb-2 text-small", warn)}>This plan changed elsewhere. Reset tasks to review the latest plan. Your typed edits stay.</p>}
+      {error && !matched && <p role="alert" className={cn("px-4 pb-2 text-small wrap-anywhere", warn)}>{error}</p>}
+      {matched ? <p role="status" className="px-4 pb-2 text-small text-muted-foreground">The saved plan matches your changes.</p> : stale && <p role="alert" className={cn("px-4 pb-2 text-small", warn)}>This plan changed elsewhere. Reset tasks to review the latest plan. Your typed edits stay.</p>}
       {!stale && unsupported && <p role="status" className="px-4 pb-2 text-small text-muted-foreground">{work.subscription?.problem ?? "Choose a coding agent and a connected Mac with this project open for each task."}</p>}
       {!work.subscription && plan.state === "failed" && <div className="space-y-2 px-4 pb-3">{waits && <p className="text-small text-muted-foreground">{SEND_FIRST}</p>}<Button size="sm" variant="pill" className="rounded-full" disabled={work.offline || waits} onClick={() => void run({ type: "plan.draft", plan: plan.id, was: pieces })}><RotateCw />Try again</Button></div>}
       {pieces.length > 0 && <>
@@ -268,8 +273,9 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         {project && !project.repo && pieces.some((p) => misplaced(work, p, project.id) && work.coders.some((c) => c.id === p.runner)) && <div className="shrink-0 border-t px-1 py-1.5"><Repositories project={project} /></div>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-2.5 pr-4 pl-4">
           <div className="min-w-40 flex-1 text-small text-muted-foreground">{notes.map((line) => <p key={line} className="wrap-anywhere">{line}</p>)}</div>
-          {repair && <Button size="sm" variant="ghost" disabled={saving} onClick={() => { setError(undefined); setRepair(undefined) }}>Reset tasks</Button>}
-          {unsaved ? <Button key="save" size="sm" variant="primary" className="rounded-full" disabled={still || saving || blank || Boolean(unsupported || (repair && (wrong || pending)))} onClick={() => void settle(true)}>Save changes</Button>
+          {repair && !matched && <Button size="sm" variant="ghost" disabled={saving} onClick={() => { setError(undefined); setRepair(undefined) }}>Reset tasks</Button>}
+          {matched ? <Button key="review" size="sm" variant="primary" className="rounded-full" onClick={() => { setError(undefined); setRepair(undefined); setTyped(Object.fromEntries(gone)) }}>Review saved plan</Button>
+            : unsaved ? <Button key="save" size="sm" variant="primary" className="rounded-full" disabled={still || saving || blank || Boolean(unsupported || (repair && (wrong || pending)))} onClick={() => void settle(true)}>Save changes</Button>
             : adding ? <Button key="add" size="sm" variant="primary" className="rounded-full" disabled={still || pending > 0 || Boolean(unsupported)} onClick={() => void sendMore(add)}>Add this task</Button>
             : <Button key={plan.revision ?? "start"} size="sm" variant="primary" className="rounded-full" disabled={still || wrong || waits || saving || pending > 0} onClick={(e) => { if (e.detail < 2) void start() }}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
         </div>

@@ -6,6 +6,7 @@ import { RemyClient } from "@/bridge/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { Refused } from "@/work/core"
+import { UNSURE } from "@/work/refused"
 import { MockWork } from "@/work/mock"
 import type { Command, Plan, PlanPiece, Thread, Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
@@ -175,6 +176,43 @@ it("rejects stale repairs even with identical pieces, then removes both tasks an
   expect(sent()).toEqual([])
   await press("Save changes")
   expect(sent()).toEqual([{ type: "plan.update", plan: "pln", was: broken().pieces, expect: 6, pieces: [piece("c", { runner: "Desk" })] }])
+})
+
+it("shows an unconfirmed manual save after a drop and uses the original press only on explicit retry", async () => {
+  const { el, press, type, run, now, sent } = await open(connected(), { area: "code" })
+  await press("Plan a team")
+  const fields = el.querySelectorAll<HTMLTextAreaElement>('section[aria-label="Team plan"] textarea')
+  await type(fields[0], "Ship it")
+  await type(fields[1], "Build it")
+  let lose!: () => void
+  run.mockImplementationOnce(() => new Promise<never>((_, reject) => { lose = () => reject(new Refused(UNSURE)) }))
+  await press("Save draft")
+  await now(gated)
+  await act(async () => lose())
+  await now(connected())
+  expect(el.textContent).toContain("Save not confirmed")
+  expect(sent()).toHaveLength(1)
+  await press("Save draft")
+  expect(sent()[1]).toEqual(sent()[0])
+})
+
+it("offers review instead of a false conflict when sync brings back the unanswered repairs", async () => {
+  const { el, now, press, sent, run, button } = await open({ ...connected(), plans: [broken()] })
+  await press("Remove Task a")
+  await press("Remove Task b")
+  run.mockRejectedValueOnce(new Refused(UNSURE))
+  await press("Save changes")
+  expect(el.textContent).toContain(UNSURE)
+  const pieces = [piece("c", { runner: "Desk" })]
+  await now({ plans: [plan({ pieces, revision: 5 })] })
+  expect(el.textContent).toContain("matches your changes")
+  expect(el.textContent).not.toContain(UNSURE)
+  expect(el.textContent).not.toContain("changed elsewhere")
+  expect(button("Start 1 task")).toBeUndefined()
+  expect(button("Save changes")).toBeUndefined()
+  await press("Review saved plan")
+  expect(sent()).toHaveLength(1)
+  expect(button("Start 1 task").disabled).toBe(false)
 })
 
 it("sends a goal the brain didn't answer again as the same press, and keeps his words until it is there", async () => {

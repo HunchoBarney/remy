@@ -8,6 +8,7 @@ import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece
 import { CORE, CoreSource } from "./core"
 import { atWork, type Entry } from "./model"
 import * as from from "./from-core"
+import { UNSURE } from "./refused"
 import { WorkStore } from "./store"
 
 const sight = vi.hoisted(() => {
@@ -59,7 +60,7 @@ interface Core {
 }
 const [load] = Object.values(import.meta.glob<{ Core: new (...args: unknown[]) => Core }>("../../../../../brain/src/core/core.ts"))
 
-async function home() {
+async function home(subscription = false) {
   const { Core } = await load()
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite")
   const db = new DatabaseSync(":memory:")
@@ -73,7 +74,7 @@ async function home() {
   const window = { logs: [] as string[], send: (message: CoreOutbound) => { if (mac.online) push(message) } }
   /** The Mac between them: it can lose the connection, or lose only the answers. */
   const mac = { online: false, deaf: false, sent: [] as CoreInbound[], runners: [] as { type: string; id?: string; runner?: string }[], record: [] as { type: string; id?: string; before?: number; activities?: string[] }[] }
-  const core = new Core(sql, transaction, () => (mac.online ? [window] : []), { online: () => [], send: () => false })
+  const core = new Core(sql, transaction, () => (mac.online ? [window] : []), { online: () => [], send: () => false }, undefined, subscription ? { billing: "api", schedules: false, wake: () => {} } : undefined)
   const client = new RemyClient({
     subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l) } },
     send: (raw: Outbound) => {
@@ -1727,6 +1728,102 @@ async function planned() {
   }
   return { ...h, make, pieces, saved, shown, ready }
 }
+
+const saveFeatures = [CORE, "plan.start", "plan.manual"]
+async function teamSave() {
+  const h = await open(true)
+  const project = h.core.change((work) => {
+    const folders = ["dev_mac", "dev_new"].map((runner) => ({ runner, folder: "here", name: "Studio" }))
+    for (const { runner } of folders) h.core.store.add("runner", { id: runner, name: runner, kind: "mac", folders: [{ folder: "here", name: "Studio" }], codex: "managed", engines: ["codex"], parallel: 2, online: true })
+    return work.createProject({ name: "Studio", folders }).id
+  }).value
+  await h.connect(saveFeatures)
+  const pieces = ["a", "b"].map((id) => ({ id, title: id, text: "Check " + id, agent: "remy", runner: "dev_mac", after: [] }))
+  const make = { type: "plan.manual" as const, project, goal: "Launch", key: crypto.randomUUID(), pieces }
+  const lose = async (command: typeof make | { type: "plan.update"; plan: string; pieces: PlanDraftPiece[]; was: PlanDraftPiece[]; expect: number }, accepted: boolean) => {
+    const mark = h.mac.sent.length
+    const frames = () => h.mac.sent.slice(mark).filter((m) => m.type === "core.change")
+    if (accepted) h.mac.deaf = true
+    else h.hold()
+    const saving = h.store.run(command)
+    await vi.waitFor(() => expect(frames()).toHaveLength(1))
+    if (!accepted) { h.take(); h.release() }
+    h.drop()
+    await h.connect(saveFeatures)
+    expect(h.mac.sent.slice(mark).some((m) => m.type === "core.get" && m.query.op === "sync")).toBe(true)
+    expect(frames()).toHaveLength(1)
+    expect(await saving).toBeUndefined()
+    expect(h.store.failure(command)).toBeUndefined()
+    expect(h.error).toHaveBeenCalledWith(UNSURE)
+    return frames
+  }
+  return { ...h, make, lose }
+}
+
+it.each(["drop", "edit", "lost answer"])("only a new press sends a manual Save after quick resync: %s", async (what) => {
+  const h = await teamSave()
+  const frames = await h.lose(h.make, what === "lost answer")
+  const applied = h.core.store.all("plan")
+  expect(applied).toHaveLength(what === "lost answer" ? 1 : 0)
+  expect(h.read().plans).toHaveLength(applied.length)
+  const next = what === "edit" ? { ...h.make, key: crypto.randomUUID(), goal: "Updated" } : h.make
+  const result = await h.store.run(next)
+  expect(frames()).toHaveLength(2)
+  expect(frames()[0]).toMatchObject({ command: { op: "plan.manual" }, key: h.make.key })
+  expect(frames()[1]).toMatchObject({ command: { op: "plan.manual", goal: next.goal }, key: next.key })
+  const plans = h.core.store.all("plan")
+  expect(plans).toHaveLength(1)
+  expect(plans[0]).toMatchObject({ id: result!.id, goal: next.goal, state: "ready" })
+  if (applied.length) expect(plans[0]).toEqual(applied[0])
+  expect(h.core.store.all("thread")).toEqual([])
+  expect(h.core.store.all("run")).toEqual([])
+})
+
+it.each(["drop", "edit", "lost answer"])("does not replay a repair Save on quick resync: %s", async (what) => {
+  const h = await teamSave()
+  const plan = (await h.store.run(h.make))!.id!
+  const saved = () => h.core.store.need("plan", plan)
+  const expectRevision = saved().revision
+  h.core.change(() => h.core.store.set("runner", h.core.store.need("runner", "dev_mac"), { online: false }))
+  await settle()
+  const pieces = h.make.pieces.map((p) => ({ ...p, runner: "dev_new" }))
+  const repair = { type: "plan.update" as const, plan, was: h.make.pieces, pieces, expect: expectRevision }
+  const frames = await h.lose(repair, what === "lost answer")
+  expect(frames()[0]).toMatchObject({ command: { op: "plan.update", pieces, expect: expectRevision } })
+  const next = what === "edit" ? pieces.slice(0, 1) : pieces
+  if (what === "lost answer") {
+    expect(h.read().plans).toMatchObject([{ id: plan, pieces }])
+    expect(saved().revision).toBeGreaterThan(expectRevision)
+    expect(await h.store.run(repair)).toBeUndefined()
+    expect(frames()).toHaveLength(1)
+  } else {
+    expect(saved().revision).toBe(expectRevision)
+    expect(h.read().plans).toMatchObject([{ id: plan, pieces: repair.was }])
+    expect(await h.store.run({ ...repair, pieces: next })).toBeDefined()
+    expect(frames()).toHaveLength(2)
+    expect(frames()[1]).toMatchObject({ command: { op: "plan.update", pieces: next, expect: expectRevision } })
+  }
+  expect(saved()).toMatchObject({ state: "ready", pieces: next })
+  expect(h.core.store.all("thread")).toEqual([])
+  expect(h.core.store.all("run")).toEqual([])
+})
+
+it("still retries an ordinary plan edit awaiting an answer", async () => {
+  const h = await planned()
+  const plan = await h.ready()
+  h.hold()
+  const pieces = h.pieces.slice(0, 1)
+  const saving = h.store.run({ type: "plan.update", plan, pieces, was: h.pieces })
+  h.take()
+  h.release()
+  h.drop()
+  await h.connect([CORE, "plan.start"])
+  expect(await saving).toBeDefined()
+  const edits = h.mac.sent.filter((m) => m.type === "core.change" && m.command.op === "plan.update")
+  expect(edits).toHaveLength(2)
+  expect(edits[1]).toEqual(edits[0])
+  expect(h.saved(plan).pieces).toEqual(pieces)
+})
 
 it("offers plans only where the brain has them, and makes one plan of one press", async () => {
   const h = await planned()
