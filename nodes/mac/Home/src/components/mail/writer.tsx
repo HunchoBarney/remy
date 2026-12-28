@@ -80,17 +80,13 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const check = useGmailReview(checking ? [compose] : [], JSON.stringify([online, key, reviewable]),
     (value) => desk.reviewReply(value), (ticket) => desk.cancelReply(ticket))
 
-  const roomInEditor = needsReview && !checking
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return
     const min = card ? 200 : 88
     el.style.height = needsReview ? min + "px" : "0"
-    if (roomInEditor) el.style.marginBottom = "var(--review-room)"
-    const height = Math.max(min, el.scrollHeight) + "px"
-    if (roomInEditor) el.style.marginBottom = ""
-    el.style.height = roomInEditor ? `calc(${height} + var(--review-room))` : height
-  }, [composer.text, card, needsReview, roomInEditor])
+    el.style.height = Math.max(min, el.scrollHeight) + "px"
+  }, [composer.text, card, needsReview])
 
   const focusComposer = useEffectEvent(() => {
     if (passing || composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
@@ -153,7 +149,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
           <input aria-label="Subject" placeholder="Subject" value={composer.subject} onChange={(e) => edit({ subject: e.target.value })} className="h-9 border-b border-border/60 bg-transparent font-medium outline-none placeholder:font-normal placeholder:text-muted-foreground" />
         </>
       )}
-      <textarea ref={area} aria-label="Message" dir="auto" value={composer.text} onChange={(e) => edit({ text: e.target.value })} className="mt-2 w-full resize-none overflow-hidden bg-transparent text-lead leading-[1.5] tracking-normal outline-none" />
+      <textarea ref={area} id={key + "-message"} aria-label="Message" dir="auto" value={composer.text} onChange={(e) => edit({ text: e.target.value })} className="mt-2 w-full resize-none overflow-hidden bg-transparent text-lead leading-[1.5] tracking-normal outline-none" />
       {!needsReview && from?.signature && <p className="mt-1 text-body whitespace-pre-wrap text-faint">{from.signature}</p>}
       {composer.forward && <p className="mt-3 flex items-center gap-2 text-small text-muted-foreground"><Forward className="size-3.5 shrink-0" /><span className="truncate">{composer.subject.replace(/^\s*fwd?\s*:\s*/i, "")}</span></p>}
       {kept && kept.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{kept.map((file) => { const Icon = fileIcon(file); return <li key={file.id} title={file.name} className="flex h-8 max-w-64 min-w-0 items-center gap-2 rounded-lg bg-foreground/[0.05] px-2 text-small"><Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} /><span className="truncate">{file.name}</span><span className="shrink-0 text-muted-foreground">{fileSize(file.size)}</span></li> })}</ul>}
@@ -169,9 +165,11 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
         </div>
       )}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />
-      {checking && (
+      {needsReview && (
         <div className="h-(--review-room) py-2">
-          <GmailCheck inline review={check.reviews?.[0]} error={check.error} refresh={check.refresh} />
+          {checking
+            ? <GmailCheck inline review={check.reviews?.[0]} error={check.error} refresh={check.refresh} />
+            : <label htmlFor={key + "-message"} className="block h-full cursor-text" aria-hidden="true" />}
         </div>
       )}
       <div className={cn("mt-3 flex items-center gap-2", needsReview && "flex-wrap")}>
