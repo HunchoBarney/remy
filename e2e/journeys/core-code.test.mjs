@@ -718,6 +718,26 @@ async function waitingOnMac(replace) {
       console.log("Create local review and discard controls fit", width)
     }
     assert.equal(runner.started.filter((one) => one.thread === made).length, 1)
+    if (replace) await page.evaluate(made => {
+      const bridge = window.remy, receive = bridge.receive
+      const pending = []
+      const state = message => message.changes?.find(change => change.kind === "thread" && change.object?.id === made)?.object.state
+      bridge.receive = message => {
+        if (message.type === "core" || message.type === "core.changed") pending.push(message)
+        else receive(message)
+      }
+      window.retryOrder = {
+        states: () => pending.map(state).filter(Boolean),
+        active: () => {
+          while (pending.length && state(pending[0]) !== "failed") receive(pending.shift())
+        },
+        finish: () => {
+          bridge.receive = receive
+          pending.forEach(message => receive(message))
+        },
+        events: [],
+      }
+    }, made)
     await retry.click()
     const sent = await until("no confirmed review", () => runner.started.find((one) => one.thread === made && one.run !== start.run))
     const reviewId = createHash("sha256").update(JSON.stringify([turn, next])).digest("hex")
@@ -734,6 +754,7 @@ async function waitingOnMac(replace) {
     const again = randomUUID()
     await page.evaluate(id => window.holdAgain(id), again)
     await review.getByText(/b is unavailable/).waitFor()
+    await page.waitForFunction(() => window.retryOrder.states().includes("failed"))
     await until("replacement list never enabled", () => pick.isEnabled())
     assert.equal(await pick.inputValue(), "")
     assert.ok(await retry.isDisabled())
@@ -744,7 +765,23 @@ async function waitingOnMac(replace) {
     const presses = () => rig.mac.pageFrames.slice(from).flatMap(({ message }) => ["thread.send", "thread.retry"].includes(message.command?.op) ? [message.command] : [])
     assert.deepEqual(presses(), commands)
     assert.equal(runner.started.filter(one => one.thread === made).length, 2)
+    await retry.evaluate(button => {
+      const order = window.retryOrder
+      order.statesBeforePress = order.states()
+      for (const type of ["mousedown", "mouseup", "click"]) document.addEventListener(type, event => {
+        order.events.push([type, event.target === button, button.disabled])
+        if (type === "mousedown") order.active()
+      }, { capture: true, once: true })
+    })
     await retry.click()
+    console.log("Create controlled retry", await retry.evaluate(button => {
+      const { events, statesBeforePress, finish } = window.retryOrder
+      const disabledAfterPress = button.disabled
+      finish()
+      return JSON.stringify({ statesBeforePress, events, disabledAfterPress })
+    }))
+    await page.getByRole("log", { name: "Conversation" }).getByText("The selected model is no longer available.", { exact: true }).waitFor()
+    console.log("Create after failure", { presses: presses().length, choice: await pick.inputValue(), enabled: await retry.isEnabled() })
     const last = await until("no second reviewed retry", () => runner.started.find(one => one.thread === made && one.run !== start.run && one.run !== sent.run))
     const changed = createHash("sha256").update(JSON.stringify([again, next])).digest("hex")
     assert.deepEqual(presses(), [...commands, { op: "thread.retry", thread: made, review: changed, model: "m" }])
