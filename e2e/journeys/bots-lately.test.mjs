@@ -92,7 +92,8 @@ async function measure(me, frames, first) {
   const pointerClick = first === "activity" ? await target.getAttribute("data-probe-clicked") === "yes"
     : await target.getAttribute("aria-expanded") === "true"
   const focusKept = await target.evaluate((node) => document.activeElement === node)
-  const receiptDx = px(after.x - before.x), receiptDy = px(after.y - before.y), botDy = px(botAfter.y - botBefore.y)
+  const receiptDx = px(after.x + after.width / 2 - x), receiptDy = px(after.y + after.height / 2 - y)
+  const botDy = px(botAfter.y - botBefore.y)
   console.log("Lately", JSON.stringify({ first, viewport: page.viewportSize(), receiptDx, receiptDy, botDy,
     underPointer, pointerClick, focusKept }))
   assert.deepEqual(whilePressed, [start[0], marker])
