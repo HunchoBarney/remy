@@ -484,7 +484,7 @@ export class Agents {
   }
 
   /** The alarm: picks up runs a restart left behind, closes requests that expired, and starts what is due. */
-  tick(): void {
+  tick(onlyRunner?: string): void {
     if (this.stopped) return;
     if (!this.body.schedules) this.unschedule();
     this.pump();
@@ -494,12 +494,16 @@ export class Agents {
     if (this.hub.work.files.due() <= now) this.hub.change((work) => work.files.sweep());
     for (const agent of store.all("agent")) {
       if (!agent.schedule || agent.paused || !this.body.schedules) continue;
+      if (onlyRunner && agent.runner !== onlyRunner) continue;
       if (agent.runner && this.hub.runners.checkingAccess(agent.runner)) continue;
       const due = lastDue(agent.schedule, now);
       if (due === undefined || due <= store.fired(agent.id, agent.created_at)) continue;
+      const late = now - due > CATCHUP_MS;
+      const runner = this.hub.work.billing && agent.runner ? store.get("runner", agent.runner) : undefined;
+      if (!late && runner?.kind === "mac" && !runner.online) continue;
       this.hub.change((work) => {
         store.setFired(agent.id, due);
-        if (now - due > CATCHUP_MS || work.botProblem(agent)) return;
+        if (late || work.botProblem(agent)) return;
         this.body.due(agent, due);
         if (!agent.ask_first || agent.ask_always) return void this.scheduled(work, agent);
         for (const old of asksToRun(store, agent.id)) work.withdraw(old.id);
