@@ -82,42 +82,107 @@ test("People keeps the place in a long list when another area covers it", async 
     await details.getByText("Pier manager", { exact: true }).waitFor()
     assert.equal(reads.length, 1)
 
-    const hiddenReply = async (next) => {
+    const refreshReply = async (next, hidden = false) => {
       const count = reads.length
       delayed = true
       await refresh.click()
       await page.waitForFunction(() => document.querySelector("[aria-label='Refresh Mac Contacts']")?.disabled)
-      await away()
+      if (hidden) await away()
       entries = next
       delayed = false
       assert.equal(reads.length, count + 1)
       const id = reads.at(-1)
       reply(id)
       await page.waitForFunction(id => window.peopleRefresh === id, id)
-      await back()
+      if (hidden) await back()
       assert.equal(reads.length, count + 1)
       return scroll(list)
     }
     await far()
-    const unchanged = await hiddenReply(cards)
+    const unchanged = await refreshReply(cards, true)
     await details.getByText("Pier manager", { exact: true }).waitFor()
     await far()
-    const updated = await hiddenReply(cards.map((card, i) => i === 1 ? { ...card, title: "Harbour manager" } : card))
+    const changed = cards.map((card, i) => i === 1 ? { ...card, title: "Harbour manager" } : card)
+    const updated = await refreshReply(changed, true)
     await details.getByText("Harbour manager", { exact: true }).waitFor()
     assert.equal(await query.inputValue(), "sample")
 
+    const selection = () => list.evaluate(el => {
+      const active = el.getAttribute("aria-activedescendant")
+      const selected = el.querySelector('[role="option"][aria-selected="true"]')
+      const row = selected?.getBoundingClientRect()
+      const top = el.getBoundingClientRect().top + el.clientTop
+      return {
+        offset: el.scrollTop,
+        name: selected?.getAttribute("aria-label") ?? null,
+        active: active !== null && active === selected?.id,
+        inView: !!row && row.top >= top - 1 && row.bottom <= top + el.clientHeight + 1,
+      }
+    })
+    const chosenInView = ({ active, inView }) => active && inView
+    await area.getByRole("button", { name: "Clear search" }).click()
+    assert.equal(await query.inputValue(), "")
+    await list.evaluate(el => { el.scrollTop = 0 })
+    await paints(page)
+    const firstName = await list.evaluate(el => el.querySelector("[role=option]")?.getAttribute("aria-label"))
+    const topChoice = list.getByRole("option", { name: /^Sample Aoki(?:,|$)/ })
+    await topChoice.last().click()
+    await details.getByText("Harbour manager", { exact: true }).waitFor()
+    await paints(page)
+    const beforeRename = await selection()
+    assert.ok(chosenInView(beforeRename))
+    assert.match(beforeRename.name, /^Sample Aoki/)
+
+    const rename = changed.map((card, i) => i === 1 ? { ...card, name: "Zulu Sample", title: "Cove manager" } : card)
+    await refreshReply(rename)
+    await details.getByText("Cove manager", { exact: true }).waitFor()
+    await paints(page)
+    const visibleRename = await selection()
+
+    await far()
+    const samePlace = rename.map((card, i) => i === 1 ? { ...card, title: "Dune manager" } : card)
+    await refreshReply(samePlace)
+    await details.getByText("Dune manager", { exact: true }).waitFor()
+    await paints(page)
+    const visibleSamePlace = await selection()
+
+    await list.press("Home")
+    await paints(page)
+    const keyboard = await selection()
+
+    await topChoice.first().click()
+    await details.getByText("Book buyer", { exact: true }).waitFor()
+    await paints(page)
+    const beforeHiddenRename = await selection()
+    assert.ok(chosenInView(beforeHiddenRename))
+    const secondRename = samePlace.map((card, i) => i === 0 ? { ...card, name: "Zzz Sample", title: "Quay buyer" } : card)
+    const hiddenRenameOffset = await refreshReply(secondRename, true)
+    await details.getByText("Quay buyer", { exact: true }).waitFor()
+    const hiddenRename = await selection()
+
     const cache = "remy.home.people"
-    assert.ok(await page.evaluate(key => localStorage.getItem(key)?.includes("Sample Aoki"), cache))
+    assert.ok(await page.evaluate(key => localStorage.getItem(key)?.includes("Zzz Sample"), cache))
     await away()
     entries = []
     mac.send({ type: "snapshot.clear" })
     await page.waitForFunction(key => localStorage.getItem(key) === null, cache)
     await me.go("Contacts")
     await area.waitFor()
-    assert.equal(await area.getByRole("option", { name: /Sample (Aoki|Rivera)/ }).count(), 0)
+    assert.equal(await area.getByRole("option", { name: /Sample(?: Rivera)?|Zzz Sample/ }).count(), 0)
     assert.deepEqual(me.errors, [])
 
     t.diagnostic(JSON.stringify({ first, before, returned, reused, plain, searched, unchanged, updated, reads: reads.length }))
+    t.diagnostic(JSON.stringify({ beforeRename, visibleRename, visibleSamePlace, keyboard, beforeHiddenRename, hiddenRename }))
     assert.deepEqual({ plain, searched, unchanged, updated }, { plain: 5_500, searched: 5_500, unchanged: 5_500, updated: 5_500 })
+    assert.equal(visibleSamePlace.offset, 5_500)
+    assert.equal(visibleSamePlace.active, false)
+    assert.equal(keyboard.offset, 0)
+    assert.equal(keyboard.name, firstName)
+    assert.ok(chosenInView(keyboard))
+    assert.equal(hiddenRenameOffset, beforeHiddenRename.offset)
+    assert.equal(hiddenRename.active, false)
+    assert.ok(chosenInView(visibleRename), "a visible selected row must stay in view and remain the active descendant after a same-ID rename")
+    assert.match(visibleRename.name, /^Zulu Sample/)
+    assert.ok(visibleRename.offset > beforeRename.offset + 5_500)
   } finally { await me?.close(); await rig.stop() }
 })
