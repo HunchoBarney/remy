@@ -5,8 +5,8 @@ import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
 setClock()
-const id = "workshop", originalTitle = "Workshop notes", originalBody = "Choose a set of samples."
-const title = "Workshop notes — 釉薬の見本", body = "Choose a set of samples. Keep the blue and green separately."
+const id = "workshop", title = "Workshop notes — 釉薬の見本", originalBody = "Choose a set of samples."
+const body = "Choose a set of samples. Keep the blue and green separately."
 const task = "Check glaze samples", otherDraft = "Book the kiln"
 let rig, me
 const notes = (request) => rig.mac.notes({ session: rig.mac.notesSession, request })
@@ -20,7 +20,7 @@ const newToDo = () => me.page.getByRole("menuitem", { name: "New to-do", exact: 
 before(async () => {
   rig = await startRig({ core: true })
   const seed = (id, title, body, trashed) => notes({ op: "save", note: { id, title, body, trashed, version: 0, pinned: false, links: [], createdAt: Date.now(), editedAt: Date.now() } })
-  assert.equal(seed(id, originalTitle, originalBody, false).note.version, 1)
+  assert.equal(seed(id, title, originalBody, false).note.version, 1)
   assert.equal(seed("old", "Old workshop notes", "", true).note.version, 1)
   me = await person(rig, { width: 1263, height: 686, dark: true })
 })
@@ -37,13 +37,17 @@ test("an open note stays in sight while he adds a normal to-do in his own words"
 
   await me.go("Notes")
   await box("Note title").waitFor()
-  assert.equal(await box("Note title").inputValue(), originalTitle)
+  assert.equal(await box("Note title").inputValue(), title)
+  const original = saved()
+  assert.equal(original.version, 1)
+  const noteWrites = []
   const released = Promise.withResolvers()
   const saving = Promise.withResolvers()
-  await me.page.route("**/native/notes?*", async (route) => {
+  await me.context.route("**/native/notes?*", async (route) => {
     const { request } = route.request().postDataJSON()
+    if (request.op === "save" || request.op === "delete") noteWrites.push(request)
     if (request.op === "save" && request.note.id === id) {
-      saving.resolve()
+      saving.resolve(request.note)
       await released.promise
     }
     await route.continue()
@@ -55,12 +59,12 @@ test("an open note stays in sight while he adds a normal to-do in his own words"
   }
 
   try {
-    await box("Note title").fill(title)
     await noteText().fill(body)
-    await startToDo()
     await me.page.getByRole("status").filter({ hasText: "Saving…" }).waitFor()
-    await saving.promise
-    assert.equal(saved().body, originalBody, "the latest words aren't on disk yet")
+    const { editedAt } = await saving.promise
+    assert.deepEqual(noteWrites, [{ op: "save", note: { ...original, body, editedAt } }], "only the body edit is in flight")
+    assert.deepEqual(saved(), original, "the latest words aren't on disk yet")
+    await startToDo()
     assert.equal(await box("Note title").inputValue(), title)
     assert.equal(await noteText().innerText(), body)
     const [entry, editor] = await Promise.all([box("New to-do").boundingBox(), noteText().boundingBox()])
@@ -73,7 +77,7 @@ test("an open note stays in sight while he adds a normal to-do in his own words"
     await box("New to-do").waitFor({ state: "detached" })
     assert.equal(await box("Note title").inputValue(), title)
     assert.deepEqual(creations(), [])
-    assert.equal(saved().version, 1)
+    assert.deepEqual(saved(), original)
 
     await startToDo()
     assert.equal(await box("New to-do").inputValue(), "", "the canceled draft was discarded")
@@ -84,15 +88,15 @@ test("an open note stays in sight while he adds a normal to-do in his own words"
     assert.equal(presses().some(({ type }) => type === "tasks.create" || type === "request"), false)
     assert.equal(await box("Note title").inputValue(), title)
     assert.equal(await noteText().innerText(), body)
+    assert.deepEqual(saved(), original)
   } finally {
     released.resolve()
   }
 
   await me.page.getByRole("status").filter({ hasText: /^Saved$/ }).waitFor()
   const note = saved()
-  assert.equal(note.title, title)
-  assert.equal(note.body, body)
-  assert.equal(note.version, 2, "only the original note edit was saved")
+  assert.deepEqual(note, { ...original, body, version: 2, editedAt: note.editedAt }, "only the original note edit was saved")
+  assert.deepEqual(notes({ op: "history", id }).notes, [note, original], "the to-do did not change the note history")
   await button("Trash").click()
   await box("Note title").waitFor()
   assert.equal(await box("Note title").inputValue(), "Old workshop notes")
@@ -114,5 +118,7 @@ test("an open note stays in sight while he adds a normal to-do in his own words"
   await row.click()
   await button("Edit title").click()
   assert.equal(await box("Title").inputValue(), task)
+  assert.equal(creations().length, 1, "no to-do was added again")
+  assert.equal(noteWrites.length, 1, "only the original note edit attempted a write")
   assert.deepEqual(me.errors, [])
 })
