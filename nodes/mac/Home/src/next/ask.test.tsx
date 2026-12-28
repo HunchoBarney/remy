@@ -42,7 +42,7 @@ async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Part
   const press = (name: string) => act(async () => button(name)!.click())
   /** Focus goes back to the button a moment after its list closes, which would close the next one. */
   const choose = async (name: string) => {
-    const opener = document.querySelector("button[aria-expanded=true]")
+    const opener = document.querySelector("button[data-slot=popover-trigger][aria-expanded=true]")
     await act(async () => [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((o) => o.textContent!.startsWith(name))!.click())
     await act(() => vi.waitFor(() => expect(document.activeElement).toBe(opener)))
   }

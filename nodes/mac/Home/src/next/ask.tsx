@@ -260,7 +260,7 @@ function CreateFromReply({ place, composer, onStarted }: {
     setDraft({ ...EMPTY, going: undefined })
     onStarted({ id: answer.id, project: project.id })
   }
-  return <CreateReply work={work} text={text} start={start} />
+  return <CreateReply work={work} text={text} start={(project, runner) => void start(project, runner)} />
 }
 
 function targets(work: Work, draft: Kept, { thread, about, agent: given, project: home, team, onProject }: AskProps) {
