@@ -225,12 +225,20 @@ function choice(id: string, coder?: Coder, project?: Project, agent?: Agent) {
   return runner
 }
 
+function destination(work: Work, shown: Kept, given?: string, home?: string) {
+  const who = work.agents.find((a) => a.id === (shown.agent ?? given))
+  const intended = shown.project === undefined ? who?.project ?? home : shown.project
+  const project = work.projects.find((p) => p.id === intended)
+  const agent = who ?? taker(work, project?.id)
+  return { who, intended, project, agent }
+}
+
 function chosen(work: Work, draft: Kept, patch: Partial<Kept>) {
   if (!("agent" in patch || "project" in patch)) return patch
-  const next = { ...draft, ...patch }
-  const who = work.agents.find((a) => a.id === next.agent)
-  const project = work.projects.find((p) => p.id === (next.project === undefined ? who?.project : next.project))
-  const agent = who ?? taker(work, project?.id)
+  const before = destination(work, draft)
+  const { intended, project, agent } = destination(work, { ...draft, ...patch })
+  if (intended === before.intended && agent?.id === before.agent?.id) return patch
+  if (draft.runner && intended === draft.runner.project && agent?.id === draft.runner.agent) return patch
   if (!work.subscription || !project || !isCoding(project, agent)) return { ...patch, runner: undefined }
   const coder = coderFor(available(work, agent, project.id), project, agent)
   return { ...patch, runner: choice(coder?.id ?? "", coder, project, agent) }
@@ -274,10 +282,7 @@ function targets(work: Work, draft: Kept, { thread, about, agent: given, project
   const sent = draft.sent?.type === "thread.start" ? draft.sent : undefined
   const shown = selection(draft)
   const guess = !thread && !about && shown.project === undefined && !given && !home ? guessProject(draft.text, work) : undefined
-  const who = work.agents.find((a) => a.id === (shown.agent ?? given))
-  const intended = shown.project === undefined ? who?.project ?? home : shown.project
-  const project = work.projects.find((p) => p.id === intended)
-  const agent = who ?? taker(work, project?.id)
+  const { who, intended, project, agent } = destination(work, shown, given, home)
   const issue = work.issues.find((i) => i.id === shown.issue)
   const splits = Boolean(team && work.plans && !work.subscription && project && !issue && !shown.agent)
   const codes = splits ? false : sent ? Boolean(sent.runner) : !thread && !about && isCoding(project, agent)

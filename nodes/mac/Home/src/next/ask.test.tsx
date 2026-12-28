@@ -677,3 +677,55 @@ it("keeps a bot’s saved project and Mac separate from New chat selection", asy
   expect(h.run).toHaveBeenCalledTimes(1)
   expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.start", agent: "builder", project: "demo", runner: "mac", text: review })
 })
+
+async function mention(h: Awaited<ReturnType<typeof open>>, name: string) {
+  await h.type(review + " @" + name)
+  const option = [...h.el.querySelectorAll("[role=option]")].find((o) => o.textContent!.startsWith(name))
+  await act(async () => { option!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })) })
+  expect(h.el.querySelector("textarea")!.value.trim()).toBe(review)
+  expect(h.run).not.toHaveBeenCalled()
+}
+
+it.each(["Repair", "Demo", "Other"])("keeps the chosen Mac only for the same project after @%s", async (name) => {
+  const demo = connected().projects![0]
+  const h = await open(newChat, {
+    coders: [...connected().coders!, { id: "book", name: "Laptop", kind: "mac", online: true }],
+    subscription: { macs: ["mac", "book"], offers: {
+      mac: [{ folder: "f", repo: "demo/site" }, { folder: "g", repo: "demo/other" }],
+      book: [{ folder: "b", repo: "demo/site" }],
+    } },
+    projects: [
+      { ...demo, folders: [...demo.folders!, { runner: "book", name: "site", folder: "b" }] },
+      { id: "other", key: "OTHER", name: "Other", branch: "main", repo: "demo/other", repos: [{ repo: "demo/other" }], folders: [{ runner: "mac", name: "other", folder: "g" }] },
+    ],
+    issues: [{ id: "repair", project: "demo", title: "Repair", key: "DEMO-1", state: "todo", priority: 0, labels: [], threads: [], at: 1 }],
+  })
+  await pickDemo(h)
+  expect(h.button("Runs on Studio")).toBeDefined()
+  await h.press("Runs on")
+  await h.choose("Laptop")
+  await mention(h, name)
+  await h.press("Send")
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.start", agent: "remy", text: review,
+    project: name === "Other" ? "other" : "demo", runner: name === "Other" ? "mac" : "book", issue: name === "Repair" ? "repair" : undefined })
+})
+
+it.each(["changed", "reopened", "missing"])("does not confirm a %s checkout by mentioning the same agent", async (state) => {
+  let h = await open(newChat, checkout(folderId))
+  await pickDemo(h)
+  if (state === "reopened") h = await reopenNewChat(h, checkout(folderId), codeClient)
+  else if (state === "missing") await act(async () => h.client.words.set("ask:new", { text: review, project: "demo" }))
+  else await h.now(checkout(nextId))
+  expect(h.button("Send")!.disabled).toBe(true)
+  await mention(h, "Remy")
+  await h.enter()
+  expect(h.run).not.toHaveBeenCalled()
+  expect(h.button("Send")!.disabled).toBe(true)
+  await h.press("Choose a computer")
+  await h.choose("Studio")
+  expect(h.run).not.toHaveBeenCalled()
+  await h.press("Send")
+  expect(h.run).toHaveBeenCalledTimes(1)
+  expect(h.run.mock.calls[0][0]).toMatchObject({ type: "thread.start", agent: "remy", project: "demo", runner: "mac", text: review })
+})
