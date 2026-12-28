@@ -190,15 +190,18 @@ function ActionReadout({ row, state, saved }: { row: Connection; state: RemyStat
   const { slug } = row.app
   const actions = slug === "outlook" && !outlookMail(row, state) ? undefined : homeActions.get(slug)
   const { channel, account, provider, when } = readEvidence(row, state)
+  const calendar = channel === "calendar"
+  const checkLabel = calendar ? "calendar check" : "read"
   const attempt = state.connectingApps[slug]
-  const checkingAccount = !!row.key && !row.ambiguous && attempt?.phase === "reading" && attempt.key === row.key
-  const checkingApp = channel === "feed" && state.reading.includes(slug)
+  const checkingAccount = (slug === "gmail" || slug === "outlook") && !!row.key && !row.ambiguous &&
+    attempt?.phase === "reading" && attempt.key === row.key
+  const checkingApp = attempt?.phase === "reading" || (channel === "feed" && state.reading.includes(slug))
   const status = saved ? "Read status unavailable" : state.paused ? "Checks paused" :
     checkingAccount ? "Checking this account…" : checkingApp ? "Checking app…" :
     state.stale[channel] !== undefined ? "Waiting for a fresh check" :
-    account?.status === "failed" ? "Latest read failed" : account?.status === "partial" ? "Latest read incomplete" :
-    !account && provider?.status === "failed" ? "App read failed" : !account && provider?.status === "partial" ? "App read incomplete" :
-    (!account || account.status === "unchecked") && provider?.status === "ok" ? "App read checked, not this account" :
+    account?.status === "failed" ? `Latest ${checkLabel} failed` : account?.status === "partial" ? `Latest ${checkLabel} incomplete` :
+    !account && provider?.status === "failed" ? `App ${checkLabel} failed` : !account && provider?.status === "partial" ? `App ${checkLabel} incomplete` :
+    (!account || account.status === "unchecked") && provider?.status === "ok" ? calendar ? "Calendar app checked, not this account" : "App read checked, not this account" :
     state.errors[`load-${channel}`] ? "Check result unavailable" :
     account?.status === "unchecked" || !when ? "Not checked for this account" : undefined
   return (
@@ -209,8 +212,9 @@ function ActionReadout({ row, state, saved }: { row: Connection; state: RemyStat
           <dl className="space-y-1.5">
             <div>
               <dt className="text-body">{actions.read}</dt>
+              {calendar && <dd className="text-small text-muted-foreground">Event reads not verified</dd>}
               {status && <dd className="text-small text-muted-foreground">{status}</dd>}
-              {!saved && when && <dd className="text-small text-muted-foreground">Last successful read {when}</dd>}
+              {!saved && when && <dd className="text-small text-muted-foreground">Last successful {checkLabel} {when}</dd>}
             </div>
             {actions.change && <div>
               <dt className="text-body">{actions.change}</dt>

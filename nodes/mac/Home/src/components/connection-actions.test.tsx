@@ -173,6 +173,45 @@ describe("Managing one connection", () => {
     expect(el.textContent).not.toContain(second.account)
   })
 
+  it.each([
+    ["slack", "Slack", "Read mentions"],
+    ["linear", "Linear", "Find assigned issues"],
+    ["github", "GitHub", "Find review requests"],
+  ])("marks a keyed %s sign-in refresh as an app check", (slug, name, action) => {
+    const { el, update } = mount(<AppConnections uses={() => null} />, {
+      apps: [{ slug, name, status: personal.status, accounts: [personal] }],
+      connectingApps: { [slug]: { id: "sign-in", started: Date.now(), key: personal.key, phase: "reading" } },
+    })
+    click(buttons("Manage", el)[0])
+    const actions = () => document.querySelector('[aria-label="Actions in Home"]')?.textContent
+    expect(actions()).toContain(`${action}Checking app…`)
+    expect(actions()).not.toContain("Checking this account")
+    update({ connectingApps: {}, checks: [{ slug, channel: "feed", status: "ok", checked_at: Date.now() }] })
+    expect(actions()).toContain("App read checked, not this account")
+    expect(actions()).not.toContain("Last successful read")
+  })
+
+  it("keeps a successful list-only Calendar check separate from reading events or making changes", () => {
+    const slug = "googlecalendar"
+    const at = Date.now() - 60_000
+    const { el, update } = mount(<AppConnections uses={() => null} />, {
+      apps: [{ slug, name: "Google Calendar", status: personal.status, accounts: [personal] }],
+      calendar: {
+        from: at, to: at + 86_400_000, checkedAt: at, loading: false, events: [],
+        calendars: [{ id: "work", name: "Work", source: slug, color: "#125de6", writable: true, shown: false }],
+      },
+    })
+    click(buttons("Manage", el)[0])
+    const actions = () => document.querySelector('[aria-label="Actions in Home"]')?.textContent
+    expect(actions()).toContain("Not checked for this account")
+    update({ checks: [{ slug, key: personal.key, channel: "calendar", status: "ok", checked_at: at, last_success: at }] })
+    expect(actions()).toContain("Read calendar eventsEvent reads not verified")
+    expect(actions()).toContain("Last successful calendar check")
+    expect(actions()).not.toContain("Last successful read")
+    expect(actions()).not.toContain("Not checked for this account")
+    expect(actions()).toContain("Change events on writable calendarsNot verified for this account")
+  })
+
   it("keeps pending, saved and read-only connections distinct", () => {
     const outlook = { slug: "outlook", name: "Outlook", status: personal.status, accounts: [{ key: personal.key, status: personal.status }] }
     const at = Date.now() - 60_000
