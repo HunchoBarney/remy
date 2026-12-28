@@ -374,21 +374,53 @@ for (const edit of edits) test(`Mail reply chosen on Home: edit To, Cc and Bcc a
   assert.deepEqual(me.errors, [])
 })
 
+const holdOutbox = (mac, page) => {
+  const received = [], emit = mac.emit.bind(mac)
+  mac.emit = (event, message) => event === "remy" && message.type === "mail.outbox" ? received.push(message) : emit(event, message)
+  const give = (message) => page.evaluate((one) => window.remy.receive(one), message)
+  return async (press) => {
+    const { key } = press.compose
+    const push = await until("no held push", () => received.find((one) => !one.id && one.items.some((item) => item.key === key && item.state === "held")))
+    const ack = await until("no submit receipt", () => received.find((one) => one.id === press.id))
+    const bare = structuredClone(ack.items.find((one) => one.key === key))
+    delete bare.compose.opened_people
+    delete bare.compose.opened_cc
+    assert.deepEqual(push.items, [bare])
+    await give(push)
+    const finish = async (undo) => {
+      const removal = await until("no removal push", () => received.slice(received.indexOf(push) + 1).find((one) => !one.id && !one.items.some((item) => item.key === key)))
+      const taken = await until("no Undo receipt", () => received.find((one) => one.id === undo.id))
+      assert.ok(Date.now() < bare.due)
+      mac.emit = emit
+      await give(ack)
+      await give(removal)
+      await give(taken)
+      return taken
+    }
+    return { held: ack.items.find((one) => one.key === key), finish }
+  }
+}
+
 const undoCases = [["warm"], ["cold"], ["incoming"], ["revision"], ["cold", "response-first"], ["cold", "push-first"], ["incoming", "push-first"], ["revision", "response-first"]]
 const holds = [false, true].flatMap((bound) => undoCases.map(([after, order]) => ({ bound, after, order })))
 for (const fixture of cachedCases) for (const order of ["response-first", "push-first"]) holds.push({ ...fixture, bound: true, after: "cold", order })
 for (const after of ["incoming", "revision"]) holds.push({ subject: "subjectless", upload: true, bound: true, after, order: "push-first" })
-for (const edit of holds) test(`Undo a held Mail reply chosen on Home, then autosave the edited recipients: ${edit.after}, bound: ${edit.bound}${edit.order ? `, Dismiss ${edit.order}` : ""}${label(edit)}`, async (t) => {
+for (const bound of [false, true]) holds.push({ bound, after: "cold", early: true })
+for (const fixture of cachedCases) holds.push({ ...fixture, bound: true, after: "cold", early: true })
+for (const after of ["incoming", "revision"]) holds.push({ subject: "subjectless", upload: true, bound: true, after, early: true })
+for (const edit of holds) test(`Undo a held Mail reply chosen on Home, then autosave the edited recipients: ${edit.after}${edit.early ? ", before submit ACK" : ""}, bound: ${edit.bound}${edit.order ? `, Dismiss ${edit.order}` : ""}${label(edit)}`, async (t) => {
   const { after, order, bound } = edit, cache = after === "warm" ? "warm" : "cold"
   const { rig, me, outbox, page, dana, frames, writer, box, mine, choice, attempts, writes, revise, check } = await editMail(t, bound, cache, order, edit)
   const recipients = [[dana.to, "pat@example.com"], ["ana@example.com"], ["ben@example.com"]]
   const payload = (mail) => [mail.to, mail.cc, mail.bcc, mail.text, mail.draft, mail.shown]
+  const pause = edit.early && holdOutbox(rig.mac, page)
   await writer.getByRole("button", { name: /^Send/ }).first().click()
   const press = await until("no immediate Send", () => frames("mail.submit")[0])
   const { key, shown } = press.compose
   assert.ok(shown?.length)
   assert.deepEqual([press.compose.base, press.compose.opened, ...payload(press.compose)], [choice.version, undefined, ...recipients, mine, choice.draft, shown])
-  const held = await until("no held acknowledgment", () => frames("mail.outbox").find((one) => one.id === press.id)?.items.find((one) => one.key === key && one.state === "held"))
+  const paused = pause && await pause(press)
+  const held = paused ? paused.held : await until("no held acknowledgment", () => frames("mail.outbox").find((one) => one.id === press.id)?.items.find((one) => one.key === key && one.state === "held"))
   assert.deepEqual([held.compose.base, held.compose.opened, ...payload(held.compose)], [choice.version, choice.opened, ...payload(press.compose)])
   assert.deepEqual([held.compose.opened_people, held.compose.opened_cc], [{ to: [dana.to], bcc: [] }, []])
   reviewed(frames, press)
@@ -397,7 +429,7 @@ for (const edit of holds) test(`Undo a held Mail reply chosen on Home, then auto
   if (order) await dismissOther(rig.mac, page, frames, held, order)
   await page.getByRole("button", { name: "Undo", exact: true }).first().click()
   const undo = await until("Undo didn't reach Brain", () => frames("mail.unsend").find((one) => one.key === key))
-  const taken = await until("Undo wasn't confirmed", () => frames("mail.outbox").find((one) => one.id === undo.id))
+  const taken = paused ? await paused.finish(undo) : await until("Undo wasn't confirmed", () => frames("mail.outbox").find((one) => one.id === undo.id))
   assert.ok(!taken.items.some((one) => one.key === key))
   assert.deepEqual([await box.inputValue(), attempts(), writes(), dana.drafts(), outbox], [mine, [], [], [BEGUN], []])
   if (after === "revision") revise()

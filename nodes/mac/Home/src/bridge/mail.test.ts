@@ -1025,6 +1025,53 @@ describe("original recipients during Undo", () => {
     return t
   }
 
+  it.each(["matching", "batched", "repeat", "late", "missing", "unrelated", "untrusted", "mismatch", "attempt", "proposal", "expired", "changed", "removed", "replaced", "refused"])("cancels the push immediately with a %s submit receipt", async (mode) => {
+    const t = setup()
+    const loaded = t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [] })
+    await loaded
+    const request = mode === "unrelated" ? { ...compose, key: "unrelated" } : compose
+    const sending = t.desk.sendMail(request, 8000, false, request.key, "ticket")
+    const submit = t.last("mail.submit").id
+    const push = (...items: MailOut[]) => t.say({ type: "mail.outbox", items: structuredClone(items) })
+    push(held)
+    const taking = t.desk.unsend(compose.key)
+    expect(t.count("mail.unsend")).toBe(1)
+    const cancel = t.last("mail.unsend")
+    expect(cancel.key).toBe(compose.key)
+    const response = structuredClone(ack)
+    if (mode === "expired") vi.setSystemTime(held.due!)
+    if (mode === "mismatch") response.compose.opened = "m2"
+    if (mode === "attempt") response.at++
+    if (mode === "proposal") response.compose.text = "Different"
+    if (mode === "untrusted") push(ack)
+    if (mode === "removed") push()
+    if (mode === "changed") push({ ...held, state: "sending" })
+    if (["removed", "changed", "repeat"].includes(mode)) push(held)
+    const answer = () => t.say({ type: "mail.outbox", id: submit, items: [response] })
+    if (!["missing", "late", "untrusted"].includes(mode)) {
+      answer()
+      if (mode !== "batched") await sending
+    }
+    if (mode === "replaced") push({ ...held, due: NOW + 4000 })
+    if (mode === "refused") {
+      t.say({ type: "mail.outbox", id: cancel.id, items: [{ ...held, state: "sending" }] })
+      expect(await taking).toBeUndefined()
+      return
+    }
+    push()
+    t.say({ type: "mail.outbox", id: cancel.id, items: [] })
+    const result = await taking
+    expect(result).toEqual(["matching", "batched", "repeat"].includes(mode) ? ack.compose : held.compose)
+    if (mode === "late") {
+      answer()
+      await sending
+      expect(t.desk.snapshot().outbox).toEqual([])
+      expect(result).toEqual(held.compose)
+    }
+    expect(held.compose).not.toHaveProperty("opened_people")
+  })
+
   it.each(["push", "response"])("keeps only the submit acknowledgment across an identical %s", async (source) => {
     const t = await start(compose, source === "push")
     const next = { ...structuredClone(held), compose: { opened: "m1", ...compose } }

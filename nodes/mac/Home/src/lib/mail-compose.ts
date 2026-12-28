@@ -117,6 +117,10 @@ const snapshot = (value: MailCompose | MailOut) => JSON.stringify(value, (_, par
 export class HeldReplies {
   private acknowledged = new WeakSet<MailOut>()
 
+  identical(item: MailOut, other: MailOut) {
+    return snapshot(item) === snapshot(other)
+  }
+
   take(item: MailOut, was?: MailOut, submit?: MailCompose) {
     const mail = item.compose
     if (item.state !== "held" || item.more || !item.due || item.due <= Date.now() || !mail) return item
@@ -132,7 +136,7 @@ export class HeldReplies {
     if (!was?.compose || !this.acknowledged.has(was)) return item
     const compose = mail.opened_people === undefined && mail.opened_cc === undefined
       ? { ...was.compose, opened_people: undefined, opened_cc: undefined } : was.compose
-    return snapshot(item) === snapshot({ ...was, compose }) ? was : item
+    return this.identical(item, { ...was, compose }) ? was : item
   }
 }
 

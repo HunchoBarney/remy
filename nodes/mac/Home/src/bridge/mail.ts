@@ -402,8 +402,17 @@ export class MailDesk extends MailReader {
       hold = Math.max(0, at + hold - Date.now())
     }
     try {
-      const { items, spent } = await this.ask(ticket ? { type: "mail.submit", ticket, compose, hold } : { type: "mail.send", compose, hold }, "mail.outbox")
+      let handled = false
+      const request = ticket ? { type: "mail.submit" as const, ticket, compose, hold } : { type: "mail.send" as const, compose, hold }
+      const { items, spent } = await this.ask(request, "mail.outbox", ticket ? ({ items }) => {
+        if (!this.local.has(compose.key) && items.some((item) => item.key === compose.key && item.state === "held")) {
+          handled = true
+          if (this.state.outbox.some((item) => item.key === compose.key)) this.takeOutbox(items, undefined, compose)
+        }
+        return true
+      } : undefined)
       this.heard = true
+      if (handled) return
       this.takeOutbox(items, undefined, ticket ? compose : undefined)
       if (!this.local.has(compose.key)) return
       if (!ticket && before && spent && !spent.includes(compose.key)) {
@@ -467,15 +476,33 @@ export class MailDesk extends MailReader {
     const out = this.state.outbox.find((one) => one.key === key)
     if (!out) return
     let compose = this.wordsOf(out, true)
+    let receipt: MailCompose | undefined
+    let stop: (() => void) | undefined
+    if (out.state === "held" && out.compose?.opened && out.compose.opened_people === undefined && out.compose.opened_cc === undefined) {
+      let last = out
+      stop = this.subscribe(() => {
+        const current = this.state.outbox.find((one) => one.key === key)
+        if (!current) return stop?.()
+        if (current === last) return
+        last = current
+        if (this.heldReplies.identical(out, current)) return
+        receipt = this.heldReplies.take(out, current) === current ? current.compose : undefined
+        if (!receipt) stop?.()
+      })
+    }
     try {
       compose ??= await this.askWords(out, false)
       if (out.more && !compose) return
-      const { items = [] } = await this.ask({ type: "mail.unsend", key }, "mail.outbox")
+      const { items = [] } = await this.ask({ type: "mail.unsend", key }, "mail.outbox", stop ? () => {
+        stop?.()
+        return true
+      } : undefined)
       this.local.delete(key)
       this.takeOutbox(items)
       if (items.some((item) => item.key === key && item.state !== "failed")) throw new MailError("Already sent", "answer")
-      return compose
+      return items.some((item) => item.key === key) ? compose : receipt ?? compose
     } catch (error) {
+      stop?.()
       const { kind, message } = error as MailError
       if (compose && (kind === "timeout" || kind === "offline")) {
         this.unheard.set(key, compose)
