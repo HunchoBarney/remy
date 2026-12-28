@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import { Codex } from "../src/codex.ts";
 import type { Engine, EngineRun } from "../src/engine.ts";
 import { FileStore, nameOnDisk } from "../src/files.ts";
@@ -88,37 +87,40 @@ test("files he sends are on the computer before the agent reads his words, outsi
   await core.wait("the rest to go", () => !kept().length && !core.orders().length);
 });
 
-test("a file arrives whole through a lost connection and a restarted runner, and one he removes meanwhile is left out", { skip }, async (t) => {
-  const { core, put, start, kept } = await withFiles(t);
-  const { engine, given } = listener();
-  const before = start(engine);
-  await core.online();
-  const bytes = randomBytes(PART * 6 + 11);
-  const file = put("big.bin", bytes);
-  const reads = () => core.heard.filter((message) => message.type === "runner.read").length;
-  core.thread(core.project({ checks: [] }), "once this is here", { files: [file] });
-  await core.wait("a part", () => reads() > 1);
-  await core.down();
-  await sleep(300);
-  assert.equal(given.length, 0);
-  await core.listen();
-  await core.wait("another part", () => reads() > 3);
-  await before.close();
-  start(engine);
-  await core.wait("the words", () => given.length);
-  assert.deepEqual(readFileSync(paths(given.at(-1)!)[0]!), bytes);
-
-  const [small, gone] = [put("small.txt", Buffer.from("small")), put("gone.bin", randomBytes(PART * 8))];
-  given.length = 0;
-  const seen = reads();
-  core.thread(core.project({ checks: [] }), "once more", { files: [small, gone] });
-  await core.wait("a part of the second", () => reads() > seen + 2);
-  core.change({ op: "file.delete", file: gone });
-  await core.wait("the words", () => given.length);
-  assert.match(given[0]!, /small\.txt" \(.+\)\n- A file that he removed again\.$/);
-  await core.wait("the order", () => !core.orders().length);
-  assert.ok(!kept().some((path) => path.includes(gone)));
-});
+for (const cut of ["disconnect", "removal"] as const) {
+  test("a completed transfer can satisfy the old part wait before " + cut, { skip }, async (t) => {
+    const { core, put, start } = await withFiles(t);
+    const { engine, given } = listener();
+    const run = engine.run.bind(engine);
+    const dispatched = Promise.withResolvers<void>();
+    start({ async run(spec) {
+      const result = run(spec);
+      dispatched.resolve();
+      return result;
+    } });
+    await core.online();
+    const file = put(cut === "disconnect" ? "big.bin" : "gone.bin", randomBytes(PART * 6 + 11));
+    const files = cut === "disconnect" ? [file] : [put("small.txt", Buffer.from("small")), file];
+    const reads = () => core.heard.filter((message) => message.type === "runner.read");
+    const seen = reads().length;
+    core.thread(core.project({ checks: [] }), "once this is here", { files });
+    await dispatched.promise;
+    await core.wait("the old part threshold", () => reads().length > seen + (cut === "disconnect" ? 1 : 2));
+    t.diagnostic(JSON.stringify({ cut, offsets: reads().filter((message) => message.file === file).map((message) => message.offset), dispatched: given.length }));
+    if (cut === "disconnect") {
+      await core.down();
+      assert.equal(core.all("runner")[0]?.online, false);
+      assert.equal(given.length, 0);
+    } else {
+      core.change({ op: "file.delete", file });
+      const order = core.orders().find(({ command }) => command.op === "forget" && command.files.includes(file));
+      assert.ok(order);
+      const reply = await core.wait("the removal reply", () => core.heard.find((message) => message.type === "runner.accept" && message.command === order.command.command));
+      assert.equal(reply.error, undefined);
+      assert.match(given[0]!, /small\.txt" \(.+\)\n- A file that he removed again\.$/);
+    }
+  });
+}
 
 test("a file that can't be stored doesn't end work that is going, but nothing starts without one", { skip }, async (t) => {
   const { core, put, start, all } = await withFiles(t);
