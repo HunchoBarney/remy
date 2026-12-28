@@ -1002,6 +1002,81 @@ describe("conversations", () => {
 
 const compose = (change: Partial<MailCompose> = {}): MailCompose => ({ key: "k1", account: "work", to: ["ana@example.com"], subject: "Hi", text: "Words he wrote", ...change })
 
+describe("original recipients during Undo", () => {
+  const compose: MailCompose = {
+    key: "held-reply", account: "work", thread: "a", subject: "Re: Lunch", text: "Monday", draft: "d1", base: 7,
+    shown: ["a-1"], to: ["next@example.com"], cc: ["copy@example.com"], bcc: ["hidden@example.com"],
+  }
+  const held: MailOut = {
+    key: compose.key, account: compose.account, thread: compose.thread, state: "held", subject: compose.subject,
+    to: compose.to, at: NOW, due: NOW + 8000, compose: { ...compose, opened: "m1" },
+  }
+  const proof = { opened_people: { to: ["original@example.com"], bcc: [] }, opened_cc: [] }
+  const ack = { ...held, compose: { ...held.compose!, ...proof } }
+  const start = async (request = compose, first = true) => {
+    const t = setup()
+    const loaded = t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [] })
+    await loaded
+    const sending = t.desk.sendMail(request, 8000, false, request.key, "ticket")
+    if (first) t.say({ type: "mail.outbox", items: [held] })
+    t.say({ type: "mail.outbox", id: t.last("mail.submit").id, items: [structuredClone(ack)] })
+    await sending
+    return t
+  }
+
+  it.each(["push", "response"])("keeps only the submit acknowledgment across an identical %s", async (source) => {
+    const t = await start(compose, source === "push")
+    const next = { ...structuredClone(held), compose: { opened: "m1", ...compose } }
+    if (source === "response") t.desk.clearOut("other")
+    t.say({ type: "mail.outbox", id: source === "response" ? t.last("mail.outbox.clear").id : undefined, items: [next] })
+    await flush()
+    expect(t.desk.snapshot().outbox).toEqual([ack])
+    t.say({ type: "mail.outbox", items: [structuredClone(held)] })
+    const undo = t.desk.unsend(compose.key)
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    expect(await undo).toEqual(ack.compose)
+    expect(next.compose).not.toHaveProperty("opened_people")
+  })
+
+  it("forgets the acknowledgment on removal, expiry, or any change of attempt, origin, revision or proposal", async () => {
+    const changed: Partial<MailCompose>[] = [
+      { key: "different" }, { account: "home" }, { thread: "b" }, { draft: "d2" }, { base: 8 }, { opened: "m2" },
+      { shown: ["a-2"] }, { seen: ["a-1"] }, { text: "Friday" }, { subject: "Re: Other" }, { signed: true },
+      { to: ["other@example.com"] }, { cc: [] }, { bcc: [] }, { files: [] }, { draft_files: true },
+      { opened_cc: [] }, { opened_people: { to: ["other@example.com"], bcc: [] } },
+    ]
+    const changes: Partial<MailOut>[] = [
+      { key: "different" }, { at: NOW + 1 }, { due: NOW + 7000 }, { state: "failed" }, { state: "sending" },
+      { account: "home" }, { thread: "b" }, { subject: "Other" }, { to: [] }, { compose: undefined, more: true },
+      ...changed.map((patch) => ({ compose: { ...held.compose!, ...patch } })),
+    ]
+    for (const patch of [...changes, undefined]) {
+      const t = await start()
+      const items = patch ? [{ ...held, ...patch }] : []
+      t.say({ type: "mail.outbox", items })
+      expect(t.desk.snapshot().outbox).toEqual(items)
+      t.say({ type: "mail.outbox", items: [held] })
+      expect(t.desk.snapshot().outbox).toEqual([held])
+    }
+    const t = await start()
+    vi.setSystemTime(NOW + 8000)
+    t.say({ type: "mail.outbox", items: [held] })
+    expect(t.desk.snapshot().outbox).toEqual([held])
+  })
+
+  it("does not borrow proof from a push or another submission", async () => {
+    for (const patch of [{ key: "other-key" }, { text: "Other" }, { opened: "m1" }]) {
+      const t = await start({ ...compose, ...patch })
+      t.say({ type: "mail.outbox", items: [held] })
+      expect(t.desk.snapshot().outbox.find((item) => item.key === held.key)).toEqual(held)
+      t.say({ type: "mail.outbox", items: [ack] })
+      t.say({ type: "mail.outbox", items: [held] })
+      expect(t.desk.snapshot().outbox.find((item) => item.key === held.key)).toEqual(held)
+    }
+  })
+})
+
 describe("sending", () => {
   it("keeps the confirmed result separate from the expiring Undo notice", async () => {
     const t = setup(["work"])

@@ -225,10 +225,42 @@ test("Home shows the revised Gmail reply before another Keep this one can save",
   assert.deepEqual(me.errors, [])
 })
 
-const editMail = async (t, bound, cache) => {
+const otherKey = "reply-to-dismiss"
+
+const holdOther = async (rig, frames) => {
+  const { thread, to } = mail(rig, "Priya Shah", "deck")
+  const account = frames("feed.detail").findLast((one) => one.item?.connection_key).item.connection_key
+  const shown = rig.services.world.gmail.all.filter((one) => one.threadId === thread).map((one) => one.messageId)
+  const compose = { key: otherKey, account, thread, shown, to: [to], subject: "Re: Deck", text: "Checking the deck." }
+  const { review } = await rig.mac.ask({ type: "mail.review", compose })
+  const answer = await rig.mac.ask({ type: "mail.submit", compose, ticket: review.ticket, hold: 30_000 })
+  assert.ok(answer.items.some((one) => one.key === otherKey && one.state === "held"))
+}
+
+const dismissOther = async (mac, page, frames, held, order) => {
+  assert.ok(frames("mail.outbox").at(-1).items.some((one) => one.key === otherKey && one.state === "failed"))
+  const received = [], emit = mac.emit.bind(mac)
+  mac.emit = (event, message) => event === "remy" && message.type === "mail.outbox" ? received.push(message) : emit(event, message)
+  await page.getByRole("button", { name: "Dismiss", exact: true }).first().click()
+  const clear = await until("no Dismiss", () => frames("mail.outbox.clear").find((one) => one.key === otherKey))
+  const response = await until("no answer to Dismiss", () => received.find((one) => one.id === clear.id))
+  const push = await until("no push on Dismiss", () => received.find((one) => !one.id && !one.items.some((item) => item.key === otherKey)))
+  mac.emit = emit
+  const bare = structuredClone(held)
+  delete bare.compose.opened_people
+  delete bare.compose.opened_cc
+  for (const message of [response, push]) assert.deepEqual(message.items, [bare])
+  await page.evaluate((messages) => {
+    for (const message of messages) window.remy.receive(message)
+  }, order === "response-first" ? [response, push] : [push, response])
+  assert.ok(Date.now() < held.due)
+}
+
+const editMail = async (t, bound, cache, order) => {
   const { rig, me, outbox, page, dana, frames, reads, open, writer, box, mine, choice } = await choose(t, bound ? "Mail conflict" : "Mail")
   const attempts = () => frames("mail.draft.save").slice(bound ? 1 : 0)
   if (cache === "cold") {
+    if (order) await holdOther(rig, frames)
     await rig.cloud.crash()
     await until("Mail never reconnected", () => rig.mac.connected && rig.mac.features)
   }
@@ -290,9 +322,10 @@ for (const cache of ["warm", "cold", "stale"]) for (const action of ["save", "bo
   assert.deepEqual(me.errors, [])
 })
 
-for (const bound of [false, true]) for (const after of ["warm", "cold", "incoming", "revision"]) test(`Undo a held Mail reply chosen on Home, then autosave the edited recipients: ${after}, bound: ${bound}`, async (t) => {
+const undoCases = [["warm"], ["cold"], ["incoming"], ["revision"], ["cold", "response-first"], ["cold", "push-first"], ["incoming", "push-first"], ["revision", "response-first"]]
+for (const bound of [false, true]) for (const [after, order] of undoCases) test(`Undo a held Mail reply chosen on Home, then autosave the edited recipients: ${after}, bound: ${bound}${order ? `, Dismiss ${order}` : ""}`, async (t) => {
   const cache = after === "warm" ? "warm" : "cold"
-  const { rig, me, outbox, page, dana, frames, writer, box, mine, choice, attempts, writes, revise } = await editMail(t, bound, cache)
+  const { rig, me, outbox, page, dana, frames, writer, box, mine, choice, attempts, writes, revise } = await editMail(t, bound, cache, order)
   const recipients = [[dana.to, "pat@example.com"], ["ana@example.com"], ["ben@example.com"]]
   const payload = (mail) => [mail.to, mail.cc, mail.bcc, mail.text, mail.draft, mail.shown]
   await writer.getByRole("button", { name: /^Send/ }).first().click()
@@ -303,6 +336,7 @@ for (const bound of [false, true]) for (const after of ["warm", "cold", "incomin
   const held = await until("no held acknowledgment", () => frames("mail.outbox").find((one) => one.id === press.id)?.items.find((one) => one.key === key && one.state === "held"))
   assert.deepEqual([held.compose.base, held.compose.opened, ...payload(held.compose)], [choice.version, choice.opened, ...payload(press.compose)])
   assert.deepEqual([held.compose.opened_people, held.compose.opened_cc], [{ to: [dana.to], bcc: [] }, []])
+  if (order) await dismissOther(rig.mac, page, frames, held, order)
   await page.getByRole("button", { name: "Undo", exact: true }).first().click()
   const undo = await until("Undo didn't reach Brain", () => frames("mail.unsend").find((one) => one.key === key))
   const taken = await until("Undo wasn't confirmed", () => frames("mail.outbox").find((one) => one.id === undo.id))
@@ -326,7 +360,7 @@ for (const bound of [false, true]) for (const after of ["warm", "cold", "incomin
     assert.deepEqual([writes(), dana.drafts(), await box.inputValue()], [[], [BEGUN], mine])
   }
   assert.deepEqual([attempts().length, frames("mail.submit").length, frames("mail.send").length, outbox, me.errors], [1, 1, 0, [], []])
-  t.diagnostic(JSON.stringify({ scenario: "Undo", bound, cache, after, opened: choice.opened, saves: attempts().length, writes: writes().map(({ tool }) => tool), delivered: outbox.length }))
+  t.diagnostic(JSON.stringify({ scenario: "Undo", bound, cache, after, order, opened: choice.opened, saves: attempts().length, writes: writes().map(({ tool }) => tool), delivered: outbox.length }))
 })
 
 test("on Home, his words wait on the card for that draft, and go once it's gone or he keeps them over it", async (t) => {

@@ -3,7 +3,7 @@ import { DRAFT_CHANGED, MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, show
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, missingFile, shownRevision, sourceRecipients, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { composeOf, composerOf, forReview, FILES_MAX, filesOf, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, savedDraft, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
+import { composeOf, composerOf, forReview, FILES_MAX, HeldReplies, filesOf, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, savedDraft, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailCompose, MailFileOut, MailMessage, MailOut, MailRequest, MailThread } from "@/lib/mail"
 import { mailKey } from "@/lib/mail-rows"
 import { subscribeMailFallback } from "@/lib/mail-fallback"
@@ -257,19 +257,20 @@ export class MailDesk extends MailReader {
 
   // Sending
 
-  private takeOutbox(items: MailOut[], spent: string[] = []) {
+  private heldReplies = new HeldReplies()
+
+  private takeOutbox(items: MailOut[], spent: string[] = [], submit?: MailCompose) {
     const mine = items.filter((item) => this.allows(item.account))
-    for (const item of mine) {
+    for (const [i, item] of mine.entries()) {
       this.local.delete(item.key)
       const was = this.state.outbox.find((out) => out.key === item.key)
+      if (!spent.includes(item.key)) mine[i] = this.heldReplies.take(item, was, submit)
       if (item.state === "held" || item.state === "sending") this.pressed.set(item.key, Math.min(this.pressed.get(item.key) ?? item.at, item.at))
       if (was) this.tell(was, item)
       if ((item.state === "sent" || item.state === "failed") && was?.state !== item.state && item.thread && this.threads.has(mailKey({ account: item.account, id: item.thread }))) void this.thread(item.account, item.thread, true)
     }
-    if (spent.length || mine.length) {
-      const used = new Set([...spent, ...mine.map((item) => item.key)])
-      for (const saved of this.writing.files.values()) if (saved.reply && used.has(saved.reply.key)) saved.reply = undefined
-    }
+    const used = new Set([...spent, ...mine.map((item) => item.key)])
+    if (used.size) for (const saved of this.writing.files.values()) if (saved.reply && used.has(saved.reply.key)) saved.reply = undefined
     for (const key of spent) {
       this.local.delete(key)
       this.sentFrom.delete(key)
@@ -403,7 +404,7 @@ export class MailDesk extends MailReader {
     try {
       const { items, spent } = await this.ask(ticket ? { type: "mail.submit", ticket, compose, hold } : { type: "mail.send", compose, hold }, "mail.outbox")
       this.heard = true
-      this.takeOutbox(items)
+      this.takeOutbox(items, undefined, ticket ? compose : undefined)
       if (!this.local.has(compose.key)) return
       if (!ticket && before && spent && !spent.includes(compose.key)) {
         // He took it back before the window closed, which used up its key.

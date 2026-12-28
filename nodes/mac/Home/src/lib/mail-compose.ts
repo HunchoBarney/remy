@@ -1,5 +1,5 @@
 import type { Composer } from "@/bridge/mail"
-import type { MailAddress, MailCompose, MailMessage, MailThread, MailUpload } from "./mail"
+import type { MailAddress, MailCompose, MailMessage, MailOut, MailThread, MailUpload } from "./mail"
 
 const ADDRESS = /^[^\s@<>,;"]+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[\p{L}]{2,}$/u
 export const isAddress = (value: string) => ADDRESS.test(value.trim())
@@ -109,6 +109,31 @@ export const fileEdit = (source: Composer["sourceFiles"], files?: MailUpload[]) 
     return !file || one.key !== file.key || one.name !== file.name || one.size !== file.size || one.mime !== file.mime
   })
   return !original || changed || files.length !== count ? { opened: id, opened_files: count, ...(original && { opened_uploads: original }), files } : {}
+}
+
+const snapshot = (value: MailCompose | MailOut) => JSON.stringify(value, (_, part) =>
+  part && typeof part === "object" && !Array.isArray(part) ? Object.fromEntries(Object.keys(part).sort().map((key) => [key, part[key]])) : part)
+
+export class HeldReplies {
+  private acknowledged = new WeakSet<MailOut>()
+
+  take(item: MailOut, was?: MailOut, submit?: MailCompose) {
+    const mail = item.compose
+    if (item.state !== "held" || item.more || !item.due || item.due <= Date.now() || !mail) return item
+    if (submit && submit.key === item.key) {
+      const { opened, opened_people, opened_cc, ...proposal } = mail
+      if (item.account === submit.account && item.thread === submit.thread && submit.thread && !submit.forward
+        && submit.draft && submit.base && submit.shown?.length && opened && !submit.opened
+        && opened_people && typeof opened_people === "object" && opened_people.to.length === 1 && !opened_people.bcc.length
+        && Array.isArray(opened_cc) && !opened_cc.length
+        && snapshot(proposal) === snapshot(submit)) this.acknowledged.add(item)
+      return item
+    }
+    if (!was?.compose || !this.acknowledged.has(was)) return item
+    const compose = mail.opened_people === undefined && mail.opened_cc === undefined
+      ? { ...was.compose, opened_people: undefined, opened_cc: undefined } : was.compose
+    return snapshot(item) === snapshot({ ...was, compose }) ? was : item
+  }
 }
 
 export function forReview(composer: Composer, key: string) {
