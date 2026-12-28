@@ -82,7 +82,8 @@ test("People keeps the place in a long list when another area covers it", async 
     await details.getByText("Pier manager", { exact: true }).waitFor()
     assert.equal(reads.length, 1)
 
-    const refreshReply = async (next, hidden = false) => {
+    const cache = "remy.home.people"
+    const refreshReply = async (next, hidden = false, savedName) => {
       const count = reads.length
       delayed = true
       await refresh.click()
@@ -94,7 +95,7 @@ test("People keeps the place in a long list when another area covers it", async 
       const id = reads.at(-1)
       reply(id)
       await page.waitForFunction(id => window.peopleRefresh === id, id)
-      await page.waitForFunction(() => document.querySelector("[data-shell=contacts] [aria-label='Refresh Mac Contacts']")?.disabled === false)
+      if (savedName) await page.waitForFunction(({ key, name }) => localStorage.getItem(key)?.includes(name), { key: cache, name: savedName })
       if (hidden) await back()
       assert.equal(reads.length, count + 1)
       return scroll(list)
@@ -157,15 +158,14 @@ test("People keeps the place in a long list when another area covers it", async 
     const beforeHiddenRename = await selection()
     assert.ok(chosenInView(beforeHiddenRename))
     const secondRename = samePlace.map((card, i) => i === 0 ? { ...card, name: "Zzz Sample", title: "Quay buyer" } : card)
-    const hiddenRenameOffset = await refreshReply(secondRename, true)
+    const hiddenRenameOffset = await refreshReply(secondRename, true, "Zzz Sample")
     await details.getByText("Quay buyer", { exact: true }).waitFor()
     const hiddenRename = await selection()
 
     t.diagnostic(JSON.stringify({ first, before, returned, reused, plain, searched, unchanged, updated, reads: reads.length }))
     t.diagnostic(JSON.stringify({ beforeRename, visibleRename, visibleSamePlace, keyboard, beforeHiddenRename, hiddenRename }))
 
-    const cache = "remy.home.people"
-    await page.waitForFunction(key => localStorage.getItem(key)?.includes("Zzz Sample"), cache)
+    assert.ok(await page.evaluate(key => localStorage.getItem(key)?.includes("Zzz Sample"), cache))
     await away()
     entries = []
     mac.send({ type: "snapshot.clear" })
