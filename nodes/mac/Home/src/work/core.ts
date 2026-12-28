@@ -3,12 +3,13 @@ import { clearing } from "@/bridge/snapshot"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
 import { isShown, onShown } from "@/hooks/use-awake"
 import { share } from "@/lib/share"
-import type { About, Contact, CoreCommand, CoreEvent, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
+import type { About, Contact, CoreCommand, CoreEvent, CoreInbound, CoreOutbound, CoreQuery, HostedRunUsage, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
+import { hostedReplyRun, personalHostedChat } from "../../../../../brain/src/core/hosted-usage"
 import { Carrier } from "./carry"
 import { chatReceipts, expiredReply, LateReplies, uncertainRetry } from "./chat-replies"
 import { Copy } from "./copy"
 import { CONTACTS, CORE, neededBy, REMINDERS, RUNNERS } from "./features"
-import { WorkLocalCache } from "./local-cache"
+import { MAX_CACHED_LOG_EVENTS, WorkLocalCache } from "./local-cache"
 import * as from from "./from-core"
 import type { About as Open, Answer, Command, Entry, FileInfo, Invite, IssuePatch, SavedContact, Work, Workspace } from "./model"
 import { emptyWork } from "./model"
@@ -71,6 +72,7 @@ export class CoreSource implements WorkSource {
   private saving = new Map<string, Promise<unknown>>()
   /** Conversations he left last, the newest at the end. Their lines stay, so he finds his place in one and only what is new is read. */
   private left = new Set<string>()
+  private olderUsage = new Map<string, Map<string, HostedRunUsage>>()
   /** The steps older than the lines that are here, and the first of those lines. */
   private steps = new Map<string, { first: number; events: Promise<CoreEvent[]> }>()
   /** How many screens show each log, newest last. */
@@ -328,7 +330,7 @@ export class CoreSource implements WorkSource {
   entries = (thread: string): Entry[] | undefined => {
     if (this.talks.has(thread)) return this.talks.get(thread)
     const log = this.copy.logs.get(thread)
-    const said = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, this.writing(thread), this.copy.all("plan").find((plan) => plan.thread === thread)?.updated_at, this.ended.every)
+    const said = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, this.writing(thread), this.copy.all("plan").find((plan) => plan.thread === thread)?.updated_at, this.ended.every, this.olderUsage.get(thread))
     const runs = this.copy.all("run").filter((run) => run.thread === thread && from.active(run))
     if (said && runs.length && runs.every(({ id }) => this.ended.has(id))) said.push({ id: "ended:" + runs[0].id, at: Math.max(this.copy.get("thread", thread)?.last_at ?? 0, said.at(-1)?.at ?? 0), kind: "notice", text: "Stopped" })
     const made = said && share(this.said.get(thread), said)
@@ -391,25 +393,54 @@ export class CoreSource implements WorkSource {
   }
 
   private forget(log: string) {
+    this.olderUsage.delete(log)
     this.copy.leave(log)
     this.steps.delete(log)
     this.kept.delete(log)
   }
 
   earlier = (log: string) => {
-    const { copy } = this
+    const { copy, starting } = this
     const held = copy.logs.get(log)
     if (!held?.more) return undefined
     return async () => {
       if (copy !== this.copy) return
       if (!log.startsWith("thr_")) return this.loadIssue(log, Math.max(1, held.events[0].seq - 50))
-      const reply = await this.get({ op: "events", log, before: held.events[0].seq })
-      if (copy !== this.copy) return
+      const before = held.events[0].seq
+      const reply = await this.get({ op: "events", log, before })
+      if (copy !== this.copy || starting !== this.starting || copy.logs.get(log)?.events[0]?.seq !== before) return
       copy.prepend(log, reply.events ?? [], reply.more ?? false)
+      this.keepHostedUsage(log, reply)
       this.cache.touchLog(log, copy.logs.get(log))
       this.changed()
       this.persist()
     }
+  }
+
+  private keepHostedUsage(log: string, reply: Reply) {
+    if (!reply.hosted_usage?.length || !personalHostedChat(this.copy.get("thread", log))) return
+    const runs = new Set(reply.events?.flatMap((event) => event.log === log ? hostedReplyRun(event) ?? [] : []))
+    const saved = this.olderUsage.get(log) ?? new Map<string, HostedRunUsage>()
+    for (const [run, usage] of reply.hosted_usage) if (runs.has(run) && !this.copy.has("run", run)) saved.set(run, usage)
+    if (saved.size) this.olderUsage.set(log, saved)
+  }
+
+  private async restoreHostedUsage(log: string) {
+    const { copy, starting } = this
+    if (!personalHostedChat(copy.get("thread", log))) return
+    const page = copy.logs.get(log)?.events.slice(-MAX_CACHED_LOG_EVENTS)
+    if (!page?.length) return
+    const done = new Set(page.flatMap(({ run, body }) => body.type === "run" && body.state === "done" && run ? [run] : []))
+    const saved = this.olderUsage.get(log)
+    if (!page.some((event) => {
+      const run = hostedReplyRun(event)
+      return run && done.has(run) && !copy.has("run", run) && !saved?.has(run)
+    })) return
+    const after = page[0].seq - 1, before = page.at(-1)!.seq + 1
+    const reply = await this.get({ op: "events", log, after, before, limit: page.length })
+    if (copy !== this.copy || starting !== this.starting || !this.shown.has(log)) return
+    this.keepHostedUsage(log, reply)
+    this.changed()
   }
 
   /** The steps from before a conversation's lines that are here. They stay as they are, so they are read once. */
@@ -554,6 +585,7 @@ export class CoreSource implements WorkSource {
       this.lives.clear()
       this.kept.clear()
       this.steps.clear()
+      this.olderUsage.clear()
       this.said.clear()
       this.was = undefined
       this.early = []
@@ -761,7 +793,7 @@ export class CoreSource implements WorkSource {
   private apply(changes: Reply["changes"] = [], fresh = false, reading?: string, continued?: Set<string>) {
     const previous = new Map<string, Issue | undefined>()
     for (const log of this.shown.keys()) if (log !== reading && !log.startsWith("thr_")) previous.set(log, this.copy.get("issue", log))
-    if (fresh) this.copy.clear()
+    if (fresh) { this.copy.clear(); this.olderUsage.clear() }
     this.copy.apply(changes)
     for (const [log, issue] of previous) {
       const next = this.copy.get("issue", log)
@@ -832,7 +864,8 @@ export class CoreSource implements WorkSource {
       if (this.copy.logs.has(log)) {
         this.keep(log)
         await this.catchUp(log)
-        if (copy !== this.copy || !this.stale.has(log)) return
+        if (copy !== this.copy || starting !== this.starting) return
+        if (!this.stale.has(log)) return await this.restoreHostedUsage(log)
       }
       const [reply] = await Promise.all([
         this.get({ op: "read", kind: "thread", id: log }),
@@ -848,6 +881,7 @@ export class CoreSource implements WorkSource {
       this.changed()
       this.persist(reply.changes)
       void this.count()
+      await this.restoreHostedUsage(log)
     } catch {
       if (!retry || !issue || starting !== this.starting || !this.synced || !this.shown.has(log)) return
       if (!copy.logs.has(log) && copy.get("issue", log) === issue) void this.load(log, false)

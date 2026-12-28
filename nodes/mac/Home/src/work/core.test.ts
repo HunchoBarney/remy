@@ -124,6 +124,62 @@ const open = async (...args: Parameters<typeof home>) => { const h = await home(
 beforeEach(() => { const kept = new Map<string, string>(); vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) }) })
 afterEach(() => { vi.useRealTimers(); stops.splice(0).forEach((stop) => stop()); vi.unstubAllGlobals() })
 
+it("loads a saved hosted receipt beyond the newest 50 runs with its own Earlier page", async () => {
+  const h = await open()
+  const id = h.core.change((work) => work.createThread({ title: "Weekend ideas" }).id).value
+  const other = h.core.change((work) => work.createThread({ title: "Other chat" }).id).value
+  const complete = (thread: string, n: number) => h.core.change((work) => {
+    const run = work.startRun(thread, { text: "Check the list" })
+    h.core.store.set("run", run, { sent: true, ...(n !== 1 && { usage: { input: 800 + n, cached: 43, output: 70, cents: 0.38 } }) })
+    work.moveRun(run.id, "running")
+    work.say(thread, "Answer " + n, "agent", run)
+    work.moveRun(run.id, "done")
+    return run.id
+  }).value
+  let clock = Date.now()
+  const now = vi.spyOn(Date, "now").mockImplementation(() => ++clock)
+  const runs = []
+  let unrelated: string
+  try {
+    for (let n = 0; n <= 50; n++) runs.push(complete(id, n))
+    unrelated = complete(other, 99)
+  } finally { now.mockRestore() }
+
+  const opened = h.core.handle({ type: "core.get", id: "read", query: { op: "read", kind: "thread", id } }, "mac")
+  expect(opened.type).toBe("core")
+  if (opened.type !== "core") throw new Error("Read refused")
+  const recent = opened.changes!.flatMap((change) => change.kind === "run" && "object" in change ? [change.object.id] : [])
+  expect(recent).toHaveLength(50)
+  expect(recent).not.toContain(runs[0])
+
+  await h.connect()
+  h.source.open(id)
+  const replies = () => h.source.entries(id)?.filter((entry) => entry.kind === "say")
+  await vi.waitFor(() => expect(replies()?.at(-1)).toMatchObject({ text: "Answer 50", hostedUsage: { input: 850 } }))
+  expect(replies()?.some(({ text }) => text === "Answer 0")).toBe(false)
+
+  while (h.source.earlier(id)) {
+    const earlier = h.source.earlier(id)!
+    await Promise.all([earlier(), earlier()])
+  }
+  expect(replies()).toHaveLength(51)
+  expect(replies()?.[0]).toMatchObject({ text: "Answer 0", hostedUsage: { input: 800, cached: 43, output: 70, cents: 0.38 } })
+  expect(replies()?.[1]).toMatchObject({ text: "Answer 1" })
+  expect(replies()?.[1].hostedUsage).toBeUndefined()
+  for (const sent of h.mac.sent) {
+    if (sent.type !== "core.get" || sent.query.op !== "events" || sent.query.before === undefined) continue
+    const page = h.core.handle(sent, "mac")
+    if (page.type !== "core") throw new Error("Page refused")
+    const onPage = new Set(page.events?.flatMap(({ log, body, run }) => log === id && body.type === "message" && body.from === "agent" && run ? [run] : []))
+    for (const [run] of page.hosted_usage ?? []) {
+      expect(onPage.has(run)).toBe(true)
+      expect(run).not.toBe(unrelated)
+    }
+  }
+  h.core.change(() => h.core.store.remove("run", runs[0]))
+  await vi.waitFor(() => expect(replies()?.[0].hostedUsage).toBeUndefined())
+})
+
 it("asks a brain without the core for nothing, and says so when a press can't be sent", async () => {
   const h = await open()
   await h.connect([])

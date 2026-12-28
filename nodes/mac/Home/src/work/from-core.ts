@@ -1,7 +1,7 @@
 import type { RemyState } from "@/bridge/client"
 import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from "@/bridge/types"
-import type { Agent as CoreAgent, Contact, ContactDraft, CoreEvent, CoreFile, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
-import { BRAIN_RUNNER, isCallThread, REMY_AGENT } from "../../../../../brain/src/core/states"
+import type { Agent as CoreAgent, Contact, ContactDraft, CoreEvent, CoreFile, CoreKind, CoreObjects, HostedRunUsage, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import { hostedReplyRun, hostedRunUsage, personalHostedChat } from "../../../../../brain/src/core/hosted-usage"
 import { computerLabels, deviceRunner, distinctNames, pairs } from "@/lib/computer-names"
 import { doneRows } from "@/lib/did"
 import { dueAt } from "@/lib/format"
@@ -14,6 +14,7 @@ import type { Agent, Attempt, Coder, Computer, Connection, Did, Entry, FileInfo,
 export interface Lookup {
   get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined
   removing?: Copy["removing"]
+  has?: Copy["has"]
 }
 /** What a run is doing this moment, which the brain sends and never stores. */
 export interface Live { log: string; step?: string; text?: string; at: number }
@@ -305,11 +306,10 @@ export class Stops extends Map<string, number> {
 }
 
 /** A log as a conversation: his words, theirs, and the work between them folded into one line. `changed` is when the plan written there last changed, `halted` the runs he stopped himself. */
-export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>, changed = 0, halted?: ReadonlySet<string>): Entry[] {
+export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>, changed = 0, halted?: ReadonlySet<string>, olderUsage?: ReadonlyMap<string, HostedRunUsage>): Entry[] {
   const out: Entry[] = []
   const chat = from.get("thread", events[0]?.log)
-  const personal = chat?.agent === REMY_AGENT && !isCallThread(chat.id) && !chat.source && !chat.about && !chat.parent &&
-    !chat.project && !chat.issue && !chat.plan && !chat.runner && !chat.workspace && !chat.pin && !chat.base && !chat.include_uncommitted && !chat.subscription_only
+  const personal = personalHostedChat(chat)
   const replies = new Map<string, Extract<Entry, { kind: "say" }>>()
   const steps = new Map<string, { entry: Extract<Entry, { kind: "steps" }>; at: number }>()
   const results = new Map<string, Result>()
@@ -326,7 +326,8 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
   let back: { words: Extract<Entry, { kind: "you" }>; run: string; at: number } | undefined
   /** The run whose last step wrote the plan, and when. */
   let wrote: { run?: string; at: number } | undefined
-  for (const { log, seq, at, run, body } of events) {
+  for (const event of events) {
+    const { log, seq, at, run, body } = event
     const id = log + ":" + seq
     const by = from.get("run", run)?.agent ?? agentName
     const last = out.at(-1), said = loose
@@ -342,7 +343,7 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         else {
           const reply = { id, at, kind: "say" as const, agent: body.agent ?? by, text: body.text }
           out.push(reply)
-          if (personal && chat.id === log && run && reply.agent === REMY_AGENT && !body.comment && !body.post) replies.set(run, reply)
+          if (personal && chat.id === log && run && hostedReplyRun(event)) replies.set(run, reply)
         }
         break
       case "step": {
@@ -380,12 +381,8 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
       case "run": {
         if (run && body.state === "done" && personal && chat.id === log) {
           const reply = replies.get(run), recorded = reply && from.get("run", run)
-          if (reply && recorded?.thread === log && recorded.agent === REMY_AGENT && recorded.runner === BRAIN_RUNNER &&
-              recorded.state === "done" && recorded.sent && recorded.root === run && !recorded.parent && !recorded.scheduled &&
-              !recorded.issue && !recorded.cut && !recorded.lost && recorded.usage && recorded.usage.session === undefined) {
-            const { input, cached, output, cents } = recorded.usage
-            reply.hostedUsage = { input, cached, output, cents }
-          }
+          const usage = recorded || from.has?.("run", run) ? hostedRunUsage(recorded, log) : olderUsage?.get(run)
+          if (reply && usage) reply.hostedUsage = usage
           replies.delete(run)
         }
         const words = run ? asked.get(run) : undefined

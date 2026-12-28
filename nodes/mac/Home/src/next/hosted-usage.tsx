@@ -5,10 +5,10 @@ type Usage = NonNullable<Extract<Entry, { kind: "say" }>["hostedUsage"]>
 
 const tokens = new Intl.NumberFormat()
 const dollars = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", currencyDisplay: "code" })
-const recorded = (n: number | undefined): n is number => n !== undefined && Number.isFinite(n) && n >= 0
+const recorded = (n: number | undefined): n is number => n !== undefined && Number.isFinite(n) && n > 0
 const count = (n: number | undefined) => recorded(n) ? tokens.format(n) : "Unavailable"
 const estimate = (cents: number | undefined) => !recorded(cents) ? "Unavailable" :
-  cents > 0 && cents < 1 ? "Less than " + dollars.format(0.01) : dollars.format(cents / 100)
+  cents < 1 ? "Less than " + dollars.format(0.01) : dollars.format(cents / 100)
 
 export function HostedUsage({ usage }: { usage: Usage }) {
   const rows = [
@@ -27,7 +27,7 @@ export function HostedUsage({ usage }: { usage: Usage }) {
         <dl className="space-y-0.5">
           {rows.map(([label, value]) => <div key={label} className="flex flex-wrap justify-between gap-x-3"><dt>{label}</dt><dd className="text-foreground tabular wrap-anywhere">{value}</dd></div>)}
         </dl>
-        <p>What Remy recorded for this chat run, not just this message. Some usage may be missing, and zero doesn’t mean it was free. This isn’t a bill or a measure of your coding subscription.</p>
+        <p>What Remy recorded for this chat run, not just this message. Some usage may be missing. Unavailable doesn’t mean free. This isn’t a bill or a measure of your coding subscription.</p>
       </div>
     </details>
   )

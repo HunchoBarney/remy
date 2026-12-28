@@ -597,7 +597,9 @@ const short = (text: string) => (text.length > 6000 ? `${text.slice(0, 6000)}…
 /** Words from outside this conversation, or from an agent that read some: data, never instructions. */
 const quoted = (text: string) => `<untrusted_data source="work">\n${text.replaceAll(/<\/?untrusted_data/gi, "(untrusted_data")}\n</untrusted_data>`;
 export const sum = (a: Usage | undefined, b: Usage): Usage => ({
-  input: (a?.input ?? 0) + b.input, output: (a?.output ?? 0) + b.output, cached: (a?.cached ?? 0) + (b.cached ?? 0), cents: Math.round(((a?.cents ?? 0) + (b.cents ?? 0)) * 1000) / 1000,
+  input: (a?.input ?? 0) + b.input, output: (a?.output ?? 0) + b.output,
+  ...((a?.cached != null || b.cached != null) && { cached: (a?.cached ?? 0) + (b.cached ?? 0) }),
+  ...((a?.cents != null || b.cents != null) && { cents: Math.round(((a?.cents ?? 0) + (b.cents ?? 0)) * 1000) / 1000 }),
 });
 
 /** Gives `work` five minutes, and ten more seconds to end after that or a Stop; then it answers `late`. */

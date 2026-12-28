@@ -2,6 +2,7 @@ import type { Agent, CoreAlert, CoreChange, CoreEvent, CoreInbound, CoreKind, Co
 import type { Sql } from "../memory.ts";
 import { Agents, type Body } from "./agents.ts";
 import { apply, inbound } from "./commands.ts";
+import { hostedReplyRun, hostedRunUsage, personalHostedChat } from "./hosted-usage.ts";
 import { type Changed, CoreError, CoreStore } from "./store.ts";
 import { type Devices, type Live, Runners } from "./runners.ts";
 import { ACTIVE, isActive, OPEN_ISSUE, Work } from "./work.ts";
@@ -240,7 +241,17 @@ export class Core {
         const { objects, cursor } = store.list(kind, kind === "thread" || kind === "project" ? { ...filter, archived: filter.archived ?? false } : filter);
         return { changes: as(kind, objects), ...(cursor ? { cursor } : {}) };
       }
-      case "events": return store.events(query.log, query);
+      case "events": {
+        const { log } = query, page = store.events(log, query);
+        if (query.before === undefined || query.run || !personalHostedChat(store.get("thread", log))) return page;
+        const runs = new Set(page.events.flatMap((event) => hostedReplyRun(event) ?? []));
+        const hosted_usage: NonNullable<CoreAnswer["hosted_usage"]> = [];
+        for (const run of runs) {
+          const usage = hostedRunUsage(store.get("run", run), log);
+          if (usage) hosted_usage.push([run, usage]);
+        }
+        return { ...page, ...(hosted_usage.length && { hosted_usage }) };
+      }
       case "read": {
         const object = store.need(query.kind, query.id);
         const found = as(query.kind, [object]);
