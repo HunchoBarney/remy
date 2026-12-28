@@ -145,6 +145,15 @@ function hostedDollars(cents: number) {
   return belowCent ? "<" + amount : amount
 }
 
+function liveMinutes({ seconds, limit }: NonNullable<PlanUsage["live"]>) {
+  const cap = limit / 60
+  const allowance = cap.toLocaleString()
+  const whole = Math.floor(seconds / 60)
+  const used = (seconds >= limit ? Math.max(whole, cap) : whole).toLocaleString()
+  if (seconds > 0 && seconds < limit && used === allowance) return "Less than 1 min left"
+  return `${seconds > 0 && seconds < 60 && seconds < limit ? "<1" : used} of ${allowance} min`
+}
+
 function HostedUsage({ usage }: { usage: PlanUsage | null }) {
   const monthEnd = usage ? resetsAt(usage.month) - 1 : NaN
   const period = usage?.plan === TRIAL.id ? "this trial" : Number.isFinite(monthEnd)
@@ -225,7 +234,7 @@ function Plan({ personal = false }: { personal?: boolean }) {
         <Row label="Tasks Remy did"><span className="shrink-0 text-body tabular text-muted-foreground">{usage.tasks.toLocaleString()}</span></Row>
         {(personal || !appOnly) && (usage.live ? (
           <Row label="Live voice" hint={personal ? (trial ? "In this trial. Separate from hosted cost." : "Separate from hosted cost.") : trial ? "In this trial" : undefined}>
-            <span className="shrink-0 text-body tabular text-muted-foreground">{personal && usage.live.seconds > 0 && usage.live.seconds < 60 ? "<1" : Math.round(usage.live.seconds / 60).toLocaleString()} of {Math.floor(usage.live.limit / 60).toLocaleString()} min</span>
+            <span className="shrink-0 text-body tabular text-muted-foreground">{personal ? liveMinutes(usage.live) : `${Math.round(usage.live.seconds / 60).toLocaleString()} of ${Math.floor(usage.live.limit / 60).toLocaleString()} min`}</span>
           </Row>
         ) : personal && (
           <Row label="Live voice" hint="Missing minutes don’t mean there was no use.">

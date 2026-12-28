@@ -48,6 +48,19 @@ test("Plan and usage separates estimates, allowance and missing data", { timeout
   assert.equal(await exact(hosted, "Unavailable").count(), 0)
   assert.match(await hosted.innerText(), /Billed amounts aren’t shown/)
 
+  show({ type: "usage", usage, live: { seconds: 11_971, limit: 12_000 } })
+  await exact(activity, "199 of 200 min").waitFor()
+  assert.equal(await exact(activity, "200 of 200 min").count(), 0)
+  show({ type: "usage", usage, live: { seconds: 12_000, limit: 12_000 } })
+  await exact(activity, "200 of 200 min").waitFor()
+
+  const partialCap = await me.page.evaluate((minutes) => minutes.toLocaleString(), 200.5)
+  show({ type: "usage", usage, live: { seconds: 12_029, limit: 12_030 } })
+  await exact(activity, `200 of ${partialCap} min`).waitFor()
+  assert.equal(await exact(activity, `${partialCap} of ${partialCap} min`).count(), 0)
+  show({ type: "usage", usage, live: { seconds: 12_030, limit: 12_030 } })
+  await exact(activity, `${partialCap} of ${partialCap} min`).waitFor()
+
   show({ type: "usage", usage: { ...usage, budget: { ...usage.budget, cents: 215 }, percent: 18, tasks: 1 } })
   await exact(hosted, await amounts(2.15)).waitFor()
   await exact(activity, "Unavailable").waitFor()
