@@ -36,7 +36,7 @@ test("an open Coming up card keeps its place through resizing and a live reorder
   const section = page.locator('section[aria-label="Coming up"]')
   const rows = section.locator("ul > li > button[aria-expanded]")
   const header = rows.filter({ hasText: title })
-  const checkbox = section.getByRole("checkbox", { name: choice, exact: true })
+  const checkbox = section.getByRole("checkbox", { name: /^Review renewal terms\b/ })
   const layout = (width) => page.waitForFunction((width) => {
     const home = document.querySelector('[data-home][data-day="right"]')
     const work = home?.querySelector(".day-work")?.getBoundingClientRect()
