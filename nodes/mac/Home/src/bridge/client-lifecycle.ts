@@ -20,7 +20,8 @@ export function applyTargetFailure(host: ClientHost, target: string, error: stri
   if (target === "load-history") session.historyUpdates = undefined
   if (target === "tv") host.clearTvRequest()
   const feedCheckFailure = target === "load-feed" ? {
-    successfulApps: (checks ?? []).filter(check => !check.key && check.status === "ok").map(check => check.slug),
+    results: s.checks.filter(check => check.channel === "feed" && checks?.some(source =>
+      source.slug === check.slug && source.key === check.key && source.status === check.status && source.checked_at === check.checked_at)),
     attempts: s.connectingApps,
   } : undefined
   if (feedCheckFailure) followFeedReading(host, [], ["feed"])

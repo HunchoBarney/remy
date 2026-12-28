@@ -82,7 +82,7 @@ export interface RemyState {
   removing: string[]
   hiddenNotices: string[]
   checks: Check[]
-  feedCheckFailure?: { successfulApps: string[]; attempts: Record<string, Attempt> }
+  feedCheckFailure?: { results: Check[]; attempts: Record<string, Attempt> }
   /** This home's devices, pushed whenever one joins or is removed. */
   devices: Device[] | null
   /** What each device is playing and its volume, by Device.id or "tv". Proposed; only sent with the device.control feature. */

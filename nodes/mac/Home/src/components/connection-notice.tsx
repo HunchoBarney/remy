@@ -193,21 +193,23 @@ function ActionReadout({ row, state, saved }: { row: Connection; state: RemyStat
   const calendar = channel === "calendar"
   const checkLabel = calendar ? "calendar check" : "read"
   const attempt = state.connectingApps[slug]
-  const checkingAccount = (slug === "gmail" || slug === "outlook") && !!row.key && !row.ambiguous &&
-    attempt?.phase === "reading" && attempt.key === row.key
   const feedFailure = calendar ? undefined : state.feedCheckFailure
-  const checkingApp = (attempt?.phase === "reading" && feedFailure?.attempts[slug] !== attempt) ||
-    (!calendar && !feedFailure && state.reading.includes(slug))
-  const appChecked = (!account || account.status === "unchecked") && provider?.status === "ok"
-  const checkUnavailable = (feedFailure || state.errors[`load-${channel}`]) && !(appChecked && feedFailure?.successfulApps.includes(slug))
+  const readingAttempt = attempt?.phase === "reading" && feedFailure?.attempts[slug] !== attempt
+  const accountAttempt = (slug === "gmail" || slug === "outlook") ? attempt?.key : undefined
+  const checkingAccount = readingAttempt && !!accountAttempt && !row.ambiguous && accountAttempt === row.key
+  const checkingApp = (readingAttempt && !accountAttempt) || (!calendar && !feedFailure && state.reading.includes(slug))
+  const accountResult = !feedFailure || (account && feedFailure.results.includes(account)) ? account : undefined
+  const appResult = !feedFailure || (provider && feedFailure.results.includes(provider)) ? provider : undefined
+  const appChecked = (!accountResult || accountResult.status === "unchecked") && appResult?.status === "ok"
   const status = saved ? "Read status unavailable" : state.paused ? "Checks paused" :
     checkingAccount ? "Checking this account…" : checkingApp ? "Checking app…" :
-    state.stale[channel] !== undefined ? "Waiting for a fresh check" :
-    account?.status === "failed" ? `Latest ${checkLabel} failed` : account?.status === "partial" ? `Latest ${checkLabel} incomplete` :
-    !account && provider?.status === "failed" ? `App ${checkLabel} failed` : !account && provider?.status === "partial" ? `App ${checkLabel} incomplete` :
-    checkUnavailable ? "Check result unavailable" :
+    feedFailure && !accountResult && !appResult ? "Check result unavailable" :
+    !feedFailure && state.stale[channel] !== undefined ? "Waiting for a fresh check" :
+    accountResult?.status === "failed" ? `Latest ${checkLabel} failed` : accountResult?.status === "partial" ? `Latest ${checkLabel} incomplete` :
+    !accountResult && appResult?.status === "failed" ? `App ${checkLabel} failed` : !accountResult && appResult?.status === "partial" ? `App ${checkLabel} incomplete` :
+    !feedFailure && state.errors[`load-${channel}`] ? "Check result unavailable" :
     appChecked ? calendar ? "Calendar app checked, not this account" : "App read checked, not this account" :
-    account?.status === "unchecked" || !when ? "Not checked for this account" : undefined
+    accountResult?.status === "unchecked" || !when ? "Not checked for this account" : undefined
   return (
     <section aria-label="Actions in Home" className="space-y-1.5 px-1.5 py-2 wrap-anywhere">
       <h3 className="text-small font-medium text-muted-foreground">Actions in Home</h3>
