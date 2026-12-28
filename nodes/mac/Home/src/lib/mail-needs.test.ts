@@ -86,6 +86,31 @@ test("Home keeps explicit decisions and waits for evidence before counting an un
   expect(homeDecision({ ...item, kind: "due" }, undefined, false, now)).toBe("show")
 })
 
+test("Home can use a visible subject question when the mail preview doesn't ask", () => {
+  const item: FeedItem = { id: "gmail:hash:marcus", connection_key: "conn", app: "gmail", kind: "reply", title: "Intro call this week?", at: now, reply_expected: null }
+  const mail: HomeMailRow = { ...item, mail_kind: "person", matters: true }
+  const grace = now + MAIL_FALLBACK_MS
+  expect(homeDecision(item, mail, false, now)).toBe("pending")
+  expect(homeDecision(item, mail, false, grace - 1)).toBe("pending")
+  expect(homeDecision(item, mail, false, grace)).toBe("possible")
+  expect(homeDecision(item, { ...mail, mail_kind: "outreach" }, false, grace)).toBe("hide")
+  expect(homeDecision(item, { ...mail, matters: false }, false, grace)).toBe("hide")
+  expect(homeDecision({ ...item, reply_expected: false }, undefined, false, grace)).toBe("hide")
+})
+
+test("Home can surface an approval from the feed alone until a verdict arrives", () => {
+  const item: FeedItem = { id: "gmail:hash:dana", connection_key: "conn", app: "gmail", kind: "reply", title: "Contract redlines, need your OK", at: now, reply_expected: null }
+  const late: HomeMailRow = { ...item, title: "Contract redlines", mail_kind: "person", matters: true }
+  const grace = now + MAIL_FALLBACK_MS
+  expect(homeDecision(item, undefined, false, now)).toBe("pending")
+  expect(homeDecision(item, undefined, false, grace - 1)).toBe("pending")
+  expect(homeDecision(item, undefined, false, grace)).toBe("possible")
+  expect(homeDecision(item, undefined, false, grace + DAY)).toBe("possible")
+  expect(homeDecision(item, late, false, grace + DAY)).toBe("possible")
+  expect(homeDecision(item, { ...late, reply_expected: false }, false, grace + DAY)).toBe("hide")
+  expect(homeDecision(item, { ...late, reply_expected: true }, false, grace + DAY)).toBe("show")
+})
+
 test("Home and Mail share the fallback grace key across mailbox hashes", () => {
   const item: FeedItem = { id: "gmail:hash:maya", connection_key: "conn", app: "gmail", kind: "reply", title: "Hi", at: now, reply_expected: null }
   const mail: HomeMailRow = { ...item, mail_kind: "person", matters: true, asks: true }

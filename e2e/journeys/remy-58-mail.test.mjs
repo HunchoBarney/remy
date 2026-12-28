@@ -7,7 +7,7 @@ import { startRig } from "../rig.mjs"
 const ROOM = { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" }
 const NAMES = ["Dana Wu", "Jordan Lee", "Marcus Bell", "Mom", "Priya Shah"]
 const ALL = [...NAMES, "Greg Hollis", "Lena Ortiz", "Theo Park"].sort()
-const HOME_FALLBACK = ["Dana Wu", "Jordan Lee", "Mom"]
+const HOME_FALLBACK = ["Dana Wu", "Jordan Lee", "Marcus Bell", "Mom"]
 /** Older mail nobody has judged, on pages that load once Needs you is open. None of it waits for an answer. */
 const OLDER = ["Dr. Amari's office", "Maya Chen", "Sam Ortiz"]
 /** Longer than an email waits for Remy's judgment (MAIL_FALLBACK_MS). */
@@ -72,6 +72,7 @@ for (const [how, options, wait, expected, setup] of [
       for (const [title, asks] of [
         ["Contract redlines, need your OK", false],
         ["Dinner Saturday?", true],
+        ["Intro call this week?", false],
         ["Christmas Eve", true],
         ["Re: Q4 deck", false],
         ["Water shutoff Wednesday 9 to 12", false],

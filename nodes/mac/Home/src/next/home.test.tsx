@@ -265,6 +265,52 @@ it.each(["feed first", "mail first"])("counts only the urgent question after gra
   }
 })
 
+it("shows a possible reply from the feed after grace even if Mail is late, then takes its verdict", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+  resetMailFallback()
+  try {
+    const approval = mail(64, { id: "gmail:a:approval", connection_key: "conn", title: "Contract redlines, need your OK", reply_expected: null })
+    const fyi = mail(65, { id: "gmail:a:finished", connection_key: "conn", title: "FYI: Room layout is finalized", reply_expected: null })
+    const row = { ...approval, mail_kind: "person", matters: true }
+    const other = { ...fyi, mail_kind: "person", matters: true }
+    const el = await open(undefined, new MockWork("empty"), gmail)
+    const needs = () => el.querySelector('main section[aria-label="Needs you"]')!
+    const decisions = () => [...needs().querySelectorAll("[data-item]")].map((item) => item.getAttribute("data-item"))
+    const count = () => [...el.querySelectorAll("[role=navigation] button")].find((item) => item.textContent?.startsWith("Needs you"))!.textContent
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+    await push({ type: "feed", items: [fyi, approval], mail: [other] })
+    expect(needs().textContent).toContain("Checking…")
+    await pass(MAIL_FALLBACK_MS - 1)
+    expect(decisions()).toEqual([])
+    expect(count()).toBe("Needs you")
+
+    await pass(1)
+    expect(decisions()).toEqual([approval.id])
+    expect(count()).toBe("Needs you1")
+    expect(needs().textContent).toContain(approval.title)
+    expect(needs().textContent).toContain("May need your reply")
+
+    await pass(10_000)
+    expect(decisions()).toEqual([approval.id])
+    expect(count()).toBe("Needs you1")
+    await push({ type: "feed", mail: [other, row] })
+    expect(decisions()).toEqual([approval.id])
+    expect(count()).toBe("Needs you1")
+    expect(needs().textContent).toContain("May need your reply")
+
+    await push({ type: "feed", mail: [other, { ...row, reply_expected: false }] })
+    expect(decisions()).toEqual([])
+    expect(count()).toBe("Needs you")
+    expect(needs().textContent).not.toContain("May need your reply")
+    expect(send.mock.calls.map(([m]) => m.type)).not.toContain("feed.draft")
+  } finally {
+    close()
+    resetMailFallback()
+    vi.useRealTimers()
+  }
+})
+
 it("keeps checking when a late mail update is lost and reports a failed retry", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
   try {

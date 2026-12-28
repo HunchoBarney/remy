@@ -46,6 +46,8 @@ export const unansweredAt = (row: MailRow, now = clock(), fallback = false) =>
 
 export const unanswered = (row: MailRow) => unansweredAt(row)
 
+const asksInSubject = (title: string) => title.trimEnd().endsWith("?") || /\bneed your (?:ok|approval|decision)\b/i.test(title)
+
 export function homeDecision(item: FeedItem, row?: HomeMailRow, edited = false, now = clock()): "show" | "possible" | "pending" | "hide" {
   if (item.kind !== "reply" || (item.app !== "gmail" && item.app !== "outlook")) return "show"
   if (row?.answered || row?.dealt || row?.reply_expected === false) return "hide"
@@ -55,7 +57,8 @@ export function homeDecision(item: FeedItem, row?: HomeMailRow, edited = false, 
   if (row?.ask !== undefined) return "hide"
   if (item.reply_expected === true || (item.reply_expected === undefined && row?.reply_expected === undefined)) return "show"
   if (!fallbackReady(homeKey(item, row), now)) return "pending"
-  return row?.matters && !NOISE.has(row.mail_kind) && (row.asks || /\bneed your (?:ok|approval|decision)\b/i.test(row.title)) ? "possible" : "hide"
+  if (row && (!row.matters || NOISE.has(row.mail_kind))) return "hide"
+  return (asksInSubject(item.title) || (row && (row.asks || asksInSubject(row.title)))) ? "possible" : "hide"
 }
 
 /** Something with a day on it that's close: a bill or renewal within three weeks, a plan within one. */
