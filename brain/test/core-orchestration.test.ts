@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Issue } from "../src/core-contract.ts";
 import { RunContext } from "@openai/agents";
-import { lab, last, say, tools, use } from "./agent-lab.ts";
+import { scriptedLab as lab, last, say, tools, use } from "./agent-lab.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
 
 const { workTools } = await import("../src/tools/work.ts");

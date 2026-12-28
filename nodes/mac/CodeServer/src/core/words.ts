@@ -62,8 +62,8 @@ const STOPPED = "Codex stopped unexpectedly. Reply here to go on from where it w
 const ENGINE_WORDS = /\bprovider\b|\bserver logs?\b|\bT3\b|\bretry the turn\b/i;
 const TOO_LONG = /too large for the provider|too little context/i;
 const FAILED: Partial<Record<TurnOutcome, string>> = {
-  authenticationRequired: "Remy isn't signed in to ChatGPT on this computer.",
-  limitReached: "ChatGPT's usage limit is reached.",
+  authenticationRequired: "ChatGPT declined access. Reconnect in Create with a plan that supports Codex and enable token sharing.",
+  limitReached: "Check Usage in ChatGPT. Reconnect in Create once your limit resets.",
 };
 /** Why it failed. What the engine says comes in his words, and `other` is what else went wrong. */
 export const failedOf = (outcome: TurnOutcome | undefined, why: string | undefined, other: string | undefined) => {

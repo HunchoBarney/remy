@@ -581,7 +581,7 @@ export class Home extends ConnectedHome implements HomeRPC {
       placed: (run, workspace) => {
         runnerOps.runnerPlaced(this, run, workspace);
       },
-    }, undefined, agentBody(this.agentHome()), (work) => { if (copied(this.ctx.storage.sql)) this.oldBots(work); });
+    }, undefined, agentBody(this.agentHome(), this.workBilling), (work) => { if (copied(this.ctx.storage.sql)) this.oldBots(work); });
     core.heard = (changed) => {
       for (const entry of rows.coreChanged(changed, core.store)) this.did(entry);
       for (const change of changed.changes) if (change.kind === "thread" && "gone" in change) this.recorded((record) => record.forgetThread(change.gone));

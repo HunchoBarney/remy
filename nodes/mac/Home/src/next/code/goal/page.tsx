@@ -8,6 +8,7 @@ import { useWords } from "@/hooks/use-words"
 import type { Project, Thread } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
 import { Ask, useBoxFiles, useBoxWords } from "../../ask"
+import { ConnectPlan } from "../../subscription"
 import { projectChoice, useProject } from "../../nav"
 import { addDevice, useAreaPlace, type Route } from "../../route"
 import { NewProject } from "../project"
@@ -32,7 +33,7 @@ export function Create({ route }: { route: Route }) {
     <Open key={goal.id} goal={goal} agent={agent} tab={tab} route={route} />
   )
   if (place.id && work.loading) return <div role="status" aria-label="Loading" ref={workspaceRoom} className={workspace}><div className="flex min-w-0 flex-1 flex-col px-4"><div className="flex h-9 items-center"><Skeleton className="h-5 w-72" /></div><div className="mx-auto w-full max-w-[728px] flex-1 space-y-2.5 pt-3"><Skeleton className="ml-auto h-9 w-48 rounded-2xl" /><Skeleton className="h-14" /></div></div>{beside && <Details />}</div>
-  if (place.id) return <div className="grid place-items-center text-body text-muted-foreground"><span>This work is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "code" })}>New goal</Button></span></div>
+  if (place.id) return <div className="grid place-items-center text-body text-muted-foreground"><span>This work is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "code" })}>{work.subscription?.problem ? "ChatGPT setup" : "New goal"}</Button></span></div>
   return <Start goals={goals} route={route} />
 }
 
@@ -120,10 +121,13 @@ function Start({ goals, route }: { goals: Goal[]; route: Route }) {
   return (
     <div className="overflow-y-auto">
       <div className="mx-auto w-full max-w-[680px] px-6 pt-[14vh] pb-8">
-        {adding || (!project && !work.loading) ? <NewProject cancel={project && (() => setAdding(false))} />
+        {work.subscription?.problem ? <ConnectPlan problem={work.subscription.problem} />
+          : adding || (!project && !work.loading) ? <NewProject cancel={project && (() => setAdding(false))} />
           : <Ask place="code" project={project?.id} team autoFocus={focusNewGoal} placeholder="What should we build?"
               onPlanned={(id) => route.go({ area: "code", page: "goal", id })} onStarted={route.open} onAddDevice={() => route.go(addDevice)}
               onProject={projectChoice.set} onNewProject={() => setAdding(true)} extra={(at) => at && <Repos project={at} />} />}
+        {work.subscription?.macs.length ? <p className="mt-3 text-center text-small text-muted-foreground">One agent runs on your Mac with ChatGPT. Team planning isn’t supported.</p> : null}
+        {Boolean(work.subscription?.macs.length) && <ConnectPlan />}
         {on.length > 0 && <Group title="In progress" className="mt-8">{on.map((g) => {
           const now = says(g)
           return <Row key={g.id} lead={<span className="grid size-8 place-items-center"><Mark state={g.state} /></span>} title={g.title} label="" about={now && <Now className={g.state === "asks" ? "text-foreground" : undefined}>{now}</Now>} end={<Since from={g.since ?? g.at} />} onPress={() => route.go(goalPlace(g))} />

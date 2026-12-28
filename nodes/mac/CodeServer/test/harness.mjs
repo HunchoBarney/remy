@@ -77,6 +77,7 @@ const helperEnv = (scratch, extra) => ({
   FAKE_CODEX_FIXTURES: fixtures,
   FAKE_CODEX_SCENARIOS: "tool_call_read_only_on_request,turn_interrupt",
   FAKE_CODEX_LOG: join(scratch.root, "codex.ndjson"),
+  NODE_OPTIONS: `--import=${new URL("./replay-catalog.mjs", import.meta.url).href}`,
   NODE_USE_ENV_PROXY: "1",
   HTTPS_PROXY: "http://127.0.0.1:9",
   HTTP_PROXY: "http://127.0.0.1:9",
@@ -209,7 +210,11 @@ export const agentTools = async (scratch) => {
   await send("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: "1" } });
   return {
     list: async () => (await send("tools/list", {})).result.tools.map((tool) => tool.name),
-    call: (name, args) => send("tools/call", { name, arguments: args }),
+    call: async (name, args) => {
+      const reply = await send("tools/call", { name, arguments: args });
+      assert.ok(!reply.result?.isError, reply.result?.content?.[0]?.text ?? name);
+      return reply;
+    },
   };
 };
 

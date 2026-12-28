@@ -454,7 +454,7 @@ for (const edit of holds) test(`Undo a held Mail reply chosen on Home, then auto
   t.diagnostic(JSON.stringify({ scenario: "Undo", ...edit, cache, opened: choice.opened, saves: attempts().length, writes: writes().map(({ tool }) => tool), delivered: outbox.length }))
 })
 
-test("on Home, his words wait on the card for that draft, and go once it's gone or he keeps them over it", async (t) => {
+const onHome = async (t, duringReview) => {
   const { rig, me, outbox } = await start(t, { next: true })
   const card = async (who) => {
     await me.page.getByRole("button", { name: who }).first().click()
@@ -468,8 +468,23 @@ test("on Home, his words wait on the card for that draft, and go once it's gone 
   let dialog = await card(/^Priya Shah/)
   await dialog.getByRole("textbox").first().fill(HIS)
   await until("his words aren't saved", () => priya.drafts().includes(HIS))
+  const frames = (type) => rig.mac.pageFrames.map(({ message }) => message).filter((one) => one.type === type)
+  const review = dialog.getByRole("region", { name: "Gmail reply review" }).filter({ hasText: "To " + priya.to })
+  await until("no review of the saved reply", () => frames("feed.review").some(({ reply }) => reply?.text === HIS && reply.over))
+  await review.waitFor()
   const drop = rig.services.begins({ ...priya, body: BEGUN })
-  const send = () => dialog.getByRole("button", { name: /^Send/ }).first().click()
+  const button = () => dialog.getByRole("button", { name: /^Send/ }).first()
+  const send = () => button().click()
+  const submits = () => frames("feed.submit")
+  const receive = rig.mac.receive.bind(rig.mac)
+  let pending
+  rig.mac.receive = (message) => {
+    const first = submits()[0]?.replies[0]
+    if (message.type === "feed.review" && first && message.reply.item === first.item && message.reply.over > first.over) {
+      pending = message
+      rig.mac.receive = receive
+    } else receive(message)
+  }
   await send()
   await dialog.getByText(/You have an unsent draft in that conversation, so nothing was sent\. Finish or delete it in Gmail first/).first().waitFor()
   await dialog.getByRole("button", { name: "Open in Gmail" }).last().waitFor()
@@ -477,11 +492,48 @@ test("on Home, his words wait on the card for that draft, and go once it's gone 
   assert.deepEqual(outbox, [])
   assert.equal(await dialog.getByRole("textbox").first().inputValue(), HIS)
   assert.deepEqual(priya.drafts().sort(), [HIS, BEGUN].sort())
-  drop()
+  if (!duringReview) drop()
+  const request = await until("no review after the refused Send", () => pending)
+  const [first] = submits()[0].replies
+  const before = changes(rig).length
+  if (duringReview) rig.services.afterThreadRead = (thread) => {
+    if (thread !== priya.thread) return
+    delete rig.services.afterThreadRead
+    drop()
+  }
+  receive(request)
+  const reviews = () => frames("feed.review").filter((one) => one.reply?.item === first.item && one.reply.over === request.reply.over)
+  const answer = (message) => frames("feed.review").find((one) => one.review && one.id === message.id).review
+  if (duringReview) {
+    const status = dialog.getByRole("status").filter({ hasText: /Can.t verify this conversation/ })
+    await status.waitFor()
+    assert.ok(await button().isDisabled())
+    const refused = answer(request)
+    assert.ok(refused.checkOnly && refused.ticket)
+    await until("the failed review wasn't cancelled", () => frames("feed.review.cancel").some((one) => one.ticket === refused.ticket))
+    assert.deepEqual(priya.drafts(), [HIS])
+    assert.equal(await dialog.getByRole("textbox").first().inputValue(), HIS)
+    assert.equal(reviews().length, 1)
+    await status.getByRole("button", { name: "Check again" }).click()
+  }
+  await review.waitFor()
+  assert.equal(reviews().length, duringReview ? 2 : 1)
+  const fresh = reviews().at(-1)
+  assert.deepEqual(fresh.reply, request.reply)
+  const approval = answer(fresh)
+  assert.ok(!approval.checkOnly && approval.ticket && approval.ticket !== first.ticket)
+  assert.deepEqual([submits().length, changes(rig).slice(before), outbox], [1, [], []])
   await send()
   await until("his reply never went", () => outbox.length)
   await dialog.waitFor({ state: "hidden" })
   assert.deepEqual(outbox.map(({ to, body }) => [to, body]), [[priya.to, HIS]])
+  assert.equal(submits().length, 2)
+  const second = submits()[1]
+  assert.deepEqual(second.replies, [{ ...request.reply, ticket: approval.ticket }])
+  assert.deepEqual(frames("feed").find((one) => one.id === second.id).sent, [first.item])
+  assert.deepEqual(changes(rig).filter(({ tool }) => /^GMAIL_(REPLY_TO_THREAD|SEND_)/.test(tool)).map(({ tool }) => tool), ["GMAIL_REPLY_TO_THREAD"])
+  assert.deepEqual(me.errors, [])
+  if (duringReview) return
 
   outbox.length = 0
   const dana = mail(rig, "Dana Wu", "Contract")
@@ -497,7 +549,10 @@ test("on Home, his words wait on the card for that draft, and go once it's gone 
   await until("the reply he kept never went", () => outbox.length)
   assert.deepEqual(outbox.map(({ to, body }) => [to, body]), [[dana.to, "Both are fine."]])
   assert.deepEqual(me.errors, [])
-})
+}
+
+test("on Home, his words wait on the card for that draft, and go once it's gone or he keeps them over it", (t) => onHome(t, false))
+test("on Home, deleting a draft during review needs Check again and another explicit Send", (t) => onHome(t, true))
 
 test("in Chat, he is asked again, told that draft stays, and his next yes sends once", async (t) => {
   const { rig, me, outbox } = await start(t)

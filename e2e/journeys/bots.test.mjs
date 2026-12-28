@@ -5,7 +5,7 @@ import { startRig } from "../rig.mjs"
 
 let rig, me
 before(async () => {
-  rig = await startRig({ connected: ["gmail", "googlecalendar", "github"] })
+  rig = await startRig({ brainVars: { RIG_SCRIPTED_WORK: "on" }, connected: ["gmail", "googlecalendar", "github"] })
   me = await person(rig)
   me.page.setDefaultTimeout(8_000)
   await me.sees("Design review", 20_000)

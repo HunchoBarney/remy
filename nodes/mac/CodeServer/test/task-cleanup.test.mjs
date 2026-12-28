@@ -296,6 +296,10 @@ test("removal during attachment preparation stops the message before handoff", a
         const sent = [];
         const client = {
           rpc: {
+            "server.refreshProviders": () => ({ providers: [{
+              driver: "codex", instanceId: "codex", installed: true, enabled: true, status: "ready",
+              auth: { status: "authenticated", type: "chatgpt", subscriptionSharing: true }, models: [{ slug: "m" }],
+            }] }),
             "orchestration.getThreadProjection": () => ({ thread: { projectId: "p", runtimeMode: "approval-required" }, runs: [] }),
             "orchestration.launchThread": ({ initialMessage }) => sent.push(initialMessage),
             "orchestration.dispatchCommand": (message) => sent.push(message),
@@ -303,11 +307,11 @@ test("removal during attachment preparation stops the message before handoff", a
           call: async (result) => result,
         };
         const engine = new TurnEngine({ maxRunning: 1 }, { log: assert.fail });
-        engine.core = { files: store };
+        engine.core = { files: store, planChanged: (route) => assert.equal(route, "managed") };
         const send = async (threadId) => {
           const turn = { threadId, messageId: "message" };
-          if (launch) return engine.launchThread(client, turn, "p", {}, text, "test");
-          return engine.continueThread(client, turn, "p", {}, text);
+          if (launch) return engine.launchThread(client, turn, "p", { model: "m" }, text, "test");
+          return engine.continueThread(client, turn, "p", { model: "m" }, text);
         };
         await send("normal");
         assert.equal(sent.length, 1);

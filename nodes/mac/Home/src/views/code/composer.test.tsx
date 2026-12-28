@@ -245,3 +245,20 @@ it("doesn't offer to continue a task from before the harness", () => {
   expect(v.find("Send")).toBeUndefined()
   expect(v.text()).toContain("Start a new task to continue.")
 })
+
+it("does not switch a task to a new model until he chooses it and sends", async () => {
+  mount({ model: "a", queue: [{ turnId: "next", text: "Check it" }] }, { models: [{ id: "b", name: "B", efforts: [] }] })
+  await v.type("Message", "Continue")
+  await v.key("Message", { key: "Enter" })
+  expect(v.asked()).toEqual([])
+  expect(v.field("Message").value).toBe("Continue")
+  const select = v.el.querySelector<HTMLSelectElement>('select[aria-label="Model for next message"]')!
+  expect(select.value).toBe("")
+  await act(async () => {
+    select.value = "b"
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(v.asked()).toEqual([])
+  await v.key("Message", { key: "Enter" })
+  expect(v.asked()).toEqual([{ type: "send", threadId: "cart", folderId: "store", text: "Continue", model: "b" }])
+})

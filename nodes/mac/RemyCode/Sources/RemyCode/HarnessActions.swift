@@ -334,11 +334,24 @@ extension HarnessSessions {
 
     func follow(_ auth: HelperAuth) {
         let account = auth.state == .connected ? auth.account : nil
-        guard !closed, snapshot.codex != auth.engine || snapshot.codexAccount != account else { return }
-        if snapshot.codex != auth.engine { log(.signIn(auth.state)) }
-        snapshot.codex = auth.engine
+        let next: EngineState = auth.disconnectRequired ? .signedOut : auth.engine
+        guard !closed else { return }
+        let unavailable: Bool? = next == .ready && auth.planUnavailable ? true : nil
+        let changed = snapshot.planUnavailable != unavailable
+        snapshot.planUnavailable = unavailable
+        if snapshot.codex == next, snapshot.codexAccount == account, (snapshot.disconnectRequired == true) == auth.disconnectRequired {
+            if changed { publish() }
+            return
+        }
+        if snapshot.codex != next { log(.signIn(auth.state)) }
+        snapshot.codex = next
+        snapshot.disconnectRequired = auth.disconnectRequired ? true : nil
         snapshot.codexAccount = account
+        modelRead += 1
+        snapshot.models = nil
+        snapshot.defaultModel = nil
         publish()
+        if auth.disconnectRequired { return }
         if auth.state == .connected, signingIn {
             signingIn = false
             signedInSink.yield()
@@ -347,8 +360,13 @@ extension HarnessSessions {
     }
 
     /// ChatGPT's list can be late or fail; an empty one is asked for again.
-    func loadModels(on helper: CodeHelper) async {
-        guard snapshot.models?.isEmpty != false, let models = try? await helper.models() else { return }
+    func loadModels(on helper: CodeHelper, refresh: Bool = false) async {
+        guard !closed, helper === current, snapshot.codex == .ready || snapshot.codex == .limit,
+              refresh || snapshot.models?.isEmpty != false else { return }
+        modelRead += 1
+        let read = modelRead
+        guard let models = try? await helper.models(), !closed, helper === current, read == modelRead,
+              snapshot.codex == .ready || snapshot.codex == .limit else { return }
         snapshot.models = models.models
         snapshot.defaultModel = models.defaultModel
         publish()

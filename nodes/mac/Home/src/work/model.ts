@@ -68,6 +68,7 @@ export interface Attempt {
 }
 export type Effort = "low" | "medium" | "high"
 export interface Thread {
+  retryPolicy?: { model?: string; effort?: Effort }
   id: string
   title: string
   agent: string
@@ -222,7 +223,7 @@ export interface Issue {
   comments?: { id: string; seq?: number; by?: string; name?: string; at: number; text: string }[]
 }
 export interface Repo { repo: string; /** Its main branch, when it isn't "main". */ branch?: string }
-export interface Project { id: string; name: string; key: string; /** The first of `repos`, where a task starts. */ repo?: string; repos: Repo[]; path?: string; /** Where a task's branch starts, in that first one. */ branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string; folder?: string }[] }
+export interface Project { id: string; name: string; key: string; /** The first of `repos`, where a task starts. */ repo?: string; repos: Repo[]; path?: string; /** Where a task's branch starts, in that first one. */ branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string; folder?: string; repo?: string }[] }
 /** A computer that only does coding work. His own devices aren't among these. */
 export interface Computer {
   nickname?: string
@@ -247,7 +248,7 @@ export interface CodingDevice {
   folders?: { folder: string; name: string }[]
 }
 /** A computer that can code, his own Mac and PC included. */
-export interface Coder { id: string; name: string; kind: "mac" | "pc" | "cloud"; online: boolean; /** Its agents can be given files. */ files?: true }
+export interface Coder { offered?: { folder: string; repo?: string }[]; id: string; name: string; kind: "mac" | "pc" | "cloud"; online: boolean; /** Its agents can be given files. */ files?: true }
 /** What he types on a computer to add it, until `until`. */
 export interface Invite { code: string; command: string; until: number }
 export interface Connection {
@@ -311,6 +312,7 @@ export interface Work {
   /** Every computer that can code, the newest first. */
   coders: Coder[]
   codingDevices?: Record<string, CodingDevice>
+  subscription?: { macs: string[]; problem?: string; offers?: Record<string, NonNullable<Coder["offered"]>> }
   /** Whether he can add and remove computers here: `soon` until the list is current. Left out where the brain doesn't offer it. */
   adds?: "soon" | "now"
   /** The last code, until a computer used it. */
@@ -372,6 +374,7 @@ export type Command =
   /** The chats it started go too. `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
   | { type: "thread.delete"; thread: string; undone?: Promise<boolean> }
   /** `held`: it waits for what is going to end, instead of reaching that. */
+  | { type: "thread.retry"; thread: string; review: string; model?: string }
   | { type: "thread.say"; thread: string; text: string; held?: true; files?: FileInfo[]; key?: string }
   /** Takes back words that still wait for their turn. */
   | { type: "thread.unsay"; thread: string; run: string; /** Those it had, which go too. */ files?: string[] }

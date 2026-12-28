@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
+import { useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
 import { ArrowUp, CircleDot, Clock, Cloud, Folder, Gauge, GitBranch, Monitor, Plus, Square, Users, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -8,7 +8,10 @@ import type { RemyClient } from "@/bridge/client"
 import { WORDS_MAX_AGE_MS } from "@/bridge/words"
 import { chatReceipts } from "@/work/chat-replies"
 import { useClient, useRemyState } from "@/state"
-import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
+import { CodeHere } from "./code/here"
+import type { CodeClient, CodeThread } from "@/bridge/code"
+import { isActive, useActions, useCode } from "@/views/code/parts"
+import { available, coderFor, codes as isCoding, NO_CODER, OPEN_FOLDER, refusal } from "@/work/from-core"
 import { closed, type About, type Agent, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
 import type { FileInfo } from "@/work/files"
 import { unfit, unfitGoal } from "@/work/unfit"
@@ -19,6 +22,8 @@ import { TalkButton } from "./talk"
 
 type Sent = Extract<Command, { type: "thread.start" | "thread.say" | "plan.create" }> & { at?: number }
 /** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. `pressed` is one made while the app was still opening. */
+const noTask = () => () => {}
+
 type Kept = { text: string; files?: FileInfo[]; agent?: string; project?: string | null; issue?: string; effort?: Effort; looks?: true; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; earlier?: Extract<Sent, { type: "thread.say" }>; pressed?: true; /** Words he had wait and took back to change, so they wait again unless he says now. */ waits?: true; /** The words of a press on its way. */ going?: Kept & { personal?: boolean } }
 /** Not a project: the choice that makes one. */
 const NEW = "new"
@@ -219,20 +224,32 @@ function useAskComposer({
   const project = work.projects.find((p) => p.id === shown.project) ?? (shown.project === undefined ? work.projects.find((p) => p.id === (work.agents.find((a) => a.id === (shown.agent ?? given))?.project ?? home)) : undefined)
   const agent = work.agents.find((a) => a.id === (shown.agent ?? given)) ?? taker(work, project?.id)
   const issue = work.issues.find((i) => i.id === shown.issue)
-  const splits = Boolean(team && work.plans && project && !issue && !shown.agent)
+  const splits = Boolean(team && work.plans && !work.subscription && project && !issue && !shown.agent)
   const codes = splits ? false : sent ? Boolean(sent.runner) : !thread && !about && isCoding(project, agent)
   const on = (id: string) => ({ id, project: project?.id, agent: agent?.id })
   const picked = codes && (sent || shown.runner?.project === project?.id && shown.runner?.agent === agent?.id) ? shown.runner : undefined
   // One he picked that is gone since is his to replace.
-  const coder = picked ? work.coders.find((c) => c.id === picked.id) : codes ? coderFor(work.coders, project, agent) : undefined
-  const cannot = !codes || (coder ? sent : work.coders.length > 0) ? undefined : refusal(coder, project)
+  const devices = available(work, agent, project?.id)
+  const coder = picked ? devices.find((c) => c.id === picked.id) : codes ? coderFor(devices, project, agent) : undefined
+  const here = thread ? work.threads.find((t) => t.id === thread) : undefined
+  const local = useContext(CodeHere)
+  const linked = here?.runner_id && thread
+  const task = useSyncExternalStore(linked ? local.subscribe : noTask, () =>
+    linked ? local.getSnapshot().threads.find((t) => t.core === linked && !t.parentId) : undefined)
+  const waiting = task?.queue?.length && !isActive(task) ? task : undefined
+  const needsPlan = thread ? here && (here.project || here.runner_id || here.agent !== "remy") : team || place.startsWith("bot:") || project || issue || codes || agent && agent.id !== "remy"
+  const cannot = work.subscription && needsPlan
+    ? work.subscription.problem ?? (draft.sent?.type === "plan.create" ? "Edit this goal to send it to one coding agent."
+      : thread ? here?.runner_id && work.subscription.macs.includes(here.runner_id) ? undefined : "Start a new coding task in Create on your connected Mac."
+      : agent && agent.id !== "remy" && !devices.length ? "Choose this bot’s saved project and reconnect its Mac, or choose Remy."
+      : codes ? refusal(coder, project) : project ? OPEN_FOLDER : "Choose a coding agent and a project open on your Mac.")
+    : !codes || (coder ? sent : work.coders.length > 0) ? undefined : refusal(coder, project)
   const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, sent: undefined, pressed: undefined, ...patch }))
   /** Picking what is already there leaves the press as it was. */
   const pick = (patch: Partial<Kept>, same: boolean) => (same ? setDraft((d) => ({ ...d, ...patch })) : edit(patch))
   /** An issue brings its own project, so it doesn't stay in another. */
   const into = (id: string | null): Partial<Kept> => ({ project: id && onProject ? undefined : id, ...(issue?.project && issue.project !== id && { issue: undefined }) })
 
-  const here = thread ? work.threads.find((t) => t.id === thread) : undefined
   const { files = noFiles } = draft, ready = Boolean(text.trim() || files.length), opening = work.loading || work.syncing
   const attach = useFiles({ files, on: Boolean(work.files && (team || bar)), change: (next) => { const now = next(kept.get(place).files ?? []); edit({ files: now.length ? now : undefined }) } })
   const where = thread ? here?.runner_id : codes ? coder?.id : undefined, there = work.coders.find((c) => c.id === where)
@@ -259,6 +276,7 @@ function useAskComposer({
   const expired = (reply?: Sent) => reply?.at !== undefined && reply.at <= Date.now() - WORDS_MAX_AGE_MS
   const discard = () => edit(draft.earlier ? { earlier: undefined } : { text: "" })
   const send = async (held = waits, retry = false) => {
+    if (waiting) return
     if (expired(draft.sent) || (retry && expired(draft.earlier))) return client.words.expireReply("ask:" + place)
     const earlier = expired(draft.earlier) ? undefined : draft.earlier
     const words = earlier?.text ?? text.trim()
@@ -310,9 +328,9 @@ function useAskComposer({
 
   const gone = thread ? agentOf(work, here?.agent) : undefined
   return {
-    work, run, features, draft, sending: sending || Boolean(draft.earlier), area, text, ready, attach, no, waits, send, gone, here,
+    work, run, features, draft, sending: sending || Boolean(draft.earlier), area, text, local, waiting, ready: ready && !waiting, attach, no, waits, send, gone, here,
     unconfirmed: draft.earlier || (personal && draft.sent?.type === "thread.say"), retryable, discard,
-    edit, pick, into, on, shown, guess, project, agent, issue, splits, codes, coder, cannot,
+    edit, pick, into, on, shown, guess, project, agent, issue, splits, codes, coder, cannot, devices,
     matches, choose, at, setAt, setMention,
   }
 }
@@ -323,13 +341,15 @@ function AskOptions({ props, composer, buttons }: {
   const { quiet, team, agent: given, extra, onNewProject, onProject, onAddDevice } = props
   const {
     work, features, draft, area, text, attach, edit, pick, into, on, shown, guess,
-    project, agent, issue, splits, codes, coder, cannot,
+    project, agent, issue, splits, codes, coder, cannot, devices,
   } = composer
+  const client = useContext(CodeHere)
+  const actions = useActions(client)
   return (
     <div className={cn("flex flex-wrap items-center gap-1 px-2 pb-2", quiet && !text && draft.project === undefined && !draft.agent && "hidden group-focus-within/ask:flex")}>
       {attach.button}
       {!given && (
-        <Pick label="Who takes it" value={splits ? "" : agent?.id} choices={[...(team && work.plans ? [{ value: "", label: "A team", icon: <Users className="size-4" />, hint: "Splits it into tasks" }] : []), ...agentChoices(work, false, project?.id)]} onPick={(id) => pick(id ? { agent: id } : { agent: undefined, issue: undefined }, id === (splits ? "" : agent?.id))}>
+        <Pick label="Who takes it" value={splits ? "" : agent?.id} choices={[...(team && work.plans && !work.subscription ? [{ value: "", label: "A team", icon: <Users className="size-4" />, hint: "Splits it into tasks" }] : []), ...agentChoices(work, false, project?.id)]} onPick={(id) => pick(id ? { agent: id } : { agent: undefined, issue: undefined }, id === (splits ? "" : agent?.id))}>
           <Button variant="ghost" size="xs" className="rounded-full pl-1 font-normal">{splits ? <><Users className="ml-1" /> A team</> : <><Face agent={agent} size={16} /> {agent?.name}</>}</Button>
         </Pick>
       )}
@@ -337,8 +357,8 @@ function AskOptions({ props, composer, buttons }: {
         <Button variant="ghost" size="xs" className={cn("rounded-full font-normal", !project && "text-muted-foreground")}><Folder /> {project?.name ?? "Project"}</Button>
       </Pick>
       {extra?.(project)}
-      {codes && work.coders.length > 0 && (
-        <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={work.coders.map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
+      {codes && devices.length > 0 && (
+        <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={devices.map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
           <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" title={coder?.name} aria-label={coder && "Runs on " + coder.name + (coder.online ? "" : ", offline")}>
             {coder?.kind === "cloud" ? <Cloud /> : <Monitor />} <span className="truncate">{coder?.name ?? "Choose a computer"}</span>{coder && !coder.online && <span className="text-muted-foreground">Offline</span>}
           </Button>
@@ -348,6 +368,7 @@ function AskOptions({ props, composer, buttons }: {
       {cannot && !work.loading && (
         <span className="flex items-center gap-1 px-1 text-small text-muted-foreground">
           {cannot}
+          {cannot === OPEN_FOLDER && client.connected?.() !== false && <Button variant="outline" size="xs" disabled={actions.pending("choose")} onClick={() => void actions.run("choose", { type: "chooseFolder" })}>Open folder on this Mac</Button>}
           {cannot === NO_CODER && onAddDevice && features.includes("devices.link") && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
         </span>
       )}
@@ -361,6 +382,66 @@ function AskOptions({ props, composer, buttons }: {
       {team && <span className="-mr-0.5 ml-auto flex items-center gap-1.5">{buttons}</span>}
     </div>
   )
+}
+
+function WaitingMessages({ client, task, thread, blocked, policy }: { policy?: Thread["retryPolicy"]; client: CodeClient; task: CodeThread; thread: string; blocked: boolean }) {
+  const offline = useCode(client, (state) => state.offline)
+  const run = useRun()
+  const actions = useActions(client)
+  const queue = task.queue!
+  const models = useCode(client, (state) => state.models)
+  const [choice, choose] = useState("")
+  const required = policy?.model
+  const previous = required ?? task.model
+  const missing = Boolean(previous && models?.length && !models.some((one) => one.id === previous))
+  const options = models?.filter((one) => one.id.length <= 80 && (!policy?.effort || one.efforts.includes(policy.effort)))
+  const model = missing && !required ? options?.find((one) => one.id === choice)?.id : undefined
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const key = task.id + ":discard"
+  const pending = busy || actions.pending(key) || offline
+  const retry = async () => {
+    if (blocked || pending || (missing && !model)) return
+    setBusy(true)
+    setError("")
+    try {
+      const ids = JSON.stringify(queue.map(({ turnId, reviewTurn }) => reviewTurn ?? turnId))
+      const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ids))
+      const now = client.getSnapshot().threads.find((t) => t.id === task.id && t.core === thread)
+      if (!now || isActive(now) || client.getSnapshot().offline || now.model !== task.model ||
+          JSON.stringify(client.getSnapshot().models) !== JSON.stringify(models) || JSON.stringify(now.queue) !== JSON.stringify(queue))
+        return setError("The waiting messages changed. Check them again.")
+      const review = Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, "0")).join("")
+      await run({ type: "thread.retry", thread, review, ...(model && { model }) }, setError)
+    } catch {
+      setError("Couldn’t confirm the retry. Check the task before trying again.")
+    } finally { setBusy(false) }
+  }
+  return <section aria-label="Waiting messages" className="mb-2 max-h-48 shrink-0 overflow-y-auto rounded-xl border bg-card px-3 py-2 text-small">
+    <p className="font-medium">Waiting on this Mac</p>
+    <p className="text-muted-foreground">Retry these messages or discard them before replying. Your draft stays here.</p>
+    <ol className="my-1 divide-y">
+      {queue.map(({ turnId, text }) => <li key={turnId} className="flex items-start gap-2 py-1">
+        <span className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">{text}</span>
+        <Button variant="ghost" size="xs" disabled={pending}
+          onClick={() => void actions.run(key, { type: "unqueue", threadId: task.id, turnId })}>Discard</Button>
+      </li>)}
+    </ol>
+    {required ? <p className="mb-2 wrap-anywhere text-muted-foreground">
+      {missing ? "This task requires " + required + ". Retry when it’s available on this Mac." : "Required model: " + required}
+    </p> : missing && <label className="mb-2 flex flex-wrap items-center gap-2 text-small">
+      <span className="min-w-0 wrap-anywhere">{previous} is unavailable. {options?.length ? "Choose a model for this task." : "No available model fits this task’s settings."}</span>
+      {Boolean(options?.length) && <select aria-label="Model for retry" value={model ?? ""} disabled={pending || blocked}
+        className="min-w-0 max-w-full rounded-md border bg-card px-2 py-1" onChange={(event) => choose(event.target.value)}>
+        <option value="" disabled>Choose a model</option>
+        {options?.map((one) => <option key={one.id} value={one.id}>{one.name || one.id}</option>)}
+      </select>}
+    </label>}
+    <Button variant="primary" size="sm" disabled={blocked || pending || (missing && !model)} onClick={() => void retry()}>
+      {queue.length === 1 ? "Retry this message" : "Retry all " + queue.length + " messages"}
+    </Button>
+    {(error || actions.error(key)) && <p role="alert" className="mt-1 text-destructive">{error || actions.error(key)}</p>}
+  </section>
 }
 
 /** The one composer. It starts a question, an email or a coding task, and carries on a conversation. */
@@ -380,12 +461,12 @@ export function Ask(props: AskProps) {
   const buttons = <>
     {thread && extra?.()}
     {!silent && <TalkButton />}
-    {bar && running && ready && !draft.sent && <Button variant="ghost" size="sm" className="rounded-full px-2.5 text-small font-normal" title={(waits ? "Send to the work that is going" : "Send once this work is done") + " (⌥↩)"} disabled={sending || attach.adding || Boolean(no) || work.offline} onClick={() => void send(!waits)}>{waits ? "Send now" : "When done"}</Button>}
+    {bar && running && ready && !draft.sent && <Button variant="ghost" size="sm" className="rounded-full px-2.5 text-small font-normal" title={(waits ? "Send to the work that is going" : "Send once this work is done") + " (⌥↩)"} disabled={sending || attach.adding || Boolean(no || cannot) || work.offline} onClick={() => void send(!waits)}>{waits ? "Send now" : "When done"}</Button>}
     {bar && running && ready && onStop && <Button size="icon-sm" variant="ghost" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>}
     {/* It takes the place of Send as his words leave, so the second click of a double one doesn't stop what he just wrote to. */}
     {running && !ready && onStop
       ? <Button variant="primary" size="icon-sm" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={(e) => { if (e.detail < 2) onStop() }} className="rounded-full"><Square className="size-3! fill-current" /></Button>
-      : waits && ready ? <Button variant="primary" size="sm" title="Send once this work is done (↩)" disabled={sending || attach.adding || Boolean(no) || work.offline} onClick={() => void send()} className="rounded-full text-small"><Clock /> When done</Button>
+      : waits && ready ? <Button variant="primary" size="sm" title="Send once this work is done (↩)" disabled={sending || attach.adding || Boolean(no || cannot) || work.offline} onClick={() => void send()} className="rounded-full text-small"><Clock /> When done</Button>
       : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!ready || sending || attach.adding || work.offline || Boolean(codes && !coder || cannot || no)} onClick={() => void send()} className="rounded-full"><ArrowUp /></Button>}
   </>
 
@@ -400,9 +481,13 @@ export function Ask(props: AskProps) {
         </div>
         {draft.earlier && <p className="max-h-20 overflow-y-auto whitespace-pre-wrap wrap-anywhere">{draft.earlier.text}</p>}
       </div>}
+      {thread && composer.waiting && <WaitingMessages policy={here?.retryPolicy}
+        key={JSON.stringify([composer.waiting.id, composer.waiting.model, composer.waiting.queue?.map((one) => one.reviewTurn ?? one.turnId), here?.retryPolicy])} client={composer.local} task={composer.waiting} thread={thread}
+        blocked={Boolean(cannot || work.offline || work.loading || work.syncing || running || sending || here?.state === "needs_you" || here?.state === "queued")} />}
       {sending && draft.going?.files && <Going files={draft.going.files} />}
       <div data-box {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", Boolean(bar) && "flex min-h-0 flex-col overflow-y-auto [&>ul]:min-h-16", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
         {attach.list}
+        {thread && cannot && <p role="status" className="px-4 pt-2 text-small text-muted-foreground">{cannot}</p>}
         {no && <p role="status" className="px-4 pt-2 text-small text-coral">{no}</p>}
         <div className={cn("flex gap-1.5 py-1.5 pr-1.5 pl-4", bar ? "min-h-11 flex-col" : "items-end")}>
           <textarea

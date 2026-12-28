@@ -53,8 +53,10 @@ export async function run({ createSession, checkState }) {
       const details = page.getByRole("region", { name: "Contact details" })
       await details.getByRole("region", { name: "Coming up" }).waitFor()
       await session.waitForContactMail("events@acme.co")
-    } else if (label === "Bots") await page.getByText("New bot").first().waitFor({ state: "visible" })
-    else if (label === "Notes") await page.getByRole("tab", { name: "Notes" }).waitFor({ state: "visible" })
+    } else if (label === "Create" || label === "Bots") {
+      await page.getByRole("main").getByRole("heading", { name: "Use your ChatGPT plan" }).waitFor()
+      assert.equal(await page.getByRole("button", { name: "New bot" }).count(), 0)
+    } else if (label === "Notes") await page.getByRole("tab", { name: "Notes" }).waitFor({ state: "visible" })
     await checkState(session, `light-${attr}`, { expectArea: attr })
   }
 

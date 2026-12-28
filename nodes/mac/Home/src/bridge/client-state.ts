@@ -76,7 +76,7 @@ export const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetai
 
 export interface RemyState {
   homeGeneration: number
-  loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean; activity: boolean; tasks: boolean }
+  loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean; activity: boolean; tasks: boolean; usage: boolean }
   apps: ConnectedApp[]
   connectingApps: Record<string, Attempt>
   removing: string[]
@@ -186,7 +186,7 @@ export interface RemyState {
 
 export const initial: RemyState = {
   homeGeneration: 0,
-  loaded: { history: false, memory: false, node: false, apps: false, feed: false, place: false, activity: false, tasks: false },
+  loaded: { history: false, memory: false, node: false, apps: false, feed: false, place: false, activity: false, tasks: false, usage: false },
   apps: [],
   connectingApps: {},
   removing: [],
@@ -386,7 +386,7 @@ export function clearedHomePatch(state: RemyState): Partial<RemyState> {
     feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], answers: {}, updates: [], partial: [], reading: [], feedCurrent: false, mutes: [], taught: [], replyEdits: {}, replyBases: {}, newerMail: {}, unavailableFeedDetails: {},
     hosted: null, deviceCode: null, deviceStates: {}, features: state.features.filter((type) => type !== "devices.link" && type !== "device.nickname" && type !== "hosted.settings"),
     did: null, activity: [], suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
-    loaded: { ...state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false, activity: false },
+    loaded: { ...state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false, activity: false, usage: false },
   }
 }
 

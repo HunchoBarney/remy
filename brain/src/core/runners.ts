@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CoreOutbound, PullRequest, Run, Runner, RunnerInbound, RunnerOutbound, RunnerReport, Workspace } from "../core-contract.ts";
+import type { CoreOutbound, PullRequest, Run, Runner, RunnerCommand, RunnerInbound, RunnerOutbound, RunnerReport, Workspace } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import type { Agents } from "./agents.ts";
 import { completedCheckout, unavailable } from "./plan-checkout.ts";
@@ -19,7 +19,7 @@ const count = z.number().nonnegative();
 const on = z.literal(true);
 const reports = z.discriminatedUnion("type", [
   z.object({
-    type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional(), pin_refused: on.optional(),
+    type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional(), pin_refused: on.optional(), held: on.optional(),
     checkout: z.object({ folder: line, workspace: name, head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/).nullable() }).optional().catch(undefined),
   }),
   z.object({ type: z.literal("waiting"), reason: line.optional() }),
@@ -48,11 +48,12 @@ const inbound = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("runner.hello"), name: line, engines: z.array(line).max(20), parallel: z.number().int().min(1).max(64),
     folders: z.array(z.object({ folder: line, name: line, repo: line.optional(), branch: line.optional() })).max(200),
-    merges: on.optional(), pins: on.optional(),
+    merges: on.optional(), pins: on.optional(), receipts: on.optional(), queue_review: on.optional(), queue_continues: on.optional(),
+    codex: z.enum(["managed", "refused", "limited"]).optional(),
     files: on.optional(),
     runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
   }),
-  z.object({ type: z.literal("runner.accept"), command: name, waiting: line.optional(), error: line.optional() }),
+  z.object({ type: z.literal("runner.accept"), command: name, waiting: line.optional(), error: line.optional(), missed: on.optional() }),
   z.object({
     type: z.literal("runner.begin"), run: z.string().regex(/^run_[0-9a-f-]{36}$/), thread: z.string().regex(/^thr_[0-9a-f-]{36}$/), parent: name.optional(), title: line, reason: line.optional(),
     by: z.enum(["me", "agent"]).optional(), text: z.string().min(1).max(64_000).optional(), folder: line.optional(), access: z.enum(["read", "write"]).optional(),
@@ -96,15 +97,25 @@ interface Hub {
 export class Runners {
   /** The last command sent to each device on its present connection. */
   private readonly sent = new Map<string, number>();
+  private readonly checking = new Set<string>();
   /** Runs each device began while it was away and hasn't told us about yet, with their threads: nothing else starts there. */
   private readonly began = new Map<string, Map<string, string>>();
   private readonly fetches = new Map<string, { runner: string; done(part: Part): void }>();
 
   constructor(private readonly hub: Hub) {}
 
+  checkingAccess(runner: string): boolean {
+    return this.checking.has(runner);
+  }
+
   /** After a restart: a device whose socket is gone is offline, and one still connected says what it holds. */
   restore(): void {
     const online = new Set(this.hub.devices.online());
+    const remembered = this.devices().filter((runner) => runner.codex);
+    for (const runner of remembered) if (online.has(runner.id)) this.checking.add(runner.id);
+    if (remembered.length) this.hub.change(() => {
+      for (const runner of remembered) this.hub.store.set("runner", runner, { codex: undefined });
+    });
     for (const { id } of this.devices()) if (online.has(id)) this.hub.devices.send(id, { type: "runner.ask" }); else this.gone(id);
   }
 
@@ -145,12 +156,29 @@ export class Runners {
     }
   }
 
-  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs }: Extract<Sent, { type: "runner.hello" }>): void {
+  private delivery(command: RunnerCommand): RunnerCommand {
+    const { work, store } = this.hub;
+    if (command.op !== "start" || !store.get("run", command.run)?.retry) return command;
+    const reviewed = work.reviews.get(command.run);
+    work.reviews.delete(command.run);
+    return { ...command, review: reviewed?.review ?? "expired", ...(reviewed?.model && { model: reviewed.model }), ...(reviewed?.piece && { resume_piece: true }) };
+  }
+
+  private expireReviews(runner: string): void {
+    const { reviews, reviewers } = this.hub.work;
+    reviewers.delete(runner);
+    for (const [run, pending] of reviews) if (pending.runner === runner) reviews.delete(run);
+  }
+
+  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs, codex, receipts, queue_review, queue_continues }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
+    if (!queue_continues || !queue_review || kind !== "mac" || codex !== "managed" || !engines.includes("codex") || !this.sent.has(runner)) this.expireReviews(runner);
+    const rechecking = this.checking.delete(runner);
+    if (kind === "mac" && queue_review) this.hub.work.reviewers.add(runner);
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
     this.hub.change((work) => {
-      const about = { kind, name, engines, parallel, folders, pins: kind === "mac" ? pins : undefined, merges: kind === "mac" ? merges : undefined, files, online: true, seen_at: store.now };
+      const about = { kind, name, engines, parallel, folders, pins: kind === "mac" ? pins : undefined, merges: kind === "mac" ? merges : undefined, files, online: true, seen_at: store.now, codex: kind === "mac" && engines.includes("codex") ? codex : undefined };
       const known = store.get("runner", runner);
       if (known) store.set("runner", known, about);
       else store.add("runner", { id: runner, ...about });
@@ -166,8 +194,22 @@ export class Runners {
             continue;
           }
         }
+        if (!run.merge && !run.stopping && work.blocked(run)) {
+          const check = receipts && kind === "mac" && held.has(run.id);
+          const orders = store.ordersFor(run.id);
+          if (orders.some((order) =>
+            order.op === "start" || order.op === "message" && !check || order.op === "answer" && ("answers" in order || order.yes))) {
+            work.stopRuns([run.id]);
+            continue;
+          }
+          if (check) for (const order of orders) if (order.op === "message") store.receiptOnly(order);
+        }
         if (held.has(run.id)) {
           if (run.lost) store.set("run", run, { lost: undefined });
+          continue;
+        }
+        if (start && run.retry && !queue_review) {
+          work.moveRun(run.id, "failed", { reason: "Update Remy on the Mac and review the waiting messages again." });
           continue;
         }
         if (start) {
@@ -188,7 +230,14 @@ export class Runners {
     });
     const orders = store.orders(runner);
     this.sent.set(runner, orders.at(-1)?.n ?? 0);
-    devices.send(runner, { type: "runner.ready", runner, commands: orders.map(({ command }) => command), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])), live: true });
+    const questions: { run: string; command: string }[] = [];
+    const commands = orders.flatMap(({ command }) => {
+      if (command.op !== "receipt") return [this.delivery(command)];
+      if (receipts && kind === "mac") questions.push({ run: command.run, command: command.command });
+      return [];
+    });
+    devices.send(runner, { type: "runner.ready", runner, commands, ...(questions.length && { receipts: questions }), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])), live: true });
+    if (rechecking) this.hub.agents?.tick();
   }
 
   /** Nothing more comes of a run, so he keeps what it had written of its last message. */
@@ -201,18 +250,21 @@ export class Runners {
   /** A device's connection ended. Its work goes on there, so its runs keep their state and are marked `lost`. */
   gone(runner: string): void {
     const { store } = this.hub;
+    this.expireReviews(runner);
+    const rechecking = this.checking.delete(runner);
     this.sent.delete(runner);
     this.began.delete(runner);
     for (const fetch of this.fetches.values()) if (fetch.runner === runner) fetch.done({ error: "That device went offline." });
     const known = store.get("runner", runner);
     if (!known?.online) return;
     this.hub.change((work) => {
-      store.set("runner", known, { online: false, seen_at: store.now });
+      store.set("runner", known, { online: false, seen_at: store.now, codex: undefined });
       for (const run of work.activeRuns()) if (run.runner === runner && run.sent && !run.lost) {
         store.setBody(wordsOf(run.id), this.hub.unfinished(run.id) ?? "");
         store.set("run", run, { lost: true });
       }
     });
+    if (rechecking) this.hub.agents?.tick();
   }
 
   /** A computer joined that only runs work. False when it was known already. */
@@ -239,7 +291,7 @@ export class Runners {
     });
   }
 
-  private accept(runner: string, { command: id, waiting, error }: Extract<Sent, { type: "runner.accept" }>): void {
+  private accept(runner: string, { command: id, waiting, error, missed }: Extract<Sent, { type: "runner.accept" }>): void {
     const { store } = this.hub;
     this.hub.change((work) => {
       const kind = store.get("runner", runner)?.kind;
@@ -247,15 +299,16 @@ export class Runners {
       const command = store.accepted(runner, id, retryRemoval);
       const run = command && store.get("run", command.run);
       if (!run) return;
+      const told = (command.op === "message" || command.op === "receipt") && command.instruction;
       if (error === undefined) {
         if (command.op === "start" && waiting && run.state === "queued") store.set("run", run, { reason: waiting });
-        if (command.op === "message" && command.instruction) work.told(run, command.instruction);
+        if (told) work.told(run, told);
         return;
       }
-      if (command.op === "message" && command.instruction) work.missed(run, command.instruction, error);
+      if (told) work.missed(run, told, error);
       else if (command.op === "start" || command.op === "merge") work.moveRun(run.id, "failed", { reason: error });
       else if (command.op === "stop") store.set("run", run, { reason: error });
-      else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { agent: run.agent, text: command.text, runner, owed: [id] });
+      else if (command.op === "message" && !missed && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { agent: run.agent, text: command.text, runner, owed: [id] });
       else store.append(run.thread, { type: "step", step: id, title: "That didn't reach the work in progress.", state: "failed", detail: error }, run.id);
     });
   }
@@ -342,7 +395,7 @@ export class Runners {
     if (!isActive(run) && !["result", "workspace", "usage"].includes(report.type)) return;
     switch (report.type) {
       case "state":
-        if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
+        if (run.state === "queued" && report.state !== "stopped" && !(report.state === "failed" && report.held)) work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
         if (report.state === "failed" && report.pin_refused && !run.merge && store.need("thread", run.thread).pin?.runner === run.runner) {
           store.set("run", store.need("run", run.id), { pin_refused: true });
         }
@@ -355,7 +408,7 @@ export class Runners {
         }
         // He stopped it on that device, so what he queued behind it doesn't start either.
         if (report.state === "stopped" && !run.stopping && !report.cut && !run.merge) work.stopRuns(work.activeRuns(run.thread).flatMap((next) => (next.state === "queued" && !next.sent ? [next.id] : [])));
-        if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason, cut: report.state === "stopped" && !run.stopping ? report.cut : undefined });
+        if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason, held: report.held, cut: report.state === "stopped" && !run.stopping ? report.cut : undefined });
         return;
       case "waiting":
         if (run.state === "queued" && run.reason !== report.reason) store.set("run", run, { reason: report.reason });
@@ -411,6 +464,11 @@ export class Runners {
   /** Why `run` may not be handed over, going by the schedules switch, its bot and his yes as they are now. */
   private barred(run: Run): { off?: true; wait: string; ask?: boolean } | undefined {
     if (this.hub.store.need("thread", run.thread).pin?.refused) return { off: true, wait: "This wasn't sent. Retry the task in the plan, then resend this message in the new thread." };
+    if (run.runner && this.checking.has(run.runner)) return { wait: "Checking ChatGPT access on your Mac." };
+    const device = run.runner && this.hub.store.get("runner", run.runner);
+    if (this.hub.work.billing && device && device.kind === "mac" && !device.online) return { wait: `Waiting for ${device.name} to come online.` };
+    const problem = this.hub.work.blocked(run);
+    if (problem) return { off: true, wait: problem };
     if (run.scheduled && !this.hub.agents!.schedules) return { off: true, wait: "Bot schedules are off, so this didn't start." };
     const agent = this.hub.store.need("agent", run.agent);
     if (agent.paused) return { wait: `${agent.name} is paused.` };
@@ -460,7 +518,7 @@ export class Runners {
     for (const [runner, last] of this.sent) {
       for (const { n, command } of store.orders(runner, last)) {
         // Its next connection starts with a hello, which says again what it needs.
-        if (!devices.send(runner, { type: "runner.command", command })) { this.sent.delete(runner); break; }
+        if (!devices.send(runner, command.op === "receipt" ? { type: "runner.ask" } : { type: "runner.command", command: this.delivery(command) })) { this.sent.delete(runner); break; }
         this.sent.set(runner, n);
       }
     }

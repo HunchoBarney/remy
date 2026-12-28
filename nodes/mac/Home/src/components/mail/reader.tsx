@@ -189,6 +189,11 @@ function Conversation({ thread, row, drafting, asks }: { thread: MailThread; row
   const account = accounts.find((one) => one.key === thread.account)
   const labels = (row?.labels ?? thread.labels).flatMap((id) => account?.labels.find((label) => label.id === id && label.kind === "user") ?? [])
   const offered = offers.filter((offer) => { const of = conversationOf(desk, offer); return of && mailKey(of) === key })
+  const suggestions = messages.length > 0 && offered.length > 0 && (
+    <div className={cn("mt-2 flex flex-wrap gap-1.5", composer && "px-6")}>
+      {offered.map((offer) => <Button key={offer.id} data-morph={morphId({ kind: "suggestion", id: offer.id })} size="xs" variant="pill" className="rounded-full px-2.5" title={offer.title} onClick={() => openDetail({ kind: "suggestion", id: offer.id })}>{offer.mail_actions?.[0]?.label ?? offer.offer?.label ?? offer.title}</Button>)}
+    </div>
+  )
   const close = () => {
     if (composer) desk.close(composer.key)
     if (!messages.length) desk.go(undefined)
@@ -208,7 +213,7 @@ function Conversation({ thread, row, drafting, asks }: { thread: MailThread; row
             ))}
           </p>
         )}
-        {messages.length > 0 && offered.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{offered.map((offer) => <Button key={offer.id} data-morph={morphId({ kind: "suggestion", id: offer.id })} size="xs" variant="pill" className="rounded-full px-2.5" title={offer.title} onClick={() => openDetail({ kind: "suggestion", id: offer.id })}>{offer.mail_actions?.[0]?.label ?? offer.offer?.label ?? offer.title}</Button>)}</div>}
+        {!composer && suggestions}
       </div>
       {messages.length > 0 && <Remy asks={asks} />}
       <div className="mt-1 px-3">
@@ -225,6 +230,7 @@ function Conversation({ thread, row, drafting, asks }: { thread: MailThread; row
         ))}
       </div>
       {composer && <div className="mt-3 px-5"><Writer key={composer.key} composer={composer} thread={thread} onClose={close} /></div>}
+      {composer && suggestions}
     </div>
   )
 }

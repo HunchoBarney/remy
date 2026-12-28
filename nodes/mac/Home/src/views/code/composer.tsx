@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef } from "react"
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { ArrowUp, ShieldQuestion, Square, X } from "lucide-react"
 import type { CodeClient, CodeCommand, CodeQuestion, CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
@@ -93,9 +93,9 @@ function Queue({ client, thread }: { client: CodeClient; thread: CodeThread }) {
   const offline = useOffline(client)
   const actions = useActions(client)
   if (!thread.queue?.length) return null
-  const held = isHeld(thread)
+  const held = isHeld(thread) || Boolean(thread.core && !isActive(thread))
   return <>
-    {held && <p className="mb-1 text-small text-muted-foreground">Waiting messages go after your next one</p>}
+    {held && <p className="mb-1 text-small text-muted-foreground">{thread.core ? "Open the conversation in Create to retry these messages, or remove them here." : "Waiting messages go after your next one"}</p>}
     <ul className="mb-2 max-h-24 overflow-y-auto" aria-label="Queued messages">
       {thread.queue.map(({ turnId, text }) => {
         const key = `${thread.id}:queue:${turnId}`
@@ -117,7 +117,9 @@ function Queue({ client, thread }: { client: CodeClient; thread: CodeThread }) {
 export function Composer({ client, threadId, focus }: { client: CodeClient; threadId: string; focus?: boolean }) {
   const thread = useThread(client, threadId)
   const codex = useCode(client, s => s.codex)
-  const model = useCode(client, s => s.models?.find(m => m.id === thread?.model)?.name)
+  const models = useCode(client, s => s.models)
+  const model = models?.find(m => m.id === thread?.model)?.name
+  const [choice, choose] = useState<{ thread: string; turn?: string; model: string }>()
   const offline = useOffline(client)
   const actions = useActions(client)
   const draft = `thread:${threadId}`
@@ -137,13 +139,19 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
   const started = active && thread.status !== "starting" && !thread.waitingFor
   const key = `${threadId}:message`, stopKey = `${threadId}:stop`
   const stopping = thread.status === "stopping" || (active && actions.pending(stopKey))
-  const ready = !offline && takesMessages(codex) && !stopping && !thread.workspaceMissing && !actions.pending(key)
+  const missing = !active && !thread.readOnly && thread.model && models?.length && !model
+  const selected = choice?.thread === threadId && choice.turn === thread.turnId && models?.some((m) => m.id === choice.model) ? choice.model : undefined
+  const waiting = Boolean(thread.core && !active && thread.queue?.length)
+  const ready = !waiting && (!missing || Boolean(selected)) && !offline && takesMessages(codex) && !stopping && !thread.workspaceMissing && !actions.pending(key)
   const send = (delivery: "steer" | "queue") => {
     if (!ready || actions.pending(key)) return
     const drafts = draftsFor(client)
     const taken = drafts.take(draft)
     if (!taken) return
-    void actions.run(key, { type: "message", threadId, text: taken, delivery }).then(done => done ? drafts.sent(draft, taken) : drafts.restore(draft, taken))
+    const command: CodeCommand = missing && selected
+      ? { type: "send", folderId: thread.folderId, threadId, text: taken, model: selected }
+      : { type: "message", threadId, text: taken, delivery }
+    void actions.run(key, command).then(done => done ? drafts.sent(draft, taken) : drafts.restore(draft, taken))
   }
   // The Mac lists no message that waits after a failure until Remy opens again, so with nothing running his next one goes first.
   const queued = Boolean(thread.queue?.length)
@@ -154,6 +162,13 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
       <Offline client={client} />
       <NeedsYou client={client} threadId={threadId} />
       <Queue client={client} thread={thread} />
+      {Boolean(missing) && !waiting && <label className="mb-2 flex flex-wrap items-center gap-2 text-small">
+        {queued ? "Queue paused. Choose a model and send a follow-up first." : "The previous model is unavailable. Choose another to continue."}
+        <select aria-label="Model for next message" value={selected ?? ""} className="max-w-full rounded-md border bg-card px-2 py-1" onChange={(e) => choose({ thread: threadId, turn: thread.turnId, model: e.target.value })}>
+          <option value="" disabled>Choose a model</option>
+          {models?.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+        </select>
+      </label>}
       {error && <p role="alert" className="mb-2 max-h-16 overflow-y-auto wrap-anywhere text-destructive">{error}</p>}
       {thread.readOnly ? <p className="text-small text-muted-foreground">From an earlier version of Remy. Start a new task to continue.</p> :
         <textarea aria-label="Message" className="code-input" rows={2} value={text}

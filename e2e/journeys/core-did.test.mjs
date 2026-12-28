@@ -38,13 +38,15 @@ before(async () => {
   runner.hello()
   me = await person(rig, { width: 1440, height: 900 })
   project = (await change({ op: "project.create", project: { name: "Notes app", prefix: "NAPP", repos: [{ repo: "acme/notes-api" }] } })).made
+  runner.folders.push({ folder: "notes-api", name: "notes-api", repo: "acme/notes-api" })
+  runner.hello()
   mac = await until("no computer", async () => (await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "runner" } })).changes.find(({ object }) => object.kind === "mac")?.object.id)
 })
 after(async () => { await me?.close(); await rig?.stop() })
 
 test("a bot that waits for his OK needs him, and isn't counted as working", async () => {
   const count = me.page.getByRole("button", { name: /^\d+ (working|queued)$/ })
-  const agent = (await change({ op: "agent.create", agent: { name: "Morning list", instructions: "Say what is due.", ask_always: true } })).made
+  const agent = (await change({ op: "agent.create", agent: { name: "Morning list", project, runner: mac, tools: ["code"], instructions: "Say what is due.", ask_always: true } })).made
   await change({ op: "thread.create", agent, text: "What is due today?" })
   await me.go("Bots")
   const row = me.page.getByRole("main").getByRole("button", { name: /What is due today\?/ })
@@ -54,6 +56,9 @@ test("a bot that waits for his OK needs him, and isn't counted as working", asyn
   const asked = await until("he was never asked", async () => (await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "request" } })).changes.find(({ object }) => object.state === "open" && object.title.includes("Morning list"))?.object)
   await change({ op: "request.answer", request: asked.id, yes: true })
   await row.getByLabel("Needs you").waitFor({ state: "detached" })
+  const approved = await until("approval didn't start the Mac", () => runner.started.find(({ text }) => text === "What is due today?"))
+  report(approved.run, state("done"))
+  await change({ op: "agent.update", agent, set: { paused: true } })
 })
 
 test("an issue he hands over in Code comes back to Home ready for him, and opens from there", async () => {
@@ -67,7 +72,7 @@ test("an issue he hands over in Code comes back to Home ready for him, and opens
   await page.keyboard.press("Escape")
   await page.getByRole("option", { name: title }).click()
   await card.getByRole("button", { name: "Start with Remy" }).click()
-  const started = await until("the computer never got it", () => runner.started.at(-1))
+  const started = await until("the computer never got it", () => runner.started.find((one) => one.title === title))
   report(started.run, { type: "message", text: "ZEBRA: titles that are only spaces are skipped." }, state("done"))
   await card.getByRole("button", { name: "Close" }).click()
 
@@ -96,8 +101,10 @@ test("what happens while Home is open appears there, once each", async () => {
   await did().getByText("Opened a pull request in Notes app").waitFor({ state: "detached" })
   assert.equal((await rows(did())).filter((row) => row.includes("Add an export button")).length, 1)
 
-  const bot = (await change({ op: "agent.create", agent: { name: "Week planner", instructions: "Plan the day" } })).made
+  const bot = (await change({ op: "agent.create", agent: { name: "Week planner", project, runner: mac, tools: ["code"], instructions: "Plan the day" } })).made
   await change({ op: "thread.create", agent: bot, text: "Plan tomorrow ZEBRA" })
+  const plan = await until("the Mac never got the bot task", () => runner.started.find(({ text }) => text === "Plan tomorrow ZEBRA"))
+  report(plan.run, state("done"))
   await did().getByText("Week planner finished its run").waitFor()
 
   const going = await task("Tidy the settings")

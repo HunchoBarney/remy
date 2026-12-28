@@ -30,16 +30,22 @@ public struct HelperAuth: Sendable, Equatable {
     public let state: State
     /// A display label, never a token or an id usable elsewhere.
     public let account: String?
+    let disconnectRequired: Bool
+    let planUnavailable: Bool
 
     init?(_ value: JSON?) {
         guard let value, let state = value["state"]?.string.flatMap(State.init(rawValue:)) else { return nil }
         self.state = state
         account = value["account"]?.string
+        disconnectRequired = value["disconnectRequired"]?.bool == true
+        planUnavailable = value["planUnavailable"]?.bool == true
     }
 
     public init(state: State, account: String? = nil) {
         self.state = state
         self.account = account
+        disconnectRequired = false
+        planUnavailable = false
     }
 
     public var engine: EngineState {
