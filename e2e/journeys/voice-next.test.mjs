@@ -204,4 +204,60 @@ test("a talk that starts as the window opens doesn't go on in the last one", asy
   }
 })
 
+for (const delayed of [false, true]) for (const modifier of ["", "Meta", "Control"]) {
+  test(`holding ${modifier ? modifier + "+" : ""}Enter on Close never runs a Search command (${delayed ? "delayed" : "immediate"} standby)`, async (t) => {
+    const { page } = me
+    const { keyboard } = page
+    const input = page.getByPlaceholder("Search or ask Remy")
+    t.after(async () => {
+      if (await input.isVisible()) await keyboard.press("Escape")
+      await input.waitFor({ state: "detached" })
+      rig.mac.talk("standby")
+      await pill().waitFor({ state: "detached" })
+    })
+    const talk = page.getByRole("option", { name: "Talk to Remy", exact: true })
+    const selected = () => talk.getAttribute("aria-selected").then((value) => value === "true")
+    const close = page.getByRole("button", { name: "Close microphone" })
+    const from = rig.mac.pageFrames.length
+    const actions = () => rig.mac.pageFrames.slice(from).flatMap(({ to, message }) => {
+      if (to !== "mac") return []
+      if (message.type === "core.change") return [message.command.op]
+      return message.type.startsWith("voice.") ? [message.type] : []
+    })
+    rig.mac.talk("listening")
+    await pill().waitFor()
+    await keyboard.press("Meta+k")
+    await input.fill("Talk to Remy")
+    await until("Talk to Remy was not selected", selected)
+    await keyboard.press("Tab")
+    assert.ok(await close.evaluate((el) => document.activeElement === el))
+    const send = rig.mac.send.bind(rig.mac), held = []
+    if (delayed) rig.mac.send = (message) => message.type === "voice" && message.state === "standby" ? held.push(message) : send(message)
+    try {
+      if (modifier) await keyboard.down(modifier)
+      await keyboard.down("Enter")
+      if (delayed) await until("no stop to confirm", () => held.length)
+      else await close.waitFor({ state: "detached" })
+      assert.ok(await input.evaluate((el) => document.activeElement === el))
+      await keyboard.down("Enter")
+    } finally {
+      await keyboard.up("Enter")
+      if (modifier) await keyboard.up(modifier)
+      rig.mac.send = send
+      held.forEach(send)
+    }
+    await until("the microphone stayed open", async () => actions().length > 1 || !(await close.isVisible()))
+    assert.deepEqual(actions(), ["voice.stop"])
+    assert.equal(await input.inputValue(), "Talk to Remy")
+    await keyboard.press("ArrowDown")
+    await until("the next result was not selected", async () => !(await selected()))
+    await keyboard.press("ArrowUp")
+    await until("Talk to Remy was not selected again", selected)
+    await keyboard.press("Enter")
+    await input.waitFor({ state: "detached" })
+    await pill().waitFor()
+    assert.deepEqual(actions(), ["voice.stop", "voice.start"])
+  })
+}
+
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))
