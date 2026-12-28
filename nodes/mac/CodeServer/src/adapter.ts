@@ -592,15 +592,16 @@ export class Adapter extends TurnEngine {
     return confirm;
   }
 
-  private checkWaiting(task: Task, review?: () => string | undefined) {
+  private checkWaiting(task: Task, review?: (firstWaiting: boolean) => string | undefined) {
     const left = this.core?.left(task.threadId);
     const queue = nextQueued(task) && !left ? [] : task.queue ?? [];
     const turns = [...(left?.turns ?? []), ...queue];
     if (!review && !turns.length && !left?.words.length) return;
     const changed = "Messages are waiting. Open this conversation on its Mac to review, retry or discard them.";
     if (review && task.refused?.length) fail("stale", "The checkout changed. Discard the refused messages and retry the task from the plan.", { reason: "heldQueue" });
+    const firstWaiting = queue.some((one) => one.turnId === task.firstTurnId || one.from?.includes(task.firstTurnId));
     if (!review || !turns.length || (left && left.words.length !== left.turns.length) ||
-        createHash("sha256").update(JSON.stringify(turns.map(({ turnId }) => turnId))).digest("hex") !== review())
+        createHash("sha256").update(JSON.stringify(turns.map(({ turnId }) => turnId))).digest("hex") !== review(firstWaiting))
       fail("stale", review ? "The waiting messages changed. Review them again on this Mac." : changed, { reason: "heldQueue", detail: changed });
   }
 

@@ -340,6 +340,9 @@ extension HarnessSessions {
         snapshot.codex = next
         snapshot.disconnectRequired = auth.disconnectRequired ? true : nil
         snapshot.codexAccount = account
+        modelRead += 1
+        snapshot.models = nil
+        snapshot.defaultModel = nil
         publish()
         if auth.disconnectRequired { return }
         if auth.state == .connected, signingIn {
@@ -351,7 +354,12 @@ extension HarnessSessions {
 
     /// ChatGPT's list can be late or fail; an empty one is asked for again.
     func loadModels(on helper: CodeHelper, refresh: Bool = false) async {
-        guard refresh || snapshot.models?.isEmpty != false, let models = try? await helper.models(), helper === current else { return }
+        guard !closed, helper === current, snapshot.codex == .ready || snapshot.codex == .limit,
+              refresh || snapshot.models?.isEmpty != false else { return }
+        modelRead += 1
+        let read = modelRead
+        guard let models = try? await helper.models(), !closed, helper === current, read == modelRead,
+              snapshot.codex == .ready || snapshot.codex == .limit else { return }
         snapshot.models = models.models
         snapshot.defaultModel = models.defaultModel
         publish()

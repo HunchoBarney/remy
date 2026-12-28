@@ -446,7 +446,13 @@ export class CoreRuns {
           if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: prompt, ...choice }, spec, this.link.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
           else {
             const reviewing = run.review !== undefined || (!spec.prompt && !spec.files?.length);
-            const reviewed = () => this.mayGo(run) ? run.review : undefined;
+            const reviewed = (firstWaiting: boolean) => {
+              if (!this.mayGo(run)) return;
+              const first = this.runs.get(run.work)?.journal.saved.spec;
+              if (firstWaiting && (!first || first.context !== spec.context))
+                throw new ProtocolError("stale", "The original plan or task context changed. Review the task before starting new work.", { reason: "heldQueue" });
+              return run.review;
+            };
             const begun = await this.host.next(at!.threadId, { commandId, text: prompt, ...choice }, reviewing ? reviewed : undefined, run.resumePiece);
             run.review = undefined;
             begin(started, begun);

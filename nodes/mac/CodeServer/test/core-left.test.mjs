@@ -883,13 +883,13 @@ function checkedMac(mac) {
     await other.finished;
     assert.equal(mac.state.codexBlock, "limited");
   }
-  async function reconnect() {
-    gate.fresh = gate.cached = "m";
+  async function reconnect(model = "m") {
+    gate.fresh = gate.cached = model;
     assert.deepEqual((await mac.ask("auth.disconnect", {})).result, { state: "signedOut" });
     await adapter.auth.connect();
     account = PROVIDER.auth;
     finish({ phase: "succeeded", authorizationUrl: null });
-    await adapter.checkPlan(client, "m");
+    await adapter.checkPlan(client, model);
     assert.equal(mac.state.codexBlock, undefined);
   }
   return { actual, gate, otherLimit, reconnect };
@@ -1185,6 +1185,47 @@ for (const action of ["open", "close", "ordinary"]) {
       } else assert.equal(sent[0][0], "Do A.");
     }));
 }
+
+test("a reconnect changes the catalog, not the held turn or permission to send it", (t) =>
+  linkedReview(async ({ brain, project, mac, runner, gate, actual, folder, reconnect }) => {
+    const thread = brain.thread(project, "Begin.");
+    const [first] = brain.runs(thread);
+    assert.equal((await brain.ended(first.id)).state, "done");
+    const base = git(folder, "rev-parse", "HEAD");
+    const [{ threadId }] = mac.state.tasks;
+    gate.fresh = "different";
+    brain.change({ op: "thread.send", thread, text: "X" });
+    const held = brain.runs(thread).find((one) => one.id !== first.id);
+    assert.equal((await brain.ended(held.id)).state, "failed");
+    assert.deepEqual(await mac.waits(), ["X"]);
+    const review = reviewOn(mac, threadId);
+    const waiting = mac.state.task(threadId).queue[0].turnId;
+    const catalog = async () => {
+      const { models, defaultModel } = (await mac.ask("models.list", {})).result;
+      return [models.map(({ id }) => id), defaultModel];
+    };
+    assert.deepEqual(await catalog(), [["m"], "m"]);
+    const heard = brain.heard.length;
+    await reconnect("b");
+    await until(() => brain.heard.slice(heard).some((frame) => frame.type === "runner.hello" && frame.codex === "managed") && brain.get("runner", runner).codex === "managed");
+    assert.deepEqual(await catalog(), [["b"], "b"]);
+    assert.equal(mac.state.task(threadId).model, "m");
+    assert.equal(reviewOn(mac, threadId), review);
+    const before = mac.back.length, turns = mac.over.length;
+    const id = brain.change({ op: "thread.retry", thread, review }).made;
+    assert.equal((await brain.ended(id)).state, "failed");
+    assert.equal(mac.over.length, turns);
+    assert.ok(mac.back.length > before);
+    assert.equal(mac.back.at(-1), waiting);
+    assert.equal(reviewOn(mac, threadId), review);
+    assert.deepEqual(await mac.waits(), ["X"]);
+    assert.deepEqual(actual, [["Begin.", "m", base]]);
+    const explicit = brain.change({ op: "thread.retry", thread, review, model: "b" }).made;
+    assert.equal((await brain.ended(explicit)).state, "done");
+    assert.deepEqual(actual, [["Begin.", "m", base], ["X", "b", base]]);
+    assert.equal(brain.get("thread", thread).model, undefined);
+    t.diagnostic("Reconnected m to b, same held turn, no extra finish; dispatches " + JSON.stringify(actual));
+  }));
 
 test("a linked held message needs an explicit replacement model and a separate Retry", (t) =>
   linkedReview(async ({ brain, project, folder, mac, starts, gate, actual, restart }) => {

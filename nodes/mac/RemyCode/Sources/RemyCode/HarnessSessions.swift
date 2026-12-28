@@ -106,6 +106,7 @@ public actor HarnessSessions: CodeServing {
     private var attached: String?
     /// What he sent before Remy closed and the helper never answered, until there is a helper to send it to.
     var unsent: [HarnessStore.Start] = []
+    var modelRead = 0
     var authChanging = false
     var signingIn = false
     let signedInSink: AsyncStream<Void>.Continuation
@@ -681,6 +682,9 @@ public actor HarnessSessions: CodeServing {
     /// The agent never got this message, so it waits again and is no part of the conversation. The list may have it already.
     private func putBack(_ turn: String, _ text: String, on id: String) {
         guard var live = lives[id], live.turn != turn else { return }
+        if let current, live.turn == nil, thread(id)?.core != nil {
+            Task { await loadModels(on: current, refresh: true) }
+        }
         if let i = live.messages.firstIndex(where: { $0.turn == turn }) {
             guard thread(id)?.core != nil else { return }
             var waiting = live.messages.remove(at: i)
@@ -688,9 +692,6 @@ public actor HarnessSessions: CodeServing {
             live.messages.insert(waiting, at: 0)
             lives[id] = live
             return showQueue(id)
-        }
-        if let current, live.turn == nil, live.messages.isEmpty, thread(id)?.core != nil {
-            Task { await loadModels(on: current, refresh: true) }
         }
         let all = live.said.count
         // Others may have joined it while it waited for its place.

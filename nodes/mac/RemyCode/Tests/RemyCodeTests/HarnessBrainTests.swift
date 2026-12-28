@@ -46,7 +46,7 @@ private final class Link {
 }
 
 @MainActor
-@Test(arguments: ["reconnect", "repeat", "stale"])
+@Test(arguments: ["reconnect", "repeat", "stale", "stale across auth"])
 func aWaitingLinkedTaskKeepsItsModelWhileTheCatalogChanges(_ change: String) async throws {
     let trial = try HarnessTrial()
     defer { trial.remove() }
@@ -88,7 +88,14 @@ func aWaitingLinkedTaskKeepsItsModelWhileTheCatalogChanges(_ change: String) asy
         let next = await ids.next()
         let id = try #require(next)
         list("b")
-        await sessions.loadModels(on: current, refresh: true)
+        if change == "stale across auth" {
+            helper.event("auth", ["state": "signedOut"])
+            try await sessions.until { $0.codex == .signedOut && $0.defaultModel == nil }
+            helper.event("auth", ["state": "connected", "account": "Plus"])
+            try await sessions.until { $0.codex == .ready && $0.defaultModel == "b" }
+        } else {
+            await sessions.loadModels(on: current, refresh: true)
+        }
         helper.reply(id, ["models": [["id": "m", "name": "Old", "efforts": ["high"]]], "defaultModel": "m"])
         await old.value
     }
