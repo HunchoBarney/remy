@@ -39,8 +39,8 @@ function open(area: "code" | "bots", room?: string) {
     shown = { ...work, subscription: subscription([{ ...mac, codex }], true) }
     tell()
   })
-  const twoMacs = () => act(async () => {
-    const a = { ...mac, codex: "limited" as const }, b = { ...mac, id: "studio", codex: "managed" as const }
+  const twoMacs = (codex: "limited" | "refused" = "limited") => act(async () => {
+    const a = { ...mac, codex }, b = { ...mac, id: "studio", codex: "managed" as const }
     shown = { ...work, coders: coders([a, b]), subscription: subscription([a, b], true),
       projects: work.projects.map(p => ({ ...p, folders: [a, b].map(m => ({ runner: m.id, ...m.folders[0] })) })) }
     tell()
@@ -106,6 +106,29 @@ it("offers explicit sign-out without an account label even after interrupted sig
   await act(async () => view.push({ disconnectRequired: false }))
   await view.click("Connect ChatGPT")
   expect(view.asked().at(-1)).toEqual({ type: "connect" })
+  expect(run).not.toHaveBeenCalled()
+})
+
+it.each(["code", "bots"] as const)("keeps the unsupported local account visible in %s beside a managed Mac", async area => {
+  const { run, twoMacs, store } = open(area, "patch")
+  await twoMacs("refused")
+  const local = (planUnavailable: boolean) => ({ codex: "ready" as const, planUnavailable, threads: [] })
+  await act(async () => view.push(local(true)))
+  expect(botMac(store.read(), "remy")).toBe("studio")
+  expect(botMac(store.read(), "remy", store.read().agents.find(a => a.id === "patch"))).toBeUndefined()
+  if (area === "code") expect(view.field("Ask Patch")).not.toBeNull()
+  else expect(view.text()).toContain("Reconnect ChatGPT on this bot’s Mac.")
+  expect(view.find("Connect ChatGPT")).toBeUndefined()
+  expect(view.find("Disconnect ChatGPT")).toBeDefined()
+  await act(async () => view.push(local(false)))
+  expect(view.find("Disconnect ChatGPT")).toBeUndefined()
+  await act(async () => view.push(local(true)))
+  expect(view.asked()).toEqual([])
+  await view.click("Disconnect ChatGPT")
+  await act(async () => view.push({ ...local(false), codex: "signedOut" }))
+  await view.click("Connect ChatGPT")
+  expect(view.asked()).toEqual([{ type: "disconnect" }, { type: "connect" }])
+  expect(botMac(store.read(), "remy")).toBe("studio")
   expect(run).not.toHaveBeenCalled()
 })
 

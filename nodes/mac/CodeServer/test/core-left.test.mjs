@@ -1219,6 +1219,91 @@ for (const action of ["open", "close", "ordinary"]) {
     }));
 }
 
+test("a refused catalog on the same connected Mac is a local hint, not a sign-out or a start", (t) =>
+  trial({}, async (mac) => {
+    const { gate, actual } = checkedMac(mac);
+    const { adapter } = mac;
+    const seen = [], emit = adapter.emit;
+    adapter.emit = (event, params) => {
+      if (event === "auth") seen.push(params);
+      emit(event, params);
+    };
+    assert.deepEqual(await adapter.auth.status(), { state: "connected" });
+    let resumed = 0;
+    adapter.connected = () => { resumed++; };
+    gate.config = () => ({ providers: [{ ...PROVIDER, auth: { ...PROVIDER.auth, subscriptionSharing: false } }] });
+    await mac.ask("models.list", {});
+    const refused = await adapter.auth.status();
+    t.diagnostic("Unsupported local catalog " + JSON.stringify({ refused, seen, resumed, actual }));
+    assert.deepEqual(refused, { state: "connected", planUnavailable: true });
+    assert.deepEqual(seen, [refused]);
+    assert.equal(mac.state.codexBlock, undefined);
+    adapter.plan.observe();
+    assert.deepEqual(seen.at(-1), { state: "connected" });
+    await mac.ask("models.list", {});
+    gate.config = undefined;
+    await mac.ask("models.list", {});
+    assert.deepEqual(seen, [refused, { state: "connected" }, refused, { state: "connected" }]);
+    assert.equal(resumed, 0);
+    assert.equal(mac.state.codexBlock, undefined);
+    assert.deepEqual(actual, []);
+  }));
+
+test("a second hold tells the same window which model the reviewed task now needs", (t) =>
+  linkedReview(async ({ brain, project, mac, gate, actual, folder, starts }) => {
+    const thread = brain.thread(project, "Begin.");
+    const [first] = brain.runs(thread);
+    assert.equal((await brain.ended(first.id)).state, "done");
+    const base = git(folder, "rev-parse", "HEAD");
+    const [{ threadId, effort, mode, path }] = mac.state.tasks;
+    const task = () => mac.state.task(threadId);
+    const waits = [], emit = mac.adapter.emit;
+    mac.adapter.emit = (event, params) => {
+      if (event === "turn.waits") waits.push(params);
+      emit(event, params);
+    };
+    gate.fresh = "b";
+    brain.change({ op: "thread.send", thread, text: "X" });
+    const held = brain.runs(thread).find((one) => one.id !== first.id);
+    assert.equal((await brain.ended(held.id)).state, "failed");
+    gate.cached = "b";
+    const catalog = async () => {
+      const { models, defaultModel } = (await mac.ask("models.list", {})).result;
+      return [models.map(({ id }) => id), defaultModel];
+    };
+    assert.deepEqual(await catalog(), [["b"], "b"]);
+    const before = reviewOn(mac, threadId), old = waits.at(-1);
+    assert.equal(old.turnId, task().queue[0].turnId);
+    gate.checking = false;
+    gate.fresh = "m";
+    const retry = (review, model) => brain.change({ op: "thread.retry", thread, review, ...(model && { model }) }).made;
+    assert.equal((await brain.ended(retry(before, "b"))).state, "failed");
+    assert.equal(gate.checking, true);
+    gate.cached = "m";
+    assert.deepEqual(await catalog(), [["m"], "m"]);
+    const again = waits.at(-1), review = reviewOn(mac, threadId);
+    assert.notEqual(review, before);
+    assert.equal(task().model, "b");
+    assert.deepEqual(actual, [["Begin.", "m", base]]);
+    t.diagnostic("Second hold " + JSON.stringify({ task: task().model, event: again.model, catalog: await catalog(), actual }));
+    assert.deepEqual([again.turnId, again.threadId, again.text, again.model], [task().queue[0].turnId, threadId, "X", "b"]);
+    assert.equal(old.model, "m");
+    assert.equal(reviewOf([again]), review);
+    assert.equal((await brain.ended(retry(review))).state, "failed");
+    assert.deepEqual(actual, [["Begin.", "m", base]]);
+    assert.equal(reviewOn(mac, threadId), review);
+    assert.equal(waits.at(-1).model, "b");
+    const id = retry(review, "m");
+    assert.equal((await brain.ended(id)).state, "done");
+    const command = starts.find((one) => one.run === id);
+    assert.deepEqual([command.model, command.review, command.text, command.workspace.id], ["m", review, "", first.id]);
+    assert.deepEqual([task().model, task().effort, task().mode, task().path], ["m", effort, mode, path]);
+    assert.equal(brain.get("thread", thread).model, undefined);
+    assert.equal(reviewOn(mac, threadId), undefined);
+    assert.deepEqual(actual, [["Begin.", "m", base], ["X", "m", base]]);
+    t.diagnostic("Second choice dispatch " + JSON.stringify(actual));
+  }));
+
 test("a reconnect changes the catalog, not the held turn or permission to send it", (t) =>
   linkedReview(async ({ brain, project, mac, runner, gate, actual, folder, reconnect }) => {
     const thread = brain.thread(project, "Begin.");
