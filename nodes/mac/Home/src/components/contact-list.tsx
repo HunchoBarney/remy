@@ -69,7 +69,7 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
   const selected = useMemo(() => chosen ? items.findIndex(item => item.person === chosen) : -1, [items, chosen])
 
   const initial = useRef(tops[Math.max(0, selected)])
-  const offset = useRef(scroll)
+  const viewport = useRef({ top: scroll, height: 0 })
   const chosenId = chosen?.ids[0]
   const shown = useRef<{ id: string | undefined; top: number | undefined }>({ id: chosenId, top: undefined })
   const painted = useRef(false)
@@ -81,9 +81,11 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
       if (!height) return
       if (!placed) {
         placed = true
-        el.scrollTop = offset.current ?? Math.max(0, initial.current - height / 3)
+        el.scrollTop = viewport.current.top ?? Math.max(0, initial.current - height / 3)
       }
-      const top = offset.current = el.scrollTop
+      const top = el.scrollTop
+      viewport.current.top = top
+      viewport.current.height = height
       setView(view => view.top === top && view.height === height ? view : { top, height })
     }
     measure()
@@ -108,10 +110,12 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
     const top = selected < 0 ? undefined : tops[selected]
     shown.current = { id: chosenId, top }
     if (top === undefined) return
-    const start = el.scrollTop
+    const { top: lastTop, height: lastHeight } = viewport.current
     const movedInView = painted.current && previous.top !== undefined && previous.top !== top &&
-      previous.top < start + height && previous.top + ROW > start
+      lastTop !== undefined && lastHeight > 0 &&
+      previous.top < lastTop + lastHeight && previous.top + ROW > lastTop
     if (previous.id === chosenId && !movedInView) return
+    const start = el.scrollTop
     const above = top - (items[selected - 1]?.head ? HEAD : 0)
     if (above < start) el.scrollTop = above
     else if (top + ROW > start + height) el.scrollTop = top + ROW - height
@@ -135,7 +139,8 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
       onScroll={e => {
         const { scrollTop, clientHeight } = e.currentTarget
         if (!clientHeight) return
-        offset.current = scrollTop
+        viewport.current.top = scrollTop
+        viewport.current.height = clientHeight
         onScroll(scrollTop)
         const next = range(scrollTop, clientHeight)
         if (next[0] !== from || next[1] !== to) setView({ top: scrollTop, height: clientHeight })
