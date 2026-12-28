@@ -68,8 +68,11 @@ test("a home keeps its rows 30 days, newest first, filtered, with the steps only
   assert.deepEqual(log.list({ limit: 10 }, NOW).map((row) => row.id), ["r2", "r1"]);
   assert.deepEqual(log.list({ limit: 10, outcome: "failed", app: "Spotify" }, NOW), [{ id: "r1", at: NOW - 2000, app: "Spotify", outcome: "failed", reason: "not_found", ms: 1000, cents: 3.46, steps: 2 }]);
   assert.equal(log.list({ limit: 10, app: "Remy" }, NOW)[0].id, "r2");
-  assert.deepEqual(log.get("r1")?.steps, steps);
-  assert.equal(log.get("old"), null);
+  assert.deepEqual(log.get("r1", NOW)?.steps, steps);
+  assert.equal(log.get("old", NOW), null);
+  const lastKept = NOW - 2000 + 30 * DAY;
+  assert.deepEqual(log.get("r1", lastKept)?.steps, steps);
+  assert.equal(log.get("r1", lastKept + 1), null);
   log.add(turnRow("stale", NOW - 31 * DAY, [], "ok", undefined, 0, NOW - 31 * DAY), NOW - 31 * DAY);
   assert.equal(log.get("stale", NOW - 31 * DAY)?.id, "stale");
   assert.equal(log.get("stale", NOW), null);

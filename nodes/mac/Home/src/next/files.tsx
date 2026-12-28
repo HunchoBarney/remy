@@ -178,7 +178,7 @@ function Viewer({ file, close }: { file: FileInfo; close: () => void }) {
 }
 
 /** What he sent with a message, above its words. */
-export function SentFiles({ entry: { files = [], removed, removing, text, unsent } }: { entry: Extract<Entry, { kind: "you" }> }) {
+export function SentFiles({ entry: { files = [], removed, removing, text, unsent }, readOnly }: { entry: Extract<Entry, { kind: "you" }>; readOnly?: boolean }) {
   const [open, setOpen] = useState<FileInfo>()
   // Files he took back went back to his box, and words that weren't sent say so themselves.
   const note = unsent ? !text && files.length > 0 && "Not sent" : removed && (removed === 1 ? "You removed a file from Remy" : `You removed ${removed} files from Remy`)
@@ -186,10 +186,14 @@ export function SentFiles({ entry: { files = [], removed, removing, text, unsent
   return (
     <div className="mb-1.5 ml-auto flex w-fit max-w-[88%] flex-col items-end gap-1">
       {[true, false].map((pictures) => [pictures, files.filter(({ type }) => isPicture(type) === pictures)] as const).map(([pictures, some]) => some.length > 0 && (
-        <ul key={String(pictures)} aria-label={pictures ? "Pictures" : "Files"} className="flex max-w-full flex-wrap justify-end gap-1.5">{some.map((file) => <Sent key={file.id} file={file} open={() => setOpen(file)} />)}</ul>
+        <ul key={String(pictures)} aria-label={pictures ? "Pictures" : "Files"} className="flex max-w-full flex-wrap justify-end gap-1.5">
+          {some.map((file) => readOnly
+            ? <li key={file.id} title={file.name} className="min-w-0 max-w-full"><Chip file={file} /></li>
+            : <Sent key={file.id} file={file} open={() => setOpen(file)} />)}
+        </ul>
       ))}
       {note && <p className="max-w-sm text-right text-small text-muted-foreground text-pretty">{note}{!unsent && removing && ". A computer hasn’t confirmed removal. Remy asks again when it reconnects."}</p>}
-      {open && <Viewer file={open} close={() => setOpen(undefined)} />}
+      {!readOnly && open && <Viewer file={open} close={() => setOpen(undefined)} />}
     </div>
   )
 }

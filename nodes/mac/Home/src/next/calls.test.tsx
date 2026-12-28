@@ -9,7 +9,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import type { Work } from "@/work/model"
-import { WorkProvider, WorkStore } from "@/work/store"
+import { WorkProvider, WorkStore, type ArchiveHistory, type WorkSource } from "@/work/store"
 import { Route, type Place } from "./route"
 import { NextShell } from "./shell"
 
@@ -29,11 +29,15 @@ afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; loca
 const call = (extra: Partial<PhoneCall> = {}): PhoneCall => ({ id: "c1", direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", purpose: "ask if you have a table for two", action: "shown-1", state: "asking", at: AT, ...extra })
 const asked = { id: "call_c1_shown-1", agent: "remy", kind: "call" as const, title: "Call Juniper Room?", yes: "Call", at: AT, thread: "thr_call_c1" }
 
-async function open(start: PhoneCall, features = ["phone.v1"]) {
+async function open(start: PhoneCall, features = ["phone.v1"], archiveHistory?: WorkSource["archiveHistory"]) {
   const sent: Outbound[] = [], source = new MockWork("empty"), route = new Route()
   let receive: (message: Inbound) => void = () => {}
   const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (l) => { receive = l; return () => {} } })
   const work: Work = { ...source.read(), threads: [{ id: "ask", title: "Call Juniper Room", agent: "remy", at: AT, state: "running" }, { id: "thr_call_c1", title: "Call Juniper Room", agent: "remy", at: AT, state: "needs_you", parent: "ask" }], requests: [asked] }
+  if (archiveHistory) {
+    work.archived = [{ id: "past", title: "Return slots", project: "library", agent: "remy", state: "done", at: AT }]
+    Object.assign(source, { archiveHistory })
+  }
   source.read = () => work
   source.entries = (thread) => (thread === asked.thread ? entries : none)
   client.start()
@@ -84,6 +88,41 @@ it("counts a call once in the sidebar while it needs his yes or an answer", asyn
   await app.push(call({ state: "live", answered_at: AT, questions: [{ id: "q1", text: "Under what name?", expires_at: AT + 60_000 }] }))
   expect(counted()).toBe("Needs you1")
 })
+
+it("keeps one live call notice above archived Create and drops the transcript when leaving", async () => {
+  const reads: { signal?: AbortSignal; answer: (history: ArchiveHistory) => void }[] = []
+  const app = await open(call({ state: "live", answered_at: AT - 5_000 }), ["phone.v1"], (_, signal) =>
+    new Promise((answer) => { reads.push({ signal, answer }) }))
+  const archive = { area: "code", page: "archived", id: "past" } as const
+  const log = () => app.el.querySelector("[role=log][aria-label='Archived conversation']")
+  const note = (text: string) => ({ entries: [{ id: "n", kind: "notice" as const, at: AT, text }] })
+  await app.go(archive)
+  await act(async () => { await vi.dynamicImportSettled() })
+  let earlier!: (history: ArchiveHistory) => void
+  await act(async () => reads[0].answer({ ...note("First transcript"), earlier: () => new Promise((done) => { earlier = done }) }))
+  expect(log()?.textContent).toContain("First transcript")
+  expect([app.line(), app.card()]).toEqual([1, 0])
+  const notice = app.el.querySelector("section[aria-label='Phone calls']")!
+  expect(notice.querySelector("[aria-label='Phone call: Juniper Room. On the call']")).toBeTruthy()
+  const hangUp = notice.querySelectorAll<HTMLButtonElement>("button[aria-label='Hang up on Juniper Room']")
+  expect(hangUp).toHaveLength(1)
+  expect(hangUp[0].disabled).toBe(false)
+  expect(log()?.querySelector("textarea, [aria-label^='Hang up']")).toBeNull()
+  await act(async () => [...log()!.querySelectorAll("button")].find((b) => b.textContent === "Earlier")!.click())
+  expect(log()?.textContent).toContain("Loading earlier messages…")
+  await app.go({ area: "home" })
+  expect(reads[0].signal?.aborted).toBe(true)
+  expect(log()).toBeNull()
+  expect(app.el.textContent).not.toContain("First transcript")
+  await app.go(archive)
+  await act(async () => earlier(note("Late transcript")))
+  expect(log()?.textContent).toContain("Loading conversation…")
+  await act(async () => reads[1].answer(note("Fresh transcript")))
+  expect(log()?.textContent).toContain("Fresh transcript")
+  expect(app.el.textContent).not.toContain("Late transcript")
+  expect(app.line()).toBe(1)
+  expect(app.sent.filter((m) => m.type === "phone.call.stop" || m.type === "phone.call.answer")).toEqual([])
+}, 30_000)
 
 it("hangs up from any page, and leaves the result to Remy's own words in the thread", async () => {
   const app = await open(call({ state: "live", answered_at: AT - 5_000 }))

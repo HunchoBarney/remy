@@ -24,7 +24,7 @@ type Visit = {
   fact?: { id: string }
   position: NotePosition
 }
-type Props = { entry?: { resumeNotes?: true }; target?: Target; showingNote?: (read: () => string | undefined) => () => void; openCode?: () => void }
+type Props = { entry?: { resumeNotes?: true }; target?: Target; showingNote?: (read: () => string | undefined) => () => void; openCode?: () => void; canAddToDo?: boolean }
 
 function section(note: Note) {
   if (note.pinned) return "Pinned"
@@ -40,7 +40,7 @@ export function NotesView(props: Props) {
   return <Workspace key={settings?.notes_session} {...props} />
 }
 
-function Workspace({ entry, target, showingNote, openCode }: Props) {
+function Workspace({ entry, target, showingNote, openCode, canAddToDo }: Props) {
   const { book, notes, status, saves } = useNotebook()
   const { facts } = useRemyState()
   const [tab, setTab] = useState("notes")
@@ -165,7 +165,7 @@ function Workspace({ entry, target, showingNote, openCode }: Props) {
           </div>
           {note && <div ref={pane} className={cn("flex min-w-0 flex-1 flex-col", !expanded && "group-not-data-[room~=610]/view:hidden")}>
             <Button variant="ghost" size="xs" className="w-fit group-data-[room~=610]/view:hidden" onClick={() => setExpanded(false)}><ChevronLeft />{trash ? "Trash" : "Notes"}</Button>
-            <NoteDocument key={note.id} position={position} note={note} book={book} openNote={openNote} openCode={openCode} reviewFacts={() => showFacts()} localGraph={() => {
+            <NoteDocument key={note.id} position={position} note={note} book={book} openNote={openNote} openCode={openCode} canAddToDo={canAddToDo} reviewFacts={() => showFacts()} localGraph={() => {
               setFocus(note.id)
               setTab("memory")
               setGraph(true)
