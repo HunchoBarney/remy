@@ -6,6 +6,11 @@ import { lineAt } from "@/lib/line"
 import { Refused } from "./refused"
 import { chosenFor, closed, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Answer, type Command, type Entry, type FileInfo, type Issue, type IssuePatch, type Printed, type Request, type Step, type StepId, type Thread, type Work, type Workspace } from "./model"
 
+export interface ArchiveHistory {
+  entries: Entry[]
+  earlier?: () => Promise<ArchiveHistory>
+}
+
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
   readonly generation?: number
@@ -43,6 +48,8 @@ export interface WorkSource {
   helpers?(thread: string): Promise<void>
   /** Brings what he put away into `read`. */
   away?(): Promise<void>
+  /** Opens archived history without watching or saving its log. */
+  archiveHistory?(thread: string, signal?: AbortSignal): Promise<ArchiveHistory>
   /** Tries to load `read` again now. */
   reload?(): void
   /** Loads the rows before the oldest of what was done. */

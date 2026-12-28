@@ -8,7 +8,7 @@ import { RemyProvider } from "@/state"
 import { Refused } from "@/work/core"
 import { MockWork } from "@/work/mock"
 import type { Command, Entry, Plan, Request, Thread, Told, Work } from "@/work/model"
-import { WorkProvider, WorkStore, type WorkSource } from "@/work/store"
+import { WorkProvider, WorkStore, type ArchiveHistory, type WorkSource } from "@/work/store"
 import { projectChoice } from "../../nav"
 import { Route, type Place } from "../../route"
 import { agentRows, conversation, goalsOf, sideOpen } from "./goals"
@@ -905,6 +905,42 @@ it("says no goal matches only once every goal was looked through, and never whil
   expect(says()).toBeUndefined()
   expect(side.querySelector("section div[title='Move the billing page']")).toBeTruthy()
   act(() => other.unmount())
+})
+
+it("reads an archived goal when no work is active and never shows another result's late history", async () => {
+  const doors = task("doors", { title: "Measure the doors", state: "done" })
+  const windows = task("windows", { title: "Measure the windows", state: "done" })
+  const outside = task("chat", { title: "Measure the doors", state: "done", project: undefined })
+  const reads: { id: string; answer: (value: ArchiveHistory) => void; fail: () => void }[] = []
+  Object.assign(source, { archiveHistory: (id: string) => new Promise<ArchiveHistory>((answer, fail) => { reads.push({ id, answer, fail: () => fail(new Error("Offline")) }) }) })
+  const { press, rows, sent, route } = await open([], { plans: [], archived: [doors, windows, outside] }, { area: "code" }, true)
+  await press("Find a goal")
+  const input = document.querySelector<HTMLInputElement>("input[aria-label='Find a goal']")!
+  const find = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const key = (key: string) => act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })) })
+  const history = () => document.querySelector("[role=log][aria-label='Archived conversation']")
+  await find("doors")
+  expect(rows("Archived")).toHaveLength(1)
+  await key("Enter")
+  expect(route.read()).toMatchObject({ page: "archived", id: doors.id })
+  await find("windows")
+  await key("Enter")
+  expect(reads.map((r) => r.id)).toEqual([doors.id, windows.id])
+  await act(async () => reads[0].answer({ entries: [{ id: "late", kind: "notice", at: 1, text: "Wrong history" }] }))
+  expect(history()?.textContent).toContain("Loading conversation…")
+  expect(history()?.textContent).not.toContain("Wrong history")
+  await act(async () => reads[1].fail())
+  expect(history()?.textContent).toContain("Couldn’t load this conversation.")
+  await press("Try again")
+  await act(async () => reads[2].answer({ entries: [{ id: "right", kind: "notice", at: 1, text: "The windows are ready." }] }))
+  expect(history()?.textContent).toContain("The windows are ready.")
+  await key("Escape")
+  expect(rows("Archived")).toEqual([])
+  expect(history()?.textContent).toContain("The windows are ready.")
+  expect(sent()).toEqual([])
 })
 
 it("finds a goal by its name, its team's work or its project, and folds a project but for what waits for him", async () => {

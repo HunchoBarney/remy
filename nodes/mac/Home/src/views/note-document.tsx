@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type ComponentRef, type KeyboardEvent } from "react"
-import { Brain, Download, Ellipsis, History, Network, Pin, PinOff, Trash2, Undo2 } from "lucide-react"
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type ComponentRef, type KeyboardEvent, type Ref } from "react"
+import { Brain, Download, Ellipsis, History, ListPlus, Network, Pin, PinOff, Trash2, Undo2 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
@@ -7,9 +7,13 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Textarea } from "@/components/ui/textarea"
 import { NoteEditor, type TitleMove } from "@/components/note-editor"
 import { markdown, noteText, noteTitle, type Note, type Notebook } from "@/bridge/notes"
+import { Words } from "@/bridge/words"
 import { backlinks } from "@/lib/note-graph"
+import { lineAt } from "@/lib/line"
 import { useWords } from "@/hooks/use-words"
 import { useClient, useRemyState } from "@/state"
+import { useRun } from "@/work/store"
+import { addToDo, IssueEntry } from "../next/code/issue-entry"
 import { NoteLinks } from "./note-links"
 
 const titleLimit = 256
@@ -55,18 +59,25 @@ type Props = {
   openNote: (id: string) => void
   localGraph: () => void
   openCode?: () => void
+  canAddToDo?: boolean
   reviewFacts: () => void
 }
 
 /** What he can do with a note, in one menu. */
-function NoteMenu({ note, saving, exporting, pin, localGraph, download, show }: { note: Note; saving: boolean; exporting: boolean; pin: () => void; localGraph: () => void; download: () => void; show: (dialog: "history" | "trash") => void }) {
-  const picked = useRef<"history" | "trash">(undefined)
+function NoteMenu({ note, saving, exporting, trigger, pin, localGraph, download, toDo, show }: { note: Note; saving: boolean; exporting: boolean; trigger: Ref<HTMLButtonElement>; pin: () => void; localGraph: () => void; download: () => void; toDo?: () => void; show: (dialog: "history" | "trash") => void }) {
+  const picked = useRef<"history" | "trash" | "todo">(undefined)
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Note options" title="Note options"><Ellipsis /></Button></DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild><Button ref={trigger} variant="ghost" size="icon-sm" aria-label="Note options" title="Note options"><Ellipsis /></Button></DropdownMenuTrigger>
       {/* What he picks opens once the menu has handed focus back, so the window it opens keeps it. */}
-      <DropdownMenuContent align="end" className="w-48" onCloseAutoFocus={() => { if (picked.current) show(picked.current); picked.current = undefined }}>
+      <DropdownMenuContent align="end" className="w-48" onCloseAutoFocus={() => {
+        const action = picked.current
+        picked.current = undefined
+        if (action === "todo") toDo?.()
+        else if (action) show(action)
+      }}>
         {!note.trashed && <>
+          {toDo && <DropdownMenuItem onSelect={() => { picked.current = "todo" }}><ListPlus />New to-do</DropdownMenuItem>}
           <DropdownMenuItem onSelect={pin}>{note.pinned ? <PinOff /> : <Pin />}{note.pinned ? "Unpin" : "Pin"}</DropdownMenuItem>
           <DropdownMenuItem onSelect={localGraph}><Network />Show in graph</DropdownMenuItem>
           <DropdownMenuItem disabled={saving} onSelect={() => { picked.current = "history" }}><History />Version history</DropdownMenuItem>
@@ -185,13 +196,39 @@ function useNotePosition(position: NotePosition | undefined, id: string, generat
   return page
 }
 
-export function NoteDocument({ position, note, book, openNote, localGraph, openCode, reviewFacts }: Props) {
+function NoteToDo({ current, close }: { current: () => boolean; close: (focus: boolean) => void }) {
+  const [words] = useState(() => new Words())
+  const line = lineAt(words, "new to-do")
+  const title = useSyncExternalStore(words.subscribe, line.read, line.read)
+  const [sending, setSending] = useState("")
+  const input = useRef<HTMLInputElement>(null)
+  const run = useRun()
+  const add = async () => {
+    const text = line.read()
+    if (sending || !current() || !text.trim()) return
+    setSending(text)
+    if (await line.send((text, key) => addToDo(run, text, key))) {
+      if (!current()) return
+      const active = document.activeElement
+      close(active === document.body || !!input.current?.form?.contains(active))
+      toast.success("To-do added")
+    } else setSending("")
+  }
+  return <IssueEntry input={input} label="New to-do" title={sending || title} change={line.write} add={add} cancel={() => close(true)} adding={!!sending} showCancel className="mt-1 mb-2" />
+}
+
+export function NoteDocument({ position, note, book, openNote, localGraph, openCode, canAddToDo, reviewFacts }: Props) {
   const { notes, saves } = book.get()
   const { id, trashed } = note
   const saving = saves[id]
   const client = useClient()
   const { features, connection, errors, writing, facts } = useRemyState()
   const [dialog, setDialog] = useState<"history" | "remember" | "trash" | "discard" | null>(null)
+  const [makingToDo, setMakingToDo] = useState(false)
+  if (trashed && makingToDo) setMakingToDo(false)
+  const options = useRef<HTMLButtonElement>(null)
+  const closeToDo = (focus: boolean) => { setMakingToDo(false); if (focus) options.current?.focus() }
+  const current = () => book.current() && book.get().notes.some((n) => n.id === id && !n.trashed)
   const [selection, setSelection] = useState("")
   const [picked, setPicked] = useState("")
   // What he changed in the words he picked, there again when he picks the same ones
@@ -236,8 +273,10 @@ export function NoteDocument({ position, note, book, openNote, localGraph, openC
             <Brain />Remember this
           </Button>}
         </>}
-        <NoteMenu note={note} saving={Boolean(saving)} exporting={exporting} pin={() => book.edit(id, { pinned: !note.pinned })} localGraph={localGraph} download={() => void download()} show={setDialog} />
+        <NoteMenu note={note} saving={Boolean(saving)} exporting={exporting} trigger={options} pin={() => book.edit(id, { pinned: !note.pinned })} localGraph={localGraph} download={() => void download()} show={setDialog}
+          toDo={canAddToDo && !makingToDo ? () => { if (current()) setMakingToDo(true) } : undefined} />
       </div>
+      {canAddToDo && !trashed && makingToDo && <NoteToDo current={current} close={closeToDo} />}
       {saveError && <div role="alert" className="flex flex-wrap items-center gap-1 text-xs">
         {saving === "conflict" ? <>This note changed elsewhere.<Button size="xs" onClick={async () => {
           const copy = await book.recover(id)
