@@ -631,9 +631,8 @@ test("a task shows an unconfirmed file removal after reopening until the compute
 
 test("Create shows a local queue and sends only a review of the selected turns", () => waitingOnMac(false))
 test("Create keeps the local queue until a replacement model and Retry are chosen separately", () => waitingOnMac(true))
-for (let i = 2; i <= 9; i++) test("Create fresh trial " + i, () => waitingOnMac(true, i))
 
-async function waitingOnMac(replace, trial = 1) {
+async function waitingOnMac(replace) {
   const who = await person(rig, { width: 1263, height: 686, dark: true })
   const { page } = who
   const { write, codex } = runner
@@ -643,13 +642,13 @@ async function waitingOnMac(replace, trial = 1) {
     runner.hello()
     const mac = await until("no connected Mac", async () => (await get({ op: "open" })).changes.find(({ kind, object }) => kind === "runner" && object.kind === "mac" && object.online && object.parallel === 17)?.object)
     const project = (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.folders.some((f) => f.runner === mac.id && f.folder === mac.folders[0].folder)).object.id
-    const title = replace ? "Check the sample model " + trial : "Inspect the sample build"
+    const title = replace ? "Check the sample model" : "Inspect the sample build"
     const { made } = await change({ op: "thread.create", runner: mac.id, project, title, text: title })
     const start = await until("no test task", () => runner.started.find((one) => one.thread === made))
     runner.report(start.run, { type: "workspace", id: start.run }, { type: "state", state: "done" })
     await until("no workspace", async () => (await thread(made)).workspace)
     await who.go("Create")
-    await page.getByRole("navigation", { name: "Create" }).getByRole("button", { name: new RegExp(title) }).first().click()
+    await page.getByRole("navigation", { name: "Create" }).getByRole("button", { name: replace ? /Check the sample model/ : /Inspect the sample build/ }).first().click()
     const held = "Mac-only message\n\n" + "LongLabel".repeat(28)
     const turn = randomUUID(), next = randomUUID()
     const from = rig.mac.pageFrames.length
@@ -719,17 +718,6 @@ async function waitingOnMac(replace, trial = 1) {
       console.log("Create local review and discard controls fit", width)
     }
     assert.equal(runner.started.filter((one) => one.thread === made).length, 1)
-    if (replace) await retry.evaluate(first => {
-      window.presses = []
-      for (const type of ["pointerdown", "click", "change"]) {
-        window.addEventListener(type, event => {
-          const el = event.target
-          const entry = [type, Math.round(event.timeStamp), el === first ? "first" : el.tagName, event.clientX, event.clientY, first.isConnected, el.disabled, event.isTrusted]
-          window.presses.push(() => [...entry, event.defaultPrevented])
-        }, true)
-        document.addEventListener(type, event => window.presses.push(() => ["document", type, event.target.tagName]), true)
-      }
-    })
     await retry.click()
     const sent = await until("no confirmed review", () => runner.started.find((one) => one.thread === made && one.run !== start.run))
     const reviewId = createHash("sha256").update(JSON.stringify([turn, next])).digest("hex")
@@ -753,14 +741,13 @@ async function waitingOnMac(replace, trial = 1) {
     assert.ok(await retry.isDisabled())
     assert.deepEqual(await review.locator("li span").allTextContents(), [held, "And this."])
     assert.deepEqual(await pick.locator("option").allTextContents(), ["Choose a model", "Original model"])
-    if (trial === 9) await pick.click()
+    await pick.click()
     await pick.selectOption("m")
     assert.equal(await pick.inputValue(), "m")
     const presses = () => rig.mac.pageFrames.slice(from).flatMap(({ message }) => ["thread.send", "thread.retry"].includes(message.command?.op) ? [message.command] : [])
     assert.deepEqual(presses(), commands)
     assert.equal(runner.started.filter(one => one.thread === made).length, 2)
     await retry.click()
-    console.log("Create press sequence", trial, JSON.stringify(await page.evaluate(() => window.presses.map(read => read()))))
     const last = await until("no second reviewed retry", () => runner.started.find(one => one.thread === made && one.run !== start.run && one.run !== sent.run))
     const changed = createHash("sha256").update(JSON.stringify([again, next])).digest("hex")
     assert.deepEqual(presses(), [...commands, { op: "thread.retry", thread: made, review: changed, model: "m" }])
