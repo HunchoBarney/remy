@@ -68,26 +68,58 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
   const [from, to] = range(view.top, view.height)
   const selected = useMemo(() => chosen ? items.findIndex(item => item.person === chosen) : -1, [items, chosen])
 
-  const initial = useRef({ scroll, selectedTop: tops[Math.max(0, selected)] })
+  const initial = useRef(tops[Math.max(0, selected)])
+  const viewport = useRef({ top: scroll, height: 0 })
+  const chosenId = chosen?.ids[0]
+  const shown = useRef<{ id: string | undefined; top: number | undefined }>({ id: chosenId, top: undefined })
+  const painted = useRef(false)
   useLayoutEffect(() => {
     const el = box.current!
-    el.scrollTop = initial.current.scroll ?? Math.max(0, initial.current.selectedTop - el.clientHeight / 3)
-    const measure = () => setView({ top: el.scrollTop, height: el.clientHeight || 900 })
+    let placed = false
+    const measure = () => {
+      const height = el.clientHeight
+      if (!height) return
+      if (!placed) {
+        placed = true
+        el.scrollTop = viewport.current.top ?? Math.max(0, initial.current - height / 3)
+      }
+      const top = el.scrollTop
+      viewport.current.top = top
+      viewport.current.height = height
+      setView(view => view.top === top && view.height === height ? view : { top, height })
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
-    return () => observer.disconnect()
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => { painted.current = true })
+    })
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+      painted.current = false
+      shown.current.top = undefined
+    }
   }, [])
 
-  const shown = useRef(chosen)
   useLayoutEffect(() => {
     const el = box.current!
-    if (shown.current === chosen || selected < 0 || !el.clientHeight) return
-    shown.current = chosen
-    const above = tops[selected] - (items[selected - 1]?.head ? HEAD : 0)
-    if (above < el.scrollTop) el.scrollTop = above
-    else if (tops[selected + 1] > el.scrollTop + el.clientHeight) el.scrollTop = tops[selected + 1] - el.clientHeight
-  }, [chosen, selected, tops, items])
+    const height = el.clientHeight
+    if (!height) return
+    const previous = shown.current
+    const top = selected < 0 ? undefined : tops[selected]
+    shown.current = { id: chosenId, top }
+    if (top === undefined) return
+    const { top: lastTop, height: lastHeight } = viewport.current
+    const movedInView = painted.current && previous.top !== undefined && previous.top !== top &&
+      lastTop !== undefined && lastHeight > 0 &&
+      previous.top < lastTop + lastHeight && previous.top + ROW > lastTop
+    if (previous.id === chosenId && !movedInView) return
+    const start = el.scrollTop
+    const above = top - (items[selected - 1]?.head ? HEAD : 0)
+    if (above < start) el.scrollTop = above
+    else if (top + ROW > start + height) el.scrollTop = top + ROW - height
+  }, [chosenId, selected, tops, items])
 
   const press = (e: KeyboardEvent) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return
@@ -106,9 +138,12 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
       }}
       onScroll={e => {
         const { scrollTop, clientHeight } = e.currentTarget
+        if (!clientHeight) return
+        viewport.current.top = scrollTop
+        viewport.current.height = clientHeight
         onScroll(scrollTop)
-        const next = range(scrollTop, clientHeight || 900)
-        if (next[0] !== from || next[1] !== to) setView({ top: scrollTop, height: clientHeight || 900 })
+        const next = range(scrollTop, clientHeight)
+        if (next[0] !== from || next[1] !== to) setView({ top: scrollTop, height: clientHeight })
       }}>
       <div className="relative" style={{ height: tops.at(-1) }}>
         {items.slice(from, to).map((item, i) => {
