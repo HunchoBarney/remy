@@ -8,6 +8,8 @@ test("Create finds and opens archived history without bringing it back", async (
   const rig = await startRig({ next: true })
   let me
   t.after(async () => { await me?.close(); await rig.stop() })
+  for (let i = 0; !rig.mac.features?.includes("core.v1") && i < 200; i++) await new Promise((done) => setTimeout(done, 50))
+  assert.ok(rig.mac.features?.includes("core.v1"), "the synthetic Mac never connected to Core")
   const get = (query) => rig.mac.ask({ type: "core.get", query })
   const change = async (command) => {
     const reply = await rig.mac.ask({ type: "core.change", key: randomUUID(), command })
