@@ -172,7 +172,11 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
       if (!data?.id) throw Object.assign(new Error("Not Found"), { status: 404 })
       return dates.length ? { ...data, id: args.event_id, recurringEventId: undefined } : data
     },
-    GMAIL_FETCH_MESSAGE_BY_THREAD_ID: ({ thread_id }) => ({ messages: world.gmail.all.filter((one) => one.threadId === thread_id).sort((a, b) => a.at - b.at).map(mail) }),
+    GMAIL_FETCH_MESSAGE_BY_THREAD_ID: ({ thread_id }) => {
+      const messages = world.gmail.all.filter((one) => one.threadId === thread_id).sort((a, b) => a.at - b.at).map(mail)
+      state.afterThreadRead?.(thread_id)
+      return { messages }
+    },
     GMAIL_SEND_EMAIL: (args) => deliver(args.recipient_email, args.subject ?? "", args.body),
     /** Composio: "quoting the latest delivered message", whichever that is when it runs. */
     GMAIL_REPLY_TO_THREAD: (args) => {
