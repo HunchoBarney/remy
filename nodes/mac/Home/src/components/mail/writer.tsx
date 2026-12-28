@@ -51,14 +51,31 @@ function Attached({ composer, file }: { composer: Composer; file: ComposerFile }
 
 const carriesFiles = (data: DataTransfer) => data.types.includes("Files")
 
+function useWriterLayout(composer: Composer, needsReview: boolean) {
+  const { card } = composer
+  const area = useRef<HTMLTextAreaElement>(null)
+  const box = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = area.current
+    if (!el) return
+    const min = card ? 200 : 88
+    el.style.height = needsReview ? min + "px" : "0"
+    el.style.height = Math.max(min, el.scrollHeight) + "px"
+  }, [composer.text, card, needsReview])
+
+  const attaching = needsReview && !card && composer.files?.some((file) => file.request)
+  useLayoutEffect(() => {
+    if (attaching) box.current?.scrollIntoView({ block: "nearest" })
+  }, [attaching])
+  return { area, box }
+}
+
 export function Writer({ composer, thread, onClose }: { composer: Composer; thread?: MailThread; onClose: () => void }) {
   const desk = useDesk()
   const accounts = useMail((state) => state.accounts) ?? []
   const online = useMail((state) => state.online)
   const { key, card } = composer
   const [copies, setCopies] = useState(composer.cc.length > 0 || composer.bcc.length > 0 || !!composer.typing?.cc || !!composer.typing?.bcc)
-  const area = useRef<HTMLTextAreaElement>(null)
-  const box = useRef<HTMLDivElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const to = useRef<Settles>(null)
   const cc = useRef<Settles>(null)
@@ -86,18 +103,7 @@ export function Writer({ composer, thread, onClose }: { composer: Composer; thre
   const check = useGmailReview(checking ? [compose] : [], JSON.stringify([online, key, reviewable]),
     (value) => desk.reviewReply(value), (ticket) => desk.cancelReply(ticket))
 
-  useLayoutEffect(() => {
-    const el = area.current
-    if (!el) return
-    const min = card ? 200 : 88
-    el.style.height = needsReview ? min + "px" : "0"
-    el.style.height = Math.max(min, el.scrollHeight) + "px"
-  }, [composer.text, card, needsReview])
-
-  const attaching = needsReview && !card && composer.files?.some((file) => file.request)
-  useLayoutEffect(() => {
-    if (attaching) box.current?.scrollIntoView({ block: "nearest" })
-  }, [attaching])
+  const { area, box } = useWriterLayout(composer, needsReview)
 
   const focusComposer = useEffectEvent(() => {
     if (passing || desk.writing.typing(composer) || composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
