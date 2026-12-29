@@ -9,6 +9,7 @@ export interface Item {
   readonly kind: Kind;
   readonly text: string;
   readonly truncated?: true;
+  readonly reportedModel?: string;
 }
 
 const NOTE = /^<remy_note>\n[\s\S]*?\n<\/remy_note>\n\n/;
@@ -37,7 +38,9 @@ const shown = (item: OrchestrationV2TurnItem): ReadonlyArray<readonly [Kind, str
   }
 };
 
-const itemsOf = (turnItems: readonly OrchestrationV2TurnItem[], hidden: readonly string[], before: string | undefined): Item[] =>
+type ReadItem = OrchestrationV2TurnItem & { readonly reportedModel?: string };
+
+const itemsOf = (turnItems: readonly ReadItem[], hidden: readonly string[], before: string | undefined): Item[] =>
   turnItems
     .filter((item) => item.type !== "user_message" || item.id === before || !hidden.includes(item.messageId))
     .sort((a, b) => a.ordinal - b.ordinal)
@@ -50,12 +53,13 @@ const itemsOf = (turnItems: readonly OrchestrationV2TurnItem[], hidden: readonly
           kind,
           text,
           ...(text === whole ? {} : { truncated: true }),
+          ...(kind === "assistant" && item.reportedModel !== undefined && { reportedModel: item.reportedModel }),
         };
       }),
     )
     .filter((item) => item.text !== "");
 
-export type ReadPart = (cursor: string | undefined) => Promise<{ items: readonly OrchestrationV2TurnItem[]; older: string | undefined } | undefined>;
+export type ReadPart = (cursor: string | undefined) => Promise<{ items: readonly ReadItem[]; older: string | undefined } | undefined>;
 
 /**
  * One page of a saved conversation, oldest first, ending just before `before`. The engine keeps it in parts, read from the

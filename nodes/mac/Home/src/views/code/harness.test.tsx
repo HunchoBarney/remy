@@ -44,6 +44,31 @@ it("keeps each task's unsent words apart, and gives them back after Code closes"
   expect(v.field("Message").value).toBe("For Other")
 })
 
+it("shows a reported model on its own reply, not on another task or a late reply", async () => {
+  const reply = held()
+  const cart = { ...task, core: "create-cart", loaded: false, steps: [] }
+  const other = { ...task, id: "other", title: "Other", steps: [{ kind: "assistant" as const, text: "Unmeasured reply." }] }
+  mount({ threads: [other, cart], offline: true })
+  v.on("open", () => reply.promise)
+  await act(async () => v.push({ offline: false }))
+  expect(v.send).toHaveBeenCalledWith({ type: "open", threadId: "cart" })
+  await v.click("Other, Completed")
+  const model = "codex-build-" + "a".repeat(100)
+  const latest = { ...cart, loaded: true, steps: [
+    { kind: "assistant" as const, text: "Old reply." },
+    { kind: "assistant" as const, text: "Verified reply.", reportedModel: model },
+  ] }
+  await act(async () => { v.push({ threads: [other, latest] }); reply.resolve() })
+  expect(v.text()).toContain("Unmeasured reply.")
+  expect(v.text()).not.toContain("Model reported by Codex")
+  await v.click("Fix the empty cart total, Completed")
+  const label = [...v.el.querySelectorAll("p")].filter(p => p.textContent?.startsWith("Model reported by Codex:"))
+  expect(label.map(p => p.textContent)).toEqual([`Model reported by Codex: ${model}`])
+  expect(label[0].previousElementSibling?.textContent).toBe("Verified reply.")
+  await act(async () => v.push({ threads: [{ ...cart, loaded: true, steps: other.steps }] }))
+  expect(v.text()).not.toContain("Model reported by Codex")
+})
+
 it("doesn't mark a task that could only read as a finished change", () => {
   mount({ threads: [task, { ...task, id: "other", title: "Other", mode: "ask", status: "completed" }] })
   const row = (name: string) => v.button(name).querySelector("svg.lucide-eye")

@@ -93,6 +93,91 @@ test("a page crosses the engine's own parts without losing or repeating an item"
   assert.deepEqual(seen, text.map((shown) => shown.text));
 });
 
+test("thread.read labels only a final reply backed by its own local Codex turn", async () => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-reported-model-"));
+  try {
+    const adapter = new harness.Adapter({
+      options: { baseDir: join(root, "base"), worktrees: join(root, "worktrees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+      diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+    });
+    const date = "2026-01-02T00:00:00.000Z";
+    const native = (nativeId) => ({ driver: "codex", nativeId, strength: "strong" });
+    const turn = (id, model, extra = {}) => ({
+      id, providerThreadId: "provider", nodeId: "root", runAttemptId: null,
+      nativeTurnRef: native(id), ordinal: 1, status: "completed", startedAt: date, completedAt: date,
+      ...(model !== undefined && { model }), ...extra,
+    });
+    const provider = {
+      id: "provider", driver: "codex", providerInstanceId: "codex", providerSessionId: null,
+      appThreadId: "task", ownerNodeId: "root", nativeThreadRef: native("native"), nativeConversationHeadRef: null,
+      status: "idle", firstRunOrdinal: 1, lastRunOrdinal: 1, handoffIds: [], forkedFrom: null, createdAt: date, updatedAt: date,
+    };
+    const row = (ordinal, providerTurnId, itemFields = {}, rowFields = {}) => {
+      const id = `reply-${ordinal}`;
+      return {
+        position: ordinal, visibility: "local", sourceThreadId: "task", sourceItemId: id,
+        item: {
+          id, threadId: "task", runId: "one-job", nodeId: `message-${ordinal}`, providerThreadId: "provider",
+          providerTurnId, nativeItemRef: native(id), parentItemId: null, ordinal, status: "completed", title: null,
+          startedAt: date, completedAt: date, updatedAt: date, type: "assistant_message", phase: "final_answer",
+          messageId: id, text: id, streaming: false, ...itemFields,
+        },
+        ...rowFields,
+      };
+    };
+    const rows = [
+      row(2, "initial"), row(3, "cancelled"), row(4, "retry"), row(5, "old"), row(6, "missing"),
+      row(7, "duplicate"), row(8, "retry", { providerThreadId: "worker" }), row(9, "retry", {}, { visibility: "inherited" }),
+      row(10, "retry", { delivery: "async" }), row(11, "retry", { streaming: true }),
+      row(12, "worker-turn", { providerThreadId: "worker" }), row(13, "pending"), row(14, "dropped"),
+      row(15, "retry", { phase: "commentary" }), row(16, "retry", {}, { sourceThreadId: "other" }),
+      row(17, "retry", { type: "user_message", text: "A steer.", createdBy: "user", creationSource: "server", inputIntent: "steer", attachments: [] }),
+    ];
+    const projection = {
+      thread: {
+        id: "task", projectId: "project", title: "Task", createdBy: "user", creationSource: "server",
+        modelSelection: { instanceId: "codex", model: "requested-not-reported" },
+        providerInstanceId: "codex", runtimeMode: "approval-required", interactionMode: "default",
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "task" },
+        branch: null, worktreePath: null, activeProviderThreadId: "provider", forkedFrom: null,
+        createdAt: date, updatedAt: date, archivedAt: null, deletedAt: null,
+      },
+      providerThreads: [provider, { ...provider, id: "worker", appThreadId: "helper" }],
+      providerTurns: [
+        turn("retry", "reported-c"), turn("old"), turn("cancelled", "not-the-retry", { status: "cancelled" }),
+        turn("initial", "reported-a"), turn("duplicate", "not-unique-a"), turn("duplicate", "not-unique-b"),
+        turn("worker-turn", "helper-model", { providerThreadId: "worker" }),
+        turn("pending", "not-finished", { status: "running", completedAt: null }),
+        turn("dropped", "not-delivered", { promptDropped: true }),
+      ],
+      visibleTurnItems: rows, runs: [], attempts: [], nodes: [], subagents: [], providerSessions: [],
+      runtimeRequests: [], messages: [], plans: [], turnItems: [], checkpointScopes: [], checkpoints: [],
+      contextHandoffs: [], contextTransfers: [], updatedAt: date,
+    };
+    const reads = [];
+    adapter.connect = async () => ({ server: { get: async (path) => {
+      reads.push(path);
+      return Response.json(path.includes("/history?") ? {
+        snapshotSequence: 0, items: [row(1, "initial")], nextCursor: null, hasMoreHistory: false,
+      } : { snapshotSequence: 0, projection, historyCursor: "past", hasMoreHistory: true, latestLocalTurnOrdinal: 17 });
+    } } });
+    const tasks = { owner: (id) => id === "task" || id === "helper", task: (id) => id === "task" ? {} : undefined };
+    const full = await adapter.threadRead(tasks, { threadId: "task" });
+    assert.deepEqual(full.items.filter(({ reportedModel }) => reportedModel).map(({ id, reportedModel }) => [id, reportedModel]),
+      [["reply-2", "reported-a"], ["reply-4", "reported-c"]]);
+    assert.equal(full.items[0].id, "reply-1");
+    assert.equal(full.items[0].reportedModel, undefined, "older pages have no turn records");
+    assert.deepEqual(reads, ["/api/orchestration/threads/task/bounded", "/api/orchestration/threads/task/history?cursor=past"]);
+    const older = await adapter.threadRead(tasks, { threadId: "task", before: "reply-2" });
+    assert.deepEqual(older.items.map(({ id, reportedModel }) => [id, reportedModel]), [["reply-1", undefined]]);
+    const child = await adapter.threadRead(tasks, { threadId: "helper" });
+    assert.ok(child.items.every(({ reportedModel }) => reportedModel === undefined));
+    await assert.rejects(adapter.threadRead(tasks, { threadId: "other" }), { code: "stale" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a message taken back while its turn is being readied never runs, and the next one does", async () => {
   const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-queue-"));
   try {
