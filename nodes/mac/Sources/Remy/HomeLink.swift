@@ -19,7 +19,7 @@ final class HomeLink {
         "feed.review", "feed.review.cancel", "feed.submit", "mail.review", "mail.review.cancel", "mail.submit",
         "did.get",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
-        "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "feed.find", "calendar.find", "event.rsvp", "event.open", "event.save", "event.delete", "run.review", "usage.get",
+        "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.errand.cancel", "task.help", "feed.detail", "feed.find", "calendar.find", "event.rsvp", "event.open", "event.save", "event.delete", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove", "device.nickname", "runners.invite", "runners.remove", "billing.open", "hosted.settings", "weather.get", "activity.undo", "scan.status", "scan.retry",
         "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.label", "mail.change", "mail.send", "mail.unsend",
         "mail.outbox", "mail.outbox.item", "mail.outbox.clear", "mail.draft.save", "mail.draft.discard", "mail.upload", "mail.help",
@@ -575,11 +575,6 @@ final class HomeLink {
                 self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
             }
         }
-        if type == "task.errand.cancel" {
-            guard features?.contains(type) == true, brain.connected, let task = message["task"] as? String else { return }
-            forward(["type": type, "id": id, "task": task]) {}
-            return
-        }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
             return relayToBrain(type, id, message, answering: answering)
         }
@@ -588,6 +583,11 @@ final class HomeLink {
     }
 
     private func relayToBrain(_ type: String, _ id: String, _ message: [String: Any], answering: String?) {
+        if type == "task.errand.cancel" {
+            guard features?.contains(type) == true, brain.connected, let task = message["task"] as? String else { return }
+            forward(["type": type, "id": id, "task": task]) {}
+            return
+        }
         if paused, BrainLink.startsCoreWork(message) || (type == "bots.change" && (message["command"] as? [String: Any])?["op"] as? String != "stop") {
             return window.send(["type": "error", "id": id, "error": "Remy is paused."])
         }
