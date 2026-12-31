@@ -102,7 +102,15 @@ export async function webSocketMessage(host: IntakeHost, input: Intake, ws: WebS
     }
   }
   const handle = () => {
-    const handled = handleInboundMessage(host, ws, message, ingress);
+    const dispatch = () => handleInboundMessage(host, ws, message, ingress);
+    if (message.type === "task.errand" || message.type === "task.errand.cancel") {
+      const turn = (input.errandOrder.get(ws) ?? Promise.resolve()).then(dispatch);
+      const tail = turn.catch(() => {});
+      input.errandOrder.set(ws, tail);
+      void tail.then(() => { if (input.errandOrder.get(ws) === tail) input.errandOrder.delete(ws); });
+      return turn;
+    }
+    const handled = dispatch();
     return ingress.admission || ingress.withdrawal || ingress.heard ? handled.finally(() => {
       if (!ingress.started) {
         if (ingress.heard && ingress.heard.run === undefined) {
@@ -115,13 +123,6 @@ export async function webSocketMessage(host: IntakeHost, input: Intake, ws: WebS
       }
     }) : handled;
   };
-  if (message.type === "task.errand" || message.type === "task.errand.cancel") {
-    const turn = (input.errandOrder.get(ws) ?? Promise.resolve()).then(handle);
-    const tail = turn.catch(() => {});
-    input.errandOrder.set(ws, tail);
-    void tail.then(() => { if (input.errandOrder.get(ws) === tail) input.errandOrder.delete(ws); });
-    return turn;
-  }
   if (!conn || !(RECEIPT_FRAMES.has(message.type) || (message.type === "request" && message.reserve === true))) return handle();
   const turn = (input.receiptOrder.get(conn) ?? Promise.resolve()).then(handle);
   const tail = turn.catch(() => {});
