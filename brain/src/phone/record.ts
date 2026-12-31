@@ -172,7 +172,7 @@ export class CallRecord implements Listener {
   }
 
   /** After a restart: what changed on the line, or was answered here, while nobody was listening. */
-  async catchUp(): Promise<void> {
+  async catchUp(called: (call: Call) => void): Promise<void> {
     const { store } = this.core;
     const runs = this.core.work.activeRuns();
     for (const run of runs) if (run.stopping && this.run(run.thread)?.id !== run.id) this.stopping(run);
@@ -190,7 +190,7 @@ export class CallRecord implements Listener {
         this.lose(run.thread, "failed", "Remy lost track of this call.");
         continue;
       }
-      this.moved(now.call, now.lines);
+      if (this.moved(now.call, now.lines, true) && now.lines) called(now.call);
       for (const request of store.all("request", { thread: run.thread })) if (request.state !== "open") this.settled(request);
     }
   }

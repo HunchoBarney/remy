@@ -594,7 +594,7 @@ export class Home extends ConnectedHome implements HomeRPC {
     this.tellWaiting();
     // Also with the phone off, so a call that was going when it was switched off doesn't stay open for good.
     this.callRecord = new CallRecord(core, callOps.recordLine(this), (call, who, unsure) => this.didCall(rows.notCalled(call, who, unsure), call), (work) => this.ctx.waitUntil(work.catch((error) => console.error(JSON.stringify({ event: "phone_record_failed", error: error instanceof Error ? error.name : "error" })))));
-    this.ctx.waitUntil(this.callRecord.catchUp().catch(() => console.warn(JSON.stringify({ event: "phone_record_late" }))));
+    this.ctx.waitUntil(this.callRecord.catchUp((call) => this.didCall(rows.called(call), call.id)).catch(() => console.warn(JSON.stringify({ event: "phone_record_late" }))));
     return core;
   }
 

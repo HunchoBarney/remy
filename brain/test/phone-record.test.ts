@@ -415,6 +415,35 @@ test("a late reply to the proposal cannot acknowledge its missed cancellation", 
   assert.equal(placed.length, 0);
 });
 
+test("catch-up closes a late call with one Activity entry even if its final reply arrives afterwards", async (t) => {
+  const { it, line, called, placed, runs, talk, hook, miss, restart } = phone(t);
+  await it.open();
+  it.home.core();
+  const { call, thread } = await called();
+  await it.change({ op: "request.answer", request: open(it)[0].id, yes: true });
+  await it.until(() => placed.length === 1 && runs(thread.id)[0].state === "running");
+  talk(call.id);
+  line.store.save({ ...line.store.get(call.id)!, at: Date.now() - 24 * 60 * 60_000 - 1 });
+  miss(true);
+  await hook("status", call.id, { CallStatus: "completed", CallDuration: "60" });
+  assert.equal(runs(thread.id)[0].state, "running");
+  const late = line.look(call.id)!;
+  miss(false);
+  restart();
+  it.home.core();
+  await it.until(() => runs(thread.id)[0].state === "done", "catch-up finished the call");
+  const activity = () => it.home.record.page().items.map(({ id, state, text, thread }: any) => [id, state, text, thread]);
+  const expected = [[`call:${call.id}`, "done", "Called Main Street Hardware", thread.id]];
+  assert.deepEqual(activity(), expected);
+  await it.home.phoneCall(late.call, late.lines);
+  assert.deepEqual(activity(), expected);
+  assert.equal(it.list("result").length, 1);
+  assert.equal(placed.length, 1);
+  assert.equal(it.home.transcript.page().turns.length, 0);
+  assert.equal((await it.home.history()).length, 0);
+  assert.deepEqual(it.home.homeCtx.storage.sql.exec("SELECT * FROM call_summaries").toArray(), []);
+});
+
 test("a late first result closes active work without reviving Chat or a deleted thread", async (t) => {
   const { it, line, called, placed, runs, talk, hook } = phone(t);
   await it.open();
