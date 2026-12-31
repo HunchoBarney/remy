@@ -435,8 +435,9 @@ export async function handleScreenMessage(host: ScreensHost, ws: WebSocket, mess
       if (message.state === "ended") return endScreenSession(host, session, reason);
       if (session.state === "live" && session.viewer.kind === "tv" && session.viewer.conn === me.conn && me.keyed === true
           && (message.state === "small" || message.state === "full")) {
-        if (session.tvLayout) {
-          if (message.layout_id === session.tvLayout.id) session.tvLayout.finish?.(message.state);
+        const pending = session.tvLayout;
+        if (pending?.finish) {
+          if (message.layout_id === pending.id) pending.finish(message.state);
         } else if (message.layout_id === undefined) {
           session.appliedSize = message.state;
         }

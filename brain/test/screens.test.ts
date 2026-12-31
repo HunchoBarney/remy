@@ -404,7 +404,11 @@ test("TV resize accepts only timely applied state for the current request from i
   assert.equal(await second, "Made it smaller on his TV.");
   await observe(tv, "full", older);
   await observe(tv, "full", current);
+  await observe(mac, "full");
   assert.match(ops.status(), /last confirmed in a corner/);
+  await observe(tv, "full");
+  await observe(tv, "small", current);
+  assert.match(ops.status(), /last confirmed full screen/);
 
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const missing = ops.layout({ size: "full" });
@@ -413,6 +417,8 @@ test("TV resize accepts only timely applied state for the current request from i
   assert.match(await missing, /couldn't confirm/);
   await observe(tv, "full", late);
   assert.match(ops.status(), /size unconfirmed/);
+  await observe(tv, "full");
+  assert.match(ops.status(), /last confirmed full screen/);
   t.mock.timers.reset();
 
   tv.closed.push(1000);
