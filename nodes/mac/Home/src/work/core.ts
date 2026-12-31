@@ -853,7 +853,8 @@ export class CoreSource implements WorkSource {
     const { copy, starting } = this
     const thread = log.startsWith("thr_")
     const issue = thread ? undefined : copy.get("issue", log)
-    if (thread && copy.has("thread", log) && !copy.get("thread", log)) return
+    const deleted = () => copy.has("thread", log) && !copy.get("thread", log)
+    if (thread && deleted()) return
     if (thread) copy.expect(log)
     void this.watch()
     try {
@@ -872,7 +873,7 @@ export class CoreSource implements WorkSource {
       ])
       if (copy !== this.copy || starting !== this.starting) return
       copy.apply(reply.changes)
-      if (!copy.get("thread", log)) return
+      if (deleted()) return
       this.stale.delete(log)
       if (this.shown.has(log) && !this.copy.logs.has(log)) {
         for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)
