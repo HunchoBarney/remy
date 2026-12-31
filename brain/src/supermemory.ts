@@ -1,4 +1,4 @@
-import { type Fact, type FactKind, factsNote, type Memory, type MemoryItem, mentionsForgotten, SECRETS, type SqlMemory } from "./memory.ts";
+import { type Fact, type FactKind, factsNote, type Memory, type MemoryItem, keywords, mentionsForgotten, SECRETS, type SqlMemory } from "./memory.ts";
 import { passportFromFact } from "./mail-research.ts";
 
 /** The day `at` falls on in `timeZone`, as YYYY-MM-DD. */
@@ -166,12 +166,16 @@ export class SupermemoryMemory implements Memory {
   /** Deletes the exchanges that mention any of `forgotten` or taught one of `facts`, with what Supermemory learned from them. */
   private dropExchanges(forgotten: string[], facts: number[] = []): void {
     if (!forgotten.length && !facts.length) return;
-    const ids = this.local.sql.exec("SELECT id, text, facts FROM supermemory_exchanges").toArray()
-      .filter((row) => {
-        const text = String(row.text);
-        const messages = text.split(/\n(?=(?:user|assistant): )/).map((line) => line.replace(/^(?:user|assistant): /, ""));
-        return mentionsForgotten(text, forgotten, messages) || facts.some((fact) => String(row.facts).includes(`,${fact},`));
-      })
+    const { sql } = this.local;
+    const exact = forgotten.filter((text) => /[^\x00-\x7f]/.test(text) && !keywords(text).size);
+    const linked = new Set<string>();
+    if (exact.length && sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'transcript'").toArray().length) {
+      for (const row of sql.exec("SELECT exchange, text, markdown FROM transcript WHERE exchange IS NOT NULL").toArray()) {
+        if (mentionsForgotten(String(row.text), exact) || mentionsForgotten(String(row.markdown ?? ""), exact)) linked.add(String(row.exchange));
+      }
+    }
+    const ids = sql.exec("SELECT id, text, facts FROM supermemory_exchanges").toArray()
+      .filter((row) => linked.has(String(row.id)) || mentionsForgotten(String(row.text), forgotten, []) || facts.some((fact) => String(row.facts).includes(`,${fact},`)))
       .map((row) => String(row.id));
     if (ids.length) this.local.sql.exec("DELETE FROM supermemory_listed");
     for (const id of ids) this.local.sql.exec("DELETE FROM supermemory_exchanges WHERE id = ?", id);
