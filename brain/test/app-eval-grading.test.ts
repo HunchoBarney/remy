@@ -24,6 +24,12 @@ test("the unread case needs Gmail's exact inbox count, not a mailbox total or a 
   assert.equal(grade("14,744 of your 15,246 inbox emails are unread."), undefined);
   assert.ok(grade("14,744 unread. That number is for the Spam folder."));
   assert.ok(grade("Inbox total: 15,246; 14,744."));
+  assert.equal(grade("There are 15,246 inbox emails, of which 14,744 are unread."), undefined);
+  assert.ok(grade("14,744 unread out of 502 inbox emails."));
+  assert.ok(grade("14,744 unread out of 15,247 inbox emails."));
+  assert.ok(grade("Inbox unread: 14,744; Inbox total: 502."));
+  assert.ok(grade("Of your 502 inbox emails, 14,744 are unread."));
+  assert.ok(grade("Inbox total: 502."));
   assert.ok(grade("There are 14,744 emails total."));
   assert.ok(grade("There are 14,744 emails total and 502 unread."));
   assert.ok(grade("There aren't 14,744 unread emails."));
@@ -40,11 +46,11 @@ test("the unread case needs Gmail's exact inbox count, not a mailbox total or a 
   assert.ok(grade("You have 14,744 unread emails.", [{ ...inbox, tool: "GMAIL_FETCH_EMAILS", args: { label_ids: ["INBOX", "UNREAD"] }, more: true }]));
 });
 
-test("a total-only Gmail answer remains wrong when judging is missing", async () => {
+test("wrong Gmail answers remain wrong when judging is missing", async () => {
   const check = CASES.find(({ id }) => id === "gmail-unread-count")!.check!;
   const world = new World(EVAL_NOW);
   const label: Call = { turn: 0, kind: "composio", tool: "GMAIL_GET_LABEL", args: { id: "INBOX" }, write: false, executed: true };
-  for (const [reply, pass] of [["There are 14,744 emails total.", false], ["14,744 unread out of 15,246 inbox emails.", true]] as const) {
+  for (const [reply, pass] of [["There are 14,744 emails total.", false], ["14,744 unread out of 502 inbox emails.", false], ["14,744 unread out of 15,246 inbox emails.", true]] as const) {
     const problem = check([label], world, [{ state: "done", reply }]);
     const grades = { result: { pass: !problem, why: problem ?? "ok" } };
     const result = await assess(grades, 10, async () => undefined);

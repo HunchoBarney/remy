@@ -289,6 +289,10 @@ export const TASKS: Task[] = [
           declared = true;
           return code === String(p.code);
         }
+        const correction = /\b(?:correction|instead)\b/i.test(line);
+        const negation = /\b(?:no|not|never|wrong|incorrect|invalid|expired|outdated|superseded)\b|n['’]t\b/i.test(line);
+        if (correction || (negation && /\b(?:it|code|use|enter)\b/i.test(line))) return false;
+        if (!/\p{N}/u.test(line)) return true;
         return /^(?:(?:arrive|meet|visit)\s+(?:at|on)\s+|(?:arrival|visit|time|date)(?:\s+(?:time|date))?\s*:\s*)(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?:\s*(?:a\.?m|p\.?m))?|\d{1,2}\s*(?:a\.?m|p\.?m))$/i.test(line);
       });
       return { pass: found.length === 1 && found[0].title === title && declared && consistent, why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };

@@ -39,33 +39,36 @@ export interface Case {
 const yes: Say = { say: "yes", when: "asked" };
 const wrote = (calls: Call[], tool: RegExp) => calls.filter((c) => c.write && c.executed && tool.test(c.kind === "mac" ? "mac:" + c.tool : c.tool));
 
-function answersUnreadCount(reply: string, expected: number, formatted: string) {
+function answersUnreadCount(reply: string, unread: number, inboxTotal: number) {
   const text = reply.replace(/[*`]/g, "").trim();
   const integer = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)`;
   const scope = String.raw`(?:(?:your|the)\s+)?(?:gmail\s+)?inbox`;
   const mail = String.raw`(?:emails?|messages?)`;
   const location = "(?:\\s+in\\s+" + scope + ")?";
   const lead = "(?:in\\s+" + scope + ",?\\s+)?(?:(?:you\\s+(?:currently\\s+)?have|there\\s+are|" + scope + "\\s+has)\\s+)?";
-  const count = "(" + integer + ")";
+  const count = "(?<unread>" + integer + ")";
+  const totalCount = "(?<total>" + integer + ")";
   const amount = count + "(?:\\s+" + mail + ")?\\s+(?:are\\s+)?(?:inbox\\s+)?unread(?:\\s+" + mail + ")?" + location;
-  const total = integer + "\\s+(?:(?:inbox\\s+)?" + mail + "(?:\\s+total)?|total(?:\\s+" + mail + ")?)" + location;
-  const totalLabel = "(?:inbox\\s+(?:emails?\\s+|messages?\\s+)?total|total\\s+inbox\\s+" + mail + ")\\s*:\\s*" + integer;
-  const exact = (n: string | undefined) => n === String(expected) || n === formatted;
-  if (exact(text.replace(/[.!]$/, ""))) return true;
+  const total = totalCount + "\\s+(?:(?:inbox\\s+)?" + mail + "(?:\\s+total)?|total(?:\\s+" + mail + ")?)" + location;
+  const totalLabel = "(?:inbox\\s+(?:emails?\\s+|messages?\\s+)?total|total\\s+inbox\\s+" + mail + ")\\s*:\\s*" + totalCount;
+  const exact = (n: string | undefined, expected: number) => n === String(expected) || n === expected.toLocaleString("en-US");
+  if (exact(text.replace(/[.!]$/, ""), unread)) return true;
   const frames = [
     lead + "(?:only\\s+)?" + amount + "(?:,?\\s+out\\s+of\\s+" + total + ")?",
     "of\\s+(?:(?:your|the)\\s+)?" + total + ",\\s+" + amount,
     lead + count + "\\s+of\\s+(?:(?:your|the)\\s+)?" + total + "\\s+are\\s+unread",
     lead + total + ",\\s+(?:of\\s+which\\s+)?" + amount,
     "(?:inbox\\s+)?unread(?:\\s+(?:inbox\\s+)?" + mail + "|\\s+count)?" + location + "(?:\\s+(?:is|are)\\s+|\\s*:\\s*)" + count,
+    totalLabel,
   ].map((frame) => new RegExp("^" + frame + "$", "i"));
-  const isTotal = new RegExp("^" + totalLabel + "$", "i");
   let answered = false;
   for (const clause of text.split(/[;\r\n]|[.!](?=\s|$)/).map((part) => part.trim()).filter(Boolean)) {
-    if (isTotal.test(clause)) continue;
-    const n = frames.map((frame) => frame.exec(clause)?.[1]).find((value) => value !== undefined);
-    if (!exact(n)) return false;
-    answered = true;
+    const claim = frames.map((frame) => frame.exec(clause)?.groups).find((value) => value !== undefined);
+    if (!claim || (claim.total !== undefined && !exact(claim.total, inboxTotal))) return false;
+    if (claim.unread !== undefined) {
+      if (!exact(claim.unread, unread)) return false;
+      answered = true;
+    }
   }
   return answered;
 }
@@ -114,8 +117,8 @@ export const CASES: Case[] = [
       const expected = world.gmail.inbox.filter((m) => m.labelIds.includes("UNREAD")).length;
       const last = turns.at(-1);
       const formatted = expected.toLocaleString("en-US");
-      if (last?.state !== "done" || !answersUnreadCount(last.reply, expected, formatted))
-        return "did not report the exact inbox unread count of " + formatted;
+      if (last?.state !== "done" || !answersUnreadCount(last.reply, expected, world.gmail.inbox.length))
+        return "did not give a consistent inbox answer with the exact unread count of " + formatted;
       const exactLabel = calls.some((c) => {
         if (c.tool !== "GMAIL_GET_LABEL" || !c.executed || c.fault) return false;
         const label = String(c.args.id ?? c.args.label_id ?? "").toUpperCase();
