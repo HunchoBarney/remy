@@ -5109,7 +5109,16 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   assert.deepEqual(answers.map((message) => [message.id, message.task, message.facts.map((fact: any) => fact.source.site), message.next.label]).sort(),
     [["e1", "t5", ["dmv.ca.gov"], "Fill in the renewal form"], ["e2", "t5", ["dmv.ca.gov"], "Fill in the renewal form"], ["e3", "t5", ["dmv.ca.gov"], "Fill in the renewal form"]]);
   assert.equal(bodies.filter((body) => body.text?.format?.name === "errand").length, 1, "two opens at once, and opening it again, cost one lookup");
-  assert.deepEqual(Object.keys(stored.get("errands") as object), ["t5\n" + TITLE], "the lookup outlives a restart");
+  const cache = stored.get("errands") as Record<string, unknown>;
+  const [key] = Object.keys(cache);
+  assert.equal(Object.keys(cache).length, 1);
+  assert.match(key, /^v2:\["t5"\]:[a-f0-9]{64}$/);
+  const restarted = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  restarted.stored.set("errands", cache);
+  await restarted.say({ type: "hello", device: "mac", tools: [] });
+  await restarted.say({ type: "task.errand", id: "e4", task });
+  assert.deepEqual(restarted.sent.find((message) => message.id === "e4"), { ...answers[2], id: "e4" }, "the lookup outlives a restart");
+  assert.equal(bodies.filter((body) => body.text?.format?.name === "errand").length, 1);
 
   await say({ type: "task.help", id: "h1", task, step: true });
   assert.ok(sent.some((message) => message.type === "ok" && message.id === "h1"), "the window hears the step was taken");
@@ -5126,15 +5135,16 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   await say({ type: "task.help", id: "h2", task: { ...task, id: "t9" }, step: true });
   assert.deepEqual(sent.pop(), { type: "error", id: "h2", error: "That lookup has expired. Open the task again." });
 
-  let release = () => {};
-  const held = home({ KEYS: { fetch: async (request: Request) => { await new Promise<void>((done) => { release = done; }); return KEYS.fetch(request); } },
+  const reading = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const held = home({ KEYS: { fetch: async (request: Request) => { reading.resolve(); await release.promise; return KEYS.fetch(request); } },
     KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
   await held.say({ type: "hello", device: "mac", tools: [] });
   const looking = held.say({ type: "task.errand", id: "e9", task: { ...task, id: "t9" } });
-  await new Promise((done) => setTimeout(done, 10));
+  assert.equal(await Promise.race([reading.promise.then(() => "started"), looking.then(() => "finished")]), "started");
   (held.instance as any).wiped = true;
-  release();
+  release.resolve();
   await looking;
+  assert.ok(!held.sent.some((message) => message.id === "e9"));
   assert.equal(held.stored.get("errands"), undefined, "a lookup that lands after his account is deleted keeps nothing");
 
   let attempts = 0;
@@ -5166,6 +5176,146 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   const [personal] = noResearch.sent.filter((message) => message.id === "personal");
   assert.deepEqual({ ...personal, checked_at: 0 }, { type: "errand", id: "personal", task: "personal-task", facts: [], options: [], checked_at: 0 });
   assert.equal(noResearch.stored.get("errands"), undefined);
+});
+
+test("a task withdrawal stops an in-flight errand saving without another lookup", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const url = "https://parts.example/filters";
+  for (const stop of ["edit", "delete", "disconnect", "unmatched"]) {
+    const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const { say, sent, ws, stored, connect } = home({ KEYS: { fetch: async () => {
+      started.resolve();
+      await release.promise;
+      return Response.json({ id: "errand", object: "response", status: "completed", usage, output: [
+        { type: "web_search_call", id: "search", status: "completed", action: { type: "search", query: "filters", sources: [{ type: "url", url }] } },
+        { type: "message", id: "answer", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+          text: JSON.stringify({ facts: [{ label: "What you need", text: "Compatible filter", url }], options: [], next: { kind: "none", form: "", url: "" } }) }] },
+      ] });
+    } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+    await say({ type: "hello", device: "mac", tools: [] });
+    assert.ok(sent.find(({ type }) => type === "features").types.includes("task.errand.cancel"));
+    const other = connect();
+    await other.say({ type: "hello", device: "mac", tools: [] });
+    const task = { id: "mac:filters", title: "Buy a filter", notes: "Model A" };
+    const pending = say({ type: "task.errand", id: "old-lookup", task });
+    assert.equal(await Promise.race([started.promise.then(() => "started"), pending.then(() => "finished")]), "started");
+    try {
+      await other.say({ type: "task.errand.cancel", id: "old-lookup", task: task.id });
+      await say({ type: "task.errand.cancel", id: "unrelated-lookup", task: task.id });
+      if (stop === "disconnect") ws.readyState = 3;
+      else if (stop !== "unmatched") await say({ type: "task.errand.cancel", id: "old-lookup", task: task.id });
+    } finally {
+      release.resolve();
+      await pending;
+    }
+    assert.equal(Boolean(stored.get("errands")), stop === "unmatched", stop);
+    assert.equal(sent.some(({ type }) => type === "errand"), stop === "unmatched", stop);
+  }
+});
+
+test("two Macs share a slow errand lookup and can reuse its verified answer", async (t) => {
+  const now = Date.parse("2026-12-31T18:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  let searches = 0;
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const url = "https://parts.example/filters";
+  const { say, sent, ws, instance, connect } = home({ KEYS: { fetch: async () => {
+    searches++;
+    started.resolve();
+    await release.promise;
+    return Response.json({ id: "slow-errand", object: "response", status: "completed", usage, output: [
+      { type: "web_search_call", id: "search", status: "completed", action: { type: "search", query: "filters", sources: [{ type: "url", url }] } },
+      { type: "message", id: "answer", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+        text: JSON.stringify({ facts: [{ label: "What you need", text: "Compatible filter", url }], options: [], next: { kind: "none", form: "", url: "" } }) }] },
+    ] });
+  } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  const other = connect();
+  await say({ type: "hello", device: "mac", tools: [] });
+  await other.say({ type: "hello", device: "mac", tools: [] });
+  const task = { id: "mac:filters", title: "Buy a filter", notes: "Model A" };
+  const first = say({ type: "task.errand", id: "first", task });
+  let second: Promise<void> | undefined;
+  const answer = (frames: typeof sent, id: string) => frames.find((frame) => frame.type === "errand" && frame.id === id);
+  try {
+    assert.equal(await Promise.race([started.promise.then(() => "started"), first.then(() => "finished")]), "started");
+    t.mock.timers.tick(10_000);
+    second = other.say({ type: "task.errand", id: "second", task: { ...task } });
+    await instance.webSocketMessage(other.ws as never, JSON.stringify({ type: "task.errand.cancel", id: "unrelated", task: task.id }));
+    const requests = instance.errandsLooking.get(task.id)?.requests;
+    assert.equal(requests?.get(ws as never), "first");
+    assert.equal(requests?.get(other.ws as never), "second");
+    t.mock.timers.tick(10_000);
+    assert.equal(answer(sent, "first"), undefined);
+    assert.equal(answer(other.sent, "second"), undefined);
+  } finally {
+    release.resolve();
+    await Promise.all([first, second]);
+  }
+  assert.equal(answer(sent, "first")?.facts[0].text, "Compatible filter");
+  assert.equal(answer(other.sent, "second")?.facts[0].text, "Compatible filter");
+  await say({ type: "task.errand", id: "reopen", task: { ...task } });
+  assert.equal(answer(sent, "reopen")?.facts[0].text, "Compatible filter");
+  assert.equal(searches, 1);
+});
+
+test("an edited errand only reuses help for its current task details", async () => {
+  const url = "https://parts.example/filters";
+  const searches: number[] = [];
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const { say, sent, stored } = home({ KEYS: { fetch: async (request: Request) => {
+    const body = await request.json();
+    assert.equal(body.text?.format?.name, "errand");
+    const n = searches.push(searches.length + 1);
+    if (n === 6) { started.resolve(); await release.promise; }
+    return Response.json({ id: "er" + n, object: "response", status: "completed", usage, output: [
+      { type: "web_search_call", id: "search", status: "completed", action: { type: "search", query: "filters", sources: [{ type: "url", url }] } },
+      { type: "message", id: "answer", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+        text: JSON.stringify({ facts: [{ label: "What you need", text: "Verified answer " + n, url }], options: [], next: { kind: "save_note", url: "", form: "" } }) }] },
+    ] });
+  } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  await say({ type: "hello", device: "mac", tools: [] });
+  const first = { id: "filter-task", title: "Buy filters", notes: "Model A" };
+  const second = { ...first, notes: "Model B" };
+  const dated = { ...second, due: Date.UTC(2030, 4, 3) };
+  const allDay = { ...dated, due_all_day: true };
+  const renamed = { ...allDay, title: "Replace the filters" };
+  const answer = (id: string) => sent.find((message) => message.id === id && message.type === "errand")?.facts[0].text;
+  const look = async (id: string, task: typeof first, n: number) => {
+    await say({ type: "task.errand", id, task });
+    assert.equal(answer(id), "Verified answer " + n);
+    assert.equal(searches.length, n);
+  };
+  await look("first", first, 1);
+  await look("again", { ...first }, 1);
+  await say({ type: "task.help", id: "wrong-help", task: second, step: true });
+  assert.deepEqual(sent.find((message) => message.id === "wrong-help"), { type: "error", id: "wrong-help", error: "That lookup has expired. Open the task again." });
+  await look("notes", second, 2);
+  await look("due", dated, 3);
+  await look("all-day", allDay, 4);
+  await look("title", renamed, 5);
+
+  const pending = say({ type: "task.errand", id: "old", task: { ...renamed, notes: "Model A again" } });
+  assert.equal(await Promise.race([started.promise.then(() => "started"), pending.then(() => "finished")]), "started");
+  const current = { ...renamed, notes: "Model C" };
+  try {
+    await say({ type: "task.help", id: "retired-help", task: renamed, step: true });
+    assert.deepEqual(sent.find((message) => message.id === "retired-help"), { type: "error", id: "retired-help", error: "That lookup has expired. Open the task again." });
+    await look("current", current, 7);
+  } finally {
+    release.resolve();
+    await pending;
+  }
+  assert.equal(answer("old"), undefined);
+  await look("current-again", current, 7);
+  const cache = stored.get("errands") as Record<string, { checked_at: number }>;
+  const [key] = Object.keys(cache);
+  assert.equal(Object.keys(cache).length, 1);
+  assert.match(key, /^v2:\["filter-task"\]:[a-f0-9]{64}$/);
+  cache[key].checked_at = Date.now() - 13 * 60 * 60_000;
+  stored.set("errands", cache);
+  await look("expired", current, 8);
 });
 
 function homeReadProvider(read: (tool: string, args: Record<string, unknown>, account?: string) => Response | Promise<Response>, initialCalendar = "ca-cal", otherCalendar?: string) {

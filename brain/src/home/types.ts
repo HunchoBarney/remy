@@ -258,6 +258,7 @@ export type Inbound =
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "rule" | "kind" | null }
   | { type: "catchup.get"; id: string; suggestion: string }
   | { type: "task.errand"; id: string; task: WindowTask }
+  | { type: "task.errand.cancel"; id: string; task: string }
   | { type: "task.help"; id: string; task: WindowTask; step?: boolean }
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Record<string, boolean>; unmute?: string | string[]; mute?: string | string[] }
   | { type: "devices.link"; id: string; pc_sign_in?: boolean }
@@ -392,5 +393,5 @@ export type CallEntry = { conn?: string; node?: string; resolve: (result: NodeRe
 
 export type WindowMessage = Exclude<
   Inbound,
-  ReceiptMessage | { type: "hello" | "request" | "request.resume" | "resume.run" | "clarification.retire" | "result" | "asking" | "stop" | "voice.turns" | "push.register" | "device.relink" | "place.mac" } | CoreInbound | RunnerInbound | PhoneMessage | MailRequest | ScreenMessage
+  ReceiptMessage | { type: "hello" | "request" | "request.resume" | "resume.run" | "clarification.retire" | "task.errand.cancel" | "result" | "asking" | "stop" | "voice.turns" | "push.register" | "device.relink" | "place.mac" } | CoreInbound | RunnerInbound | PhoneMessage | MailRequest | ScreenMessage
 >;

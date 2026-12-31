@@ -78,7 +78,9 @@ function TaskRow({ t, source, onToggle, onPress }: { t: Omit<OwnToDo, "onPress" 
 }
 
 /** The next three to-dos with a due date, overdue first, whether or not any is due today. With `own`, those are listed too, and so is every other one due today, up to `limit` rows. One checked off here stays, struck through, so it can be unchecked. */
-function ToDo({ go, own, held, limit = Infinity }: { go: (view: View) => void; own?: OwnToDo[]; held?: Held | null; limit?: number }) {
+type TodoList = { undated: number; open: (which: "all" | "undated") => void }
+
+function ToDo({ go, own, held, todoList, limit = Infinity }: { go: (view: View) => void; own?: OwnToDo[]; held?: Held | null; todoList?: TodoList; limit?: number }) {
   const client = useClient()
   const { tasks, connection, macFresh, errors } = useRemyState()
   const [checked, setChecked] = useState<string[]>([])
@@ -97,9 +99,9 @@ function ToDo({ go, own, held, limit = Infinity }: { go: (view: View) => void; o
   const rows = all.filter(({ t }) => t.done || room-- > 0)
   const total = open + (own?.filter((t) => !t.done).length ?? 0)
   const later = total - rows.filter(({ t, held }) => !t.done && !held).length
-  const undated = undatedCount(tasks?.tasks ?? [])
+  const undated = todoList?.undated ?? undatedCount(tasks?.tasks ?? [])
   const surface = useNewRows()
-  const openAll = (which: "all" | "undated") => { openTasksOn(client, which); go("tasks") }
+  const openAll = todoList?.open ?? ((which: "all" | "undated") => { openTasksOn(client, which); go("tasks") })
   const more = surface ? <All onClick={() => openAll("all")}>{later > 0 ? `${later} more` : "All"}</All> : (
     <div data-live className="flex items-center text-muted-foreground">
       {undated > 0 && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => openAll("undated")}>No date <span className="tabular">{undated}</span></Button>}
@@ -108,7 +110,7 @@ function ToDo({ go, own, held, limit = Infinity }: { go: (view: View) => void; o
   )
   const wrap = cn("day-todos mt-2 max-h-[38%] min-h-0 overflow-y-auto border-t pt-2", !surface && "-mx-3")
   const unknown = held?.state === "reading" && !held.room
-  if (unknown || (!tasks && !own?.length && !rows.length)) return !unknown && (connection === "offline" || errors["load-tasks"]) ? null : <div className={wrap}><Section plain title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
+  if (unknown || (!tasks && !own?.length && !rows.length && !undated)) return !unknown && (connection === "offline" || errors["load-tasks"]) ? null : <div className={wrap}><Section plain title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
   if (!rows.length && !undated) return null
   return (
     <div className={wrap}>
@@ -335,7 +337,7 @@ export function DayTimeline() {
 }
 
 /** `dayRight` puts his day in a column on the right, under its date and weather, with what needs him first. */
-export function Home({ go, preview, ask, clear, decisions, decided, working, done, todos, held, judged, dayRight }: { go: (view: View) => void; dayRight?: boolean; /** The space the core's rows keep until it is read. */ held?: Held | null; todos?: OwnToDo[]; preview?: ReactNode; ask?: ReactNode; /** Whether `decisions` has nothing in it. */ clear?: boolean; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
+export function Home({ go, preview, ask, clear, decisions, decided, working, done, todos, todoList, held, judged, dayRight }: { go: (view: View) => void; dayRight?: boolean; /** The space the core's rows keep until it is read. */ held?: Held | null; todos?: OwnToDo[]; todoList?: TodoList; preview?: ReactNode; ask?: ReactNode; /** Whether `decisions` has nothing in it. */ clear?: boolean; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
   const { needsConnect, needsEmail, agenda, next, minutes, departure, until } = useDay()
   const state = useRemyState()
   const compact = useMediaQuery("(max-height: 600px)")
@@ -379,7 +381,7 @@ export function Home({ go, preview, ask, clear, decisions, decided, working, don
         <DayTimeline />
       </Fresh>
       {!dayRight && <StaleLine parts={["tasks"]} />}
-      <Fresh parts={["tasks"]}><ToDo go={go} own={todos} held={held} limit={dayRight ? (compact ? 3 : 5) : undefined} /></Fresh>
+      <Fresh parts={["tasks"]}><ToDo go={go} own={todos} held={held} todoList={todoList} limit={dayRight ? (compact ? 3 : 5) : undefined} /></Fresh>
     </aside>
   )
   const work = (

@@ -4,7 +4,7 @@ import { type ActivityItem, type AppAction, connectorRemoval } from "./apps.ts";
 import type { Ask, Calendar } from "./calendar.ts";
 import { Quick } from "./quick.ts";
 import { OWNER } from "./homes.ts";
-import type { Errand } from "./errand.ts";
+import type { Errand, ErrandLookup } from "./errand.ts";
 import { body as agentBody } from "./core/body.ts";
 import { Core, type Window as CoreWindow } from "./core/core.ts";
 import { stands, stopsLate } from "./core/said.ts";
@@ -124,6 +124,7 @@ export class Home extends ConnectedHome implements HomeRPC {
   readonly receiptWork = new Map<string, ReceiptWork>();
   private readonly input: intake.Intake = {
     receiptOrder: new Map(),
+    errandOrder: new WeakMap(),
     heard: Promise.resolve(),
     endDeviceControl: (ws) => access.endDeviceControl(this, ws),
     botLive: (ws) => alarms.botLive(this, ws),
@@ -169,7 +170,7 @@ export class Home extends ConnectedHome implements HomeRPC {
   /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
   private readonly memoryWrites = new Set<Promise<unknown>>();
   /** Errand lookups still running, by task, so opening a task twice at once costs one lookup. */
-  errandsLooking = new Map<string, Promise<Errand>>();
+  errandsLooking = new Map<string, ErrandLookup>();
   /** The paid-service calls this home holds from the Directory for today (`metered`). */
   private allowances: usageOps.Allowances = new Map();
   /** The Directory take in flight for each service, which calls that find the allowance empty wait on together. */

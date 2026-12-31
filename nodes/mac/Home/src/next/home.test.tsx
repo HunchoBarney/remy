@@ -694,6 +694,44 @@ it("lists a to-do for the whole day, one with a time and one from another app on
   } finally { vi.useRealTimers() }
 })
 
+it("opens precisely the Apple and Remy to-dos that Home counted with no date", async () => {
+  const work = new MockWork("empty")
+  work.delay = 0
+  const core = async (title: string, patch = {}) => {
+    const { id } = await work.run({ type: "issue.create", title, patch }) as { id: string }
+    return "issue-" + id
+  }
+  const undated = await core("Refill the tea")
+  const dated = await core("Pay the bill", { due: new Date().setHours(13, 0, 0, 0) })
+  const done = await core("Wash the cups", { state: "done" })
+  await core("Someone else's to-do", { assignee: "remy" })
+  const lists: TaskList[] = [{ id: "apple", name: "Home", source: "mac", writable: true }]
+  const tasks: Task[] = [
+    { id: "apple-open", list: "apple", title: "Buy filters" },
+    { id: "apple-dated", list: "apple", title: "Water the plants", due: 0 },
+    { id: "apple-done", list: "apple", title: "Pick up the mail", done: true },
+  ]
+  const read = work.read.bind(work), theirs = tasks.map((t) => task(t, lists))
+  let seen = read(), joined = { ...seen, issues: [...seen.issues, ...theirs] }
+  work.read = () => { if (read() !== seen) joined = { ...(seen = read()), issues: [...seen.issues, ...theirs] }; return joined }
+  const el = await open(undefined, work, { type: "tasks", part: "mac", lists, tasks })
+  const press = (button: HTMLElement) => act(async () => { button.click() })
+  const buttons = () => [...el.querySelectorAll<HTMLButtonElement>("main button")]
+  const tabs = () => [...el.querySelectorAll<HTMLButtonElement>("main [role=tab]")]
+  const selected = () => tabs().find((b) => b.getAttribute("aria-selected") === "true")?.textContent
+  const ids = () => [...el.querySelectorAll('main [role=listbox] [role=option]')].map((r) => r.getAttribute("data-morph")).sort()
+  await press(buttons().find((b) => b.textContent === "2 with no date")!)
+  expect(selected()).toBe("No date2")
+  expect(ids()).toEqual([undated, "issue-task:apple-open"].sort())
+  await press(tabs().find((b) => b.textContent?.startsWith("Open"))!)
+  expect(ids()).toEqual([undated, dated, "issue-task:apple-open", "issue-task:apple-dated"].sort())
+  await press(tabs().find((b) => b.textContent?.startsWith("Done"))!)
+  expect(ids()).toEqual([done, "issue-task:apple-done"].sort())
+  await press(tabs().find((b) => b.textContent?.startsWith("No date"))!)
+  await act(async () => { await work.run({ type: "issue.update", issue: undated.slice("issue-".length), patch: { due: 1 } }) })
+  expect(ids()).toEqual(["issue-task:apple-open"])
+})
+
 it("puts a reminder above everything at its time, until he says done or snoozes it", async () => {
   const work = new MockWork("empty")
   work.delay = 0

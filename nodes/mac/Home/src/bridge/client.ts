@@ -34,6 +34,7 @@ import {
   SAVE_MS,
   SEND_UNCONFIRMED,
   SENT_WRITES,
+  TASK_ASSIST_SUFFIX,
   YEAR_ANSWER_MS,
   appRequestId,
   clearedHomePatch,
@@ -710,7 +711,8 @@ export class RemyClient {
 
   send(message: Write, target?: string) {
     const request = message.type === "apps.connect" ? "apps-connect-" + appRequestId() : nextId()
-    const id = message.id ?? (HOME_SCOPED.test(message.type) ? `home-${this.state.homeGeneration}-${request}` : request)
+    const assist = target && (message.type === "task.errand" || message.type === "task.help")
+    const id = message.id ?? (HOME_SCOPED.test(message.type) ? `home-${this.state.homeGeneration}-${request}${assist ? TASK_ASSIST_SUFFIX : ""}` : request)
     if (message.type === "feed.review.cancel" && !this.canReviewGmail()) return id
     if (this.heldForStale(message)) return id
     if (message.type === "apps.connect") {
@@ -730,11 +732,23 @@ export class RemyClient {
     }
     if (message.type === "open") target ??= "open"
     if (target) {
+      if (message.type === "task.errand") {
+        for (const [pending, reading] of this.session.pending) {
+          if (reading !== target) continue
+          if (this.state.errors[target]) {
+            this.clearError(target)
+            this.waitForTaskErrand(pending, target)
+          }
+          return pending
+        }
+      }
+      if (assist) this.cancelReads(target)
       this.session.pending.set(id, target)
       if (target === "tasks-add") this.session.lateAdds.clear()
       if (message.type === "billing.open") this.session.billingPending.set(id, message.action)
       if (target !== "load-feed" && target !== "load-calendar") this.clearError(target)
-      if (target !== "composer") {
+      if (message.type === "task.errand") this.waitForTaskErrand(id, target)
+      else if (target !== "composer") {
         setTimeout(() => {
           this.retireGmailUnlink(id)
           this.session.appRemovals.delete(id)
@@ -871,6 +885,23 @@ export class RemyClient {
 
   snooze(item: string, until: number, said: string): boolean { return snoozeFeedItem(this.host, item, until, said) }
   private dropSnoozes() { dropActiveSnoozes(this.host) }
+
+  private waitForTaskErrand(id: string, target: string) {
+    setTimeout(() => {
+      if (this.session.pending.get(id) === target) this.fail(target, "This is taking longer than expected.")
+    }, ANSWER_MS)
+  }
+
+  cancelTaskErrand(id: string, task: string) {
+    if (this.state.connection === "online" && this.state.features.includes("task.errand.cancel")) {
+      this.bridge.send({ type: "task.errand.cancel", id, task })
+    }
+  }
+
+  startTaskHelp(task: Extract<Outbound, { type: "task.help" }>["task"]) {
+    const target = `task-help-${task.id}`
+    if (this.state.sent[target] === undefined) this.once({ type: "task.help", task, step: true }, target)
+  }
 
   updateTaskDate(task: Extract<Outbound, { type: "tasks.update" }>["task"]) {
     this.once({ type: "tasks.update", task }, `task-date-${task.id}`)

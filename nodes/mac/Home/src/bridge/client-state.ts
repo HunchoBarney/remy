@@ -272,6 +272,7 @@ export const appRequestId = () => crypto.getRandomValues(new Uint32Array(4)).joi
 export type AppList = Extract<Inbound, { type: "apps"; apps: ConnectedApp[] }>
 export const listed = (message: Extract<Inbound, { type: "apps" }>): message is AppList => Array.isArray(message.apps)
 export const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
+export const TASK_ASSIST_SUFFIX = "-task-assist"
 export const HOME_SCOPED = /^((request|stop|undo|device\.nickname)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run|bots|did|hosted)\.)/
 
 export const CONNECT_MS = 5_000

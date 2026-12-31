@@ -12,6 +12,7 @@ import { CORE_FILES } from "../core/files.ts";
 import { RUNNER } from "../core/runners.ts";
 import { deviceOf, KIND } from "../devices.ts";
 import * as rows from "../did.ts";
+import type { ErrandLookup } from "../errand.ts";
 import { eventWrite } from "../event-edit.ts";
 import { failureCode, windowFailure } from "../failure.ts";
 import { ReadFailure } from "../feed.ts";
@@ -53,6 +54,7 @@ import type {
 
 interface IngressHost {
   readonly calendar: Calendar;
+  readonly errandsLooking: Map<string, ErrandLookup>;
   readonly homeCtx: DurableObjectState;
   readonly homeEnv: Env;
   calls: Map<string, CallEntry>;
@@ -200,7 +202,7 @@ function buildFeatureList(home: IngressHost, ws: WebSocket, device: NonNullable<
     ...(home.connectScanCapable(current) ? [CONNECT_SCAN_FEATURE] : []),
     ...(home.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []),
     ...(home.mailDeskFor(current.home) ? [MAIL_CAPABILITY, ONE_DRAFT] : []),
-    ...(env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []),
+    ...(env.WEB_SEARCH_SOURCES === "on" ? ["task.errand", "task.errand.cancel"] : []),
     ...(home.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(current.receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(current.receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []),
     ...(home.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []),
     ...(current.voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []),
@@ -684,6 +686,15 @@ export async function handleInboundMessage(home: IngressHost, ws: WebSocket, mes
     case "request.stop":
     case "request.result_ack":
       return home.receiptMessage(ws, message);
+    case "task.errand.cancel": {
+      if (home.wiped || typeof message.task !== "string" || typeof message.id !== "string") return;
+      const lookup = home.errandsLooking.get(message.task);
+      if (lookup?.requests.get(ws) === message.id) {
+        lookup.superseded = true;
+        home.errandsLooking.delete(message.task);
+      }
+      return;
+    }
     case "clarification.retire":
       if (atIngress && selectsClarification(message.clarification, atIngress) && await home.receiptAdmission(ws) && sameClarificationScope(clarificationScope, home.clarificationScope(ws))) {
         home.retireClarification(ws, atIngress);

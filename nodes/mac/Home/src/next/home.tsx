@@ -157,7 +157,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const { paused } = useRemyState()
   const held = useHeld({ loading: work.loading, offline: work.offline, paused }, { asks: requests.map((r) => r.id), working: running.length, todos: todos.flatMap((t): [string, number][] => t.done || t.due === undefined ? [] : [[t.id, t.due]]) })
   return (
-    <Home dayRight held={held} todos={todos} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<HomeAsk route={route} place="home" />}
+    <Home dayRight held={held} todos={todos} todoList={{ undated: matching(work.issues, "undated", undefined, true).length, open: (which) => route.go({ area: "home", page: "todos", todoFilter: which === "undated" ? which : undefined }) }} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<HomeAsk route={route} place="home" />}
       decided={requests.filter((r) => !r.closed).length + waiting + due.length} clear={!due.length && !requests.length && !calls && !held}
       decisions={<><Reminders due={due} />{held && (held.state !== "reading" || held.room?.asks.length) ? <HeldAsks held={held} /> : cards}</>}
       working={held?.room?.working ? <HeldWorking held={held} /> : running.length ? running.map((t) => (

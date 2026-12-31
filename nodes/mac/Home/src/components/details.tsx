@@ -405,7 +405,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
 
 function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View) => void } & CardProps) {
   const client = useClient()
-  const { tasks, features, errands, errors, stale, macFresh } = useRemyState()
+  const { tasks, features, errands, errors, stale, macFresh, writing, sent } = useRemyState()
   const list = tasks?.lists.find((l) => l.id === task.list)
   const saved = stale.tasks !== undefined && !(macFresh.tasks && list?.source === "mac")
   const app = list ? taskApps[list.source] ?? list.source : "the original app"
@@ -419,16 +419,13 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
   const found = kept && now - kept.checked_at < ERRAND_KEEP ? kept : undefined
   const answered = Boolean(found && (found.facts.length || found.options.length))
   const lookUp = () => client.send({ type: "task.errand", task: ref }, target)
-  const [started, setStarted] = useState(false)
+  const started = Boolean(writing[helping]) || sent[helping] !== undefined
   const hasResult = Boolean(found)
   const lookupMissing = useEffectEvent(lookUp)
+  const allDay = task.due_all_day === true
   useEffect(() => {
-    if (looks && !hasResult) lookupMissing()
-  }, [task.id, looks, hasResult])
-  const helpError = errors[helping]
-  useEffect(() => {
-    if (helpError) setStarted(false)
-  }, [helpError])
+    if (open && looks && !hasResult) lookupMissing()
+  }, [task.id, task.title, task.notes, task.due, allDay, open, looks, hasResult])
   const next = answered ? found?.next?.label : undefined
   const more = Boolean(task.notes || subtasks.length || task.source)
   return (
@@ -441,7 +438,7 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
       title={<span className={cn(task.done && "text-muted-foreground line-through decoration-faint")}>{task.title}</span>}
       footer={saved ? <StaleLine parts={["tasks"]} /> :
         <>
-          {next && <Button size="sm" className="rounded-full px-3.5" disabled={started} onClick={() => { client.send({ type: "task.help", task: ref, step: true }, helping); setStarted(true) }}>{started ? "On it" : next}</Button>}
+          {next && <Button size="sm" className="rounded-full px-3.5" disabled={started} onClick={() => client.startTaskHelp(ref)}>{started ? "On it" : next}</Button>}
           <Button size="sm" variant={next ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => { client.completeTask(task.id, !task.done); if (!task.done) close() }}><Check /> {task.done ? "Mark not done" : "Complete"}</Button>
           {!task.done && features.includes("task.help") && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => { client.send({ type: "task.help", task: ref }); close(); go("chat") }}>Ask Remy about this</Button>}
           {task.url && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: task.url! })}>Open in {app} <ArrowUpRight /></Button>}
