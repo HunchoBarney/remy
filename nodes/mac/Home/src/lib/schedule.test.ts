@@ -29,3 +29,26 @@ it("reads a schedule out of a sentence, and none out of one that names no time",
   expect(read("Tidy my inbox every Monday and Thursday at 5pm")).toBe("Mon and Thu at 5 PM")
   expect(read("Reply to people I know")).toBeUndefined()
 })
+
+it("keeps exclusions out of a recurring bot schedule", () => {
+  expect(readSchedule("Run repo tests every day except Sunday at 9 AM")).toMatchObject({ minute: 540, days: [1, 2, 3, 4, 5, 6] })
+  expect(readSchedule("Run tests every day at 9 AM, except Saturdays and Sundays")).toMatchObject({ minute: 540, days: [1, 2, 3, 4, 5] })
+  expect(readSchedule("Check the build weekdays except Friday at 12:15pm")).toMatchObject({ minute: 735, days: [1, 2, 3, 4] })
+  expect(nextAt({ ...readSchedule("Run tests daily except Sunday at 9 AM")!, time_zone }, at("2026-10-31T16:00:00Z"))).toBe(at("2026-11-02T17:00:00Z"))
+})
+
+it.each([
+  "Run repo tests on Monday at 9 AM",
+  "Run tests one time next Monday at 9 AM",
+  "Run tests at 9 tomorrow, not every day",
+  "Don’t run tests every Monday",
+  "Run tests every Monday except Tuesday",
+  "Run tests every Monday except Monday",
+  "Run tests weekdays except holidays at 9 AM",
+  "Run tests every Monday or Thursday",
+  "Run tests every Monday at 9:75",
+  "Run tests daily at 0 PM",
+  "Run tests daily at 9 AM or 10 AM",
+])("does not schedule %s without clarification", (text) => {
+  expect(readSchedule(text)).toBeUndefined()
+})

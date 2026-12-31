@@ -158,12 +158,16 @@ it("doesn’t give a next time when the bot loses access to its Mac", async () =
     work.subscription = { macs: ["mac"], offers: { mac: [{ folder: "project" }] } }
   })
   expect(part("Runs")!.textContent).toContain("Next on the schedule:")
+  expect(part("Runs")!.textContent).toContain("Skipped times don’t appear as runs here.")
+  expect(el.textContent).toContain("Codex available on this bot’s Mac. Plan coverage and charges aren’t verified here.")
+  expect(el.textContent).not.toContain("Runs on your ChatGPT plan")
   const plan = "You need a ChatGPT plan with Codex access and token sharing enabled."
   await act(async () => {
     source.read().subscription = { macs: [], problem: plan }
     await source.run({ type: "agent.update", agent: "pixel", patch: { paused: false } })
   })
   expect(el.textContent).toContain(plan)
+  expect(el.textContent).not.toContain("Codex available on this bot’s Mac.")
   expect(button("Run now")).toMatchObject({ disabled: true })
   expect(part("Runs")!.textContent).not.toContain("Next on the schedule:")
   expect(part("Runs")!.textContent).toContain("Can’t run automatically right now.")
