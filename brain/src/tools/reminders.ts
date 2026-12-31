@@ -1,11 +1,12 @@
 import type { Tool } from "@openai/agents";
 import { type Direct, FINAL, object, type Turn, jsonTool } from "./shared.ts";
+import { untrusted } from "../untrusted.ts";
 import { narrowed } from "../app-tools.ts";
 
 const ACTIONS = { list: "reminders", add: "add_reminder", complete: "complete_reminder", set_timer: "set_timer", timers: "timers", cancel_timer: "cancel_timer" };
 
 /** The person's Reminders, and timers on the Mac. `offered`: the only node tools this Mac runs, for typed Chat. */
-export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly string[]): Tool {
+export function remindersTool(direct: Direct, turn: Turn, offered?: readonly string[]): Tool {
   const { actions, description } = narrowed(ACTIONS, [
     offered && !offered.includes("set_timer") ? "Reminders." : "Reminders and timers.",
     "list: the open reminders with due dates, list name and an id (list keeps one list, by name).",
@@ -25,7 +26,7 @@ export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly st
     }, ["action"]),
     strict: false,
     execute: async ({ action, ...args }) => {
-      if (turn?.mailScope && action !== "list") {
+      if (turn.mailScope && action !== "list") {
         if (action !== "add" || (turn.mailScope.kind !== "reminder" && turn.mailScope.kind !== "check_in_reminder")) return "That change isn't available from an email offer.";
         const { title, list } = args;
         const due = turn.mailScope.kind === "check_in_reminder" ? turn.mailScope.due : args.due;
@@ -40,12 +41,22 @@ export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly st
         case "complete": {
           const ids: string[] = [...new Set<string>((Array.isArray(args.ids) ? args.ids : []).map(String))];
           if (!ids.length) return direct("complete_reminder", { id: args.id, final: args.final }, "Completing the reminder");
+          if (turn.uncertain) return "No more reminders attempted. A previous change is unconfirmed. Don't retry it.";
+          let completed = 0;
           const failed: string[] = [];
           for (const [n, id] of ids.entries()) {
-            const report = await direct("complete_reminder", { id }, `Completing reminders: ${n + 1} of ${ids.length}`);
-            if (report.startsWith("Failed")) failed.push(`${id} (${report.slice(8, 120)})`);
+            const result = await turn.call("complete_reminder", { id }, `Completing reminders: ${n + 1} of ${ids.length}`);
+            if (result.unsure || turn.uncertain) {
+              const remaining = ids.length - n - 1;
+              turn.uncertain = true;
+              turn.unconfirmed = `${completed} of ${ids.length} reminders confirmed complete. `
+                + `${failed.length ? `${failed.length} failed, ` : ""}1 unconfirmed${remaining ? `, ${remaining} not attempted` : ""}. Check Reminders before trying again.`;
+              return `${turn.unconfirmed} Don't retry the change.`;
+            }
+            if (result.ok) completed++;
+            else failed.push(`${id} (${untrusted(turn.node.device, (result.error ?? "unknown error").slice(0, 112))})`);
           }
-          return `Completed ${ids.length - failed.length} of ${ids.length} reminders.${failed.length ? ` ${failed.length} failed: ${failed.join("; ")}. Say both numbers: it isn't all done.` : ""}`;
+          return `Completed ${completed} of ${ids.length} reminders.${failed.length ? ` ${failed.length} failed: ${failed.join("; ")}. Say both numbers: it isn't all done.` : ""}`;
         }
         case "set_timer": return direct("set_timer", args, "Setting a timer");
         case "timers": return direct("timers", args, "Checking your timers");

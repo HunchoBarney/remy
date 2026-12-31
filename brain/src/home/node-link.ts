@@ -331,7 +331,7 @@ function resolveNodeResult(
     || !read && legacyCuaUnknown(tool, args, result.error ?? "");
   const receiptSend = going?.approval?.receipt === session.id && !going.approval.completed && (tool === "mail_send" || tool === "messages_send");
   const unknownEffect = receiptSend && result.effect !== undefined && result.effect !== "confirmed";
-  const uncertain = (!result.ok || tool === REMY_SHOW_VIEW || receiptSend) && (result.unsure === true || legacyUnknown);
+  const uncertain = (!result.ok || tool === REMY_SHOW_VIEW || tool === "complete_reminder" || receiptSend) && (result.unsure === true || legacyUnknown);
   if (!result.consent && (unknownEffect || uncertain)) {
     return settle(unanswered(`${tool} didn't confirm its outcome`, result.result_code));
   }

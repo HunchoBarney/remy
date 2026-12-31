@@ -3,7 +3,7 @@ import { REMY_MAC } from "../agent.ts";
 import { jcs } from "../approval-keys.ts";
 import { isCleanup } from "../cleanup.ts";
 import * as rows from "../did.ts";
-import { MAC_UNCONFIRMED } from "../done.ts";
+import { MAC_UNCONFIRMED, UNCONFIRMED } from "../done.ts";
 import { passportInput } from "../mail-research.ts";
 import { itemText, mentionsForgotten } from "../memory.ts";
 import { TASK_STEPS } from "../plans.ts";
@@ -230,6 +230,7 @@ export async function finishAnswer(
   if (approval?.partial && !unconfirmed) reply = approval.partial;
   else if (unconfirmed && (!stopped || approvalFor || run.approval?.withdrawn)) {
     state = "error";
+    failure ??= "unconfirmed";
     reply = turn.unconfirmed ?? "I didn't confirm whether a step went through. Check what already happened before trying again.";
   } else if (stopped && run.afterSend) reply = run.afterSend;
   else if (stopped && run.approval?.withdrawn && run.approval.confirmed) reply = run.approval.confirmed;
@@ -238,7 +239,7 @@ export async function finishAnswer(
     const macSent = turn.releasedMac?.result.ok && !turn.releasedMac.result.unsure && ["mail_send", "messages_send"].includes(String(asked.arguments.tool));
     if (sent || macSent) reply = "Sent.";
   }
-  if (reply === MAC_UNCONFIRMED) { state = "error"; failure = "unconfirmed"; }
+  if (reply === MAC_UNCONFIRMED || reply === UNCONFIRMED) { state = "error"; failure = "unconfirmed"; }
   if (replay && host.pendingConfirm === replay) {
     replay.busy = false;
     if (keepConfirm?.mac && state === "confirm") {
@@ -350,7 +351,7 @@ async function finalizeAnswer(
   const { rich, unsure } = exec;
   if (state !== "confirm" && !unsure && !turn.uncertain) host.receiptDone(id, stopped ? "stopped" : state);
   if (state !== "confirm" && (getSteps() >= TASK_STEPS || (background && turn.actions.length))) {
-    host.did(rows.ranFor(id, stopped ? "stopped" : unsure || turn.uncertain || reply === MAC_UNCONFIRMED ? "unconfirmed" : state === "error" ? "failed" : "done"), { gone, turn: by().turn });
+    host.did(rows.ranFor(id, stopped ? "stopped" : unsure || turn.uncertain || failure === "unconfirmed" ? "unconfirmed" : state === "error" ? "failed" : "done"), { gone, turn: by().turn });
   }
   if (turn.resume && state === "done" && !stopped && !turn.private && from && attachment.kind === "mac" && host.transcript.get(said.id)) {
     await host.armResume({ slug: turn.resume, request: text, conn: from, turn: said.id, at: Date.now() }, attachment.home);

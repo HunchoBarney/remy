@@ -133,6 +133,107 @@ const modelReply = (output: Record<string, unknown>[], index = 1) => Response.js
   usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
 });
 
+for (const achieved of [false, true]) test(`a Windows screen check (${achieved}) agrees with the reply, receipt and record`, async (t) => {
+  const { connect, frame, drain, hooks, models, access, sql } = fixture(t);
+  const ws = await connect("pc", {
+    kind: "windows",
+    tools: ["click", "get_window_state"].map((name) => ({ name, description: name, input_schema: { type: "object" } })),
+  });
+  const evidence = achieved ? "Form submitted" : "Form still open";
+  let checks = 0;
+  hooks.model = async (request) => {
+    const body = await request.json();
+    const judge = body.text?.format?.name === "remy_check";
+    if (judge) {
+      assert.match(JSON.stringify(body.input), new RegExp(evidence));
+      checks++;
+    }
+    return modelReply(models() === 1 ? [{
+      type: "function_call", id: "click", call_id: "click", name: "click", status: "completed",
+      arguments: JSON.stringify({ pid: 501, window_id: 77, element_token: "s00000001:4" }),
+    }] : [{
+      type: "message", id: "answer", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: judge ? JSON.stringify({ achieved, evidence }) : "Done.", annotations: [] }],
+    }], models());
+  };
+  const send = ws.send.bind(ws);
+  ws.send = (value) => {
+    send(value);
+    const call = JSON.parse(value);
+    if (call.type !== "call") return;
+    const result = call.tool === "click" ? { text: "Pressed Submit.", effect: "unverifiable" } : { text: evidence };
+    void frame(ws, "result", { id: call.id, ok: true, ...result });
+  };
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Submit the form in the background", via: "voice", final: true, quiet: true });
+  const run = receipt(ws).run;
+  await drain();
+  assert.deepEqual(ws.sent.filter((event) => event.type === "call").map((event) => event.tool), ["click", "get_window_state"]);
+  assert.equal(checks, 1);
+  assert.equal(ws.last("reply")!.state, achieved ? "done" : "error");
+  assert.match(ws.last("reply")!.text, achieved ? /^Done\.$/ : /couldn't confirm it worked/);
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).outcome, achieved ? "done" : "error");
+  const row = access().turns.get(run);
+  assert.deepEqual([row.outcome, row.reason], achieved ? ["ok", undefined] : ["failed", "unconfirmed"]);
+  const activity = sql.exec("SELECT data FROM did WHERE id = ?", `run:${run}`).toArray();
+  assert.equal(JSON.parse(String(activity[0]?.data)).state, achieved ? "done" : "unconfirmed");
+});
+
+for (const route of ["timeout", "conflicting result", "partial"] as const) test(`a reminder batch stops on an uncertain write: ${route}`, async (t) => {
+  const { connect, frame, drain, hooks, models, access, sql } = fixture(t);
+  const ws = await connect("mac", { kind: "mac" });
+  const partial = route === "partial";
+  const reports: string[] = [];
+  hooks.model = async (request) => {
+    const output = (await request.json()).input.at(-1);
+    if (output?.type === "function_call_output") reports.push(output.output);
+    const n = models();
+    return modelReply(n <= 2 ? [{
+      type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: "reminders", status: "completed",
+      arguments: JSON.stringify({ action: "complete", ids: ["a", "a", "b", "c"] }),
+    }] : [{
+      type: "message", id: "answer", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: "All done.", annotations: [] }],
+    }], n);
+  };
+  const send = ws.send.bind(ws);
+  if (route === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
+  ws.send = (value) => {
+    send(value);
+    const call = JSON.parse(value);
+    if (call.type !== "call") return;
+    if (route === "timeout") return queueMicrotask(() => t.mock.timers.tick(30_000));
+    const result = partial && call.args.id === "a" ? { ok: true, text: "Completed." }
+      : partial && call.args.id === "b" ? { ok: false, error: "Missing reminder." }
+      : { ok: !partial, unsure: true };
+    void frame(ws, "result", { id: call.id, ...result });
+  };
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Check off three reminders", via: "voice", final: true, quiet: true });
+  const run = receipt(ws).run;
+  await drain();
+  const calls = ws.sent.filter((event) => event.type === "call");
+  assert.deepEqual(calls.map((call) => call.args.id), partial ? ["a", "b", "c"] : ["a"]);
+  assert.ok(calls.every((call) => call.tool === "complete_reminder"));
+  const summary = partial ? "1 of 3 reminders confirmed complete. 1 failed, 1 unconfirmed."
+    : "0 of 3 reminders confirmed complete. 1 unconfirmed, 2 not attempted.";
+  assert.ok(reports[0].startsWith(summary));
+  assert.match(reports[1], /No more reminders attempted/);
+  assert.equal(ws.last("reply")!.state, "error");
+  assert.equal(ws.last("reply")!.text, `${summary} Check Reminders before trying again.`);
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).state, "unknown");
+  const row = access().turns.get(run);
+  assert.deepEqual([row.outcome, row.reason], ["failed", "unconfirmed"]);
+  assert.deepEqual(row.steps.map((step: any) => step.ok), partial ? [true, false, false] : [false]);
+  const activity = sql.exec("SELECT data FROM did WHERE app = 'Reminders'").toArray();
+  assert.deepEqual(activity.map(({ data }) => JSON.parse(String(data)).state).sort(),
+    partial ? ["done", "failed", "unconfirmed"] : ["unconfirmed"]);
+});
+
 const appsCall = (args: Record<string, unknown>, index = 1) => modelReply([{
   type: "function_call", id: `tool-${index}`, call_id: `call-${index}`, name: "apps", status: "completed", arguments: JSON.stringify(args),
 }], index);
