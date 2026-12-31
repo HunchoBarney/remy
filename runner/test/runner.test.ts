@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { Journal } from "../src/journal.ts";
 import { Workspaces } from "../src/workspace.ts";
 import { env, fix, git, node, setUp, spec, test as suite } from "./harness.ts";
 
@@ -331,6 +332,40 @@ test("an interrupted check is neither repeated nor counted on restart", async (t
     assert.equal(git(remote, "show", "remy/a:sum.js"), scenario === "changed" ? "exports.sum = (a, b) => a - b;" : "exports.sum = (a, b) => a + b;");
     if (scenario === "mode") assert.match(git(remote, "ls-tree", "remy/a", "mode.sh"), /^100644 /);
   });
+});
+
+test("a recorded push repairs the restart record without repeating the push", async (t) => {
+  const { root, brain, remote, start } = await setUp(t);
+  const pushed = Promise.withResolvers<void>();
+  const push = Workspaces.prototype.push;
+  let pushes = 0;
+  t.mock.method(Workspaces.prototype, "push", async function (this: Workspaces, ...args: Parameters<typeof push>) {
+    pushes++;
+    await push.apply(this, args);
+    if (pushes === 1) {
+      pushed.resolve();
+      await new Promise<never>((_, reject) => args[3].addEventListener("abort", () => reject(args[3].reason), { once: true }));
+    }
+  });
+  const runner = start();
+  await brain.command("run.start", spec("a", [fix], { checks: [suite] }));
+  await pushed.promise;
+  await runner.close();
+
+  const runs = join(root, "runner", "runs");
+  const journal = Journal.open(runs).find((run) => run.id === "a")!;
+  const head = git(remote, "rev-parse", "remy/a");
+  assert.equal(journal.saved.commit, head);
+  assert.equal(journal.saved.pushed, undefined);
+  journal.append("push", { branch: "remy/a", commit: head, ok: true });
+
+  start();
+  assert.deepEqual(await brain.ended("a"), { state: "failed", reason: interruptedChecks });
+  assert.equal(Journal.open(runs).find((run) => run.id === "a")!.saved.pushed, head);
+  assert.deepEqual(await brain.command("run.push", { runId: "a" }), { pushed: true });
+  assert.equal(pushes, 1);
+  assert.deepEqual(await brain.command("run.close", { runId: "a" }), { closed: true });
+  assert.equal(existsSync(join(root, "runner", "work", "trees", "a")), false);
 });
 
 test("a restart before any check starts can still check the recovered work", async (t) => {

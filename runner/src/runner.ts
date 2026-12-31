@@ -576,7 +576,11 @@ export class Runner {
           (kind === "check" && data.name === name) ||
           (kind === "step" && data.started === true && data.title === `Check: ${name}`)));
       const checked = !interrupted && spec.checks?.length ? await this.verify(live, { cwd, env, signal, as }) : undefined;
-      const alreadyPushed = interrupted && (journal.saved.pushed || journal.events.some(({ kind, data }) => kind === "push" && data.ok === true));
+      const { commit } = journal.saved;
+      if (interrupted && commit && journal.saved.pushed !== commit &&
+          journal.events.some(({ kind, data }) => kind === "push" && data.ok === true && data.commit === commit))
+        journal.update({ pushed: commit });
+      const alreadyPushed = interrupted && journal.saved.pushed !== undefined;
       const delivered = spec.access === "write" && !alreadyPushed
         ? await this.deliver(live, journal.saved.from!, summary, checked !== undefined)
         : undefined;
