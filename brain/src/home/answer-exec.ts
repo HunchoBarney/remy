@@ -460,7 +460,7 @@ async function finishRunSetup(
   const budget = host.budget(attachment.home, { waited, progress });
   const callBudget: Budget | undefined = budget && { ...budget, charge: (spent, hold, checkedAt, premium) => { cents += spent; void budget.charge(spent, hold, checkedAt, premium); } };
   const partial = { text: "", at: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined };
-  const shown = () => !turn.abort.signal.aborted && !turn.private && !turn.location && !turn.unverified && !turn.macProof.write && !turn.uncertain && !turn.openItem && turn.finalText === undefined && ws.readyState < 2;
+  const shown = () => !turn.abort.signal.aborted && !turn.private && !turn.location && !turn.unverified && !turn.macProof.write && !turn.uncertain && !turn.reminderResults?.hadFailure && !turn.openItem && turn.finalText === undefined && ws.readyState < 2;
   const words = via !== "typed" || !attached(ws).partials || mailScope || passportPrivate ? undefined : (chunk: string) => {
     partial.text = unfinished(chunk);
     partial.timer ??= setTimeout(() => {
@@ -591,7 +591,12 @@ function createAgentRunner(
     const check = windowCheck(clientFor("judge"), host.homeEnv.MODEL, turn, goal(context, request));
     const attempt = (a: Agent, askedItems: AgentInputItem[]) => checkedRun(turn, async (inp) => {
       const result = await runner.run(a, inp, { signal: turn.abort.signal, maxTurns: 40 });
-      turn.sources = sourcesOf(result.history.slice(askedItems.length), Date.now());
+      const history = result.history.slice(askedItems.length);
+      turn.sources = sourcesOf(history, Date.now());
+      const lastTool = history.filter((item) => item.type === "function_call").at(-1);
+      if (turn.reminderResults && lastTool?.type === "function_call" && turn.finalText === undefined) {
+        turn.reminderResults.replyOwner = lastTool.name === "reminders" ? undefined : "followup";
+      }
       return result;
     }, askedItems, check);
     let answer: string | undefined;

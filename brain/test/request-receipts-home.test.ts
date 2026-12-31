@@ -133,6 +133,259 @@ const modelReply = (output: Record<string, unknown>[], index = 1) => Response.js
   usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
 });
 
+for (const achieved of [false, true]) test(`a Windows screen check (${achieved}) agrees with the reply, receipt and record`, async (t) => {
+  const { connect, frame, drain, hooks, models, access, sql } = fixture(t);
+  const ws = await connect("pc", {
+    kind: "windows",
+    tools: ["click", "get_window_state"].map((name) => ({ name, description: name, input_schema: { type: "object" } })),
+  });
+  const evidence = achieved ? "Form submitted" : "Form still open";
+  let checks = 0;
+  hooks.model = async (request) => {
+    const body = await request.json();
+    const judge = body.text?.format?.name === "remy_check";
+    if (judge) {
+      assert.match(JSON.stringify(body.input), new RegExp(evidence));
+      checks++;
+    }
+    return modelReply(models() === 1 ? [{
+      type: "function_call", id: "click", call_id: "click", name: "click", status: "completed",
+      arguments: JSON.stringify({ pid: 501, window_id: 77, element_token: "s00000001:4" }),
+    }] : [{
+      type: "message", id: "answer", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: judge ? JSON.stringify({ achieved, evidence }) : "Done.", annotations: [] }],
+    }], models());
+  };
+  const send = ws.send.bind(ws);
+  ws.send = (value) => {
+    send(value);
+    const call = JSON.parse(value);
+    if (call.type !== "call") return;
+    const result = call.tool === "click" ? { text: "Pressed Submit.", effect: "unverifiable" } : { text: evidence };
+    void frame(ws, "result", { id: call.id, ok: true, ...result });
+  };
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Submit the form in the background", via: "voice", final: true, quiet: true });
+  const run = receipt(ws).run;
+  await drain();
+  assert.deepEqual(ws.sent.filter((event) => event.type === "call").map((event) => event.tool), ["click", "get_window_state"]);
+  assert.equal(checks, 1);
+  assert.equal(ws.last("reply")!.state, achieved ? "done" : "error");
+  assert.match(ws.last("reply")!.text, achieved ? /^Done\.$/ : /couldn't confirm it worked/);
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).outcome, achieved ? "done" : "error");
+  const row = access().turns.get(run);
+  assert.deepEqual([row.outcome, row.reason], achieved ? ["ok", undefined] : ["failed", "unconfirmed"]);
+  const activity = sql.exec("SELECT data FROM did WHERE id = ?", `run:${run}`).toArray();
+  assert.equal(JSON.parse(String(activity[0]?.data)).state, achieved ? "done" : "unconfirmed");
+});
+
+for (const route of ["timeout", "disconnected", "conflicting result", "partial"] as const) test(`a reminder batch stops on an uncertain write: ${route}`, async (t) => {
+  const { connect, frame, drain, hooks, models, access, sql } = fixture(t);
+  const ws = await connect("mac", { kind: "mac" });
+  const partial = route === "partial";
+  const reports: string[] = [];
+  hooks.model = async (request) => {
+    const output = (await request.json()).input.at(-1);
+    if (output?.type === "function_call_output") reports.push(output.output);
+    const n = models();
+    return modelReply(n <= 2 ? [{
+      type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: "reminders", status: "completed",
+      arguments: JSON.stringify({ action: "complete", ids: ["a", "a", "b", "c"] }),
+    }] : [{
+      type: "message", id: "answer", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: "All done.", annotations: [] }],
+    }], n);
+  };
+  const send = ws.send.bind(ws);
+  if (route === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
+  ws.send = (value) => {
+    send(value);
+    const call = JSON.parse(value);
+    if (call.type !== "call") return;
+    if (route === "disconnected") throw new Error("Fixture dispatch interrupted");
+    if (route === "timeout") return queueMicrotask(() => t.mock.timers.tick(30_000));
+    const result = partial && call.args.id === "a" ? { ok: true, text: "Completed." }
+      : partial && call.args.id === "b" ? { ok: false, error: "Missing reminder." }
+      : { ok: !partial, unsure: true };
+    void frame(ws, "result", { id: call.id, ...result });
+  };
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Check off three reminders", via: "voice", final: true, quiet: true });
+  const run = receipt(ws).run;
+  await drain();
+  const calls = ws.sent.filter((event) => event.type === "call");
+  assert.deepEqual(calls.map((call) => call.args.id), partial ? ["a", "b", "c"] : ["a"]);
+  assert.ok(calls.every((call) => call.tool === "complete_reminder"));
+  const summary = partial ? "1 of 3 reminders confirmed complete. 1 failed, 1 unconfirmed."
+    : "0 of 3 reminders confirmed complete. 1 unconfirmed, 2 not attempted.";
+  assert.ok(reports[0].startsWith(summary));
+  assert.match(reports[1], /No more reminders attempted/);
+  assert.equal(ws.last("reply")!.state, "error");
+  assert.equal(ws.last("reply")!.text, `${summary} Check Reminders before trying again.`);
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).state, "unknown");
+  const row = access().turns.get(run);
+  assert.deepEqual([row.outcome, row.reason], ["failed", "unconfirmed"]);
+  assert.deepEqual(row.steps.map((step: any) => step.ok), partial ? [true, false, false] : [false]);
+  assert.equal(row.steps.at(-1).error, "unconfirmed");
+  const activity = sql.exec("SELECT data FROM did WHERE app = 'Reminders'").toArray();
+  assert.deepEqual(activity.map(({ data }) => JSON.parse(String(data)).state).sort(),
+    partial ? ["done", "failed", "unconfirmed"] : ["unconfirmed"]);
+});
+
+for (const route of ["all", "missing", "single", "batch", "unrelated", "still missing", "uncertain"] as const) test(`a definite reminder result survives the model's final answer: ${route}`, async (t) => {
+  const missing = route !== "all";
+  const follow = missing && route !== "missing";
+  const recovered = route === "single" || route === "batch";
+  const uncertain = route === "uncertain";
+  const target = route === "unrelated" ? "d" : "b";
+  const { connect, frame, drain, hooks, models, access, sql } = fixture(t);
+  const ws = await connect("mac", { kind: "mac" });
+  let report: string | undefined;
+  hooks.model = async (request) => {
+    if (models() === 1) return modelReply([{
+      type: "function_call", id: "batch", call_id: "batch", name: "reminders", status: "completed",
+      arguments: JSON.stringify({ action: "complete", ids: ["a", "b", "c"] }),
+    }]);
+    report ??= (await request.json()).input.at(-1).output;
+    if (follow && models() === 2) return modelReply([{
+      type: "function_call", id: "follow", call_id: "follow", name: "reminders", status: "completed",
+      arguments: JSON.stringify({ action: "complete", ...(route === "batch" ? { ids: [target] } : { id: target, final: true }) }),
+    }], models());
+    return modelReply([{
+      type: "message", id: "answer", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: "All done.", annotations: [] }],
+    }], models());
+  };
+  const send = ws.send.bind(ws);
+  let attempts = 0;
+  ws.send = (value) => {
+    send(value);
+    const call = JSON.parse(value);
+    if (call.type !== "call") return;
+    const failed = missing && call.args.id === "b" && (++attempts === 1 || route === "still missing");
+    const result = failed ? { ok: false, error: "Missing reminder." }
+      : uncertain && attempts === 2 ? { ok: false, unsure: true } : { ok: true, text: "Completed." };
+    void frame(ws, "result", { id: call.id, ...result });
+  };
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Check off three reminders in the background", via: "voice", final: true, quiet: true });
+  const run = receipt(ws).run;
+  await drain();
+  assert.deepEqual(ws.sent.filter((event) => event.type === "call").map((call) => call.args.id), ["a", "b", "c", ...(follow ? [target] : [])]);
+  assert.match(report!, missing ? /^Completed 2 of 3 reminders\. 1 failed/ : /^Completed 3 of 3 reminders\./);
+  const reply = ws.last("reply")!;
+  const success = !missing || recovered;
+  if (uncertain) assert.equal(reply.text, "2 of 3 reminders confirmed complete. 1 unconfirmed. Check Reminders before trying again.");
+  else if (route === "unrelated") assert.equal(reply.text, "Completed 3 of 4 reminders. 1 failed.");
+  else assert.equal(reply.text, recovered ? "Completed 3 of 3 reminders." : missing ? "Completed 2 of 3 reminders. 1 failed." : "All done.");
+  assert.equal(reply.state, success ? "done" : "error");
+  await frame(ws, "request.status", { request });
+  if (uncertain) assert.equal(receipt(ws).state, "unknown");
+  else assert.equal(receipt(ws).outcome, success ? "done" : "error");
+  const row = access().turns.get(run);
+  assert.deepEqual([row.outcome, row.reason], success ? ["ok", undefined] : ["failed", uncertain ? "unconfirmed" : "tool_failed"]);
+  const activity = sql.exec("SELECT data FROM did WHERE id = ?", `run:${run}`).toArray();
+  assert.equal(JSON.parse(String(activity[0]?.data)).state, success ? "done" : uncertain ? "unconfirmed" : "failed");
+  if (recovered) {
+    const items = sql.exec("SELECT data FROM did WHERE app = 'Reminders'").toArray();
+    assert.deepEqual(items.map(({ data }) => JSON.parse(String(data)).state), ["done", "done", "done"]);
+  }
+});
+
+for (const list of [false, true]) for (const first of [false, true]) for (const unsure of [false, true]) {
+  test(`a recovered reminder subset does not mask another item (list: ${list}, first: ${first}, unsure: ${unsure})`, async (t) => {
+    const { connect, frame, drain, hooks, models, access, sql } = fixture(t);
+    const ws = await connect("mac", { kind: "mac" });
+    const fourth = list ? { ids: ["d"] } : { id: "d" };
+    const group = [{ ids: ["a", "b", "c"] }, { ids: ["b"] }];
+    const requests = first ? [fourth, ...group] : [...group, fourth];
+    hooks.model = async () => {
+      const n = models();
+      return modelReply(n <= requests.length ? [{
+        type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: "reminders", status: "completed",
+        arguments: JSON.stringify({ action: "complete", ...requests[n - 1] }),
+      }] : [{
+        type: "message", id: "answer", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: "All done.", annotations: [] }],
+      }], n);
+    };
+    const send = ws.send.bind(ws);
+    const ids: string[] = [];
+    ws.send = (value) => {
+      send(value);
+      const call = JSON.parse(value);
+      if (call.type !== "call") return;
+      const id = call.args.id;
+      const result = id === "d" ? { ok: false, unsure, error: "No confirmation." }
+        : id === "b" && !ids.includes(id) ? { ok: false, error: "Missing reminder." } : { ok: true, text: "Completed." };
+      ids.push(id);
+      void frame(ws, "result", { id: call.id, ...result });
+    };
+    const request = crypto.randomUUID();
+    await frame(ws, "request.reserve", { request });
+    await frame(ws, "request", { id: request, text: "Check off four reminders in the background", via: "voice", final: true, quiet: true });
+    const run = receipt(ws).run;
+    await drain();
+    assert.deepEqual(ids, first ? unsure ? ["d"] : ["d", "a", "b", "c", "b"] : ["a", "b", "c", "b", "d"]);
+    const reply = ws.last("reply")!;
+    assert.equal(reply.state, "error");
+    assert.equal(reply.text, !unsure ? "Completed 3 of 4 reminders. 1 failed." : first
+      ? "0 of 4 reminders confirmed complete. 1 unconfirmed, 3 not attempted. Check Reminders before trying again."
+      : "3 of 4 reminders confirmed complete. 1 unconfirmed. Check Reminders before trying again.");
+    await frame(ws, "request.status", { request });
+    if (unsure) assert.equal(receipt(ws).state, "unknown");
+    else assert.equal(receipt(ws).outcome, "error");
+    const row = access().turns.get(run);
+    assert.deepEqual([row.outcome, row.reason], ["failed", unsure ? "unconfirmed" : "tool_failed"]);
+    const activity = sql.exec("SELECT data FROM did WHERE id = ?", `run:${run}`).toArray();
+    assert.equal(JSON.parse(String(activity[0]?.data)).state, unsure ? "unconfirmed" : "failed");
+  });
+}
+
+for (const route of ["recovered", "failed", "unknown"]) test(`a later spoken question survives reminder reconciliation: ${route}`, async (t) => {
+  const recovered = route === "recovered";
+  const { connect, frame, drain, hooks, models, stored } = fixture(t);
+  const ws = await connect("mac", { kind: "mac" });
+  const topic = "Fixture project";
+  hooks.model = async () => {
+    const n = models();
+    const ask = n > (recovered ? 2 : 1);
+    return modelReply([{
+      type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: ask ? "forget" : "reminders", status: "completed",
+      arguments: JSON.stringify(ask ? { about: topic } : { action: "complete", ids: n === 1 ? ["a", "b", "c"] : ["b"] }),
+    }], n);
+  };
+  const send = ws.send.bind(ws);
+  const ids: string[] = [];
+  ws.send = (value) => {
+    send(value);
+    const call = JSON.parse(value);
+    if (call.type !== "call") return;
+    const failed = call.args.id === "b" && !ids.includes("b");
+    ids.push(call.args.id);
+    void frame(ws, "result", { id: call.id, ...(failed ? { ok: false, unsure: route === "unknown", error: "Missing reminder." } : { ok: true }) });
+  };
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Check off three reminders and forget the Fixture project", via: "voice", final: true, quiet: true });
+  await drain();
+  assert.deepEqual(ids, recovered ? ["a", "b", "c", "b"] : route === "unknown" ? ["a", "b"] : ["a", "b", "c"]);
+  assert.equal((stored.get("forgetAsked") as { about: string }).about, topic);
+  const question = 'Forget everything I know about Fixture project? Say "yes, forget it" to go ahead.';
+  const expected = route === "unknown" ? `1 of 3 reminders confirmed complete. 1 unconfirmed, 1 not attempted. Check Reminders before trying again. ${question}` : question;
+  assert.equal(ws.last("reply")!.text, expected);
+  assert.equal(ws.last("turn")!.turn.text, expected);
+  assert.equal(ws.last("reply")!.state, recovered ? "done" : "error");
+  await frame(ws, "request.status", { request });
+  if (route === "unknown") assert.equal(receipt(ws).state, "unknown");
+  else assert.equal(receipt(ws).outcome, recovered ? "done" : "error");
+});
+
 const appsCall = (args: Record<string, unknown>, index = 1) => modelReply([{
   type: "function_call", id: `tool-${index}`, call_id: `call-${index}`, name: "apps", status: "completed", arguments: JSON.stringify(args),
 }], index);
@@ -7809,6 +8062,214 @@ test("clarification binding selects only its own recipient and leaves the send c
 });
 
 const RECIPIENT_TOOLS = [{ name: "messages_send", description: "Send a fixture message", input_schema: { type: "object" } }];
+
+test("direct-only checkoffs accept bare and wrapped confirmations, but stop on an unknown", async () => {
+  const { remindersTool } = await import("../src/tools/reminders.ts");
+  const { untrusted } = await import("../src/untrusted.ts");
+  const results = ["Completed.", untrusted("Mac", "Completed."), untrusted("Mac", "Marked “Fixture” done."),
+    "Failed: Not available.", "Outcome unknown. Don't run it again."];
+  const calls: string[] = [];
+  const tool = remindersTool(async (_, args) => {
+    calls.push(String(args.id));
+    return results.shift()!;
+  }) as any;
+  const report = await tool.invoke({}, JSON.stringify({ action: "complete", ids: ["a", "b", "c", "d", "e", "f"] }));
+  assert.match(report, /^3 of 6 reminders confirmed complete\. 1 failed, 1 unconfirmed, 1 not attempted\./);
+  await tool.invoke({}, JSON.stringify({ action: "complete", id: "e" }));
+  assert.deepEqual(calls, ["a", "b", "c", "d", "e"]);
+});
+
+for (const position of ["before", "between", "after", "single final", "all confirmed"] as const)
+test("a failed addition is not reported as a recovered checkoff batch" + (position === "after" ? "" : `: ${position}`), async (t) => {
+  const f = fixture(t);
+  const ws = await f.connect("mac", { kind: "mac" });
+  const answer = "I couldn't add the new reminder.";
+  const batch = { action: "complete", ids: ["a", "b", "c"] };
+  const retry = position === "single final" ? { action: "complete", id: "b", final: true } : { action: "complete", ids: ["b"] };
+  const add = { action: "add", title: "Fixture", final: true };
+  const requests = position === "after" ? [batch, retry, add] : position === "before" ? [add, batch, retry]
+    : position === "all confirmed" ? [add, batch] : [batch, add, retry];
+  f.hooks.model = async () => {
+    const n = f.models();
+    return modelReply(n <= requests.length ? [{
+      type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: "reminders", status: "completed",
+      arguments: JSON.stringify(requests[n - 1]),
+    }] : [{ type: "message", id: "answer", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: position === "all confirmed" ? "All done." : answer, annotations: [] }] }], n);
+  };
+  const emit = ws.send.bind(ws);
+  const calls: string[] = [];
+  ws.send = (raw) => {
+    emit(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    const failed = call.tool === "add_reminder" || (position !== "all confirmed" && call.args.id === "b" && !calls.includes("b"));
+    calls.push(call.args.id ?? call.tool);
+    void f.frame(ws, "result", { id: call.id, ...(failed ? { ok: false, error: "Not available." } : { ok: true }) });
+  };
+  const task = "Check off three reminders and add a new one";
+  const request = await spoken(f, ws, position === "after" ? task : task + " in the background");
+  assert.deepEqual(calls, position === "after" ? ["a", "b", "c", "b", "add_reminder"]
+    : position === "before" ? ["add_reminder", "a", "b", "c", "b"]
+    : position === "all confirmed" ? ["add_reminder", "a", "b", "c"] : ["a", "b", "c", "add_reminder", "b"]);
+  assert.equal(ws.last("reply")!.text, answer);
+  assert.equal(ws.last("reply")!.state, "error");
+  await f.frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).outcome, "error");
+  const run = receipt(ws).run;
+  const row = f.access().turns.get(run);
+  assert.deepEqual([row.outcome, row.reason], ["failed", "tool_failed"]);
+  if (position !== "after") {
+    const activity = f.sql.exec("SELECT data FROM did WHERE id = ?", `run:${run}`).toArray();
+    assert.equal(JSON.parse(String(activity[0]?.data)).state, "failed");
+  }
+});
+
+for (const mode of ["add", "list", "native", "read first", "read between"]) for (const same of [true, false]) for (const position of [0, 1, 2]) {
+  test(`only matching reminder actions recover: ${mode}, ${same ? "same" : "different"} list, position ${position}`, async (t) => {
+    const f = fixture(t);
+    const ws = await f.connect("mac", { kind: "mac" });
+    const native = mode !== "add" && mode !== "list";
+    const partial = native && position === 1;
+    const add = mode !== "list";
+    const action = add ? "add" : "list";
+    const props = add ? { title: native ? "Review failed tests" : "Fixture" } : {};
+    const requests: Record<string, unknown>[] = [{ action: "complete", ids: ["a", "b", "c"] }, { action: "complete", ids: ["b"] }];
+    requests.splice(position, 0, { action, list: "First", ...props });
+    requests.splice(add ? requests.length : position + 1, 0, { action, ...props, list: same ? "First" : "Second", final: add });
+    if (mode === "read first" || mode === "read between") requests.splice(mode === "read first" ? 0 : 2, 0, { action: "events" });
+    f.hooks.model = async () => {
+      const n = f.models();
+      const request = requests[n - 1];
+      return modelReply(request ? [{
+        type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: request.action === "events" ? "calendar" : "reminders", status: "completed",
+        arguments: JSON.stringify(request),
+      }] : [{ type: "message", id: "answer", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: "All done.", annotations: [] }] }], n);
+    };
+    const emit = ws.send.bind(ws);
+    const calls: string[] = [];
+    ws.send = (raw) => {
+      emit(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const id = call.args.id ?? call.args.list ?? call.tool;
+      const failed = (id === "b" && (partial || !calls.includes("b"))) || (id === "First" && !calls.includes("First"));
+      calls.push(id);
+      const text = call.tool !== "add_reminder" ? "Done." : native ? `Added “${call.args.title}” to ${id}.` : `Added to ${id}.`;
+      void f.frame(ws, "result", { id: call.id, ...(failed ? { ok: false, error: "Not available." } : { ok: true, text }) });
+    };
+    const request = await spoken(f, ws, "Handle the reminders in the background");
+    assert.deepEqual(calls, requests.flatMap((req) => req.ids ?? req.list ?? "calendar_events"));
+    const reply = ws.last("reply")!;
+    const success = same && !partial;
+    if (native) {
+      const added = `Added “Review failed tests” to ${same ? "First" : "Second"}.`;
+      const counts = partial ? " Completed 2 of 3 reminders. 1 failed." : "";
+      assert.equal(reply.text, added + counts + (same ? "" : " I couldn't add the other reminder."));
+    } else assert.equal(reply.text, add ? same ? "Added to First." : "Added to Second. I couldn't add the other reminder."
+      : same ? "All done." : "Another step failed.");
+    assert.equal(reply.state, success ? "done" : "error");
+    await f.frame(ws, "request.status", { request });
+    assert.equal(receipt(ws).outcome, reply.state);
+    const run = receipt(ws).run;
+    const row = f.access().turns.get(run);
+    assert.deepEqual([row.outcome, row.reason], success ? ["ok", undefined] : ["failed", "tool_failed"]);
+    const activity = f.sql.exec("SELECT data FROM did WHERE id = ?", `run:${run}`).toArray();
+    assert.equal(JSON.parse(String(activity[0]?.data)).state, success ? "done" : "failed");
+  });
+}
+
+for (const readFirst of [false, true]) for (const result of ["success", "failed", "unknown", "recovered"]) {
+  test(`a read ${readFirst ? "before" : "after"} checkoffs keeps the current answer: ${result}`, async (t) => {
+    const f = fixture(t);
+    const ws = await f.connect("mac", { kind: "mac" });
+    const question = "Which group: First or Second?";
+    const read = { name: "messages", args: { action: "read", group: true, chat: "Fixture" } };
+    const check = (ids: string[]) => ({ name: "reminders", args: { action: "complete", ids } });
+    const checks = [check(["a", "b"]), ...(result === "recovered" ? [check(["b"])] : [])];
+    const requests = readFirst ? [read, ...checks] : [...checks, read];
+    f.hooks.model = async () => {
+      const n = f.models();
+      const next = requests[n - 1];
+      return modelReply(next ? [{
+        type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: next.name, status: "completed",
+        arguments: JSON.stringify(next.args),
+      }] : [{ type: "message", id: "answer", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: readFirst ? "All done." : question, annotations: [] }] }], n);
+    };
+    const emit = ws.send.bind(ws);
+    const calls: string[] = [];
+    ws.send = (raw) => {
+      emit(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const failed = call.args.id === "b" && result !== "success" && !calls.includes("b");
+      calls.push(call.args.id ?? call.tool);
+      const outcome = call.tool === "messages_read" ? readFirst ? { ok: true, text: "No recent messages." } : { ok: false, error: question }
+        : failed ? { ok: false, unsure: result === "unknown", error: "Unavailable." } : { ok: true, text: "Completed." };
+      void f.frame(ws, "result", { id: call.id, ...outcome });
+    };
+    const request = await spoken(f, ws, "Check off two reminders and read the group in the background");
+    const ids = result === "recovered" ? ["a", "b", "b"] : ["a", "b"];
+    assert.deepEqual(calls, readFirst ? ["messages_read", ...ids] : [...ids, "messages_read"]);
+    const warning = "1 of 2 reminders confirmed complete. 1 unconfirmed. Check Reminders before trying again.";
+    const answer = result === "unknown" ? warning + (readFirst ? "" : " " + question)
+      : !readFirst ? question : result === "failed" ? "Completed 1 of 2 reminders. 1 failed."
+      : result === "recovered" ? "Completed 2 of 2 reminders." : "All done.";
+    const success = result === "success" || result === "recovered";
+    assert.equal(ws.last("reply")!.text, answer);
+    assert.equal(ws.last("turn")!.turn.text, answer);
+    assert.equal(ws.last("reply")!.state, success ? "done" : "error");
+    const run = receipt(ws).run;
+    await f.frame(ws, "request.status", { request });
+    if (result === "unknown") assert.equal(receipt(ws).state, "unknown");
+    else assert.equal(receipt(ws).outcome, success ? "done" : "error");
+    const row = f.access().turns.get(run);
+    assert.deepEqual([row.outcome, row.reason], success ? ["ok", undefined] : ["failed", result === "unknown" ? "unconfirmed" : "tool_failed"]);
+    const activity = f.sql.exec("SELECT data FROM did WHERE id = ?", `run:${run}`).toArray();
+    assert.equal(JSON.parse(String(activity[0]?.data)).state, success ? "done" : result === "unknown" ? "unconfirmed" : "failed");
+  });
+}
+
+test("a partial checkoff does not orphan the next recipient question or bypass consent", async (t) => {
+  const f = fixture(t, true, true);
+  const ws = await f.connect("recipient", { kind: "mac", capabilities: [CLARIFICATION, "consent.tiers.v1"], tools: RECIPIENT_TOOLS });
+  const question = "Which one: Alex Kim or Alex Rivera?";
+  const choices: string[] = [];
+  const emit = ws.send.bind(ws);
+  ws.send = (raw) => {
+    emit(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    if (call.tool === "messages_send") choices.push(call.args.chat);
+    const result = call.tool === "complete_reminder" ? { ok: call.args.id !== "b" }
+      : call.args.chat === "Alex" ? { ok: false, error: question }
+      : { ok: false, consent: "Send fixture to Alex Rivera?", consent_tier: "tap", consent_token: "inert-send" };
+    queueMicrotask(() => void f.frame(ws, "result", { id: call.id, ...result }));
+  };
+  f.hooks.model = async () => {
+    const n = f.models();
+    return n > 2 ? modelReply(ANSWER, n) : modelReply([{
+      type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: n === 1 ? "reminders" : "messages", status: "completed",
+      arguments: JSON.stringify(n === 1 ? { action: "complete", ids: ["a", "b"] } : { action: "send", chat: "Alex", text: "Inert fixture" }),
+    }], n);
+  };
+  const request = await spoken(f, ws, "Check off two reminders and text Alex: inert fixture");
+  assert.equal(ws.last("reply")!.state, "error");
+  assert.equal(ws.last("reply")!.text, question);
+  assert.equal(f.access().pendingRecipient?.question, question);
+  const prompt = ws.last("clarification.prompt")!;
+  assert.equal(prompt.kind, "recipient");
+  assert.equal(prompt.text, question);
+  await f.frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).outcome, "error");
+  assert.deepEqual(choices, ["Alex"]);
+  await spoken(f, ws, "second", { id: prompt.id, revision: prompt.revision });
+  assert.deepEqual(choices, ["Alex", "Alex Rivera"]);
+  assert.ok(ws.last("confirm")?.id);
+  assert.equal(f.access().pendingConfirm?.id, ws.last("confirm")?.id);
+});
 
 for (const flag of [false, true]) {
   test(`clarification ${flag ? "on" : "off"}: a typed recipient follow-up still binds its question`, async (t) => {

@@ -4703,6 +4703,28 @@ const delta = (text: string) => ["response.output_text.delta", { delta: text }] 
 const typing = { ...appHello, capabilities: ["reply.partial.v1"] };
 const partials = (sent: any[]) => sent.filter((message) => message.type === "reply.partial");
 
+for (const missing of [true, false]) test(`typed progress cannot claim success over a failed reminder batch (missing: ${missing})`, async () => {
+  let n = 0;
+  const fixture = setup({ node: "n1", cancels: true, kind: "mac" }, { KEYS: { fetch: async (request: Request) => {
+    const body = await request.json();
+    assert.equal(body.stream, true);
+    if (++n === 1) return streamed([["response.completed", { response: whole(n, toolCall(n, "reminders", { action: "complete", ids: ["a", "b"] })) }]]);
+    return streamed([["response.output_item.added", { item: { type: "message" } }], delta("All done."),
+      ["response.completed", { response: whole(n, modelSays("All done.")) }, 150]]);
+  } } });
+  const { ctx, home, ws, sent, say, settle, done } = fixture;
+  try {
+    ctx.getWebSockets = () => [ws];
+    Object.assign(ws, { readyState: 1 });
+    await home.webSocketMessage(ws as never, JSON.stringify({ ...toolsHello, capabilities: [...toolsHello.capabilities, "reply.partial.v1"] }));
+    answerCalls(fixture, (call) => missing && call.args.id === "b" ? { ok: false, error: "Missing reminder." } : { ok: true });
+    await say("batch", "Check off both reminders", "typed");
+    await settle(() => replies(sent).length > 0);
+    assert.deepEqual(partials(sent).map(({ text }) => text), missing ? [] : ["All done."]);
+    assert.equal(replies(sent)[0].text, missing ? "Completed 1 of 2 reminders. 1 failed." : "All done.");
+  } finally { await done(); }
+});
+
 test("a typed answer's words go to the window that asked as they are written, around tool use, and its turn replaces them", async () => {
   const bodies: any[] = [];
   const { home, ws, ctx, sent, say, settle, done } = setup({ node: "n1", cancels: true, kind: "mac" }, { KEYS: { fetch: async (request: Request) => {

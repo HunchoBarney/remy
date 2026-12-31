@@ -3,7 +3,7 @@ import { REMY_MAC } from "../agent.ts";
 import { jcs } from "../approval-keys.ts";
 import { isCleanup } from "../cleanup.ts";
 import * as rows from "../did.ts";
-import { MAC_UNCONFIRMED } from "../done.ts";
+import { MAC_UNCONFIRMED, UNCONFIRMED } from "../done.ts";
 import { passportInput } from "../mail-research.ts";
 import { itemText, mentionsForgotten } from "../memory.ts";
 import { TASK_STEPS } from "../plans.ts";
@@ -230,7 +230,11 @@ export async function finishAnswer(
   if (approval?.partial && !unconfirmed) reply = approval.partial;
   else if (unconfirmed && (!stopped || approvalFor || run.approval?.withdrawn)) {
     state = "error";
+    failure ??= "unconfirmed";
+    const question = turn.asksForget || turn.asksForgetAll ? turn.finalText
+      : turn.reminderResults?.replyOwner === "followup" && reply.trimEnd().endsWith("?") ? reply : undefined;
     reply = turn.unconfirmed ?? "I didn't confirm whether a step went through. Check what already happened before trying again.";
+    if (turn.reminderResults?.unknown && question && !stopped) reply += ` ${question}`;
   } else if (stopped && run.afterSend) reply = run.afterSend;
   else if (stopped && run.approval?.withdrawn && run.approval.confirmed) reply = run.approval.confirmed;
   else if (stopped && (approvalFor || run.approval?.withdrawn) && asked) {
@@ -238,7 +242,7 @@ export async function finishAnswer(
     const macSent = turn.releasedMac?.result.ok && !turn.releasedMac.result.unsure && ["mail_send", "messages_send"].includes(String(asked.arguments.tool));
     if (sent || macSent) reply = "Sent.";
   }
-  if (reply === MAC_UNCONFIRMED) { state = "error"; failure = "unconfirmed"; }
+  if (reply === MAC_UNCONFIRMED || reply === UNCONFIRMED) { state = "error"; failure = "unconfirmed"; }
   if (replay && host.pendingConfirm === replay) {
     replay.busy = false;
     if (keepConfirm?.mac && state === "confirm") {
@@ -264,6 +268,20 @@ export async function finishAnswer(
   }
   if (state === "confirm" && !keepConfirm && turn.consentAction?.tool === REMY_MAC && link.kind === "mac") {
     reply = buildMacConfirm(args, pre, prep, confirm, reply, unconfirmed, renewingMail, renewedMail, requestedRecipient);
+  }
+  if (turn.reminderResults?.hadFailure && state === "done" && !stopped && !approval?.partial) {
+    const results = turn.reminderResults;
+    const failed = results.failed > 0 || !!results.otherFailure;
+    if (failed) {
+      state = "error";
+      failure = "tool_failed";
+    }
+    if (!turn.recipient && !turn.asksForget && !turn.asksForgetAll) {
+      const followup = results.replyOwner === "followup";
+      const needsSummary = failed ? !followup || !reply.trimEnd().endsWith("?") : !followup && !results.otherActions.size;
+      if (failed && results.replyOwner === "otherReminder") reply += ` ${results.failureReply()}`;
+      else if (results.replyOwner === "complete" || (turn.finalText === undefined && needsSummary)) reply = results.failureReply();
+    }
   }
   return finalizeAnswer(host, args, pre, prep, exec, {
     reply, state, failure, stopped, unconfirmed, confirm, keepConfirm, presentedClarification, learning, requestedRecipient,
@@ -350,7 +368,7 @@ async function finalizeAnswer(
   const { rich, unsure } = exec;
   if (state !== "confirm" && !unsure && !turn.uncertain) host.receiptDone(id, stopped ? "stopped" : state);
   if (state !== "confirm" && (getSteps() >= TASK_STEPS || (background && turn.actions.length))) {
-    host.did(rows.ranFor(id, stopped ? "stopped" : unsure || turn.uncertain || reply === MAC_UNCONFIRMED ? "unconfirmed" : state === "error" ? "failed" : "done"), { gone, turn: by().turn });
+    host.did(rows.ranFor(id, stopped ? "stopped" : unsure || turn.uncertain || failure === "unconfirmed" ? "unconfirmed" : state === "error" ? "failed" : "done"), { gone, turn: by().turn });
   }
   if (turn.resume && state === "done" && !stopped && !turn.private && from && attachment.kind === "mac" && host.transcript.get(said.id)) {
     await host.armResume({ slug: turn.resume, request: text, conn: from, turn: said.id, at: Date.now() }, attachment.home);
