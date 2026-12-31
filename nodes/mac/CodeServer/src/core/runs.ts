@@ -11,7 +11,7 @@ import { StaleJournal } from "./journalWrite.ts";
 import { readAll, readOne } from "./printed.ts";
 import { ATTEMPTS, Run, messageOf, type Found } from "./run.ts";
 import { RunLink } from "./runLink.ts";
-import { tellReview } from "./reviewEvidence.ts";
+import { countReview, tellReview, type ReviewRead } from "./reviewEvidence.ts";
 import { CLOSED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, failedOf } from "./words.ts";
 
 /** How often what waits may fail to begin. */
@@ -57,12 +57,11 @@ export class CoreRuns {
       ...input,
       runs: this.runs,
       perform: (command) => this.perform(command),
-      ready: () => {
+      ready: (connected) => {
         // An earlier helper may have gone right after their end.
-        if (!this.ready) for (const run of this.runs.values()) if (run.journal.ended) {
-          if (this.runs.get(run.work)?.journal.saved.spec?.pinned) void this.recount(run, true);
-          else if (run.journal.saved.stale) void this.recount(run);
-          else this.settle(run);
+        if (!this.ready || connected) for (const run of this.runs.values()) if (run.journal.ended) {
+          if (this.runs.get(run.work)?.journal.saved.spec?.pinned) void this.recount(run, "local");
+          else if (!this.ready) run.journal.saved.stale ? void this.recount(run) : this.settle(run);
         }
         this.ready = true;
       },
@@ -256,8 +255,9 @@ export class CoreRuns {
       }
       if (!at || (what === "review" && !this.ready)) throw new RunnerError("failed", "This work's folder isn't on this computer any more.");
       if (what === "review") {
-        await this.changed(at.threadId, true);
-        return { text: "", truncated: false };
+        const review = await this.changed(at.threadId, "remote");
+        if (review?.run !== run.journal.runId) throw new RunnerError("failed", "The task’s checkout isn’t available to review.");
+        return { text: JSON.stringify(review), truncated: false };
       }
       // What was told about them may be from before he changed something by hand, and has to be right once they show.
       return await this.diffs.read(run.work, offset, async () => (await Promise.all([this.host.diff(at.threadId), this.changed(at.threadId)]))[0]);
@@ -819,22 +819,8 @@ export class CoreRuns {
   }
 
   /** What its task has changed and, for its `last` report, used by now. One look after another, so an older one is never told last. */
-  private count(run: Run, threadId: string, last: boolean, unread = false): Promise<Found> {
-    const before = run.counting;
-    const known = <A>(asked: Promise<A>, no?: () => void) => asked.catch((error) => {
-      this.host.log(`core: ${messageOf(error)}`);
-      no?.();
-      return undefined;
-    });
-    const mine: Promise<Found> = (async () => {
-      await before;
-      const [changes, used] = await Promise.all([unread ? undefined : known(this.host.changes(threadId), () => (unread = true)), last ? known(this.host.usage(threadId)) : undefined]);
-      return { changes: changes ?? undefined, used: used ?? undefined, unread };
-    })().finally(() => {
-      if (run.counting === mine) run.counting = undefined;
-      this.host.idle();
-    });
-    return (run.counting = mine);
+  private count(run: Run, threadId: string, last: boolean) {
+    return countReview(this.host, run, threadId, last);
   }
 
   /** The run that has begun last in the same place. */
@@ -843,12 +829,15 @@ export class CoreRuns {
   }
 
   /** Tells the Brain what is news of that. What it used is told once, at its end. */
-  private tell(run: Run, found: Found, last: boolean, review = false) {
-    const { journal } = run;
+  private tell(run: Run, found: Found, last: boolean, read?: ReviewRead) {
+    const { journal } = run, previous = journal.saved.verification;
     const told = [...this.runs.values()].findLast((other) => other.work === run.work && other.journal.saved.mark !== undefined)?.journal.saved;
-    tellReview(journal, told, found, last, this.runs.get(run.work)?.journal.saved.spec?.pinned === true, review);
+    const text = tellReview(journal, told, found, last, this.runs.get(run.work)?.journal.saved.spec?.pinned === true);
     if (found.used && last) journal.add("usage", { ...found.used, session: run.threadId });
     this.link.report(run);
+    if (read !== "remote" && (read === "local" || text !== previous) && text?.startsWith("Configured test passed "))
+      this.link.review(journal.runId);
+    if (text) return { run: journal.runId, seq: journal.seq, text };
   }
 
   /** The same for one that ended early. The Brain takes that after its end too, so a Stop doesn't wait for it. */
@@ -857,13 +846,13 @@ export class CoreRuns {
   }
 
   /** Something may have changed in a task, or he tested it. Resolves once that is told. */
-  async changed(threadId: string, review?: boolean) {
+  async changed(threadId: string, review?: ReviewRead) {
     const run = [...this.runs.values()].findLast((one) => one.journal.saved.started && this.look(one)?.threadId === threadId);
     if (!run) return;
     run.journal.save({ stale: true });
     run.recheck = true;
     if (run.journal.saved.publish?.state === "asked") this.kick(run);
-    if (this.ready) await this.recount(run, review);
+    if (this.ready) return this.recount(run, review);
   }
 
   /** Whether the Brain hears of what a task changed. */
@@ -871,7 +860,7 @@ export class CoreRuns {
     return [...this.runs.values()].some((run) => run.journal.saved.started && this.look(run)?.threadId === threadId);
   }
 
-  private async recount(run: Run, review?: boolean) {
+  private async recount(run: Run, review?: ReviewRead) {
     const { journal } = run;
     const threadId = journal.saved.started && this.look(run)?.threadId;
     // A later run in its place says it, with its own.
@@ -880,10 +869,11 @@ export class CoreRuns {
     // One that ends while this looks is counted again after its end.
     const last = journal.ended && !journal.saved.counted;
     try {
-      const found = await this.count(run, threadId, last, review === false);
+      const found = await countReview(this.host, run, threadId, last, review === "unread");
       if (gone()) return;
-      this.tell(run, found, last, review !== undefined);
+      const reviewOf = this.tell(run, found, last && !journal.saved.counted, review);
       journal.save({ stale: found.unread || run.counting !== undefined, ...(last && { counted: true }) });
+      return reviewOf;
     } catch (error) {
       this.host.log(`core: ${messageOf(error)}`);
     }

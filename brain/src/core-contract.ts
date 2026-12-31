@@ -671,6 +671,7 @@ export type RunnerInbound =
   /** Reports `seq`, `seq + 1`… of one run, from 1. It keeps each until `runner.ack` covers it. */
   | { type: "runner.report"; run: string; seq: number; reports: RunnerReport[] }
   | { type: "runner.live"; run: string; step?: string; text?: string; from?: number }
+  | { type: "runner.review"; run: string }
   | { type: "runner.part"; fetch: string; text?: string; next?: number; error?: string; gone?: true }
   /** Asks for the part of a file from `offset`. Only for a run that is going there and was given it. */
   | { type: "runner.read"; read: string; run: string; file: string; offset: number };

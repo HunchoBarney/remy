@@ -22,7 +22,7 @@ interface Context {
   readonly runs: ReadonlyMap<string, Run>;
   readonly send: (text: string) => void;
   readonly perform: (command: Command) => unknown;
-  readonly ready: () => void;
+  readonly ready: (connected: boolean) => void;
 }
 
 export class RunLink {
@@ -37,6 +37,7 @@ export class RunLink {
   linked = false;
   /** The Brain has answered hello, so reports may go. */
   private welcomed = false;
+  private connected = false;
   private continuing = false;
   private codex: CodexRoute;
   /** The Brain puts live words where they belong. An older one would add all of a message each time it is sent again. */
@@ -69,6 +70,7 @@ export class RunLink {
   connect(name: string, folders: Folder[], merges: boolean) {
     this.info = { name, folders };
     this.merges = merges;
+    this.connected = !this.linked || this.connected;
     this.linked = true;
     this.continuing = false;
     this.parts = "";
@@ -87,6 +89,10 @@ export class RunLink {
   planChanged(route: CodexRoute) {
     this.codex = route;
     this.hello();
+  }
+
+  review(run: string) {
+    if (this.welcomed) this.send({ type: "runner.review", run });
   }
 
   live(runId: string, part: { readonly from: number; readonly text: string }) {
@@ -165,7 +171,9 @@ export class RunLink {
         this.welcomed = true;
         this.continuing = true;
         this.places = message.live === true;
-        this.context.ready();
+        const connected = this.connected;
+        this.connected = false;
+        this.context.ready(connected);
         this.patience = ANSWER_MS;
         for (const run of this.context.runs.values()) {
           this.report(run);

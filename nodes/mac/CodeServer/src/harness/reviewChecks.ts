@@ -1,9 +1,9 @@
-import type { ReviewCheck } from "../core/reviewEvidence.ts";
+import type { ReviewCheck, ReviewChanged } from "../core/reviewEvidence.ts";
 import type { Git } from "./git.ts";
 import { taskCheckout } from "./planCheckout.ts";
 import type { State, Task } from "./state.ts";
 
-export type ReviewChanged = (threadId: string, review?: boolean) => Promise<void> | undefined;
+export type { ReviewChanged } from "../core/reviewEvidence.ts";
 
 export async function readReviewStatus<T>(task: Task, changed: ReviewChanged, status: () => Promise<T>): Promise<T> {
   let read = false;
@@ -12,7 +12,7 @@ export async function readReviewStatus<T>(task: Task, changed: ReviewChanged, st
     read = true;
     return value;
   } finally {
-    if (task.pinned) await changed(task.threadId, read);
+    if (task.pinned) await changed(task.threadId, read ? "local" : "unread");
   }
 }
 

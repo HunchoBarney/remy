@@ -63,9 +63,12 @@ const inbound = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("runner.report"), run: name, seq: z.number().int().positive(), reports: z.array(z.unknown()).min(1).max(MAX_REPORTS) }),
   z.object({ type: z.literal("runner.live"), run: name, step: line.optional(), text: z.string().max(16_000).optional(), from: z.number().int().nonnegative().optional() }),
+  z.object({ type: z.literal("runner.review"), run: name }),
   z.object({ type: z.literal("runner.part"), fetch: name, text: z.string().optional(), next: count.optional(), error: line.optional(), gone: on.optional() }),
   z.object({ type: z.literal("runner.read"), read: name, run: name, file: name, offset: z.number().int().nonnegative() }),
 ]);
+const reviewObservation = z.object({ run: name, seq: z.number().int().nonnegative(), text: line });
+
 /** An answer to `runner.fetch`. `gone`: its runner never has that again. */
 type Part = { text?: string; next?: number; error?: string; gone?: true };
 /** What a runner may send, with each report still unread: one bad report must not hold up the rest. */
@@ -103,7 +106,7 @@ export class Runners {
   /** Runs each device began while it was away and hasn't told us about yet, with their threads: nothing else starts there. */
   private readonly began = new Map<string, Map<string, string>>();
   private readonly fetches = new Map<string, { runner: string; done(part: Part): void }>();
-  private readonly reviewing = new Map<string, string>();
+  private readonly reviewing = new Map<string, { id: string; again?: true }>();
 
   constructor(private readonly hub: Hub) {}
 
@@ -138,6 +141,11 @@ export class Runners {
       case "runner.live": {
         const run = this.hub.store.get("run", message.run);
         if (run && run.runner === runner && isActive(run)) this.hub.live({ log: run.thread, run: run.id, step: message.step, text: message.text, from: message.from });
+        return;
+      }
+      case "runner.review": {
+        const run = this.hub.store.get("run", message.run);
+        if (kind === "mac" && run?.runner === runner && !run.merge) this.askReview(run);
         return;
       }
       case "runner.part": {
@@ -440,10 +448,8 @@ export class Runners {
       }
       case "request.closed": return work.withdraw(`${run.id}:${report.key}`);
       case "verification":
-        if (!run.merge && run.runner && store.get("runner", run.runner)?.kind === "mac") {
-          this.reviewing.delete(run.id);
+        if (!report.text.startsWith("Configured test passed ") && !run.merge && run.runner && store.get("runner", run.runner)?.kind === "mac")
           store.set("run", run, { verification: report.text });
-        }
         return;
       case "result": {
         const id = `${run.id}:${report.key}`;
@@ -550,6 +556,35 @@ export class Runners {
     });
   }
 
+  private askReview(run: Run): void {
+    const current = this.reviewing.get(run.id);
+    if (current) current.again = true;
+    else void this.fetch(run, "review", 0);
+  }
+
+  private finishReview(id: string, fetch: string, part: Part): Part {
+    const current = this.reviewing.get(id);
+    if (current?.id !== fetch) return part.error ? part : { error: "A newer checkout review replaced this one." };
+    this.reviewing.delete(id);
+    const { store } = this.hub, run = store.get("run", id);
+    if (!part.error && run) {
+      let report: unknown;
+      try { report = JSON.parse(part.text ?? ""); } catch { report = undefined; }
+      const observed = reviewObservation.safeParse(report);
+      if (observed.success && observed.data.run === id && observed.data.seq === store.reported(id)) {
+        const { text } = observed.data;
+        if (text !== run.verification) this.hub.change(() => store.set("run", run, { verification: text }));
+        return { text: "" };
+      }
+    }
+    this.unverified(id);
+    if (current.again) queueMicrotask(() => {
+      const latest = store.get("run", id);
+      if (latest?.runner && store.get("runner", latest.runner)?.online) this.askReview(latest);
+    });
+    return part.error ? part : { error: "This checkout could not be verified. Open Changes to try again." };
+  }
+
   /** One part of what the runner of `run` keeps under `key`. None of it is stored here. */
   fetch(run: Run | undefined, key: string, offset: number): Promise<Part> {
     const { store, devices } = this.hub;
@@ -559,17 +594,13 @@ export class Runners {
       return Promise.resolve({ error: `${runner ? runner.name : "The device that has this"} is offline. Open it there to see this.` });
     }
     const id = crypto.randomUUID();
-    if (key === "review") this.reviewing.set(run.id, id);
+    if (key === "review") this.reviewing.set(run.id, { id });
     return new Promise((resolve) => {
       const timer = setTimeout(() => done({ error: `${runner.name} didn't answer. Try again.` }), FETCH_MS);
       const done = (part: Part) => {
         clearTimeout(timer);
         this.fetches.delete(id);
-        if (this.reviewing.get(run.id) === id) {
-          this.reviewing.delete(run.id);
-          if (part.error) this.unverified(run.id);
-        }
-        resolve(part);
+        resolve(key === "review" ? this.finishReview(run.id, id, part) : part);
       };
       this.fetches.set(id, { runner: runner.id, done });
       if (!devices.send(runner.id, { type: "runner.fetch", fetch: id, run: run.id, key, offset })) done({ error: `${runner.name} is offline.` });
