@@ -129,7 +129,7 @@ test("Activity says what Remy did without internal ids", async () => {
 })
 
 const boardCallSubject = "Can you join the board call at 4 tomorrow to review the deck?"
-let boardCallId
+let boardCallId, savedRowId
 
 test("the scripted mail reader expects a reply to the board call", async () => {
   const [, response] = await makeModel({ thinks: 0 }).respond({
@@ -140,29 +140,44 @@ test("the scripted mail reader expects a reply to the board call", async () => {
   assert.equal(emails[0].reply_expected, true)
 })
 
-async function seeBoardCall(timeout) {
+async function seeBoardCall(from, timeout) {
   const deadline = Date.now() + timeout
-  const saved = await me.page.waitForFunction(({ messageId, subject }) => {
-    const snapshot = JSON.parse(localStorage.getItem("remy.home.snapshot"))
-    const feed = snapshot?.feed
-    if (!(feed?.at >= performance.timeOrigin) || snapshot.key !== window.remyHomeKey || feed.partial.includes("gmail")) return false
-    return feed.items.find(item => item.app === "gmail" && item.id.endsWith(":" + messageId) && item.title === subject)?.id
-  }, { messageId: boardCallId, subject: boardCallSubject }, { timeout })
-  const row = me.page.locator(`[data-item="${await saved.jsonValue()}"]`)
-  await row.getByText(boardCallSubject, { exact: true }).waitFor({ timeout: Math.max(1, deadline - Date.now()) })
+  const matches = id => id.endsWith(":" + boardCallId)
+  const latest = () => rig.mac.pageFrames.findLast(({ to, message }, index) =>
+    index >= from && to === "page" && message.type === "feed" && (Array.isArray(message.items) || message.no_reply?.some(matches)))
+  while (Date.now() < deadline) {
+    const frame = latest()
+    const feed = frame?.message
+    const item = feed?.items?.find(item => item.app === "gmail" && matches(item.id) && item.title === boardCallSubject)
+    if (item?.connection_key && !feed.reading?.includes("gmail") && !feed.partial?.includes("gmail") &&
+        feed.checks?.some(check => check.slug === "gmail" && check.key === item.connection_key && check.status === "ok")) {
+      const row = me.page.locator(`[data-item="${item.id}"]`)
+      const shown = await row.getByText(boardCallSubject, { exact: true }).filter({ visible: true }).evaluateAll((titles, { id, at, subject }) => {
+        const snapshot = JSON.parse(localStorage.getItem("remy.home.snapshot"))
+        return titles.some(title => !title.closest("[inert]")) && snapshot?.key === window.remyHomeKey &&
+          snapshot?.feed?.at >= Math.max(at, performance.timeOrigin) && !snapshot.feed.partial.includes("gmail") &&
+          snapshot.feed.items.some(item => item.app === "gmail" && item.id === id && item.title === subject)
+      }, { id: item.id, at: frame.at, subject: boardCallSubject })
+      if (shown && frame === latest() && Date.now() <= deadline) return item.id
+    }
+    await settle(50)
+  }
+  assert.fail("Expected the saved board call in a completed Gmail feed and a visible Inbox row")
 }
 
 test("a new email shows up within a minute", async () => {
   await me.go("Inbox")
+  const from = rig.mac.pageFrames.length
   boardCallId = rig.services.deliver({ from: "Priya Shah <priya.shah@acme.co>", subject: boardCallSubject, body: "Sam, can you join? I need a yes or no today.\n\nPriya" }).messageId
-  await seeBoardCall(60_000)
+  savedRowId = await seeBoardCall(from, 60_000)
 })
 
 test("a new email is there after quitting and opening Remy again", async () => {
   await rig.restart()
+  const from = rig.mac.pageFrames.length
   await me.reopen()
   await me.go("Inbox")
-  await seeBoardCall(15_000)
+  assert.equal(await seeBoardCall(from, 15_000), savedRowId)
 })
 
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))
