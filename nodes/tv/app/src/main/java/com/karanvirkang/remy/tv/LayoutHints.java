@@ -5,10 +5,15 @@ final class LayoutHints {
     private boolean restoreFull;
     private boolean smallRequested;
     private boolean enteringPip;
+    private boolean exitingPip;
+    private String requestId;
 
-    void fromBrain(String size) {
+    void fromBrain(String size) { fromBrain(size, null); }
+
+    void fromBrain(String size, String id) {
         if (!"small".equals(size) && !"full".equals(size)) return;
-        if (size.equals(desired)) return;
+        if (id == null && size.equals(desired)) return;
+        requestId = id;
         restoreFull = "full".equals(size);
         if (!restoreFull) smallRequested = false;
         desired = size;
@@ -19,7 +24,7 @@ final class LayoutHints {
     boolean wantsSmall() { return "small".equals(desired); }
 
     boolean trySmall(boolean resumed, boolean inPip) {
-        if (!wantsSmall() || !resumed || inPip || smallRequested || enteringPip) return false;
+        if (!wantsSmall() || !resumed || inPip || smallRequested || enteringPip || exitingPip) return false;
         smallRequested = true;
         enteringPip = true;
         return true;
@@ -29,11 +34,22 @@ final class LayoutHints {
         if (!accepted) enteringPip = false;
     }
 
-    void modeChanged() { enteringPip = false; }
+    void fullRequestFailed() { exitingPip = false; }
+
+    void modeChanged() { enteringPip = exitingPip = false; }
 
     boolean takeFullTransition(boolean inPip) {
-        if (!restoreFull || (!inPip && enteringPip)) return false;
+        if (!restoreFull || enteringPip || exitingPip) return false;
         restoreFull = false;
+        exitingPip = inPip;
         return inPip;
+    }
+
+    String takeResult(String applied) {
+        if (requestId == null || applied == null || enteringPip || exitingPip) return null;
+        if (!applied.equals(desired) && (wantsSmall() ? !smallRequested : restoreFull)) return null;
+        String id = requestId;
+        requestId = null;
+        return id;
     }
 }

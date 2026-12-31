@@ -308,7 +308,9 @@ public final class ReceiverActivity extends Activity {
             try {
                 startActivity(new Intent(this, ReceiverActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP));
-            } catch (IllegalStateException | SecurityException ignored) { }
+            } catch (IllegalStateException | SecurityException ignored) {
+                layout.fullRequestFailed();
+            }
         }
     }
 

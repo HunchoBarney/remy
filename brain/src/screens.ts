@@ -44,6 +44,8 @@ export interface Session {
   source: Party;
   viewer: Party;
   size: Size;
+  appliedSize?: Size;
+  tvLayout?: { id: string; finish?: (size?: Size) => void };
   corner?: Corner;
   state: "asking" | "joining" | "live";
   /** Settles the sending device's yes or no while the session is asking. */
@@ -207,7 +209,7 @@ export interface ScreenOps {
 export const SCREENS_GUIDE = "Shows one of his devices' screens live on another, view-only: his Mac or PC on his TV, iPhone, Mac or PC. "
   + "show: source is whose screen (mac or pc; leave it off for the device he's talking to), on is where (tv, iphone, mac or pc; leave it off to show it here). "
   + "resize: small puts it in a corner over what's playing, full makes it full screen. move: a corner. close: stops it and puts the TV back where it was. "
-  + "Call it only for what he asked.";
+  + "If the TV resize isn't confirmed, say so rather than reporting the requested size as applied. Call it only for what he asked.";
 
 export function screensTool(ops: ScreenOps): Tool {
   return tool({
