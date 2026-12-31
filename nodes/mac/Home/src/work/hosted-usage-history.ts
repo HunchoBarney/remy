@@ -29,21 +29,14 @@ export class HostedUsageHistory {
     this.checking.clear()
   }
 
-  evict(copy: Copy, changes: CoreChange[]) {
+  evictRuns(copy: Copy, changes: CoreChange[]) {
     const logs = new Set<string>(), runs = new Set<string>()
     for (const change of changes) {
-      if (!("gone" in change)) continue
-      const { gone, revision } = change
-      if (change.kind === "thread" && (copy.get("thread", gone)?.revision ?? -1) < revision) {
-        this.forget(gone)
-        logs.add(gone)
-      }
-      if (change.kind === "run") {
-        const run = copy.get("run", gone)
-        if (run && run.revision >= revision) continue
-        if (run) logs.add(run.thread)
-        runs.add(gone)
-      }
+      if (change.kind !== "run" || !("gone" in change)) continue
+      const run = copy.get("run", change.gone)
+      if (run && run.revision >= change.revision) continue
+      if (run) logs.add(run.thread)
+      runs.add(change.gone)
     }
     if (runs.size) for (const [log, saved] of this.held) {
       for (const run of saved.keys()) if (runs.has(run)) {

@@ -396,6 +396,7 @@ export class CoreSource implements WorkSource {
   }
 
   private forget(log: string) {
+    this.left.delete(log)
     this.hostedUsage.forget(log)
     this.talks.delete(log)
     this.said.delete(log)
@@ -784,8 +785,12 @@ export class CoreSource implements WorkSource {
       this.hostedUsage.clear()
       this.said.clear()
     }
-    for (const log of this.hostedUsage.evict(this.copy, changes)) this.said.delete(log)
+    for (const log of this.hostedUsage.evictRuns(this.copy, changes)) this.said.delete(log)
     this.copy.apply(changes)
+    for (const change of changes) if (change.kind === "thread" && "gone" in change && !this.copy.get("thread", change.gone)) {
+      this.forget(change.gone)
+      this.cache.dropLog(change.gone)
+    }
     for (const [log, issue] of previous) {
       const next = this.copy.get("issue", log)
       if (next?.revision === issue?.revision) continue
@@ -848,6 +853,7 @@ export class CoreSource implements WorkSource {
     const { copy, starting } = this
     const thread = log.startsWith("thr_")
     const issue = thread ? undefined : copy.get("issue", log)
+    if (thread && copy.has("thread", log) && !copy.get("thread", log)) return
     if (thread) copy.expect(log)
     void this.watch()
     try {
@@ -866,6 +872,7 @@ export class CoreSource implements WorkSource {
       ])
       if (copy !== this.copy || starting !== this.starting) return
       copy.apply(reply.changes)
+      if (!copy.get("thread", log)) return
       this.stale.delete(log)
       if (this.shown.has(log) && !this.copy.logs.has(log)) {
         for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)

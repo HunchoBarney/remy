@@ -34,6 +34,7 @@ interface Work {
   createAgent(draft: { name: string; instructions: string }, old?: string): { id: string }
   dispatch(run: Run): void
   told(run: Run, instruction: string): void
+  deleteThread(thread: string): void
   moveRun(run: string, state: Run["state"], more?: { reason?: string; cut?: true }): Run | undefined
   say(thread: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void
   ask(request: Partial<Request> & Pick<Request, "kind" | "title">): Request
@@ -261,28 +262,14 @@ it("evicts loaded hosted receipts for confirmed run and chat deletions, not unre
   }).value
   const a = seed("Weekend ideas"), b = seed("Other chat")
   const receipts = h.source["hostedUsage"]
-  let delayed: CoreOutbound | undefined, pending: Promise<void> | undefined
-  h.holdAnswer((sent, reply) => {
-    if (delayed || sent.type !== "core.get" || sent.query.op !== "events" || sent.query.log !== a.thread ||
-        reply.type !== "core" || !reply.hosted_usage?.some(([run]) => run === a.runs[0])) return false
-    delayed = reply
-    return true
-  })
   await settle()
   await h.connect()
   h.source.open(a.thread)
   h.source.open(b.thread)
   for (const { thread } of [a, b]) {
     await vi.waitFor(() => expect(h.source.earlier(thread)).toBeDefined())
-    while (h.source.earlier(thread)) {
-      const earlier = h.source.earlier(thread)!
-      const announced = earlier()
-      await earlier()
-      if (delayed && !pending && thread === a.thread) pending = announced
-      else await announced
-    }
+    while (h.source.earlier(thread)) await h.source.earlier(thread)!()
   }
-  expect(delayed).toBeDefined()
   const saved = receipts.get(a.thread)
   expect(saved?.get(a.runs[0])).toMatchObject({ input: 800 })
   expect(saved?.get(a.runs[1])).toMatchObject({ input: 801 })
@@ -299,14 +286,91 @@ it("evicts loaded hosted receipts for confirmed run and chat deletions, not unre
   h.elsewhere({ op: "thread.delete", thread: a.thread })
   await vi.waitFor(() => expect(receipts.get(a.thread)).toBeUndefined())
   expect(saved?.size).toBe(0)
-  h.push(delayed)
-  await pending
-  expect(receipts.get(a.thread)).toBeUndefined()
   expect(other?.get(b.runs[0])).toMatchObject({ input: 800 })
   expect(receipts.get(b.thread)).toBe(other)
   h.source["forget"](b.thread)
   expect(receipts.get(b.thread)).toBeUndefined()
   expect(other?.size).toBe(0)
+})
+
+it.each(["Delete", "Forget"] as const)("%s drops a shown chat before its single delayed Earlier page returns", async (action) => {
+  const h = await open()
+  const { id, keep } = h.core.change((work) => {
+    const id = work.createThread({ title: "Weekend ideas" }).id
+    const keep = work.createThread({ title: "Keep this chat", ...(action === "Delete" && { parent: id }) }).id
+    const run = work.startRun(id, { text: "Check the list" })
+    h.core.store.set("run", run, { sent: true, usage: { input: 800, output: 70 } })
+    work.moveRun(run.id, "running")
+    work.say(id, "Older saved reply", "agent", run)
+    work.moveRun(run.id, "done")
+    for (let n = 0; n < 55; n++) work.say(id, "Newer reply " + n, "agent")
+    work.say(keep, "Still here", "agent")
+    return { id, keep }
+  }).value
+  await settle()
+  await h.connect()
+  h.source.open(id)
+  h.source.open(keep)
+  await vi.waitFor(() => expect(h.source.earlier(id)).toBeDefined())
+  await vi.waitFor(() => expect(said(h.source.entries(keep))).toEqual(["Still here"]))
+
+  let delayed: CoreOutbound | undefined
+  h.holdAnswer((sent, reply) => {
+    if (sent.type !== "core.get" || sent.query.op !== "events" || sent.query.log !== id || sent.query.before === undefined) return false
+    delayed = reply
+    return true
+  })
+  const start = h.mac.sent.length
+  const pending = h.source.earlier(id)!()
+  await vi.waitFor(() => expect(delayed).toMatchObject({ type: "core" }))
+  expect(delayed).toMatchObject({ events: expect.arrayContaining([expect.objectContaining({ body: expect.objectContaining({ text: "Older saved reply" }) })]) })
+  expect(said(h.source.entries(id))).not.toContain("Older saved reply")
+  const copy = h.source["copy"], prepend = vi.spyOn(copy, "prepend")
+  const hotCache = h.source["cache"]["recentLogs"]
+  hotCache.set(id, copy.logs.get(id)!)
+  hotCache.set(keep, copy.logs.get(keep)!)
+
+  if (action === "Delete") h.elsewhere({ op: "thread.delete", thread: id })
+  else h.core.change((work) => work.deleteThread(id))
+  await vi.waitFor(() => expect(copy.get("thread", id)).toBeUndefined())
+  h.push(delayed)
+  await pending
+  expect(prepend).not.toHaveBeenCalled()
+  expect(copy.logs.has(id)).toBe(false)
+  expect(hotCache.has(id)).toBe(false)
+  expect(hotCache.has(keep)).toBe(true)
+  expect(h.source.entries(id)).toBeUndefined()
+  expect(h.source.earlier(id)).toBeUndefined()
+  expect(h.source["hostedUsage"].get(id)).toBeUndefined()
+  expect(said(h.source.entries(keep))).toEqual(["Still here"])
+  expect(h.mac.sent.slice(start).filter((sent) => sent.type === "core.get" && sent.query.op === "events" &&
+    sent.query.log === id && sent.query.before !== undefined)).toHaveLength(1)
+})
+
+it("does not start a log with a thread read that answered before deletion", async () => {
+  const h = await open()
+  const id = h.core.change((work) => {
+    const thread = work.createThread({ title: "Weekend ideas" }).id
+    work.say(thread, "Saved reply", "agent")
+    return thread
+  }).value
+  await h.connect()
+  let delayed: CoreOutbound | undefined
+  h.holdAnswer((sent, reply) => {
+    if (sent.type !== "core.get" || sent.query.op !== "read" || sent.query.kind !== "thread" || sent.query.id !== id) return false
+    delayed = reply
+    return true
+  })
+  h.source.open(id)
+  await vi.waitFor(() => expect(delayed).toMatchObject({ type: "core", events: expect.any(Array) }))
+  const copy = h.source["copy"], begin = vi.spyOn(copy, "begin")
+  h.elsewhere({ op: "thread.delete", thread: id })
+  await vi.waitFor(() => expect(copy.get("thread", id)).toBeUndefined())
+  h.push(delayed)
+  await settle()
+  expect(begin).not.toHaveBeenCalled()
+  expect(copy.logs.has(id)).toBe(false)
+  expect(h.source.entries(id)).toBeUndefined()
 })
 
 it("asks a brain without the core for nothing, and says so when a press can't be sent", async () => {
