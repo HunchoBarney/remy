@@ -238,3 +238,60 @@ test("reloading before a committed Add reply never resends it or guesses the out
   } finally { held.restore() }
   assert.deepEqual(me.errors, [])
 })
+
+test("Retry Add keeps the original due day when the first write never reached Brain and the time zone changes", {
+  skip: process.env.REMY_RIG_ENGINE === "webkit" && "Chromium time zone override",
+}, async () => {
+  await me.close()
+  me = await person(rig, { width: 1263, height: 686, dark: true, timezoneId: null })
+  const browser = await me.context.newCDPSession(me.page)
+  const setZone = async (timezoneId) => {
+    await browser.send("Emulation.setTimezoneOverride", { timezoneId })
+    assert.equal(await me.page.evaluate(() => new Intl.DateTimeFormat().resolvedOptions().timeZone), timezoneId)
+  }
+  await setZone("America/Los_Angeles")
+  await me.go("Notes")
+  await button(/^Workshop notes/).click()
+
+  for (const [task, suffix, due, dueDay] of [
+    ["Replace the kiln shelf", "tomorrow", "2026-12-24T07:59:59Z", "2026-12-23"],
+    ["Inspect the clay rack", "tomorrow at 3 pm", "2026-12-23T23:00:00Z", undefined],
+  ]) {
+    await setZone("America/Los_Angeles")
+    const sent = []
+    const mac = rig.mac, forward = mac.forward
+    mac.forward = function (message) {
+      if (message.type === "core.change" && message.command.op === "issue.create" && message.command.issue.title === task) {
+        sent.push(message)
+        if (sent.length === 1) return true
+      }
+      return forward.call(this, message)
+    }
+    try {
+      await startToDo()
+      await box("New to-do").fill(task + " " + suffix)
+      await button("Add").click()
+      await me.page.getByRole("alert").filter({ hasText: "couldn’t confirm whether this to-do was added" }).waitFor({ timeout: 35_000 })
+      const [first] = sent
+      assert.equal(sent.length, 1)
+      assert.ok(first.key)
+      assert.deepEqual(first.command, { op: "issue.create", issue: { title: task, assignee: "me", due: Date.parse(due), ...(dueDay && { due_day: dueDay }) } })
+      assert.deepEqual(await storedToDos(task), [], "the original write never committed")
+
+      await setZone("America/New_York")
+      assert.equal(sent.length, 1, "the time zone change did not send a write")
+      await button("Retry Add").click()
+      await box("New to-do").waitFor({ state: "detached" })
+      const [, retry] = sent
+      assert.equal(sent.length, 2)
+      assert.notEqual(retry.id, first.id)
+      assert.equal(retry.key, first.key)
+      assert.deepEqual(retry.command, first.command, "a retry does not convert a calendar day to a time")
+      const saved = await storedToDos(task)
+      assert.equal(saved.length, 1)
+      assert.equal(saved[0].due, Date.parse(due))
+      assert.equal(saved[0].due_day, dueDay)
+    } finally { mac.forward = forward }
+  }
+  assert.deepEqual(me.errors, [])
+})

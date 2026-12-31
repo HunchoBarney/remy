@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { NoteEditor, type TitleMove } from "@/components/note-editor"
 import { markdown, noteText, noteTitle, type Note, type Notebook } from "@/bridge/notes"
 import { backlinks } from "@/lib/note-graph"
+import { hasTime, isoDay } from "@/lib/format"
 import { quickTodo } from "@/lib/quick-todo"
 import { useWords } from "@/hooks/use-words"
 import { useClient, useRemyState } from "@/state"
@@ -219,7 +220,8 @@ function NoteToDo({ book, id, draft, current, focusOptions }: { book: Notebook; 
     let { attempt } = latest
     if (!attempt) {
       const { title, due } = quickTodo(latest.text.trim(), at)
-      attempt = { at, command: { type: "issue.create", key: crypto.randomUUID(), title, patch: { assignee: "me", ...(due && { due }) } } }
+      const dueDay = due === undefined || hasTime(due) ? null : isoDay(new Date(due))
+      attempt = { at, command: { type: "issue.create", key: crypto.randomUUID(), title, dueDay, patch: { assignee: "me", ...(due !== undefined && { due }) } } }
     }
     const sending = { text: latest.text, attempt, sending: true }
     keep(sending)

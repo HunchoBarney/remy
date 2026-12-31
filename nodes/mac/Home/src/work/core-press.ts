@@ -152,7 +152,7 @@ export class CorePress {
     if (command.type === "issue.comment") this.saved(undefined, command.issue)
     switch (command.type) {
       case "issue.create": {
-        const { made } = await this.host.change({ op: "issue.create", issue: { title: command.title, ...this.issuePatch(command.patch ?? {}) } }, command.key)
+        const { made } = await this.host.change({ op: "issue.create", issue: { title: command.title, ...this.issuePatch(command.patch ?? {}, command.dueDay) } }, command.key)
         return { id: made }
       }
       case "issue.update": {
@@ -399,10 +399,11 @@ export class CorePress {
     })
   }
 
-  private issuePatch(all: IssuePatch) {
+  private issuePatch(all: IssuePatch, dueDay?: string | null) {
     const { state, priority, assignee, ...patch } = all
+    const day = dueDay === undefined && all.due !== undefined && !hasTime(all.due) ? isoDay(new Date(all.due)) : dueDay ?? undefined
     return {
-      ...patch, ...(this.host.reminds && "due" in all && { due_day: all.due === undefined || hasTime(all.due) ? undefined : isoDay(new Date(all.due)) }), ...(state && { state: from.coreState[state] }), ...(priority !== undefined && { priority: from.corePriority[priority] }),
+      ...patch, ...(this.host.reminds && "due" in all && { due_day: day }), ...(state && { state: from.coreState[state] }), ...(priority !== undefined && { priority: from.corePriority[priority] }),
       ...("assignee" in all && { assignee: assignee === "me" ? "me" as const : assignee === undefined ? undefined : { agent: assignee } }),
     }
   }
