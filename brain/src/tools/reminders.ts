@@ -4,14 +4,36 @@ import { narrowed } from "../app-tools.ts";
 
 const ACTIONS = { list: "reminders", add: "add_reminder", complete: "complete_reminder", set_timer: "set_timer", timers: "timers", cancel_timer: "cancel_timer" };
 
+const OTHER_ACTIONS = new Set(Object.values(ACTIONS).filter((tool) => tool !== ACTIONS.complete));
+
+function directCompletion(report: string) {
+  const body = /^<untrusted_data source="[\w .-]*">\n(.*)\n<\/untrusted_data>$/s.exec(report)?.[1] ?? report;
+  return body === "Completed." || body === "done" || /^Marked “.+” done\.$/s.test(body);
+}
+
 export class ReminderResults {
   readonly items = new Map<string, "done" | "failed" | "unknown" | "skipped">();
-  hadFailure = false;
+  hadCheckoffFailure = false;
   otherTools = false;
-  otherAction?: string;
   unknown = false;
+  private readonly steps: Turn["steps"];
+
+  constructor(steps: Turn["steps"] = []) {
+    this.steps = steps;
+  }
+
+  get otherActions() { return this.steps.filter((step) => OTHER_ACTIONS.has(step.tool)); }
+  get otherFailure() { return this.otherActions.find((step) => !step.ok); }
+  get hadFailure() { return this.hadCheckoffFailure || (this.items.size > 0 && !!this.otherFailure); }
 
   get failed() { return [...this.items.values()].filter((state) => state === "failed").length; }
+
+  failureReply() {
+    const failure = this.otherFailure;
+    if (!failure) return this.summary();
+    const message = failure.tool === ACTIONS.add ? "I couldn't add the new reminder." : "Another step failed.";
+    return this.failed ? `${this.summary()} ${message}` : message;
+  }
 
   summary() {
     const completed = [...this.items.values()].filter((state) => state === "done").length;
@@ -25,7 +47,7 @@ export class ReminderResults {
 
 /** The person's Reminders, and timers on the Mac. `offered`: the only node tools this Mac runs, for typed Chat. */
 export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly string[]): Tool {
-  const results = turn ? turn.reminderResults ??= new ReminderResults() : new ReminderResults();
+  const results = turn ? turn.reminderResults ??= new ReminderResults(turn.steps) : new ReminderResults();
   const { actions, description } = narrowed(ACTIONS, [
     offered && !offered.includes("set_timer") ? "Reminders." : "Reminders and timers.",
     "list: the open reminders with due dates, list name and an id (list keeps one list, by name).",
@@ -55,7 +77,6 @@ export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly st
         if (++turn.mailWrites > 1) return "That's the one reminder this email offer adds.";
         return direct("add_reminder", { title, due, ...(list ? { list } : {}) }, `Adding ${title} to Reminders`);
       }
-      results.otherAction = action === "complete" ? undefined : ACTIONS[action as keyof typeof ACTIONS] ?? ACTIONS.list;
       switch (action) {
         case "add": return direct("add_reminder", args, `Adding ${args.title} to Reminders`);
         case "complete": {
@@ -75,7 +96,7 @@ export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly st
             const before = turn?.steps.length;
             const report = await direct("complete_reminder", single ? { id, final: args.final } : { id }, step);
             const result = before === undefined ? undefined : turn?.steps[before];
-            const ok = result?.tool === "complete_reminder" ? result.ok : !turn && /^Completed\b/.test(report);
+            const ok = result?.tool === "complete_reminder" ? result.ok : !turn && directCompletion(report);
             if (turn?.uncertain || result?.error === "unconfirmed" || (!result && !ok && !report.startsWith("Failed:"))) {
               results.items.set(id, "unknown");
               results.unknown = true;
@@ -89,11 +110,11 @@ export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly st
             results.items.set(id, ok ? "done" : "failed");
             if (ok) completed++;
             else {
-              results.hadFailure = true;
+              results.hadCheckoffFailure = true;
               failed.push(`${id} (${report.slice(8, 120)})`);
             }
             if (single) {
-              if (turn && args.final === true && ok && !turn.openItem && results.hadFailure) turn.finalText = results.summary();
+              if (turn && args.final === true && ok && !turn.openItem && results.hadFailure) turn.finalText = results.failureReply();
               return report;
             }
           }

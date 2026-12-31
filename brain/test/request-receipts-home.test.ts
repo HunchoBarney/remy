@@ -7990,19 +7990,39 @@ test("clarification binding selects only its own recipient and leaves the send c
 
 const RECIPIENT_TOOLS = [{ name: "messages_send", description: "Send a fixture message", input_schema: { type: "object" } }];
 
-test("a failed addition is not reported as a recovered checkoff batch", async (t) => {
+test("direct-only checkoffs accept bare and wrapped confirmations, but stop on an unknown", async () => {
+  const { remindersTool } = await import("../src/tools/reminders.ts");
+  const { untrusted } = await import("../src/untrusted.ts");
+  const results = ["Completed.", untrusted("Mac", "Completed."), untrusted("Mac", "Marked “Fixture” done."),
+    "Failed: Not available.", "Outcome unknown. Don't run it again."];
+  const calls: string[] = [];
+  const tool = remindersTool(async (_, args) => {
+    calls.push(String(args.id));
+    return results.shift()!;
+  }) as any;
+  const report = await tool.invoke({}, JSON.stringify({ action: "complete", ids: ["a", "b", "c", "d", "e", "f"] }));
+  assert.match(report, /^3 of 6 reminders confirmed complete\. 1 failed, 1 unconfirmed, 1 not attempted\./);
+  await tool.invoke({}, JSON.stringify({ action: "complete", id: "e" }));
+  assert.deepEqual(calls, ["a", "b", "c", "d", "e"]);
+});
+
+for (const position of ["before", "between", "after", "single final", "all confirmed"] as const)
+test("a failed addition is not reported as a recovered checkoff batch" + (position === "after" ? "" : `: ${position}`), async (t) => {
   const f = fixture(t);
   const ws = await f.connect("mac", { kind: "mac" });
   const answer = "I couldn't add the new reminder.";
-  const requests = [{ action: "complete", ids: ["a", "b", "c"] }, { action: "complete", ids: ["b"] },
-    { action: "add", title: "Fixture", final: true }];
+  const batch = { action: "complete", ids: ["a", "b", "c"] };
+  const retry = position === "single final" ? { action: "complete", id: "b", final: true } : { action: "complete", ids: ["b"] };
+  const add = { action: "add", title: "Fixture", final: true };
+  const requests = position === "after" ? [batch, retry, add] : position === "before" ? [add, batch, retry]
+    : position === "all confirmed" ? [add, batch] : [batch, add, retry];
   f.hooks.model = async () => {
     const n = f.models();
     return modelReply(n <= requests.length ? [{
       type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: "reminders", status: "completed",
       arguments: JSON.stringify(requests[n - 1]),
     }] : [{ type: "message", id: "answer", role: "assistant", status: "completed",
-      content: [{ type: "output_text", text: answer, annotations: [] }] }], n);
+      content: [{ type: "output_text", text: position === "all confirmed" ? "All done." : answer, annotations: [] }] }], n);
   };
   const emit = ws.send.bind(ws);
   const calls: string[] = [];
@@ -8010,16 +8030,26 @@ test("a failed addition is not reported as a recovered checkoff batch", async (t
     emit(raw);
     const call = JSON.parse(raw);
     if (call.type !== "call") return;
-    const failed = call.tool === "add_reminder" || (call.args.id === "b" && !calls.includes("b"));
+    const failed = call.tool === "add_reminder" || (position !== "all confirmed" && call.args.id === "b" && !calls.includes("b"));
     calls.push(call.args.id ?? call.tool);
     void f.frame(ws, "result", { id: call.id, ...(failed ? { ok: false, error: "Not available." } : { ok: true }) });
   };
-  const request = await spoken(f, ws, "Check off three reminders and add a new one");
-  assert.deepEqual(calls, ["a", "b", "c", "b", "add_reminder"]);
+  const task = "Check off three reminders and add a new one";
+  const request = await spoken(f, ws, position === "after" ? task : task + " in the background");
+  assert.deepEqual(calls, position === "after" ? ["a", "b", "c", "b", "add_reminder"]
+    : position === "before" ? ["add_reminder", "a", "b", "c", "b"]
+    : position === "all confirmed" ? ["add_reminder", "a", "b", "c"] : ["a", "b", "c", "add_reminder", "b"]);
   assert.equal(ws.last("reply")!.text, answer);
   assert.equal(ws.last("reply")!.state, "error");
   await f.frame(ws, "request.status", { request });
   assert.equal(receipt(ws).outcome, "error");
+  const run = receipt(ws).run;
+  const row = f.access().turns.get(run);
+  assert.deepEqual([row.outcome, row.reason], ["failed", "tool_failed"]);
+  if (position !== "after") {
+    const activity = f.sql.exec("SELECT data FROM did WHERE id = ?", `run:${run}`).toArray();
+    assert.equal(JSON.parse(String(activity[0]?.data)).state, "failed");
+  }
 });
 
 test("a partial checkoff does not orphan the next recipient question or bypass consent", async (t) => {

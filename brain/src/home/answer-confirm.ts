@@ -3,7 +3,7 @@ import { REMY_MAC } from "../agent.ts";
 import { jcs } from "../approval-keys.ts";
 import { isCleanup } from "../cleanup.ts";
 import * as rows from "../did.ts";
-import { MAC_UNCONFIRMED, UNCONFIRMED } from "../done.ts";
+import { claimsDone, MAC_UNCONFIRMED, UNCONFIRMED } from "../done.ts";
 import { passportInput } from "../mail-research.ts";
 import { itemText, mentionsForgotten } from "../memory.ts";
 import { TASK_STEPS } from "../plans.ts";
@@ -269,12 +269,14 @@ export async function finishAnswer(
   }
   if (turn.reminderResults?.hadFailure && state === "done" && !stopped && !approval?.partial) {
     const results = turn.reminderResults;
-    const last = turn.steps.at(-1);
-    if (results.failed || (last && !last.ok && last.tool === results.otherAction)) {
+    if (results.failed || results.otherFailure) {
       state = "error";
       failure = "tool_failed";
     }
-    if (turn.finalText === undefined && !turn.recipient && !results.otherTools && !results.otherAction) reply = results.summary();
+    if (!turn.recipient && !results.otherTools) {
+      if (turn.finalText === undefined && !results.otherActions.length) reply = results.summary();
+      else if ((results.failed || results.otherFailure) && claimsDone(reply)) reply = results.failureReply();
+    }
   }
   return finalizeAnswer(host, args, pre, prep, exec, {
     reply, state, failure, stopped, unconfirmed, confirm, keepConfirm, presentedClarification, learning, requestedRecipient,
