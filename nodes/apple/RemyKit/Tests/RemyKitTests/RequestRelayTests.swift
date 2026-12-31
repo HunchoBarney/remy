@@ -14,9 +14,9 @@ struct RequestRelayTests {
 
     static let warning = "Remy lost its connection before it could confirm the result"
 
-    func relay(receipts: Bool, connect: Bool = true) -> (RequestRelay, Wire) {
+    func relay(receipts: Bool, connect: Bool = true, now: @escaping () -> ContinuousClock.Instant = { .now }) -> (RequestRelay, Wire) {
         let wire = Wire()
-        let relay = RequestRelay(send: { frame in
+        let relay = RequestRelay(now: now, send: { frame in
             guard wire.online else { return false }
             wire.frames.append(frame)
             return true
@@ -26,10 +26,18 @@ struct RequestRelayTests {
         return (relay, wire)
     }
 
-    func open(_ relay: RequestRelay, receipts: Bool) {
+    func open(_ relay: RequestRelay, receipts: Bool, resume: Bool = false) {
         _ = relay.handle(.object(["type": .string("ready")]))
-        let types: [JSONValue] = receipts ? [.string(RequestRelay.capability)] : []
+        features(relay, receipts: receipts, resume: resume)
+    }
+
+    func features(_ relay: RequestRelay, receipts: Bool, resume: Bool) {
+        let types: [JSONValue] = (receipts ? [.string(RequestRelay.capability)] : []) + (resume ? [.string("request.resume.v1")] : [])
         _ = relay.handle(.object(["type": .string("features"), "types": .array(types)]))
+    }
+
+    func reply(_ id: String, resumed: Bool = false) -> JSONValue {
+        .object(["type": .string("reply"), "id": .string(id), "text": .string("The fixture finished."), "resumed": .bool(resumed)])
     }
 
     func receipt(_ request: String, _ state: String, _ extra: [String: JSONValue] = [:]) -> JSONValue {
@@ -45,6 +53,141 @@ struct RequestRelayTests {
         ask(relay)
         #expect(wire.types == ["request"])
         #expect(wire.last("request")?["id"] as? String == "a")
+    }
+
+    @Test func reconnectAsksOnlyForTheUnansweredPlainRequest() {
+        let (relay, wire) = relay(receipts: false)
+        ask(relay, "older")
+        #expect(relay.handle(reply("older")) != nil)
+        ask(relay, "missed")
+        relay.disconnected()
+        relay.disconnected()
+        #expect(wire.settled.map(\.id) == ["missed"])
+        #expect(wire.settled.map(\.text) == [RequestRelay.disconnected])
+        ask(relay, "offline")
+        open(relay, receipts: false, resume: true)
+        features(relay, receipts: false, resume: true)
+
+        #expect(wire.types == ["request", "request", "request", "request.resume"])
+        #expect(wire.last("request.resume")?["id"] as? String == "missed")
+        #expect(wire.last("request")?["id"] as? String == "offline")
+        #expect(relay.handle(reply("older", resumed: true)) == nil)
+        #expect(relay.handle(reply("missed", resumed: true))?["text"]?.string == "The fixture finished.")
+        #expect(relay.handle(reply("missed", resumed: true)) == nil)
+        #expect(relay.handle(reply("offline")) != nil)
+
+        wire.frames.removeAll()
+        relay.disconnected()
+        open(relay, receipts: false, resume: true)
+        #expect(wire.frames.isEmpty)
+    }
+
+    @Test func anUnansweredFreshProbeRetriesWithoutBlastingTheBacklog() {
+        let (relay, wire) = relay(receipts: false)
+        for index in 0..<48 { ask(relay, "old-\(index)") }
+        relay.disconnected()
+        wire.frames.removeAll()
+        open(relay, receipts: false, resume: true)
+        #expect(wire.types == ["request.resume"])
+
+        ask(relay, "fresh")
+        relay.disconnected()
+        wire.frames.removeAll()
+        open(relay, receipts: false, resume: true)
+        #expect(wire.types == ["request.resume"])
+        #expect(wire.last("request.resume")?["id"] as? String == "fresh")
+
+        relay.probeMissed()
+        #expect(wire.types == ["request.resume", "request.resume"])
+        #expect(wire.frames.compactMap { $0["id"] as? String } == ["fresh", "fresh"])
+        #expect(relay.handle(reply("fresh", resumed: true))?["text"]?.string == "The fixture finished.")
+        #expect(relay.handle(reply("fresh", resumed: true)) == nil)
+        relay.reset()
+    }
+
+    @Test func aMissCanStillBeProbedAfterTenMinutesButNotAfterBothWindows() {
+        var time = ContinuousClock.now
+        let (relay, wire) = relay(receipts: false, now: { time })
+        ask(relay)
+        relay.disconnected()
+
+        time = time.advanced(by: .seconds(601))
+        open(relay, receipts: false, resume: true)
+        #expect(wire.types == ["request", "request.resume"])
+
+        relay.disconnected()
+        time = time.advanced(by: .seconds(599))
+        wire.frames.removeAll()
+        open(relay, receipts: false, resume: true)
+        #expect(wire.frames.isEmpty)
+        #expect(relay.handle(reply("a", resumed: true)) == nil)
+    }
+
+    @Test func runningWaitsForLiveDeliveryAndUnknownIsNotQueriedAgain() throws {
+        let (relay, wire) = relay(receipts: false)
+        ask(relay, "first")
+        ask(relay, "second")
+        relay.disconnected()
+        open(relay, receipts: false, resume: true)
+        let unknown = try #require(wire.last("request.resume")?["id"] as? String)
+        let running = unknown == "first" ? "second" : "first"
+        _ = relay.handle(.object(["type": .string("request.resumed"), "id": .string(unknown), "state": .string("unknown")]))
+        relay.probeMissed()
+        #expect(wire.last("request.resume")?["id"] as? String == running)
+        _ = relay.handle(.object(["type": .string("request.resumed"), "id": .string(running), "state": .string("running")]))
+        wire.frames.removeAll()
+        relay.probeMissed()
+        #expect(wire.frames.isEmpty)
+
+        relay.disconnected()
+        open(relay, receipts: false, resume: true)
+        #expect(wire.types == ["request.resume"])
+        #expect(wire.last("request.resume")?["id"] as? String == running)
+        #expect(relay.handle(reply(running))?["text"]?.string == "The fixture finished.")
+        #expect(relay.handle(reply(running, resumed: true)) == nil)
+    }
+
+    @Test func theReceiptStatusGoesOutBeforeALegacyProbeOnAMixedReconnect() throws {
+        let (relay, wire) = relay(receipts: false)
+        ask(relay, "legacy")
+        relay.disconnected()
+        open(relay, receipts: true)
+        ask(relay, "receipt")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        _ = relay.handle(receipt(request, "reserved"))
+        _ = relay.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        relay.disconnected()
+        wire.frames.removeAll()
+
+        open(relay, receipts: true, resume: true)
+        #expect(wire.types == ["request.status", "request.resume"])
+        #expect(wire.last("request.status")?["request"] as? String == request)
+        #expect(wire.last("request.resume")?["id"] as? String == "legacy")
+        relay.reset()
+    }
+
+    @Test func aLiveReplyThatBeatsTheResumeTakesPrecedence() {
+        let (relay, wire) = relay(receipts: false)
+        ask(relay)
+        relay.disconnected()
+        open(relay, receipts: false, resume: true)
+        #expect(wire.types == ["request", "request.resume"])
+        #expect(relay.handle(reply("a")) != nil)
+        #expect(relay.handle(reply("a", resumed: true)) == nil)
+    }
+
+    @Test func unsupportedReconnectKeepsTheWarningAndSignOutClearsTheMissedId() {
+        let (relay, wire) = relay(receipts: false)
+        ask(relay)
+        relay.disconnected()
+        open(relay, receipts: false)
+        #expect(wire.types == ["request"])
+        #expect(wire.settled.map(\.text) == [RequestRelay.disconnected])
+
+        relay.reset()
+        open(relay, receipts: false, resume: true)
+        #expect(wire.types == ["request"])
+        #expect(relay.handle(reply("a", resumed: true)) == nil)
     }
 
     @Test func aRequestMadeOfflineWaitsForTheConnection() {
@@ -135,7 +278,7 @@ struct RequestRelayTests {
 
     @Test func afterAReconnectOnlyUnsentGoesOutAgain() throws {
         let (relay, wire, request) = try dropped(accepted: false)
-        open(relay, receipts: true)
+        open(relay, receipts: true, resume: true)
         #expect(wire.types == ["request.status"])
         _ = relay.handle(receipt(request, "unsent"))
         _ = relay.handle(receipt(request, "reserved"))

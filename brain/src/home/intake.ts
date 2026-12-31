@@ -114,6 +114,7 @@ export async function webSocketMessage(host: IntakeHost, input: Intake, ws: WebS
       }
     }) : handled;
   };
+  if (conn && requestReceipts && connection.registered === "ios" && message.type === "request.resume") await host.receiptsHandled(conn);
   if (!conn || !(RECEIPT_FRAMES.has(message.type) || (message.type === "request" && message.reserve === true))) return handle();
   const turn = (input.receiptOrder.get(conn) ?? Promise.resolve()).then(handle);
   const tail = turn.catch(() => {});

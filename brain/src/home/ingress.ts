@@ -192,7 +192,7 @@ function buildFeatureList(home: IngressHost, ws: WebSocket, device: NonNullable<
   return [
     ...FEATURES,
     ...(current.bots ? ["bots.v1", ...(home.bots.billing ? ["bots.device-only"] : []), ...(env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []),
-    ...(appOnly ? ["request.resume.v1"] : []),
+    ...(home.outlives(ws) ? ["request.resume.v1"] : []),
     ...(current.core ? [CORE, CORE_CONTACTS, CORE_DELETE, CORE_FILES, "issue.comment.update", "run.tell", "run.stop.picked", "plan.start", "plan.manual", "calendar.find", CORE_REMINDERS, "event.answer", "event.edit"] : []),
     ...(current.coreAlerts ? [CORE_ALERTS] : []),
     ...(current.runner ? [RUNNER] : []),
@@ -601,13 +601,17 @@ async function handleNodeControl(
       return;
     }
     case "request.resume": {
-      const { node } = attached(ws);
+      const { node, registered } = attached(ws);
       if (!node || !home.outlives(ws) || typeof message.id !== "string" || !isRequestId(message.id) || isReceiptRun(message.id) || !(await home.allow("window")) || !(await home.admitted(ws, true)) || ws.readyState >= 2) return;
       const frames = home.missed(ws, node, message.id) ?? await home.saidReply(ws, node, message.id.toLowerCase(), message.id);
       if (ws.readyState >= 2) return;
       const heard = home.hearing.get(`${node}:${message.id.toLowerCase()}`);
-      if (frames) for (const frame of frames) ws.send(frame);
-      else ws.send(JSON.stringify({
+      if (frames) {
+        for (const frame of frames) {
+          const replay = registered === "ios" ? JSON.parse(frame) : undefined;
+          ws.send(replay?.type === "reply" ? JSON.stringify({ ...replay, resumed: true }) : frame);
+        }
+      } else ws.send(JSON.stringify({
         type: "request.resumed", id: message.id,
         state: (heard ? home.speaks(ws) : home.runs.get(message.id)?.node === node || [...home.localWork].some((work) => work.node === node && work.run === message.id)) ? "running" : "unknown",
       }));

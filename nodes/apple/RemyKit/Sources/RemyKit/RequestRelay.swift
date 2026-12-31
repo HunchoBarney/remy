@@ -13,6 +13,7 @@ public final class RequestRelay {
     public static let notSent = "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."
     static let notTaken = "Remy couldn’t take that request just now, so it wasn’t sent. Try again in a moment."
     static let unconfirmed = "Remy couldn’t confirm whether that request ran. Check what happened before trying again."
+    private static let missedFor: Duration = .seconds(1200)
 
     /// A request settled here, without the brain's reply. `done` when it ended without a problem.
     public var onSettle: ((_ id: String, _ text: String, _ done: Bool) -> Void)?
@@ -21,9 +22,14 @@ public final class RequestRelay {
     public var reconcileFor: Duration = .seconds(60)
 
     private let send: @MainActor ([String: Any]) -> Bool
+    private let now: () -> ContinuousClock.Instant
     private var connected = false
     private var negotiated = false
     private var receipts = false
+    private var askedForMissed = false
+    private var missed: [(id: String, until: ContinuousClock.Instant)] = []
+    private var probes: [(id: String, retried: Bool)] = []
+    private var probeTask: Task<Void, Never>?
     /// Requests not yet answered, each with a token so a timer never settles a later request with the same id.
     private var open: [String: UUID] = [:]
     private var held: [String: [String: Any]] = [:]
@@ -45,7 +51,12 @@ public final class RequestRelay {
     }
 
     /// `send`: puts one frame on the link now, false when the link is down.
-    public init(send: @escaping @MainActor ([String: Any]) -> Bool) {
+    public convenience init(send: @escaping @MainActor ([String: Any]) -> Bool) {
+        self.init(now: { .now }, send: send)
+    }
+
+    init(now: @escaping () -> ContinuousClock.Instant, send: @escaping @MainActor ([String: Any]) -> Bool) {
+        self.now = now
         self.send = send
     }
 
@@ -117,6 +128,9 @@ public final class RequestRelay {
         connected = false
         negotiated = false
         receipts = false
+        stopProbes()
+        let now = now()
+        missed.removeAll { $0.until <= now }
         for (id, receipt) in receiptOf where open[id] == nil {
             guard receipt.run != nil else {
                 forget(id)
@@ -126,6 +140,8 @@ public final class RequestRelay {
         }
         for id in Array(open.keys) where held[id] == nil {
             guard let receipt = receiptOf[id] else {
+                missed.append((id, now.advanced(by: Self.missedFor)))
+                missed = Array(missed.suffix(50))
                 settle(id, Self.disconnected)
                 continue
             }
@@ -138,6 +154,8 @@ public final class RequestRelay {
         connected = false
         negotiated = false
         receipts = false
+        stopProbes()
+        missed = []
         open = [:]
         held = [:]
         receiptOf = [:]
@@ -188,10 +206,34 @@ public final class RequestRelay {
             connected = true
         case "features":
             negotiated = true
-            receipts = (fields["types"]?.array ?? []).contains(.string(Self.capability))
+            let features = fields["types"]?.array ?? []
+            receipts = features.contains(.string(Self.capability))
             resume()
+            if connected, !askedForMissed, features.contains(.string("request.resume.v1")) {
+                startProbes()
+            }
+        case "request.resumed":
+            guard let id, probes.contains(where: { $0.id == id }) else { return nil }
+            switch fields["state"]?.string {
+            case "unknown":
+                missed.removeAll { $0.id == id }
+                finishProbe(id)
+            case "running":
+                if let index = missed.firstIndex(where: { $0.id == id }) {
+                    missed[index].until = now().advanced(by: Self.missedFor)
+                }
+                finishProbe(id)
+            default: break
+            }
+            return nil
         case "reply":
             guard let id, !id.hasPrefix("rr_") else { return nil }
+            if let index = missed.firstIndex(where: { $0.id == id }) {
+                missed.remove(at: index)
+                finishProbe(id)
+            } else if fields["resumed"]?.bool == true {
+                return nil
+            }
             open[id] = nil
             guard fields["state"]?.string != "confirm" else { break }
             if let receipt = receiptOf[id], let run = receipt.run { _ = send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
@@ -204,6 +246,51 @@ public final class RequestRelay {
         default: break
         }
         return .object(fields)
+    }
+
+    private func startProbes() {
+        askedForMissed = true
+        let now = now()
+        missed.removeAll { $0.until <= now }
+        probes = missed.map { (id: $0.id, retried: false) }
+        probeMissed()
+        guard !probes.isEmpty else { return }
+        probeTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, !self.probes.isEmpty else { return }
+                self.probeMissed()
+            }
+        }
+    }
+
+    func probeMissed() {
+        let now = now()
+        missed.removeAll { $0.until <= now }
+        probes.removeAll { probe in !missed.contains(where: { $0.id == probe.id }) }
+        guard let probe = probes.last else { return }
+        if probe.retried {
+            probes.removeLast()
+            probes.insert((id: probe.id, retried: false), at: 0)
+        } else {
+            probes[probes.count - 1].retried = true
+        }
+        _ = send(["type": "request.resume", "id": probe.id])
+    }
+
+    private func finishProbe(_ id: String) {
+        probes.removeAll { $0.id == id }
+        if probes.isEmpty {
+            probeTask?.cancel()
+            probeTask = nil
+        }
+    }
+
+    private func stopProbes() {
+        askedForMissed = false
+        probes = []
+        probeTask?.cancel()
+        probeTask = nil
     }
 
     private func resume() {

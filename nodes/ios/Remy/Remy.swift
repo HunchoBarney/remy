@@ -82,7 +82,9 @@ final class Remy {
         relay = RequestRelay(send: { [link] in link.send($0) })
         link.onState = { [weak self] in self?.linked($0) }
         link.onMessage = { [weak self] in self?.receive($0) }
-        relay.onSettle = { [weak self] id, text, _ in self?.replied(id: id, text: text, quiet: false, spoken: true) }
+        relay.onSettle = { [weak self] id, text, _ in
+            self?.replied(id: id, text: text, quiet: false, spoken: true, interrupted: text == RequestRelay.disconnected)
+        }
         voice.onRequest = { [weak self] id, text in self?.request(id: id, text: text, via: "voice") }
     }
 
@@ -526,7 +528,9 @@ final class Remy {
         case "reply":
             guard let id = message["id"]?.string else { return }
             let quiet = message["quiet"]?.bool == true
-            replied(id: id, text: message["text"]?.string ?? "", quiet: quiet, spoken: !quiet, privately: message["private"]?.bool == true)
+            let resumed = message["resumed"]?.bool == true
+            replied(id: id, text: message["text"]?.string ?? "", quiet: quiet, spoken: !quiet && !resumed,
+                    privately: message["private"]?.bool == true, resumed: resumed)
         case "ended":
             guard let id = message["id"]?.string else { return }
             working[id] = nil
@@ -619,13 +623,20 @@ final class Remy {
         }
     }
 
-    private func replied(id: String, text: String, quiet: Bool, spoken: Bool, privately: Bool = false) {
+    private func replied(id: String, text: String, quiet: Bool, spoken: Bool, privately: Bool = false,
+                         interrupted: Bool = false, resumed: Bool = false) {
         working[id] = nil
         voice.reply(to: id, text: text, quiet: !spoken)
-        if !text.isEmpty, !quiet { lines.append(Line(id: id + ":remy", who: .remy, text: text)) }
+        let line = Line(id: id + (interrupted ? ":disconnected" : ":remy"), who: .remy, text: text)
+        let visible = !text.isEmpty && !quiet
+        if !interrupted, let warning = lines.firstIndex(where: { $0.id == id + ":disconnected" }) {
+            if visible { lines[warning] = line } else { lines.remove(at: warning) }
+        } else if visible {
+            lines.append(line)
+        }
         let waited = waitingReplies[id] != nil
         resolveReply(id, text)
-        if !active, !waited, !quiet, !privately, !text.isEmpty { Notifications.post(reply: id) }
+        if !active, !waited, !quiet, !privately, !resumed, !text.isEmpty { Notifications.post(reply: id) }
     }
 
     private func resolveReply(_ id: String, _ text: String) {
