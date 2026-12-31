@@ -593,8 +593,8 @@ function createAgentRunner(
       const result = await runner.run(a, inp, { signal: turn.abort.signal, maxTurns: 40 });
       const history = result.history.slice(askedItems.length);
       turn.sources = sourcesOf(history, Date.now());
-      const lastTool = history.findLast((item) => item.type === "function_call");
-      if (turn.reminderResults && lastTool && turn.finalText === undefined) {
+      const lastTool = history.filter((item) => item.type === "function_call").at(-1);
+      if (turn.reminderResults && lastTool?.type === "function_call" && turn.finalText === undefined) {
         turn.reminderResults.replyOwner = lastTool.name === "reminders" ? undefined : "followup";
       }
       return result;
