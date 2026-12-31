@@ -90,7 +90,8 @@ export interface Thread {
   stopping?: boolean
   /** The work that was cut off when its computer closed, and goes on only when he says so. */
   cut?: string
-  diff?: { revision: number; full: boolean; /** How many files, and from a Mac how they were tested or that they weren't. */ title: string; workspace?: string }
+  diff?: { revision: number; full: boolean; /** How many files, and from a Mac how they were tested or that they weren't. */ title: string; workspace?: string; unavailable?: true }
+  verification?: string
   result?: string
   parent?: string
   project?: string

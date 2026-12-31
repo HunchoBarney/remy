@@ -98,7 +98,7 @@ export class CoreWire {
     else if (message.type === "runner.fetch") {
       const { fetch, run, offset } = message;
       const step = /^e(\d+)$/.exec(message.key)?.[1];
-      const read = step ? { what: "step" as const, step: Number(step) } : message.key === "printed" ? { what: "printed" as const } : message.key === "changes" ? { what: "diff" as const } : undefined;
+      const read = step ? { what: "step" as const, step: Number(step) } : message.key === "printed" ? { what: "printed" as const } : message.key === "changes" ? { what: "diff" as const } : message.key === "review" ? { what: "review" as const } : undefined;
       if (!read) up.push({ type: "runner.part", fetch, error: "This runner doesn't have that." });
       else {
         this.replies.set(fetch, (reply) => {
@@ -284,7 +284,9 @@ export class CoreWire {
       }
       case "answered": return { type: "request.closed", key: `q${String(data.requestId).split(".").at(-1)}` };
       case "check": return step(`Check: ${data.name}`, data.ok === true);
+      case "verification": return { type: "verification", text: line(data.verification) };
       case "commit": {
+        if (data.unavailable === true) return { type: "result", key: "changes", result: { kind: "diff", title: "Changes unavailable", full: true, unavailable: true } };
         const { files, added, removed, tests } = data as Record<"files" | "added" | "removed", number> & { tests?: string };
         return { type: "result", key: "changes", result: { kind: "diff", title: `${files} ${files === 1 ? "file" : "files"} changed${tests ? ` · ${tests}` : ""}`, stats: { files, added, removed }, full: true } };
       }

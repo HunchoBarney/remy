@@ -86,7 +86,7 @@ export interface Folder { folder: string; name: string; repo?: string; branch?: 
 /** One part of a question. With `options` he picks one, `several` lets him pick more, and `open` lets him write his own. Without, he writes. */
 export interface QuestionPart { text: string; options?: string[]; several?: boolean; open?: boolean }
 
-export type EventKind = "state" | "waiting" | "text" | "step" | "request" | "answered" | "check" | "commit" | "push" | "pull" | "usage";
+export type EventKind = "state" | "waiting" | "text" | "step" | "request" | "answered" | "check" | "commit" | "verification" | "push" | "pull" | "usage";
 
 /**
  * One entry of a run's append-only log. `seq` counts from 1 with no gaps. Events are summaries: diffs, file
@@ -115,7 +115,7 @@ export interface Commands {
    * changed. `printed` is what all of a run's commands printed, newest first, a line of JSON for each with its `step` and
    * its `text` or the `error` that says why it isn't here, with `gone` when it never will be again. `next` is the `offset` to go on from.
    */
-  "run.read": { params: { runId: string; what: "diff" | "log" | "step" | "printed"; name?: string; step?: number; offset?: number }; result: { text: string; truncated: boolean; next?: number } };
+  "run.read": { params: { runId: string; what: "diff" | "log" | "step" | "printed" | "review"; name?: string; step?: number; offset?: number }; result: { text: string; truncated: boolean; next?: number } };
   /**
    * A run that only merges the pull request at `url`, which is of the work in `workspace`: it looks it up, asks for a yes to
    * exactly that commit, and merges nothing else. Only a computer that says `merges` in its hello gets one.

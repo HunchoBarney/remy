@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import type { Result, Run, Thread } from "../../../../../brain/src/core-contract"
+import type { Result, ReviewView, Run, Thread } from "../../../../../brain/src/core-contract"
 import { hasTime, taskDeadline } from "@/lib/format"
 import { lastScheduledRuns, spent, task as toDo, thread } from "./from-core"
 
@@ -7,6 +7,29 @@ const task: Thread = { id: "helper", parent: "lead", agent: "scout", title: "Che
 const original: Run = { id: "first", thread: task.id, agent: task.agent, title: task.title, parent: "lead-run", root: "lead-run", depth: 1, access: "read", runner: "brain", state: "done", revision: 2, created_at: 1, updated_at: 5, usage: { input: 150, cached: 80, output: 40 } }
 const followUp: Run = { ...original, id: "second", root: "second", parent: undefined, depth: 0, created_at: 3, updated_at: 4, usage: undefined }
 const project = (...runs: Run[]) => thread(task, runs, [], new Map(), { get: () => undefined }, false, true)
+
+it("shows only the latest started Mac attempt’s test evidence for the workspace", () => {
+  const revision = "1".repeat(40), pass = `Configured test passed (exit 0) on ${revision}.`
+  const first = { ...original, runner: "dev_mac", started_at: 1, test_pass: revision }
+  const proof = new Map<string, ReviewView>([[first.id, [first.runner, pass]]])
+  const next = { ...followUp, runner: first.runner }
+  const onMac = { ...task, workspace: { id: first.id, runner: first.runner } }
+  const at = (runs: Run[], runnerOnline = true, offline = false, reviews?: Map<string, ReviewView>) => thread(onMac, runs, [], new Map(), {
+    get: (kind, id) => (kind === "run" ? runs.find((r) => r.id === id) : kind === "runner" && id === first.runner ? { online: runnerOnline } : undefined) as never,
+  }, false, true, undefined, offline, reviews)
+  const show = (...runs: Run[]) => at(runs, true, false, proof)
+  expect(show(first, { ...next, state: "queued" }).verification).toBe(pass)
+  expect(show(first, { ...next, started_at: 3 }).verification).toBe("Earlier test result superseded.")
+  const failed = "Tests failed (exit 7) on " + "1".repeat(40) + "."
+  expect(show(first, { ...next, started_at: 3, verification: failed }).verification).toBe(failed)
+  const offline = "Checkout evidence unavailable. Tests not verified."
+  expect(at([first], false, false, proof).verification).toBe(offline)
+  expect(at([first], true, true, proof).verification).toBe(offline)
+  expect(at([first]).verification).toBe(offline)
+  expect(at([first], true, false, new Map([[first.id, ["another_mac", pass]]])).verification).toBe(offline)
+  expect(at([{ ...first, test_pass: undefined, verification: pass }]).verification).toBe(offline)
+  expect(at([{ ...first, test_pass: undefined, verification: failed }], false)).toMatchObject({ state: "done", verification: failed })
+})
 
 it("uses recorded start and end times of scheduled runs, not thread activity or requests", () => {
   const finished: Run = { ...followUp, scheduled: true, started_at: 4, ended_at: 12 }

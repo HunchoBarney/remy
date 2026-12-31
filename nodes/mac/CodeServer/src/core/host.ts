@@ -5,6 +5,7 @@ import type { Queued, Task } from "../harness/state.ts";
 import type { TurnMode, TurnOutcome } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
 import type { Pull } from "./journal.ts";
+import type { ReviewCheck, TestReceipt } from "./reviewEvidence.ts";
 
 /** What a task has changed by now. */
 export interface Changes {
@@ -15,6 +16,7 @@ export interface Changes {
   readonly mark: string;
   /** How his last tests of exactly this went, or that there were none. */
   readonly tests: string;
+  readonly check?: ReviewCheck;
 }
 
 /** Where a run's task stands. */
@@ -107,6 +109,7 @@ export interface Host {
   /** Ends everything the task does. True once nothing of it runs. */
   stop(threadId: string): Promise<boolean>;
   changes(threadId: string): Promise<Changes | undefined>;
+  testReceipt?(threadId: string): TestReceipt | undefined;
   combine?(folder: string, inputs: readonly BuilderInput[]): Promise<string>;
   checkout(threadId: string): Promise<{ folder: string; head: string | null } | undefined>;
   diff(threadId: string): Promise<string>;

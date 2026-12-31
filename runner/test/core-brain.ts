@@ -27,9 +27,11 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc", subscrip
   };
   let socket: WebSocket | undefined;
   let pc: { id: string; heard: Json[] } | undefined;
-  const heard: Json[] = [];
+  const heard: Json[] = [], reviewUpdates: Json[] = [];
   let holdRead: ((message: Json, respond: () => void) => boolean) | undefined;
-  const open = () => new Core(sql, transaction, () => [], {
+  const open = () => new Core(sql, transaction, () => [{
+    logs: [], send(message: Json) { if (message.type === "core.review") reviewUpdates.push(message); },
+  }], {
     online: () => [...(socket ? [RUNNER] : []), ...(pc ? [pc.id] : [])],
     send: (runner: string, message: object) => {
       if (pc?.id === runner) { pc.heard.push(message); return true; }
@@ -84,7 +86,7 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc", subscrip
     connections: 0,
     loseFailure: false,
     reopenHome() { it = open(); },
-    url: `ws://127.0.0.1:${port}`, heard, change, wait, listen: () => listen(port),
+    url: `ws://127.0.0.1:${port}`, heard, reviewUpdates, change, wait, listen: () => listen(port),
     readyPlan: (project: string, agent: string) => it.store.change(() => it.store.add("plan", {
       id: "pln_" + crypto.randomUUID(), project, title: "Three tasks", goal: "Repair the sample project.", state: "ready",
       pieces: ["A", "B", "C"].map((id, i) => ({ id, title: "Task " + id, text: "Do " + id + ".", agent: i === 1 ? agent : "remy", runner: RUNNER, after: i ? [i === 1 ? "A" : "B"] : [] })),
@@ -130,6 +132,10 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc", subscrip
       await listen(port);
     },
     get: (kind: string, id: string): Json => it.store.need(kind, id),
+    review: (run: string): string | undefined => {
+      const reply = it.handle({ type: "core.get", id: "review", query: { op: "sync", revision: it.store.revision } }, "app");
+      return reply.type === "core" ? reply.reviews?.find(([id]: [string, unknown]) => id === run)?.[1][1] : undefined;
+    },
     /** What the runner hasn't answered yet. */
     orders: (): Json[] => it.store.orders(RUNNER),
     all: (kind: string): Json[] => it.store.all(kind),

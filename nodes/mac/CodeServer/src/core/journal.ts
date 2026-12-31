@@ -114,7 +114,8 @@ export interface Saved {
   /** What it was told ahead of his words. */
   readonly gave?: string;
   /** Tells apart what its task had changed when the Brain was last told. */
-  readonly mark?: string;
+  readonly mark?: string | null;
+  readonly verification?: string;
   /** What it was told then about his tests of that. */
   readonly tests?: string;
   /** Something may be different since then. */

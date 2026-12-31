@@ -3,7 +3,7 @@ import { clearing } from "@/bridge/snapshot"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
 import { isShown, onShown } from "@/hooks/use-awake"
 import { share } from "@/lib/share"
-import type { About, Contact, CoreCommand, CoreEvent, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
+import type { About, Contact, CoreCommand, CoreEvent, CoreInbound, CoreOutbound, CoreQuery, Issue, ReviewView, Run, Thread } from "../../../../../brain/src/core-contract"
 import { Carrier } from "./carry"
 import { chatReceipts, expiredReply, LateReplies, uncertainRetry } from "./chat-replies"
 import { Copy } from "./copy"
@@ -62,6 +62,7 @@ const sameBody = (a: BodyVersion, b: BodyVersion) => a.body_revision === b.body_
 export class CoreSource implements WorkSource {
   private copy = new Copy()
   private lives = new Map<string, from.Live>()
+  private reviews = new Map<string, ReviewView>()
   /** Runs this Mac stopped, with the version of each that the servers had sent by then. Only for this window. */
   private ended = new from.Stops()
   /** Descriptions that were read in full, with the version each one is. */
@@ -221,7 +222,7 @@ export class CoreSource implements WorkSource {
     if (!this.synced && this.revision === undefined) return this.made = { ...emptyWork, subscription: { macs: [], problem: "Checking your ChatGPT plan…" }, adds: this.adds(), offline: state.connection === "offline", loading: true, pendingCount: this.outbox?.count }
     const base = from.projectWork({
       copy, state: this.features === state.features ? state : { ...state, features: this.features },
-      syncing: !this.synced && state.connection !== "offline", ended: this.ended, lives: this.lives, shown: this.shown,
+      syncing: !this.synced && state.connection !== "offline", ended: this.ended, lives: this.lives, reviews: this.reviews, shown: this.shown,
       unread: (id, lastAt) => this.seen.unread(id, lastAt), whole: this.whole, body: (issue) => this.body(issue),
       adds: this.adds(), invite: this.code, joined: this.joined, reminds: this.reminds, people: this.people, contacts: () => this.contacts(),
     })
@@ -467,7 +468,9 @@ export class CoreSource implements WorkSource {
   workspace = async (thread: string): Promise<Workspace> => {
     const { copy } = this, t = copy.get("thread", thread)
     const diff = t && from.changesOf(t, copy.all("result").filter((r) => r.thread === thread), copy)
-    if (!diff?.full) return {}
+    const review = t && from.reviewOf(t, copy.all("run").filter((r) => r.thread === thread), copy)
+    if (review?.latest && (review.had || this.reviews.has(review.latest.id))) await this.ask({ type: "core.fetch", run: review.latest.id, step: "review" })
+    if (!diff?.full || diff.stats?.files === 0) return {}
     let patch = ""
     for (let offset: number | undefined = 0; offset !== undefined && patch.length < MAX_PATCH;) {
       const part: Reply = await this.ask({ type: "core.fetch", result: diff.id, ...(offset && { offset }) })
@@ -570,6 +573,7 @@ export class CoreSource implements WorkSource {
       this.cachedFeatures = []
       this.carrier.forget()
       this.lives.clear()
+      this.reviews.clear()
       this.kept.clear()
       this.steps.clear()
       this.hostedUsage.clear()
@@ -602,6 +606,7 @@ export class CoreSource implements WorkSource {
         this.synced = false
         for (const log of this.copy.logs.keys()) this.keep(log)
         this.lives.clear()
+        this.reviews.clear()
         clearTimeout(this.timers.get("retry"))
         this.drop(({ message, planSave }) => planSave || message.type === "runners.remove", UNSURE)
         // Sent again later, a Stop could reach work that began after he pressed it.
@@ -947,6 +952,13 @@ export class CoreSource implements WorkSource {
         if (!this.synced) return void this.early.push(message)
         if (message.removals) this.copy.removals(message.revision, message.removals)
         return this.take(message, true)
+      case "core.review": {
+        const { runner, review } = message
+        if (review?.[1] === null) this.reviews.delete(review[0])
+        else if (review) this.reviews.set(review[0], [runner, review[1]])
+        else for (const [run, view] of this.reviews) if (view[0] === runner) this.reviews.delete(run)
+        return this.changed()
+      }
       case "core.live": {
         const now = this.lives.get(message.run)
         const had = now?.text ?? "", { text, from: at = had.length } = message
@@ -983,6 +995,7 @@ export class CoreSource implements WorkSource {
           const issue = query.op === "read" ? query.kind === "issue" : query.op === "events" && !query.log.startsWith("thr_")
           if (issue) return waiting.fail(new Refused("That issue changed. Check it and try again.", "conflict"))
         }
+        if (message.type === "core" && message.reviews) this.reviews = new Map(message.reviews)
         if (message.type !== "error") return waiting.done(message as never)
         if (message.current) this.take({ changes: [message.current] })
         const uncertain = waiting.chat && uncertainRetry(chatReceipts.get(waiting.chat), message.code)

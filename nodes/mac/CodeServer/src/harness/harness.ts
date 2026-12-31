@@ -22,6 +22,7 @@ import { applyUncommitted, choosePlace, createWorktree, removeWorktree, restoreW
 import { matchesRecovery, type BuilderInput } from "../core/host.ts";
 import { combinePlanRevisions } from "./planIntegration.ts";
 import { taskCheckout } from "./planCheckout.ts";
+import { readReviewStatus, reviewCheck, testReceipt, type ReviewChanged } from "./reviewChecks.ts";
 
 export type { Plan };
 
@@ -54,6 +55,7 @@ export class Harness {
   private readonly emit: (event: string, params: Record<string, unknown>) => void;
   private readonly running: (threadId: string) => boolean;
   private readonly tells: (threadId: string) => boolean;
+  private readonly changed: ReviewChanged;
   private readonly userHome: string | undefined;
   private readonly baseDir: string;
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -74,6 +76,7 @@ export class Harness {
     path: string;
     log: (message: string) => void;
     emit?: (event: string, params: Record<string, unknown>) => void;
+    changed?: ReviewChanged;
     redact?: (secret: string) => void;
     /** A turn is running on this thread, so its files may be changing. */
     running?: (threadId: string) => boolean;
@@ -85,6 +88,7 @@ export class Harness {
     codex?: (path: string | undefined) => string | undefined;
   }) {
     this.log = input.log;
+    this.changed = input.changed ?? (() => undefined);
     this.emit = input.emit ?? (() => {});
     this.running = input.running ?? (() => false);
     this.tells = input.tells ?? (() => false);
@@ -109,7 +113,11 @@ export class Harness {
     this.codex = input.codex ?? (() => undefined);
     this.commands = new Commands(join(folder, "commands"));
     this.checks = new Checks((event, params) => {
-      if (event === "checks.finished" && this.state.task(String(params.threadId))) this.state.endCheck(String(params.runId), String(params.threadId), params);
+      const threadId = String(params.threadId);
+      if (event === "checks.finished" && this.state.task(threadId)) {
+        this.state.endCheck(String(params.runId), threadId, params);
+        void this.changed(threadId, "check");
+      }
       this.emit(event, params);
     }, input.idle ?? (() => {}));
     this.watches = new Watches({
@@ -245,7 +253,7 @@ export class Harness {
       case "tools.list":
         return { tools: this.tools.list() };
       case "changes.status":
-        return changesStatus(this.git, this.present(params));
+        return readReviewStatus(this.known(params), this.changed, () => changesStatus(this.git, this.present(params)));
       case "changes.diff":
         return this.diff(params);
       case "changes.commit":
@@ -392,8 +400,11 @@ export class Harness {
     const task = this.state.task(threadId);
     if (!task || !isWorktree(task)) return undefined;
     const changes = await changesMark(this.git, task);
-    return { ...changes, tests: this.tested(threadId, changes.mark) };
+    const check = task.pinned ? await reviewCheck(this.git, this.state, task, changes.mark) : undefined;
+    return { ...changes, tests: this.tested(threadId, changes.mark), ...(check && { check }) };
   }
+
+  testReceipt(threadId: string) { return testReceipt(this.state, threadId); }
 
   /** How his last tests went of what a task has changed by now, which `mark` is of. */
   private tested(threadId: string, mark: string): string {
@@ -478,17 +489,23 @@ export class Harness {
     if (this.checks.on(task.threadId)) return fail("busy", "This task's tests are already running.", { reason: "testing", detail: "This task's tests are already running." });
     const { test } = this.state.setup(task.projectId);
     const plan = async () => (test === undefined ? undefined : planTests(task.path, test, scope, scope === "all" ? [] : await changedFiles(this.git, task)));
+    const at = Date.now();
+    const checkout = async () => task.pinned ? (await taskCheckout(this.git, task).catch(() => undefined))?.head : undefined;
     const runId = this.checks.start(task.threadId, plan(), async (line, signal, output) => {
       const run = () => this.run(line, task, signal, { timeoutMs: TEST_MS, output });
       if (!this.tells(task.threadId)) return run();
-      const look = () => wholeDiff(this.git, task, undefined, signal).then(markOf, () => "");
+      const look = () => wholeDiff(this.git, task, undefined, signal).then(markOf, () => undefined);
       const mark = await look();
+      const head = await checkout();
       const ran = await run();
       // Tests that saw files change count for none of them.
-      this.state.saveCheck({ runId, threadId: task.threadId, mark: mark === (await look()) ? mark : "" });
+      const matched = mark !== undefined && mark === (await look());
+      const revision = mark === "" && matched && head === task.baseCommit && head === await checkout() ? head : undefined;
+      this.state.saveCheck({ runId, threadId: task.threadId, mark: matched ? mark : "", ...(task.pinned && { at, ...(revision && { revision }) }) });
       return ran;
     });
-    this.state.saveCheck({ runId, threadId: task.threadId });
+    this.state.saveCheck({ runId, threadId: task.threadId, ...(task.pinned && { at }) });
+    if (task.pinned) void this.changed(task.threadId, "check");
     return { runId };
   }
 
@@ -506,6 +523,7 @@ export class Harness {
   private lost({ runId, threadId }: Check): Record<string, unknown> {
     const ended = { runId, threadId, outcome: "stopped", why: "Remy closed while these tests ran." };
     this.state.endCheck(runId, threadId, ended);
+    void this.changed(threadId, "check");
     return ended;
   }
 

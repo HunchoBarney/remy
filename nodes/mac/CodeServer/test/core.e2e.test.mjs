@@ -71,6 +71,7 @@ const link = (helper, url, folders, { publish, merge, access, app } = {}) => {
     }
   };
   helper.waiters.add(pass);
+  swift.replay = (frame) => socket.send(JSON.stringify(frame));
   swift.close = () => {
     swift.open = false;
     helper.waiters.delete(pass);
@@ -291,9 +292,10 @@ describe("runs of the Brain's core", { skip, timeout: 900_000, concurrency: 2 },
     const check = async ({ path, threadId }, expected) => {
       const revision = head(path);
       assert.equal(readFileSync(join(path, "verify.cjs"), "utf8"), assertion);
-      const { runId } = await helper.ok("checks.run", { threadId, scope: "all" });
-      const { params } = await helper.event("checks.finished", (one) => one.runId === runId, 60_000);
-      const output = helper.events("checks.output").filter((one) => one.params.runId === runId).map((one) => one.params.text).join("");
+      const { helper: current } = mac;
+      const { runId } = await current.ok("checks.run", { threadId, scope: "all" });
+      const { params } = await current.event("checks.finished", (one) => one.runId === runId, 60_000);
+      const output = current.events("checks.output").filter((one) => one.params.runId === runId).map((one) => one.params.text).join("");
       assert.equal(params.command, command);
       assert.equal(head(path), revision);
       const [sandbox, stdout] = output.split("\n");
@@ -383,11 +385,213 @@ describe("runs of the Brain's core", { skip, timeout: 900_000, concurrency: 2 },
     assert.deepEqual(parents, sources);
     assert.ok(mac.begun()[2].includes("The combined starting commit is " + head(c.path)));
     evidence.C = await check(c, "11");
+    const restart = async () => { await mac.kill(); await mac.start(); await core.online(); };
+    const run = mac.first(tester().thread), saved = () => core.get("run", run);
+    const unavailable = "Checkout evidence unavailable. Tests not verified.";
+    const verification = () => core.review(run) ?? saved().verification ?? (saved().test_pass && unavailable);
+    const configuredFailure = command + " && exit 7";
+    await mac.tests(configuredFailure);
+    const refused = await helper.ok("checks.run", { threadId: c.threadId, scope: "all" });
+    const { params: failed } = await helper.event("checks.finished", (one) => one.runId === refused.runId, 60_000);
+    const output = helper.events("checks.output").filter((one) => one.params.runId === refused.runId).map((one) => one.params.text).join("");
+    assert.match(output, /^11$/m, "the failure command actually ran on both changes");
+    assert.deepEqual([failed.command, failed.outcome, failed.exitCode], [configuredFailure, "failed", 7]);
     await finish(tester());
     assert.equal(plan().state, "done");
     assert.deepEqual([head(repo), head(left.path), head(right.path), head(c.path)], [base, ...moved, evidence.C.revision]);
+    const failure = `Tests failed (exit 7) on ${evidence.C.revision}.`;
+    assert.equal(verification(), failure, "normal completion did not turn exit 7 into a pass");
+    assert.deepEqual(mac.changes(tester().thread), [], "checking without edits is not a diff");
+    await restart();
+    assert.equal(verification(), failure);
+    assert.equal(core.get("run", run).state, "done");
     assert.equal(mac.begun().length, 3);
-    t.diagnostic(JSON.stringify({ scenario, command, evidence, moved, parents, tree: git(c.path, "rev-parse", "HEAD^{tree}") }));
+
+    await mac.tests(command);
+    await check(c, "11");
+    const passed = `Configured test passed (exit 0) on ${evidence.C.revision}.`;
+    await core.wait("only a successful check replaces the failure", () => verification() === passed);
+    const runningHelper = mac.helper;
+    const refresh = () => core.read(run, "review");
+    const status = () => runningHelper.ok("changes.status", { threadId: c.threadId });
+    const stale = "Checkout changed after testing. Tests not verified.";
+    assert.deepEqual(mac.changes(tester().thread), [], "a clean pass does not make a diff");
+    assert.equal((await refresh()).text, "");
+    assert.equal(verification(), passed, "opening an unchanged review preserves the exact result");
+    const journal = () => readFileSync(join(mac.base, "harness", "runs", run, "events.jsonl"), "utf8").trim().split("\n").length;
+    const beforeReads = journal();
+    const readReplies = () => mac.swift.up.filter(({ type }) => type === "runner.part").length;
+    let before = readReplies();
+    await status();
+    await core.wait("same-Mac reopen delivered its observation", () => readReplies() > before);
+    before = readReplies();
+    await core.down();
+    await core.listen();
+    await core.online();
+    await core.wait("the running helper refreshed on reconnect", () => readReplies() > before);
+    assert.equal((await refresh()).text, "");
+    assert.equal(journal(), beforeReads, "unchanged local and remote reads and reconnect add no retained events");
+
+    const durablePass = saved();
+    assert.equal(durablePass.test_pass, evidence.C.revision);
+    assert.equal(durablePass.verification, undefined);
+    const oldReply = mac.swift.up.findLast(({ type }) => type === "runner.part");
+    const oldReport = mac.swift.up.findLast(({ type, reports }) => type === "runner.report" && reports.some((one) => one.type === "verification" && one.text === passed));
+    assert.ok(oldReply && oldReport, "a valid reply and its saved outcome can be replayed independently");
+    const readiness = [];
+    mac.swift.lose = (frame) => frame.type === "runner.ready" && (readiness.push(frame), true);
+    core.reopenHome();
+    assert.equal(core.review(run), undefined, "a fresh Brain cannot load an observation from storage");
+    const beforeReset = core.reviewUpdates.length;
+    await core.down();
+    await core.offline();
+    assert.ok(core.reviewUpdates.slice(beforeReset).some((frame) => frame.runner === durablePass.runner && frame.review === undefined),
+      "already-open windows discard this Mac’s proof even if the Brain no longer had it");
+    git(c.path, "commit", "--allow-empty", "-qm", "Move HEAD without changing any files");
+    assert.notEqual(head(c.path), evidence.C.revision);
+    for (let connection = 1; connection <= 2; connection++) {
+      await core.listen();
+      await core.online();
+      await core.wait("the Brain said hello but the recount has not started", () => readiness.length === connection);
+      const beforeReplay = core.heard.length;
+      mac.swift.replay(oldReply);
+      mac.swift.replay(oldReport);
+      await core.wait("the new connection delivered both old frames", () => {
+        const heard = core.heard.slice(beforeReplay);
+        return heard.some(({ fetch }) => fetch === oldReply.fetch) && heard.some(({ run, seq }) => run === oldReport.run && seq === oldReport.seq);
+      });
+      assert.equal(verification(), unavailable, "online and old replay cannot make an offline edit look tested");
+      assert.equal(core.review(run), undefined);
+      if (connection === 1) { await core.down(); await core.offline(); }
+    }
+    mac.swift.lose = () => false;
+    await runningHelper.ok("runner.receive", { text: JSON.stringify(readiness.at(-1)) });
+    await core.wait("the new connection reads the newly moved HEAD", () => verification() === stale);
+    assert.equal((await refresh()).text, "");
+    assert.equal(verification(), stale, "remote Changes reads the current HEAD even without a diff result");
+    assert.deepEqual(mac.changes(tester().thread), []);
+    git(c.path, "reset", "--keep", evidence.C.revision);
+    await status();
+    await core.wait("the unchanged pin still has its exact receipt", () => verification() === passed);
+    assert.deepEqual(saved(), durablePass, "checkout applicability is not a stored Brain row change");
+    assert.equal(journal(), beforeReads, "changed applicability and restoration add no retained journal events");
+
+    const cleanRead = [];
+    mac.swift.lose = (frame) => frame.type === "runner.part" && (cleanRead.push(frame), true);
+    const delayedRead = refresh();
+    await core.wait("the remote clean observation is held", () => cleanRead.length === 1);
+    git(c.path, "commit", "--allow-empty", "-qm", "Move HEAD while the old read is held");
+    const hintCount = () => mac.swift.up.filter(({ type }) => type === "runner.review").length;
+    const oldHints = hintCount();
+    await status();
+    await core.wait("the same Mac asked to refresh the newer checkout", () => hintCount() > oldHints);
+    mac.swift.lose = () => false;
+    mac.swift.replay(cleanRead[0]);
+    assert.match((await delayedRead).error, /could not be verified/);
+    await core.wait("the newer read proved the old result no longer applies", () => verification() === stale);
+    git(c.path, "reset", "--keep", evidence.C.revision);
+    assert.equal((await refresh()).text, "");
+    assert.equal(verification(), passed);
+    assert.deepEqual(saved(), durablePass);
+    assert.equal(journal(), beforeReads, "a delayed observation and its replacement retain nothing");
+
+    write(c.path, "a", "0");
+    await status();
+    await core.wait("same-Mac Changes refreshes the review without restarting the helper", () => verification() === stale);
+    const rejected = await check(c, "01");
+    assert.equal(rejected.revision, evidence.C.revision, "a matching HEAD does not make a dirty review copy equivalent");
+    await core.wait("the failed command replaces the pass", () => verification() === "Tests failed (exit 1); tested revision unavailable.");
+    assert.equal(tester().state, "done", "the already-finished turn did not fail retroactively");
+    write(c.path, "a", "1");
+    await check(c, "11");
+    await core.wait("a fresh test restores evidence", () => verification() === passed);
+
+    const held = [];
+    mac.swift.lose = (frame) => {
+      if (frame.type !== "runner.part" && !(frame.type === "runner.report" && frame.reports.some((r) => r.type === "verification"))) return false;
+      held.push(frame);
+      return true;
+    };
+    const oldClean = refresh();
+    await core.wait("the clean review response is held", () => held.some(({ type }) => type === "runner.part"));
+    write(c.path, "a", "0");
+    const lostNewer = loseOne(mac, ({ type, key }) => type === "runner.fetch" && key === "review");
+    const newer = refresh();
+    await core.wait("the newer review request was lost after the edit", lostNewer);
+    for (const frame of held) mac.swift.replay(frame);
+    assert.match((await oldClean).error, /newer checkout review/);
+    assert.match((await newer).error, /didn't answer/);
+    assert.equal(verification(), unavailable, "an older clean observation cannot satisfy a newer unread review");
+    write(c.path, "a", "1");
+    assert.equal((await refresh()).text, "");
+    assert.equal(verification(), passed);
+
+    const gate = join(mac.root, "finish-check");
+    await mac.tests(command + ` && { while [ ! -f "${gate}" ]; do sleep 0.1; done; exit 7; }`);
+    const olderParts = [];
+    mac.swift.lose = (frame) => frame.type === "runner.part" && (olderParts.push(frame), true);
+    const beforeReplacement = refresh();
+    await core.wait("the old pass was observed before a replacement began", () => olderParts.length);
+    const pending = await runningHelper.ok("checks.run", { threadId: c.threadId, scope: "all" });
+    try {
+      await core.wait("a new check removes the old pass before it finishes", () => verification() === "Test result pending. Tests not verified.");
+      assert.ok(!runningHelper.events("checks.finished").some(({ params }) => params.runId === pending.runId));
+      mac.swift.replay(olderParts[0]);
+      assert.match((await beforeReplacement).error, /could not be verified/);
+      assert.equal(verification(), "Test result pending. Tests not verified.");
+      mac.swift.lose = () => false;
+      assert.equal(tester().state, "done");
+    } finally {
+      writeFileSync(gate, "");
+    }
+    assert.equal((await runningHelper.event("checks.finished", (one) => one.runId === pending.runId, 60_000)).params.exitCode, 7);
+    await core.wait("the new test reports its own exit", () => verification() === failure);
+    await mac.tests(command);
+    await check(c, "11");
+    await core.wait("the clean checkout passes again", () => verification() === passed);
+
+    const metadata = join(c.path, ".git");
+    renameSync(metadata, metadata + ".held");
+    try {
+      assert.ok((await runningHelper.request("changes.status", { threadId: c.threadId })).error);
+      await core.wait("an unreadable same-Mac status clears the pass", () => verification() === unavailable);
+    } finally {
+      renameSync(metadata + ".held", metadata);
+    }
+    await status();
+    await core.wait("a readable status restores the exact receipt", () => verification() === passed);
+
+    const lost = loseOne(mac, ({ type, key }) => type === "runner.fetch" && key === "review");
+    const late = refresh();
+    await core.wait("the earlier refresh was lost", lost);
+    assert.equal((await refresh()).text, "");
+    assert.match((await late).error, /didn't answer/);
+    assert.equal(verification(), passed, "a late refresh failure cannot overwrite a newer clean observation");
+
+    const disconnecting = loseOne(mac, ({ type, key }) => type === "runner.fetch" && key === "review");
+    const refusedRefresh = refresh();
+    await core.wait("the refresh was in flight", disconnecting);
+    await core.down();
+    assert.match((await refusedRefresh).error, /offline/);
+    assert.equal(verification(), unavailable);
+    await core.listen();
+    await core.online();
+    await core.wait("the clean observation reaches the Brain after reconnect", () => verification() === passed);
+    assert.equal((await refresh()).text, "");
+    assert.equal(mac.helper, runningHelper, "status and replacement checks used the same helper process");
+
+    await mac.tests("sleep 300");
+    const stopped = await runningHelper.ok("checks.run", { threadId: c.threadId, scope: "all" });
+    await core.wait("the stoppable test replaced the pass", () => verification() === "Test result pending. Tests not verified.");
+    await runningHelper.ok("checks.stop", { runId: stopped.runId });
+    assert.equal((await runningHelper.event("checks.finished", (one) => one.runId === stopped.runId, 60_000)).params.outcome, "stopped");
+    await core.wait("Stop never acts as a test pass", () => verification() === "Tests stopped. No verified result.");
+    await mac.tests();
+    const { runId } = await mac.helper.ok("checks.run", { threadId: c.threadId, scope: "all" });
+    assert.equal((await mac.helper.event("checks.finished", (one) => one.runId === runId, 60_000)).params.outcome, "noCommand");
+    await core.wait("the newest attempt has no test", () => verification() === "No test command configured.");
+    assert.equal(mac.begun().length, 3, "checking and recovering did not run the agent again");
+    t.diagnostic(JSON.stringify({ scenario, command, evidence, configuredFailure: { command: failed.command, exit: failed.exitCode }, rejected, moved, parents, tree: git(c.path, "rev-parse", "HEAD^{tree}") }));
   });
 
   test("a managed Mac must offer the matching folder before CoreWire can start the first turn", async () => {
@@ -1327,6 +1531,27 @@ describe("runs of the Brain's core", { skip, timeout: 900_000, concurrency: 2 },
     const nothing = mac.thread(SIMPLE);
     await core.ended(mac.first(nothing));
     assert.deepEqual(mac.changes(nothing), []);
+  });
+
+  test("an unread initial diff is unavailable and can be read again without rerunning the edit", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const block = join(mac.root, "fail-diff");
+    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(mac.home, ".local", "bin", "git"), `#!/bin/sh\ncase "$*" in *--intent-to-add*) [ ! -e "${block}" ] || exit 73;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    writeFileSync(block, "");
+    const thread = await mac.makes();
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    const [result] = mac.changes(thread);
+    assert.deepEqual([result?.title, result?.unavailable, result?.stats], ["Changes unavailable", true, undefined]);
+    assert.ok((await core.fetch(result.id)).error);
+    const attempts = mac.begun().length;
+    rmSync(block);
+    const patch = await core.fetch(result.id);
+    assert.match(patch.text, /^diff --git a\/\.codex-probe-write-action\.txt/);
+    const recovered = await core.wait("changes recovered", () => mac.changes(thread).find((one) => one.id === result.id && !one.unavailable));
+    assert.deepEqual([recovered.title, recovered.stats.files, mac.begun().length], ["1 file changed · Not tested", 1, attempts]);
+    assert.deepEqual(mac.helper.events("checks.finished"), []);
   });
 
   test("a run starts no tests, and says how his own went of exactly what it changed", async () => {

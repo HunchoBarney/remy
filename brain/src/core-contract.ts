@@ -126,6 +126,8 @@ export interface Run extends Row {
   repo?: string;
   planPlace?: { folder: string; workspace: string };
   checkout?: FolderCheckout;
+  verification?: string;
+  test_pass?: string;
   pin_refused?: true;
   reportedFailure?: true;
   /** The run that started it, the top of that tree, and how deep it is (0 for one a person started). */
@@ -246,6 +248,7 @@ export interface Result extends Row {
   /** Its runner has all of it, which `core.fetch` reads. */
   full?: true;
   stats?: { files: number; added: number; removed: number };
+  unavailable?: true;
   pull_request?: PullRequest;
   shortlist?: Shortlist;
   shortlist_photos?: ShortlistPhoto[];
@@ -543,7 +546,7 @@ export type CoreInbound =
   /**
    * What a `full` step of `run` printed or changed, from the computer that has it: the brain keeps none of it. Without `step`,
    * what all of its commands printed, newest first: a line of JSON (`PrintedLine`) for each. `not_found` when it is gone for
-   * good; anything else may work later.
+   * good; anything else may work later. `review` refreshes the checkout status without reading a patch.
    */
   | { type: "core.fetch"; id: string; run: string; step?: string; offset?: number }
   /** A part of a file he sent, as base64 in `data`. */
@@ -554,9 +557,12 @@ export type PrintedLine = { step: string } & ({ text: string } | { error: string
 export type CoreErrorCode = "invalid" | "not_found" | "conflict" | "limit" | "refused";
 
 /** Brain → client. */
+export type ReviewView = [runner: string, text: string];
+
 export type CoreOutbound =
   | { type: "core"; id: string; revision: number; changes?: CoreChange[]; events?: CoreEvent[]; reset?: true; cursor?: string; more?: boolean;
       hosted_usage?: [run: string, usage: HostedRunUsage][];
+      reviews?: [run: string, view: ReviewView][];
       /** What a change made or touched: its object's id. */
       made?: string;
       /** Each imported issue in the order sent: its key here, and whether this import made it. */
@@ -573,6 +579,7 @@ export type CoreOutbound =
       /** Runs a Stop asked for that their runner hasn't confirmed. */
       unconfirmed?: string[] }
   | { type: "core.changed"; revision: number; changes: CoreChange[]; events: CoreEvent[]; removals?: Record<string, number[]> }
+  | { type: "core.review"; runner: string; review?: [run: string, text: string | null] }
   /** What a run is doing this moment, never stored. `step` is one short line, for every window; `text` adds words to the message being written, for windows watching `log`, and its `message` event then replaces them. `from` is where in that message they begin: whatever a window had from there on goes. */
   | { type: "core.live"; log: string; run: string; step?: string; text?: string; from?: number }
   /**
@@ -647,14 +654,15 @@ export type RunnerReport =
   | { type: "request"; key: string; kind: "approval" | "question"; title: string; details?: Request["details"]; yes?: string; questions?: Question[]; expires_at?: number }
   /** Nobody can answer that any more: the runner restarted, or the step went away. A new try asks under a new key. */
   | { type: "request.closed"; key: string }
-  | { type: "result"; key: string; result: Pick<Result, "kind" | "title"> & Partial<Pick<Result, "summary" | "url" | "stats" | "pull_request" | "full">> }
+  | { type: "verification"; text: string }
+  | { type: "result"; key: string; result: Pick<Result, "kind" | "title"> & Partial<Pick<Result, "summary" | "url" | "stats" | "pull_request" | "full" | "unavailable">> }
   | { type: "workspace"; id: string; repo?: string; branch?: string; base?: string }
   | { type: "usage"; usage: Usage };
 
 /** Runner → brain. */
 export type RunnerInbound =
   /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `files`: it takes files and `forget`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; plan_pairs?: true; merges?: true; files?: true; codex?: Runner["codex"]; receipts?: true; queue_review?: true; queue_continues?: true; runs: { run: string; active: boolean; begun?: string; launched?: true; in_flight?: true | "checking" }[] }
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; plan_pairs?: true; merges?: true; files?: true; codex?: Runner["codex"]; receipts?: true; queue_review?: true; queue_continues?: true; review_epoch?: string; runs: { run: string; active: boolean; begun?: string; launched?: true; in_flight?: true | "checking" }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
   | { type: "runner.accept"; command: string; missed?: true; waiting?: string; error?: string }
   /**
@@ -668,6 +676,7 @@ export type RunnerInbound =
   /** Reports `seq`, `seq + 1`… of one run, from 1. It keeps each until `runner.ack` covers it. */
   | { type: "runner.report"; run: string; seq: number; reports: RunnerReport[] }
   | { type: "runner.live"; run: string; step?: string; text?: string; from?: number }
+  | { type: "runner.review"; run: string; stamp: number }
   | { type: "runner.part"; fetch: string; text?: string; next?: number; error?: string; gone?: true }
   /** Asks for the part of a file from `offset`. Only for a run that is going there and was given it. */
   | { type: "runner.read"; read: string; run: string; file: string; offset: number };

@@ -103,11 +103,8 @@ export class Adapter extends TurnEngine {
         userHome,
         path: process.env.PATH ?? "",
         log: (message) => this.diagnostics.log(message),
-        emit: (event, params) => {
-          // Whoever hears it may end this helper at once.
-          if (event === "checks.finished") void this.core?.changed(String(params.threadId));
-          this.emit(event, params);
-        },
+        emit: (event, params) => this.emit(event, params),
+        changed: (threadId, review) => this.core?.changed(threadId, review),
         redact: (secret) => this.diagnostics.redact(secret),
         running: (threadId) => this.activeByThread.has(threadId) || this.straysOf(threadId).length > 0 || (this.children?.active(threadId).length ?? 0) > 0,
         idle: () => this.armIdle(),
@@ -438,6 +435,7 @@ export class Adapter extends TurnEngine {
         return stopped === true;
       },
       changes: (threadId) => harness.changes(threadId),
+      testReceipt: (threadId) => harness.testReceipt(threadId),
       combine: (folder, inputs) => harness.combine(folder, inputs),
       checkout: (threadId) => harness.checkout(threadId),
       diff: (threadId) => harness.wholeDiff(threadId),

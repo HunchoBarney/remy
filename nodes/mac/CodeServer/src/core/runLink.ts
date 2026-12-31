@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { RunnerCommand, RunnerOutbound } from "../../../../../brain/src/core-contract.ts";
 import { CoreWire } from "../../../../../runner/src/core-wire.ts";
@@ -22,7 +23,7 @@ interface Context {
   readonly runs: ReadonlyMap<string, Run>;
   readonly send: (text: string) => void;
   readonly perform: (command: Command) => unknown;
-  readonly ready: () => void;
+  readonly ready: (connected: boolean) => void;
 }
 
 export class RunLink {
@@ -37,6 +38,8 @@ export class RunLink {
   linked = false;
   /** The Brain has answered hello, so reports may go. */
   private welcomed = false;
+  private connected = false;
+  private reviewEpoch = "";
   private continuing = false;
   private codex: CodexRoute;
   /** The Brain puts live words where they belong. An older one would add all of a message each time it is sent again. */
@@ -69,6 +72,8 @@ export class RunLink {
   connect(name: string, folders: Folder[], merges: boolean) {
     this.info = { name, folders };
     this.merges = merges;
+    if (!this.linked) this.reviewEpoch = randomUUID();
+    this.connected = !this.linked || this.connected;
     this.linked = true;
     this.continuing = false;
     this.parts = "";
@@ -87,6 +92,10 @@ export class RunLink {
   planChanged(route: CodexRoute) {
     this.codex = route;
     this.hello();
+  }
+
+  review(run: string, stamp: number) {
+    if (this.welcomed) this.send({ type: "runner.review", run, stamp });
   }
 
   live(runId: string, part: { readonly from: number; readonly text: string }) {
@@ -165,7 +174,9 @@ export class RunLink {
         this.welcomed = true;
         this.continuing = true;
         this.places = message.live === true;
-        this.context.ready();
+        const connected = this.connected;
+        this.connected = false;
+        this.context.ready(connected);
         this.patience = ANSWER_MS;
         for (const run of this.context.runs.values()) {
           this.report(run);
@@ -184,7 +195,7 @@ export class RunLink {
     const { name, folders } = this.info;
     const runs = [...this.context.runs.values()].flatMap(({ journal }) => (journal.live ? [{ runId: journal.runId, state: journal.saved.state, seq: journal.seq, seen: journal.saved.seen }] : []));
     const runner = { id: "", kind: "mac" as const, name, os: "", arch: "", cpus: 0, memoryMb: 0, parallel: this.context.host.parallel, engines: [ENGINE] };
-    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), files: true, runs })) this.send({ ...said, codex: this.codex, receipts: true, queue_review: true, ...(this.continuing && { queue_continues: true }) });
+    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), files: true, runs })) this.send({ ...said, codex: this.codex, receipts: true, queue_review: true, review_epoch: this.reviewEpoch, ...(this.continuing && { queue_continues: true }) });
     this.arm();
   }
 
