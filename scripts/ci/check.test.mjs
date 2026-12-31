@@ -31,6 +31,8 @@ test("a file two parts of the app share runs both parts' checks", () => {
 })
 
 test("both adapters follow real Core changes, including removals, without running for every Brain edit", () => {
+  assert.ok(checks["runner-core"].testFiles.includes("test/core.test.ts"))
+  assert.ok(checks["code-server-core"].testFiles.includes("test/core.e2e.test.mjs"))
   const adapters = (before, after) => affected(tree(before), tree(after)).filter((id) => id.endsWith("-core")).sort()
   for (const path of ["brain/src/core/work.ts", "brain/src/core/runners.ts", "brain/src/core-contract.ts", "brain/src/phone/audio.ts",
     "brain/package.json", "brain/pnpm-lock.yaml", "brain/tsconfig.json", "runner/test/core-brain.ts"]) {
@@ -143,7 +145,9 @@ test("a check reads every repository file its own code imports", () => {
   for (const [id, check] of Object.entries(checks)) {
     if (!check.cwd || check.os === "macos") continue
     const code = /\.(m?[jt]sx?|cts)$/
-    const queue = files.filter((f) => f.startsWith(check.cwd + "/") && code.test(f)).map((file) => ({ file })), queued = new Set(queue.map((q) => q.file))
+    const suites = check.testFiles?.map((file) => check.cwd + "/" + file)
+    const roots = files.filter((f) => f.startsWith(check.cwd + "/") && code.test(f) && (!suites || !/\.test\.[^.]+$/.test(f) || suites.includes(f)))
+    const queue = roots.map((file) => ({ file })), queued = new Set(roots)
     for (let next; (next = queue.shift());) {
       const { file, globbed } = next
       let text = readFileSync(join(ROOT, file), "utf8")

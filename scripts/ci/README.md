@@ -99,6 +99,7 @@ To change a rule, a limit or a version, do it in a pull request without other co
 | `cwd`, `node`, `python` | Where it runs and what CI installs first |
 | `install` | Runs only when the package files, their settings or Node changed |
 | `uses` | Other checks whose packages it needs installed too |
+| `testFiles` | For a partial suite, the test entry points used by both the command and the import audit. Helpers and transitive imports are still checked. |
 | `steps` | A list of steps. Commands inside one step run side by side. |
 | `cores` | How much of the machine it uses, so checks don't starve each other |
 | `inPlan` | Quick enough that CI runs it while planning, without a runner of its own |

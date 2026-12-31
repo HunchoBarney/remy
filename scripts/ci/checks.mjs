@@ -17,6 +17,8 @@ const coreInputs = ["brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "
   "brain/src/repeats.ts", "brain/package.json", "brain/tsconfig.json", "brain/src/core/", ...loadedByCore]
 const adapterInputs = [...coreInputs, "brain/pnpm-lock.yaml", "runner/src/", "runner/test/core-brain.ts", "runner/test/harness.ts",
   "runner/test/brain.ts", "runner/test/scripted.ts", "runner/package.json", "runner/package-lock.json"]
+const runnerTests = ["test/core.test.ts", "test/files.test.ts"]
+const serverTests = ["test/core.e2e.test.mjs", "test/core-left.test.mjs"]
 const home = {
   inputs: ["nodes/mac/Home/", "nodes/mac/release-notes/", "nodes/mac/Resources/TVGuide/", "nodes/mac/Sources/Remy/HomeLink.swift",
     ...coreInputs, "nodes/mac/CodeServer/src/waits.ts"],
@@ -37,21 +39,21 @@ export const checks = {
   },
   "runner-core": {
     inputs: [...adapterInputs, "runner/test/"],
-    cwd: "runner", node: NODE, install: npm, uses: ["brain"], cores: 2,
+    cwd: "runner", node: NODE, install: npm, uses: ["brain"], cores: 2, testFiles: runnerTests,
     steps: [
       [`unset REMY_BRAIN CODEX_DIR; node --experimental-transform-types --input-type=module -e 'import { hasCore } from "./test/core-brain.ts"; if (!hasCore) throw Error("Core unavailable")'`],
-      ["unset REMY_BRAIN CODEX_DIR; node --experimental-transform-types --no-warnings --test --test-timeout=120000 test/core.test.ts test/files.test.ts"],
+      [`unset REMY_BRAIN CODEX_DIR; node --experimental-transform-types --no-warnings --test --test-timeout=120000 ${runnerTests.join(" ")}`],
     ],
   },
   "code-server-core": {
     inputs: [...adapterInputs, "nodes/mac/CodeServer/", "vendor/t3code/"],
-    cwd: "nodes/mac/CodeServer", node: "26.14.0", install: npm, uses: ["brain", "runner-core"], cores: 4,
+    cwd: "nodes/mac/CodeServer", node: "26.14.0", install: npm, uses: ["brain", "runner-core"], cores: 4, testFiles: serverTests,
     steps: [
       [`cd ../../../vendor/t3code && npx --yes pnpm@12.26.0 install --frozen-lockfile --ignore-scripts --filter 't3...' --filter '@t3tools/scripts'`],
       ['cd ../../../vendor/t3code/apps/server && PATH="$PWD/node_modules/.bin:$PATH" vp pack'],
       ["npm run build"],
       [`unset REMY_BRAIN; node --input-type=module -e 'import { hasCore } from "../../../runner/test/core-brain.ts"; if (!hasCore) throw Error("Core unavailable")'`],
-      ["unset REMY_BRAIN REMY_ADAPTER_BUNDLE T3_SERVER_ENTRY; node --test --test-concurrency=1 test/core.e2e.test.mjs test/core-left.test.mjs"],
+      [`unset REMY_BRAIN REMY_ADAPTER_BUNDLE T3_SERVER_ENTRY; node --test --test-concurrency=1 ${serverTests.join(" ")}`],
     ],
   },
   admin: {
