@@ -575,6 +575,11 @@ final class HomeLink {
                 self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
             }
         }
+        if type == "task.errand.cancel" {
+            guard features?.contains(type) == true, brain.connected, let task = message["task"] as? String else { return }
+            forward(["type": type, "id": id, "task": task]) {}
+            return
+        }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
             return relayToBrain(type, id, message, answering: answering)
         }

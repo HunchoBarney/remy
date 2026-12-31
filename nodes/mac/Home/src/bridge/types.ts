@@ -307,6 +307,7 @@ export type BrainOut =
   | { type: "calendar.find"; id: string; query: string }
   | { type: "catchup.get"; id: string; suggestion: string }
   | { type: "task.errand"; id: string; task: TaskRef }
+  | { type: "task.errand.cancel"; id: string; task: string }
   | { type: "task.help"; id: string; task: TaskRef; step?: boolean }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "kind" | "rule" | null }
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true; activity?: string }

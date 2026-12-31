@@ -5178,6 +5178,41 @@ test("KAR-381: a task's buttons send a reference, so its synced title reaches th
   assert.equal(noResearch.stored.get("errands"), undefined);
 });
 
+test("a task withdrawal stops an in-flight errand saving without another lookup", async () => {
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const url = "https://parts.example/filters";
+  for (const stop of ["edit", "delete", "disconnect", "unmatched"]) {
+    const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const { say, sent, ws, stored, connect } = home({ KEYS: { fetch: async () => {
+      started.resolve();
+      await release.promise;
+      return Response.json({ id: "errand", object: "response", status: "completed", usage, output: [
+        { type: "web_search_call", id: "search", status: "completed", action: { type: "search", query: "filters", sources: [{ type: "url", url }] } },
+        { type: "message", id: "answer", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+          text: JSON.stringify({ facts: [{ label: "Filter", text: "Compatible filter", url }], options: [], next: { kind: "none" } }) }] },
+      ] });
+    } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+    await say({ type: "hello", device: "mac", tools: [] });
+    assert.ok(sent.find(({ type }) => type === "features").types.includes("task.errand.cancel"));
+    const other = connect();
+    await other.say({ type: "hello", device: "mac", tools: [] });
+    const task = { id: "mac:filters", title: "Buy a filter", notes: "Model A" };
+    const pending = say({ type: "task.errand", id: "old-lookup", task });
+    assert.equal(await Promise.race([started.promise.then(() => "started"), pending.then(() => "finished")]), "started");
+    try {
+      await other.say({ type: "task.errand.cancel", id: "old-lookup", task: task.id });
+      await say({ type: "task.errand.cancel", id: "unrelated-lookup", task: task.id });
+      if (stop === "disconnect") ws.readyState = 3;
+      else if (stop !== "unmatched") await say({ type: "task.errand.cancel", id: "old-lookup", task: task.id });
+    } finally {
+      release.resolve();
+      await pending;
+    }
+    assert.equal(Boolean(stored.get("errands")), stop === "unmatched", stop);
+    assert.equal(sent.some(({ type }) => type === "errand"), stop === "unmatched", stop);
+  }
+});
+
 test("an edited errand only reuses help for its current task details", async () => {
   const url = "https://parts.example/filters";
   const searches: number[] = [];

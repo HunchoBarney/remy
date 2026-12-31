@@ -123,6 +123,7 @@ export class Home extends ConnectedHome implements HomeRPC {
   readonly receiptWork = new Map<string, ReceiptWork>();
   private readonly input: intake.Intake = {
     receiptOrder: new Map(),
+    errandOrder: new WeakMap(),
     heard: Promise.resolve(),
     endDeviceControl: (ws) => access.endDeviceControl(this, ws),
     botLive: (ws) => alarms.botLive(this, ws),

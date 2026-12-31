@@ -125,6 +125,72 @@ it("refreshes errand help for the same task after edits and ignores retired repl
   expect(reads()).toHaveLength(5)
 })
 
+function mountErrandCard() {
+  let push: (message: Inbound) => void = () => {}
+  const sent: Outbound[] = []
+  const client = new RemyClient({ send: (message) => sent.push(message), subscribe: (listener) => { push = listener; return () => {} } })
+  client.start()
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  act(() => root.render(<TooltipProvider><MotionConfig reducedMotion="always"><RemyProvider client={client}><DetailHost container={document.body} go={() => {}} /></RemyProvider></MotionConfig></TooltipProvider>))
+  unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+  const say = (message: Inbound) => act(() => push(message))
+  say({ type: "connection", state: "online" })
+  say({ type: "features", types: ["task.errand", "task.errand.cancel", "task.help"] })
+  return { say, sent }
+}
+
+it("cancels an in-flight errand after a closed card's task is edited or deleted", () => {
+  const { say, sent } = mountErrandCard()
+  const lists = [{ id: "apple", name: "Home", source: "mac", writable: true }]
+  const first = { id: "parts", list: "apple", title: "Buy a filter", notes: "First model" }
+  const second = { ...first, notes: "Second model" }
+  const sync = (tasks: Task[]) => say({ type: "tasks", part: "mac", lists, tasks })
+  const reads = () => sent.filter((message) => message.type === "task.errand")
+  const cancels = () => sent.filter((message) => message.type === "task.errand.cancel")
+  sync([first])
+  act(() => openDetail({ kind: "task", id: first.id }))
+  act(() => openDetail(null))
+  sync([{ ...first }])
+  expect(cancels()).toHaveLength(0)
+  sync([second])
+  expect(reads()).toHaveLength(1)
+  expect(cancels()).toEqual([{ type: "task.errand.cancel", id: reads()[0]!.id, task: first.id }])
+  act(() => openDetail({ kind: "task", id: second.id }))
+  expect(reads()[1]?.task.notes).toBe(second.notes)
+  act(() => openDetail(null))
+  sync([])
+  expect(reads()).toHaveLength(2)
+  expect(cancels().at(-1)).toEqual({ type: "task.errand.cancel", id: reads()[1]!.id, task: second.id })
+})
+
+it("keeps a retried errand action disabled while the error clears and through reopening", () => {
+  const { say, sent } = mountErrandCard()
+  const item = { id: "parts", list: "apple", title: "Buy a filter" }
+  const detail = { kind: "task", id: item.id } as const
+  const press = (label: string) => [...document.querySelectorAll("button")].find((button) => button.textContent === label)!
+  const help = () => sent.filter((message) => message.type === "task.help")
+  const answer = () => say({ type: "errand", id: sent.findLast((message) => message.type === "task.errand")!.id,
+    task: item.id, checked_at: Date.now(), options: [], next: { kind: "save_note", label: "Save this answer" },
+    facts: [{ label: "Filter", text: "Compatible filter", source: { url: "https://parts.example/filters" } }] })
+  say({ type: "tasks", part: "mac", lists: [{ id: "apple", name: "Home", source: "mac", writable: true }], tasks: [item] })
+  act(() => openDetail(detail))
+  answer()
+  act(() => press("Save this answer").click())
+  say({ type: "error", id: help()[0]!.id!, error: "Please try again." })
+  answer()
+  expect(document.body.textContent).toContain("Please try again.")
+  act(() => press("Save this answer").click())
+  expect(document.body.textContent).not.toContain("Please try again.")
+  expect(press("On it").disabled).toBe(true)
+  act(() => openDetail(null))
+  act(() => openDetail(detail))
+  act(() => press("On it").click())
+  expect(help()).toHaveLength(2)
+  say({ type: "ok", id: help()[1]!.id })
+  expect(press("On it").disabled).toBe(true)
+})
+
 it("gives the cursor back when a card closes, takes it when opened again mid-fade, and leaves it on the page when where it was has gone", async () => {
   let push: (m: Inbound) => void = () => {}
   const client = new RemyClient({ send: () => {}, subscribe: (l) => { push = l; return () => {} } })

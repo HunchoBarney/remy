@@ -200,12 +200,19 @@ function applyTasksFrame(host: ClientHost, message: Extract<Inbound, { type: "ta
     return !after || before.title !== after.title || before.notes !== after.notes || before.due !== after.due ||
       Boolean(before.due_all_day) !== Boolean(after.due_all_day) || Boolean(before.done) !== Boolean(after.done)
   })
-  const retired = changed.length ? { errands: { ...s.errands }, errors: { ...s.errors } } : undefined
+  const retired = changed.length ? { errands: { ...s.errands }, errors: { ...s.errors }, writing: { ...s.writing }, sent: { ...s.sent } } : undefined
   if (retired) {
+    const lookups = new Map(changed.map(({ id }) => [`errand-${id}`, id]))
     const targets = changed.flatMap(({ id }) => {
       delete retired.errands[id]
+      delete retired.writing[`task-help-${id}`]
+      delete retired.sent[`task-help-${id}`]
       return [`errand-${id}`, `task-help-${id}`]
     })
+    for (const [id, target] of session.pending) {
+      const task = lookups.get(target)
+      if (task) host.client.cancelTaskErrand(id, task)
+    }
     for (const target of targets) delete retired.errors[target]
     host.cancelReads(...targets)
   }
@@ -465,6 +472,7 @@ function applyErrorFrame(host: ClientHost, message: Extract<Inbound, { type: "er
   if (target.startsWith("task-help-")) {
     const { [target.slice("task-help-".length)]: _stale, ...errands } = client.state.errands
     host.set({ errands })
+    host.release(target)
   }
   if (target === "load-devices" && message.error === "unavailable") return host.fail(target, "Couldn't load your devices.")
   host.fail(target, message.error || "Remy's servers didn't say why that failed. Try again in a minute.", message.checks)
@@ -720,6 +728,7 @@ function applyDeviceAndAckFrame(host: ClientHost, message: Inbound): boolean {
       const target = session.pending.get(message.id)
       session.pending.delete(message.id)
       if (target) host.set({ sent: { ...s.sent, [target]: Date.now() } })
+      if (target?.startsWith("task-help-")) host.release(target)
       return true
     }
     default: return false

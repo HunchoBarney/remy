@@ -103,24 +103,26 @@ async function handleTaskErrand(
   if (host.homeEnv.WEB_SEARCH_SOURCES !== "on") return send({ type: "error", id: message.id, error: "Remy can't look this up yet." });
   const input = errandInput(task);
   let lookup = host.errandsLooking.get(task.id);
-  if (lookup?.input !== input) {
+  if (!lookup || lookup.input !== input || ![...lookup.requests.keys()].some((socket) => socket.readyState < 2)) {
     if (lookup) lookup.superseded = true;
     const { install, macPlace, ipPlace, locationTimeZone } = attached(ws);
+    const requests = new Map([[ws, message.id]]);
+    const live = () => !pending.superseded && !host.wiped && [...requests.keys()].some((socket) => socket.readyState < 2);
     const pending: ErrandLookup = {
-      input, superseded: false,
+      input, requests, superseded: false,
       result: Promise.resolve().then(async () => {
         const key = await errandKey(task.id, input);
         const kept = await host.errandFor(key);
-        if (pending.superseded || host.wiped) return;
+        if (!live()) return;
         if (kept) return kept;
         const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await host.homeCtx.storage.get<Place>("placeSet"), locationTimeZone);
-        if (pending.superseded || host.wiped) return;
+        if (!live()) return;
         const { verificationFailed, ...value } = await errand(keysClient(host.homeEnv, install, undefined, undefined, host.budget(home), undefined, host.inLine(install, RANK.first)), host.homeEnv.MODEL, task, Date.now(), timeZone, place);
-        if (pending.superseded || host.wiped) return;
+        if (!live()) return;
         if (verificationFailed) throw new Refusal("I couldn't verify an answer for this task. Try again.");
         if (!value.facts.length && !value.options.length) return value;
         const saved = await host.homeCtx.storage.get<Record<string, Errand>>("errands") ?? {};
-        if (pending.superseded || host.wiped) return;
+        if (!live()) return;
         for (const [old, one] of Object.entries(saved)) {
           if (old.includes("\n") || old.startsWith(errandPrefix(task.id)) || Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete saved[old];
         }
@@ -131,14 +133,16 @@ async function handleTaskErrand(
       }),
     };
     host.errandsLooking.set(task.id, lookup = pending);
+  } else {
+    lookup.requests.set(ws, message.id);
   }
   try {
     const value = await lookup.result;
-    if (!lookup.superseded && !host.wiped && value) return send({ type: "errand", id: message.id, task: task.id, ...value });
+    if (!lookup.superseded && !host.wiped && ws.readyState < 2 && value) return send({ type: "errand", id: message.id, task: task.id, ...value });
   } catch (error) {
-    if (!lookup.superseded && !host.wiped) throw error;
+    if (!lookup.superseded && !host.wiped && ws.readyState < 2) throw error;
   }
-  if (!host.wiped) return send({ type: "error", id: message.id, error: "This task changed. Open it again." });
+  if (!host.wiped && ws.readyState < 2) return send({ type: "error", id: message.id, error: "This task changed. Open it again." });
 }
 
 export async function handleCalendarWindow(host: WindowCalendarHost, ctx: WindowContext, message: CalendarWindowMessage): Promise<void> {

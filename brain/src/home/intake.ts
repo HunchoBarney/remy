@@ -25,6 +25,7 @@ type IntakeHost = Parameters<typeof handleInboundMessage>[0] & Pick<AnswerHost,
 export interface Intake {
   /** Each connection's receipt frames and pipelined requests, handled one at a time in the order they arrived. */
   readonly receiptOrder: Map<string, Promise<void>>;
+  readonly errandOrder: WeakMap<WebSocket, Promise<void>>;
   /** Once everything he has said so far has reached its thread. */
   heard: Promise<void>;
   endDeviceControl(ws: WebSocket): void;
@@ -114,6 +115,13 @@ export async function webSocketMessage(host: IntakeHost, input: Intake, ws: WebS
       }
     }) : handled;
   };
+  if (message.type === "task.errand" || message.type === "task.errand.cancel") {
+    const turn = (input.errandOrder.get(ws) ?? Promise.resolve()).then(handle);
+    const tail = turn.catch(() => {});
+    input.errandOrder.set(ws, tail);
+    void tail.then(() => { if (input.errandOrder.get(ws) === tail) input.errandOrder.delete(ws); });
+    return turn;
+  }
   if (!conn || !(RECEIPT_FRAMES.has(message.type) || (message.type === "request" && message.reserve === true))) return handle();
   const turn = (input.receiptOrder.get(conn) ?? Promise.resolve()).then(handle);
   const tail = turn.catch(() => {});

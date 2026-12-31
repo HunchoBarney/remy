@@ -732,6 +732,9 @@ export class RemyClient {
     }
     if (message.type === "open") target ??= "open"
     if (target) {
+      if (message.type === "task.errand") {
+        for (const [pending, reading] of this.session.pending) if (reading === target) return pending
+      }
       if (assist) this.cancelReads(target)
       this.session.pending.set(id, target)
       if (target === "tasks-add") this.session.lateAdds.clear()
@@ -745,6 +748,7 @@ export class RemyClient {
           this.session.feedDetailPreviews.delete(id)
           if (target.startsWith("load-")) this.session.requested.delete(id)
           if (!this.session.pending.delete(id)) return
+          if (message.type === "task.errand") this.cancelTaskErrand(id, message.task.id)
           if (target === "tasks-add") this.session.lateAdds.add(id)
           this.release(target)
           if (target === "tv-control") return this.fail(target, "This Mac didn’t confirm the change. Check TV settings before trying again.")
@@ -874,6 +878,17 @@ export class RemyClient {
 
   snooze(item: string, until: number, said: string): boolean { return snoozeFeedItem(this.host, item, until, said) }
   private dropSnoozes() { dropActiveSnoozes(this.host) }
+
+  cancelTaskErrand(id: string, task: string) {
+    if (this.state.connection === "online" && this.state.features.includes("task.errand.cancel")) {
+      this.bridge.send({ type: "task.errand.cancel", id, task })
+    }
+  }
+
+  startTaskHelp(task: Extract<Outbound, { type: "task.help" }>["task"]) {
+    const target = `task-help-${task.id}`
+    if (this.state.sent[target] === undefined) this.once({ type: "task.help", task, step: true }, target)
+  }
 
   updateTaskDate(task: Extract<Outbound, { type: "tasks.update" }>["task"]) {
     this.once({ type: "tasks.update", task }, `task-date-${task.id}`)
