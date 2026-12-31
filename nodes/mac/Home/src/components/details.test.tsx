@@ -170,7 +170,7 @@ it("keeps a retried errand action disabled while the error clears and through re
   const detail = { kind: "task", id: item.id } as const
   const press = (label: string) => [...document.querySelectorAll("button")].find((button) => button.textContent === label)!
   const help = () => sent.filter((message) => message.type === "task.help")
-  const answer = () => say({ type: "errand", id: sent.findLast((message) => message.type === "task.errand")!.id,
+  const answer = () => say({ type: "errand", id: sent.filter((message) => message.type === "task.errand").at(-1)!.id,
     task: item.id, checked_at: Date.now(), options: [], next: { kind: "save_note", label: "Save this answer" },
     facts: [{ label: "What you need", text: "Compatible filter", source: { url: "https://parts.example/filters" } }] })
   say({ type: "tasks", part: "mac", lists: [{ id: "apple", name: "Home", source: "mac", writable: true }], tasks: [item] })
