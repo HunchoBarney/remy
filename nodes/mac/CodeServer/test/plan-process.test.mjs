@@ -132,7 +132,8 @@ if (process.argv[2] === "mac") {
   const { git, plainRepo, write } = await import("./repos.mjs");
 
   for (const scenario of ["launch", "dispatch", "not sent", "repeat adoption",
-    "joined steer", "joined twice", "joined after adoption", "joined first unread", "joined last unread"]) {
+    "joined steer", "joined twice", "joined after adoption", "joined first unread", "joined last unread",
+    "joined first unread across adoptions", "joined last unread across adoptions"]) {
     test("pinned handoff across killed helper processes: " + scenario, async () => {
       const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-pair-"));
       const folder = plainRepo(root);
@@ -208,15 +209,27 @@ if (process.argv[2] === "mac") {
             assert.equal(turn.from[0], b.turnId);
           };
           await say("Also check the boundary.");
-          if (scenario === "joined after adoption") await adopt();
+          const split = scenario.endsWith("across adoptions");
+          if (scenario === "joined after adoption" || split) await adopt();
           if (scenario !== "joined steer") await say("Include the last case too.");
-          const unread = scenario === "joined last unread" ? steers[1] : scenario === "joined first unread" ? steers[0] : undefined;
+          const unread = scenario.startsWith("joined last unread") ? steers[1] : scenario.startsWith("joined first unread") ? steers[0] : undefined;
           await adopt(unread);
           if (scenario === "joined twice") await adopt();
           if (unread) {
             child.send(turn.id);
             turn = await take("B", ++turns);
             assert.equal(turn.messageId, unread);
+            if (split) {
+              for (let replacements = 0; replacements < 2; replacements++) {
+                const replay = turn;
+                await kill();
+                await start({ id: replay.id, messageId: unread, running: true });
+                turn = await take("B", ++turns);
+                assert.equal(turn.messageId, unread);
+                assert.deepEqual(turn.from, [...replay.from, replay.turnId]);
+                assert.notEqual(turn.turnId, replay.turnId);
+              }
+            }
           }
           finish(turn);
           assert.equal((await brain.ended(run.id)).state, "done");
