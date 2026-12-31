@@ -208,10 +208,10 @@ public final class RequestRelay {
             negotiated = true
             let features = fields["types"]?.array ?? []
             receipts = features.contains(.string(Self.capability))
+            resume()
             if connected, !askedForMissed, features.contains(.string("request.resume.v1")) {
                 startProbes()
             }
-            resume()
         case "request.resumed":
             guard let id, probes.contains(where: { $0.id == id }) else { return nil }
             switch fields["state"]?.string {

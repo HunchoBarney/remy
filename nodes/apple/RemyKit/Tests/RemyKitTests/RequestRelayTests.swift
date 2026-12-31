@@ -68,7 +68,7 @@ struct RequestRelayTests {
         open(relay, receipts: false, resume: true)
         features(relay, receipts: false, resume: true)
 
-        #expect(wire.types == ["request", "request", "request.resume", "request"])
+        #expect(wire.types == ["request", "request", "request", "request.resume"])
         #expect(wire.last("request.resume")?["id"] as? String == "missed")
         #expect(wire.last("request")?["id"] as? String == "offline")
         #expect(relay.handle(reply("older", resumed: true)) == nil)
@@ -145,6 +145,25 @@ struct RequestRelayTests {
         #expect(wire.last("request.resume")?["id"] as? String == running)
         #expect(relay.handle(reply(running))?["text"]?.string == "The fixture finished.")
         #expect(relay.handle(reply(running, resumed: true)) == nil)
+    }
+
+    @Test func theReceiptStatusGoesOutBeforeALegacyProbeOnAMixedReconnect() throws {
+        let (relay, wire) = relay(receipts: false)
+        ask(relay, "legacy")
+        relay.disconnected()
+        open(relay, receipts: true)
+        ask(relay, "receipt")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        _ = relay.handle(receipt(request, "reserved"))
+        _ = relay.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        relay.disconnected()
+        wire.frames.removeAll()
+
+        open(relay, receipts: true, resume: true)
+        #expect(wire.types == ["request.status", "request.resume"])
+        #expect(wire.last("request.status")?["request"] as? String == request)
+        #expect(wire.last("request.resume")?["id"] as? String == "legacy")
+        relay.reset()
     }
 
     @Test func aLiveReplyThatBeatsTheResumeTakesPrecedence() {
