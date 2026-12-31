@@ -266,6 +266,52 @@ for (const [reason, route, late] of [
   assert.deepEqual([h.list("request"), h.list("run"), mac.started, h.asks], [[], [], [], []]);
 });
 
+test("manual mode cancels a queued occurrence but keeps running and separately requested work", async (t) => {
+  const { h, mac, runner, project, plan, agent } = await sleepingBot(t);
+  await plan("managed");
+  const start = { op: "thread.create", project, runner, agent, text: "Check it for me" } as const;
+  const { made: active } = await h.change(start);
+  await h.until(() => h.object("thread", active).state === "running");
+  t.mock.timers.setTime(due);
+  await h.home.alarm();
+  const occurrence = h.list("run").find((run) => run.scheduled)!;
+  assert.deepEqual([occurrence.state, occurrence.sent], ["queued", undefined]);
+  const { made: manual } = await h.change(start);
+  const requested = h.list("run", { thread: manual })[0];
+  assert.deepEqual([requested.state, requested.scheduled], ["queued", undefined]);
+
+  h.core.runners.gone(runner);
+  await h.change({ op: "agent.update", agent, set: { schedule: null } });
+  const skipped = h.object("run", occurrence.id);
+  assert.deepEqual([skipped.state, skipped.sent, skipped.started_at], ["stopped", undefined, undefined]);
+  assert.match(skipped.reason!, /schedule was turned off/);
+  assert.equal(h.object("thread", active).state, "running");
+  assert.equal(h.object("run", requested.id).state, "queued");
+
+  await plan("managed");
+  mac.report(mac.started[0].run, { type: "state", state: "done" });
+  await h.until(() => h.object("thread", manual).state === "running");
+  t.mock.timers.setTime(due + day);
+  await h.home.alarm();
+  assert.deepEqual(mac.started.map((start) => start.thread), [active, manual]);
+  assert.equal(h.list("run").length, 3);
+  assert.equal(h.asks.length, 0);
+});
+
+for (const approval of ["ask_first", "ask_always"] as const) test(`manual mode closes a scheduled approval with ${approval}`, async (t) => {
+  const { h, mac, plan, agent } = await sleepingBot(t, { [approval]: true });
+  t.mock.timers.setTime(due + 60_000);
+  await plan("managed");
+  const [ask] = await h.asked();
+  await h.change({ op: "agent.update", agent, set: { schedule: null } });
+  assert.equal(h.object("request", ask.id).state, "canceled");
+  await assert.rejects(h.change({ op: "request.answer", request: ask.id, yes: true }), /already answered/);
+  await h.home.alarm();
+  const runs = h.list("run");
+  assert.deepEqual(runs.map(({ id, state, sent }) => [id, state, sent]), ask.run ? [[ask.run, "stopped", undefined]] : []);
+  assert.equal(mac.started.length, 0);
+});
+
 test("taking away code access cancels the queued catch-up and prevents later starts", async (t) => {
   const { h, mac, runner, plan, agent } = await sleepingBot(t, { ask_always: true });
   t.mock.timers.setTime(due + 15 * 60_000);

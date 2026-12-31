@@ -158,12 +158,17 @@ it("doesn’t give a next time when the bot loses access to its Mac", async () =
     work.subscription = { macs: ["mac"], offers: { mac: [{ folder: "project" }] } }
   })
   expect(part("Runs")!.textContent).toContain("Next on the schedule:")
+  expect(part("Runs")!.textContent).toContain("Skipped times don’t appear as runs here.")
+  const eligible = el.querySelector('[title="This shows Codex access, not plan coverage or charges."]')
+  expect(eligible?.textContent).toContain("Codex available on its Mac")
+  expect(el.textContent).not.toContain("Runs on your ChatGPT plan")
   const plan = "You need a ChatGPT plan with Codex access and token sharing enabled."
   await act(async () => {
     source.read().subscription = { macs: [], problem: plan }
     await source.run({ type: "agent.update", agent: "pixel", patch: { paused: false } })
   })
   expect(el.textContent).toContain(plan)
+  expect(el.textContent).not.toContain("Codex available on its Mac")
   expect(button("Run now")).toMatchObject({ disabled: true })
   expect(part("Runs")!.textContent).not.toContain("Next on the schedule:")
   expect(part("Runs")!.textContent).toContain("Can’t run automatically right now.")
@@ -302,6 +307,12 @@ it("offers a time for a bot only while schedules are on", async () => {
   await on.ask("Watch flight prices every morning, called Scoutly")
   expect(on.dialog().textContent).not.toContain("Bot schedules are off")
   const made = vi.spyOn(on.source, "run")
+  expect(on.button("Create Scoutly")?.disabled).toBe(true)
+  await on.enter(on.dialog().querySelector("textarea")!)
+  expect(made).not.toHaveBeenCalled()
+  await on.press("Review: Every day at 8 AM")
+  const time = [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((option) => option.textContent === "Every day at 8 AM")!
+  await act(async () => { time.dispatchEvent(new MouseEvent("click", { bubbles: true })) })
   await on.press("Create Scoutly")
   expect((made.mock.calls[0][0] as { agent: { schedule?: object } }).agent.schedule).toMatchObject({ minute: 480 })
   await act(async () => on.route.go({ area: "bots", id: "juno" }))

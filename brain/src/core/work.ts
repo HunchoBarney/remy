@@ -1033,8 +1033,14 @@ export class Work {
     this.checkAgent(changed, name);
     if (changed.schedule) this.store.setFired(name, this.store.now);
     const now = this.store.set("agent", agent, changed);
+    const manual = agent.schedule && !now.schedule;
+    if (manual) {
+      for (const run of this.store.all("run", { agent: name, state: ["queued"] })) {
+        if (run.scheduled && !run.sent && !run.parent && !run.retry) this.moveRun(run.id, "stopped", { reason: "The schedule was turned off, so this didn’t start." });
+      }
+    }
     // A question whether to run it was about the agent as it was.
-    if (now.paused || !now.ask_first || now.ask_always || this.reach(now) !== this.reach(agent)) for (const { id } of asksToRun(this.store, name)) this.withdraw(id);
+    if (manual || now.paused || !now.ask_first || now.ask_always || this.reach(now) !== this.reach(agent)) for (const { id } of asksToRun(this.store, name)) this.withdraw(id);
     // What is going had his yes for the agent as it was. What may not have started yet asks for a new one.
     if (now.ask_always && REACH.some((key) => JSON.stringify(now[key]) !== JSON.stringify(agent[key]))) {
       const sent = this.activeRuns().filter((run) => run.agent === name && run.sent && !run.stopping);

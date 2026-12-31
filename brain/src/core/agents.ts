@@ -531,7 +531,7 @@ export class Agents {
   private begin(request: Request): void {
     const { store } = this.hub;
     const agent = store.get("agent", request.agent ?? "");
-    if (!agent || agent.paused || !this.body.schedules || this.hub.work.botProblem(agent)) return;
+    if (!agent?.schedule || agent.paused || !this.body.schedules || this.hub.work.botProblem(agent)) return;
     this.hub.change((work) => {
       // A yes counts for the bot as he was shown it, so a changed one is asked about again.
       if (store.body(request.id) !== work.reach(agent)) return void askToRun(work, agent, String(store.now));

@@ -17,17 +17,54 @@ export const isMail = (c: Connection) => needs.mail.slugs.includes(c.slug)
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 const dayNames = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
-/** When a sentence says it should start by itself. */
+const allDays = dayNames.map((_, n) => n)
+const weekends = [0, 6]
+const namedDay = "(?:" + dayNames.join("|") + ")s?"
+const dayList = namedDay + "(?:(?:,\\s*(?:and\\s+)?|\\s+and\\s+)" + namedDay + ")*"
+const repeat = /\b(?:every|each|daily|nightly|weekdays|weekends)\b/i
+const otherTiming = /\b(?:today|tomorrow|yesterday|tonight|noon|midnight|dawn|dusk|sunrise|sunset|one[- ](?:time|off)|once|weekly|fortnightly|monthly|yearly|annually)\b/i
+const relativeTime = /\b(?:this|next|last)\s+(?:day|week|month|year|morning|night|evening)\b(?!['’]s\b)/i
+const duration = "(?:\\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|several|a few)\\s+(?:minutes?|hours?|days?|weeks?|months?|years?)"
+const delay = new RegExp("\\b(?:in\\s+" + duration + "|" + duration + "\\s+(?:from now|later))\\b", "i")
+const dateOrTime = /\b(?:\d{1,2}(?::\d{2}|\s*(?:am|pm)|(?:st|nd|rd|th))|\d{1,2}\/\d{1,2}|\d{4}-\d{2}-\d{2})\b/i
+const calendarWord = /\b(?:sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs?|rsday)?|fri(?:day)?|sat(?:urday)?)s?\b/i
+const month = "(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+const monthDate = new RegExp("\\b(?:(?:in|from|through|until|during|since|\\d{1,2})\\s+" + month + "|" + month + "\\s+\\d{1,2})\\b", "i")
+const clock = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i
+
+export function mentionsSchedule(text: string) {
+  return otherTiming.test(text) || relativeTime.test(text) || delay.test(text) || dateOrTime.test(text) || calendarWord.test(text) || monthDate.test(text) || clock.test(text)
+    || /\b(?:daily|nightly|weekdays|weekends|(?:every|each)\s+(?:day|week|month|year|morning|night|evening|weekday|weekend|\d+))\b/i.test(text)
+}
+
+const daysIn = (text: string) => text === "weekdays" ? weekdays : text === "weekends" ? weekends
+  : dayNames.flatMap((day, n) => new RegExp("\\b" + day + "s?\\b").test(text) ? [n] : [])
+
+/** Suggest only a repeat we can read in full, not a date or a fragment of a schedule. */
 export function readSchedule(text: string): Schedule | undefined {
-  const at = /\bat (\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i.exec(text)
-  const hour = at && (at[3] ? (Number(at[1]) % 12) + (at[3].toLowerCase() === "pm" ? 12 : 0) : Number(at[1]))
-  const time = (usual: number) => (hour !== null && hour < 24 ? hour * 60 + Number(at![2] ?? 0) : usual * 60)
-  const days = dayNames.flatMap((day, n) => (new RegExp("\\b" + day + "s?\\b", "i").test(text) ? [n] : []))
-  if (days.length && /\b(every|each|on)\b/i.test(text)) return every(time(9), days)
-  if (/\bweekdays?\b/i.test(text)) return every(time(9), weekdays)
-  if (/\b(every|each) (night|evening)\b|\bnightly\b/i.test(text)) return every(time(21))
-  if (/\b(every|each) (day|morning)\b|\bdaily\b/i.test(text)) return every(time(8))
-  return undefined
+  const start = text.search(repeat)
+  const before = text.slice(0, start)
+  if (start < 0 || mentionsSchedule(before)
+    || /\b(?:not|never|don['’]t|doesn['’]t|can['’]t|cannot|avoid|without|except|exclud(?:e|ed|ing)|other than|unless|skip(?:ping)?|only|or|either|instead|maybe|perhaps|if|when|whenever|before|after|until)\b/i.test(before)) return
+  const timing = text.slice(start).toLowerCase().trim().replace(/[.!]+$/, "").replace(/,\s*(?:called|named)\s+[\p{L}\p{N}-]+$/u, "").replace(/,\s*(?=except\b|excluding\b)/g, " ")
+  const at = clock.exec(timing)
+  const hour = at ? Number(at[1]) : 0
+  const minute = Number(at?.[2] ?? 0)
+  const meridiem = at?.[3]
+  if (minute >= 60 || (meridiem ? hour < 1 || hour > 12 : hour >= 24)) return
+  const rule = (at ? timing.replace(clock, "").trim() : timing).replace(/\s+/g, " ")
+  const parts = new RegExp("^(?<base>(?:(?:every|each) (?:day|morning|night|evening|weekday|weekend|" + dayList + ")|daily|nightly|weekdays|weekends))(?: (?:except|excluding) (?<except>weekdays|weekends|" + dayList + "))?$").exec(rule)
+  if (!parts?.groups || (at && timing.slice(at.index + at[0].length).trim() && !/^(?:except|excluding)\b/.test(timing.slice(at.index + at[0].length).trim()))) return
+  const cadence = parts.groups.base.replace(/^(?:every|each) /, "")
+  const days = /^(?:day|daily|morning|night|nightly|evening)$/.test(cadence) ? allDays
+    : daysIn(cadence === "weekday" || cadence === "weekend" ? cadence + "s" : cadence)
+  const except = parts.groups.except ? daysIn(parts.groups.except) : []
+  if (except.some((d) => !days.includes(d))) return
+  const remaining = days.filter((d) => !except.includes(d))
+  if (!remaining.length) return
+  const usual = /^(?:night|nightly|evening)$/.test(cadence) ? 21 : days === allDays ? 8 : 9
+  const time = at ? (meridiem ? hour % 12 + (meridiem === "pm" ? 12 : 0) : hour) * 60 + minute : usual * 60
+  return every(time, remaining.length === 7 ? undefined : remaining)
 }
 
 const built = /\b((e-?|g)?mail|mailbox|inbox)(?=[ -](apps?|services?|servers?|client|integration|api|code|repo|sync|sending|parser|templates?|page|view)\b)/gi
