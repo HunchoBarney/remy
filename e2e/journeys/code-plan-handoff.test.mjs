@@ -131,17 +131,23 @@ test("Create tests the actual two-builder checkout using the project's configure
   assert.deepEqual(reviewed.pieces.map(({ text, runner }) => [text, runner]), instructions.map((text) => [text, mac.id]))
   assert.deepEqual(reviewed.pieces[2].after, reviewed.pieces.slice(0, 2).map(({ id }) => id))
   assert.equal((await all("thread")).some((one) => one.plan === reviewed.id), false)
-  assert.equal(rig.mac.code.codexFrames().some(({ frame }) => frame.method === "turn/start"), false)
+  const turns = () => rig.mac.code.codexFrames().filter(({ direction, frame }) => direction === "in" && frame?.method === "turn/start")
+  assert.equal(turns().length, 0)
   await task(titles[2]).getByRole("button", { name: "Waits for " + titles.slice(0, 2).join(", ") }).waitFor()
   await button("Start 3 tasks").click()
   const started = await until("the reviewed plan.start frame", () => rig.mac.pageFrames.find(({ to, message }) =>
     to === "mac" && message.command?.op === "plan.start" && message.command.plan === reviewed.id)?.message.command)
   assert.equal(started.expect, reviewed.revision)
+  t.diagnostic(JSON.stringify({ plan: reviewed.id, reviewedRevision: reviewed.revision, startRevision: started.expect }))
 
   const completed = await until("the tester reaching a terminal state", async () => {
     const current = await plan()
     return ["done", "failed", "blocked", "stopped"].includes(current?.pieces[2].state) && current
-  }, 90_000)
+  }, 90_000).catch(async (error) => {
+    const pieces = (await plan())?.pieces.map(({ title, state, reason }) => ({ title, state, reason }))
+    t.diagnostic(JSON.stringify({ pieces, turns: turns().length }))
+    throw error
+  })
   assert.equal(completed.pieces[2].state, "done", completed.pieces[2].reason)
   assert.equal(completed.state, "done")
   assert.deepEqual(completed.pieces.map(({ id, text, after }) => ({ id, text, after })), reviewed.pieces.map(({ id, text, after }) => ({ id, text, after })))
@@ -151,10 +157,9 @@ test("Create tests the actual two-builder checkout using the project's configure
   assert.equal(replies.filter(Boolean).length, 3)
   assert.ok(replies.every((run) => run.state === "done" && run.runner === mac.id))
   const copy = (words) => {
-    const turns = rig.mac.code.codexFrames().filter(({ direction, frame }) => direction === "in" && frame.method === "turn/start" &&
-      frame.params.input.some(({ text }) => text?.split("\n").includes(words.split("\n")[1])))
-    assert.equal(turns.length, 1, "expected one real turn for " + words.split("\n")[0])
-    const path = realpathSync(turns[0].frame.params.cwd)
+    const matching = turns().filter(({ frame }) => frame.params.input.some(({ text }) => text?.split("\n").includes(words.split("\n")[1])))
+    assert.equal(matching.length, 1, "expected one real turn for " + words.split("\n")[0])
+    const path = realpathSync(matching[0].frame.params.cwd)
     const sub = relative(realpathSync(rig.mac.code.paths.worktrees), path)
     assert.ok(sub && !isAbsolute(sub) && !sub.startsWith(".."), "turn did not use a task worktree")
     return path
