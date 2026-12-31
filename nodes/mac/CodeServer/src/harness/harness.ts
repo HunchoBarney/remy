@@ -931,6 +931,19 @@ export class Harness {
     this.state.saveTask({ ...task, sent: task.sent.map((message) => (meant(message) ? { ...message, over: true as const } : message)) });
   }
 
+  private local(task: Task) {
+    return !task.pinned && !task.commandId?.startsWith("core:");
+  }
+
+  opening(task: Task, message: Sent) {
+    return this.local(task) && !message.messageId.startsWith("remy-steer-") &&
+      (message.turnId === task.firstTurnId || message.from?.includes(task.firstTurnId));
+  }
+
+  uncertain(task: Task) {
+    return this.local(task) && !!task.refused?.length;
+  }
+
   /**
    * What became of these messages. Those the agent never got run next, ahead of any queue, unless he stopped them meanwhile.
    * With `hold` they wait until he does something. False when none is left to run by itself.
@@ -947,16 +960,24 @@ export class Harness {
     });
     const replaced = messages.flatMap((message) => (message.next && runs(message) && message.next.messageId === undefined ? [message.messageId] : []));
     const { outcome, ...rest } = without(task, ({ messageId }) => messages.some((message) => message.messageId === messageId));
+    const interrupted = messages.find((message) => message.next && message.next.messageId === undefined && this.opening(task, message));
+    const receipts = messages.map((message) => ({ commandId: message.commandId, turnId: message.next && runs(message) ? message.next.turnId : message.turnId }));
+    if (interrupted) {
+      const refused = [...next, ...(task.queue ?? [])].map(({ turnId, text, from }) => ({ turnId, text, ...(from && { from }) }));
+      this.state.saveTask({ ...paused(rest), outcome: "stopped", queue: [], refused, interruptedOpening: interrupted.messageId }, ...receipts);
+      for (const { turnId, text } of refused.toReversed()) this.emit("turn.waits", { threadId, turnId, text, uncertain: true });
+      return false;
+    }
     this.state.saveTask(
       { ...rest, ...(replaced.length > 0 ? { replaced: [...(task.replaced ?? []), ...replaced] } : {}), ...(next.length > 0 ? { queue: [...next, ...(task.queue ?? [])] } : {}), ...(next[0] && !hold ? { turnId: next[0].turnId } : outcome === undefined ? {} : { outcome }) },
-      ...messages.map((message) => ({ commandId: message.commandId, turnId: message.next && runs(message) ? message.next.turnId : message.turnId })),
+      ...receipts,
     );
     return next.length > 0 && !hold;
   }
 
   /** The turns that the messages of this one have now. */
   carried(turnId: string): { threadId: string; turnId: string }[] {
-    return this.state.tasks.flatMap(({ threadId, queue, sent }) => [...(queue ?? []), ...(sent ?? [])].flatMap((message) => (message.from?.includes(turnId) ? [{ threadId, turnId: message.turnId }] : [])));
+    return this.state.tasks.flatMap(({ threadId, queue, sent, refused }) => [...(queue ?? []), ...(sent ?? []), ...(refused ?? [])].flatMap((message) => (message.from?.includes(turnId) ? [{ threadId, turnId: message.turnId }] : [])));
   }
 
   retirePin(threadId: string, left?: { readonly run: string; readonly words: readonly string[]; readonly turns: readonly { readonly turnId: string }[] }) {
@@ -1041,7 +1062,7 @@ export class Harness {
       updatedAt: task.updatedAt,
       workspaceMissing: made(task) && !isWorktree(task),
       ...(now !== undefined || waits(task) ? { turnId: now?.turnId ?? task.turnId } : {}),
-      ...(waiting?.length ? { queue: waiting.map(({ turnId, text }) => ({ turnId, text })) } : {}),
+      ...(waiting?.length ? { queue: waiting.map(({ turnId, text }) => ({ turnId, text, ...(this.uncertain(task) && { uncertain: true }) })) } : {}),
       ...(task.watching ? { watching: { autoFix: task.watching.autoFix } } : {}),
       ...(task.commandId === undefined ? {} : { commandId: task.commandId }),
     };

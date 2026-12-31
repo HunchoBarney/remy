@@ -236,6 +236,9 @@ extension HarnessSessions {
     func own(_ id: String) throws -> HarnessThread {
         let thread = try task(id)
         guard thread.parentId == nil else { throw CodeRefusal("Another task started this agent. Stop or message that task instead.") }
+        if thread.queue?.contains(where: { $0.uncertain == true }) == true {
+            throw CodeRefusal("Check this task and remove its held messages before sending new work.")
+        }
         return thread
     }
 
@@ -568,6 +571,13 @@ extension HarnessSessions {
         // With messages held after a Stop, one more joins them, and they go on.
         lives[id]?.messages.removeAll { $0.id == start.commandId }
         showQueue(id)
+        if again, lives[id]?.messages.contains(where: { $0.uncertain }) == true {
+            _ = try await insist(start, while: { !stopped(start) }) {
+                { try await $0.message(thread: thread, text: text, steer: steer, commandId: $1, receiptOnly: true) }
+            }
+            answered(start)
+            return
+        }
         let held = !steer && lives[id]?.messages.contains { !$0.again || $0.turn != nil } == true
         guard try task(id).status.active || held else {
             return begin(start, again: again)
@@ -585,6 +595,11 @@ extension HarnessSessions {
             // Stopped or taken back meanwhile, it doesn't wait any more. A steer may have been read.
             guard steer || !stopped(start) else { throw CodeError.cancelled }
             answered(start)
+            if lives[id]?.messages.contains(where: { $0.uncertain }) == true {
+                lives[id]?.messages.removeAll { $0.id == message.id }
+                showQueue(id)
+                return publish()
+            }
             // He went on.
             store.drop { $0.taskId == id && $0.ended != nil }
             // It joined one that still waits.

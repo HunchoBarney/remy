@@ -89,10 +89,51 @@ function Request({ client, thread, approval }: { client: CodeClient; thread: Cod
   )
 }
 
+function HeldOpening({ client, thread }: { client: CodeClient; thread: CodeThread }) {
+  const actions = useActions(client)
+  const offline = useOffline(client)
+  const [checked, setChecked] = useState(false)
+  const messages = thread.queue?.filter(m => m.uncertain) ?? []
+  const key = `${thread.id}:check-opening:${messages.at(-1)?.turnId}`
+  const check = async () => {
+    if (actions.pending(key)) return
+    setChecked(false)
+    if (!await actions.run(key, { type: "open", threadId: thread.id })) return
+    if (!await actions.run(key, { type: "changes", threadId: thread.id })) return
+    setChecked(true)
+  }
+  const changes = thread.changes
+  return <section className="mb-2 max-h-[36vh] space-y-1 overflow-y-auto text-small" aria-label="Held for review">
+    <p>Remy lost contact. The first request may have run. Nothing held here will run automatically.</p>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="outline" disabled={offline || actions.pending(key)} onClick={() => void check()}>
+        {actions.pending(key) ? "Checking…" : "Check task"}
+      </Button>
+      {checked && changes && <span>{changes.files.length}{changes.more ? "+" : ""} {changes.files.length === 1 && !changes.more ? "changed file" : "changed files"} · {changes.ahead} {changes.ahead === 1 ? "commit" : "commits"} ahead</span>}
+    </div>
+    {actions.error(key) && <p role="alert" className="wrap-anywhere text-destructive">{actions.error(key)}</p>}
+    <p className="text-muted-foreground">{checked
+      ? "Review the conversation and changes. Copy only what still needs doing into a new message, then remove the held copies."
+      : "Check the conversation and changes before repeating anything. Removing a message won’t undo work."}</p>
+    <ol className="max-h-32 space-y-1 overflow-y-auto" aria-label="Held messages">
+      {messages.map(({ turnId, text }, index) => {
+        const remove = `${thread.id}:queue:${turnId}`
+        return <li key={turnId} className="flex items-start gap-2">
+          <span className="min-w-0 flex-1 select-text whitespace-pre-wrap wrap-anywhere">{text}</span>
+          <Button variant="ghost" size="sm" aria-label={`Remove held message ${index + 1}`} disabled={offline || actions.pending(remove)}
+            onClick={e => { if (e.detail < 2) void actions.run(remove, { type: "unqueue", threadId: thread.id, turnId }) }}>Remove</Button>
+          {actions.error(remove) && <span role="alert" className="wrap-anywhere text-destructive">{actions.error(remove)}</span>}
+        </li>
+      })}
+    </ol>
+  </section>
+}
+
 function Queue({ client, thread }: { client: CodeClient; thread: CodeThread }) {
   const offline = useOffline(client)
   const actions = useActions(client)
   if (!thread.queue?.length) return null
+  if (thread.queue.some(m => m.uncertain)) return <HeldOpening key={`${thread.id}:${thread.queue.at(-1)?.turnId}`} client={client} thread={thread} />
   const held = isHeld(thread) || Boolean(thread.core && !isActive(thread))
   return <>
     {held && <p className="mb-1 text-small text-muted-foreground">{thread.core ? "Open the conversation in Create to retry these messages, or remove them here." : "Waiting messages go after your next one"}</p>}
@@ -141,7 +182,7 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
   const stopping = thread.status === "stopping" || (active && actions.pending(stopKey))
   const missing = !active && !thread.readOnly && thread.model && models?.length && !model
   const selected = choice?.thread === threadId && choice.turn === thread.turnId && models?.some((m) => m.id === choice.model) ? choice.model : undefined
-  const waiting = Boolean(thread.core && !active && thread.queue?.length)
+  const waiting = thread.queue?.some(m => m.uncertain) || Boolean(thread.core && !active && thread.queue?.length)
   const ready = !waiting && (!missing || Boolean(selected)) && !offline && takesMessages(codex) && !stopping && !thread.workspaceMissing && !actions.pending(key)
   const send = (delivery: "steer" | "queue") => {
     if (!ready || actions.pending(key)) return

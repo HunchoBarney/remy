@@ -17,6 +17,7 @@ public actor HarnessSessions: CodeServing {
         let at: String
         /// From before Remy closed, and sent again: the helper may show it already.
         var again = false
+        var uncertain = false
     }
 
     /// A test run, its number, and the latest Stop of it.
@@ -464,7 +465,7 @@ public actor HarnessSessions: CodeServing {
         }
         func since(_ turn: String) -> String { had.messages.first { $0.turn == turn }?.at ?? attached ?? Self.now() }
         if fresh, live.begin == nil {
-            let queue = (record.queue ?? []).map { Message(id: $0.turnId, text: $0.text, steer: false, work: work($0.turnId), turn: $0.turnId, at: since($0.turnId)) }
+            let queue = (record.queue ?? []).map { Message(id: $0.turnId, text: $0.text, steer: false, work: work($0.turnId), turn: $0.turnId, at: since($0.turnId), uncertain: $0.uncertain == true) }
             // Right after a restart a waiting task may come without its turn, which is the first in its queue.
             let turn = record.turnId ?? (record.status == .queued ? queue.first?.turn : nil)
             if record.status.page.active { thread.work = queue.first { $0.turn == turn }?.work ?? work(turn) }
@@ -501,7 +502,7 @@ public actor HarnessSessions: CodeServing {
                 thread.turnId = turn ?? ""
                 if let turn { byTurn[turn] = id }
             } else if wasActive, record.status == .stopped {
-                thread.finish(.crashed)
+                thread.finish(queue.contains(where: { $0.uncertain }) ? .stopped : .crashed)
             }
             if !record.status.page.active {
                 if let start = store.starts.first(where: { $0.taskId == id && $0.begins && $0.ended == .interrupted }) {
@@ -724,14 +725,23 @@ public actor HarnessSessions: CodeServing {
             if message.steer { return false }
             // Until its answer says which one it is, the same words in the helper's queue or in its turn are taken for it.
             return !message.again || message.turn != nil || (now != message.text && !messages.contains { $0.turn != nil && $0.text == message.text })
-        }.map { HarnessQueued(turnId: $0.id, text: $0.text, reviewTurn: $0.turn == $0.id ? nil : $0.turn) }
+        }.map { HarnessQueued(turnId: $0.id, text: $0.text, reviewTurn: $0.turn == $0.id ? nil : $0.turn, uncertain: $0.uncertain ? true : nil) }
         return waiting.isEmpty ? nil : waiting
     }
 
     private func apply(_ event: HarnessEvent, turn: String, to id: String) {
         guard let live = lives[id] else { return }
         if let thread = event.thread { bind(id, to: thread) }
-        if case .waits(_, _, let text, let model) = event { return putBack(turn, text, model: model, on: id) }
+        if case .waits(_, _, let text, let model, let uncertain) = event {
+            guard uncertain else { return putBack(turn, text, model: model, on: id) }
+            if let index = live.messages.firstIndex(where: { $0.turn == turn }) {
+                lives[id]?.messages[index].uncertain = true
+            } else {
+                let held = Message(id: turn, text: text, steer: false, work: count(), turn: turn, at: Self.now(), uncertain: true)
+                lives[id]?.messages.insert(held, at: 0)
+            }
+            return showQueue(id)
+        }
         if live.turn != turn {
             if case .turn(_, .finished) = event {
                 lives[id]?.messages.removeAll { $0.turn == turn }
@@ -1009,7 +1019,7 @@ extension HarnessEvent {
         switch self {
         case .turn(_, .thread(let thread)): thread
         case .workspace(_, let place): place.threadId
-        case .waits(_, let thread, _, _): thread
+        case .waits(_, let thread, _, _, _): thread
         default: nil
         }
     }

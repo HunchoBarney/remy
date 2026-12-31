@@ -286,6 +286,7 @@ export class Adapter extends TurnEngine {
       case "thread.stop":
         return { result: await this.threadStop(harness, params) };
       case "turn.message":
+        if (params.receiptOnly) return fail("stale", "This message has no receipt.", { detail: "Delivery wasn’t confirmed. Check the task before sending anything again." });
         return this.turnMessage(harness, params);
       case "turn.revoke":
         return { result: { stopped: await this.revoke(harness, params.commandIds) } };
@@ -586,6 +587,10 @@ export class Adapter extends TurnEngine {
   }
 
   private localReview(task: Task) {
+    if (this.harness?.uncertain(task)) {
+      const detail = "Check what happened to this task and remove its held messages before sending new work.";
+      return fail("stale", detail, { reason: "heldQueue", detail });
+    }
     if (!task.commandId || !this.core?.thread(task.commandId)) return;
     const confirm = () => this.checkWaiting(this.harness?.task(task.threadId) ?? task);
     confirm();
@@ -890,7 +895,6 @@ export class Adapter extends TurnEngine {
       const settled = sent.map((message) => {
         const { messageId } = message;
         const run = runOf(message);
-        // A run that failed has told him why. One that was cut off before Codex took its turn never got to the agent.
         if (run) return { message, read: run.status === "completed" || run.status === "failed" || known.providerTurns.some(({ runAttemptId }) => runAttemptId === run.activeAttemptId), id: undefined };
         if (!known.messages.some(({ id }) => id === messageId)) return { message, read: false, id: messageId };
         // T3 calls it completed at first, then pending once it is on its way, and completed again once the agent has it.
@@ -944,6 +948,10 @@ export class Adapter extends TurnEngine {
     const result = known();
     if (result) return { result, ...(typeof after === "function" ? { after } : {}) };
     if (typeof after === "function") after();
+    if (now?.sent && !this.activeByThread.has(task.threadId) && now.sent.some((one) => harness.opening(now, one))) {
+      if (commandId && harness.had(commandId)) failUnsettled();
+      return fail("busy", "This task's first message is still being checked.");
+    }
     return undefined;
   }
 

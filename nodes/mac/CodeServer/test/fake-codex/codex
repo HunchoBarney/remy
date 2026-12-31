@@ -63,7 +63,9 @@ const replace = (value, swaps) => {
   return value;
 };
 
+let withhold = false;
 const send = (frame) => {
+  if (withhold) return trace("withheld", frame);
   trace("out", frame);
   process.stdout.write(`${JSON.stringify(frame)}\n`);
 };
@@ -228,6 +230,7 @@ const handle = (message) => {
       if (log && existsSync(log + ".hold-threads")) return trace("waiting", { method: message.method });
       return startThread(message);
     case "turn/start":
+      withhold = log && existsSync(log + ".hold-replies");
       return startTurn(message);
     case "turn/steer":
       return steerTurn(message);

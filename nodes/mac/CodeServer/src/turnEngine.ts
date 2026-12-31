@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { CommandId, MessageId, ProjectId, ThreadId, type ModelSelection, type OrchestrationV2RuntimeRequest, type RunId } from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, ThreadId, TurnItemId, type ModelSelection, type OrchestrationV2RuntimeRequest, type RunId } from "@t3tools/contracts";
 import type { Options } from "./args.ts";
 import { Auth } from "./auth.ts";
 import { CodexPlan } from "./plan.ts";
@@ -570,7 +570,22 @@ export abstract class TurnEngine {
     // One that waits in the queue or is on its way is shown there, though the engine may still have it from an earlier turn.
     const hidden = [...(task?.replaced ?? []), ...(task?.queue ?? []).flatMap(({ messageId }) => messageId ?? []), ...(turn?.preparing ? [turn.messageId] : [])];
     try {
-      return await page(history(server, threadId), before, limit, hidden);
+      const read = history(server, threadId);
+      const opening = task?.interruptedOpening;
+      if (!opening) return await page(read, before, limit, hidden);
+      return await page(async (cursor) => {
+        const part = await read(cursor);
+        if (!part || part.older || part.items.some((item) => item.type === "user_message" && item.messageId === opening)) return part;
+        const itemId = TurnItemId.make(`turn-item:message:${encodeURIComponent(opening)}`);
+        const { item } = await this.call(
+          (client) => client.call(client.rpc["orchestration.getTurnItem"]({ threadId: ThreadId.make(threadId), itemId })),
+          "Could not read the interrupted request.",
+        );
+        if (item?.type !== "user_message" || item.threadId !== threadId || item.messageId !== opening || item.id !== itemId) {
+          return fail("unavailable", "Could not find the interrupted request.");
+        }
+        return { ...part, items: [item, ...part.items] };
+      }, before, limit, hidden);
     } catch (error) {
       if (error instanceof ProtocolError) throw error;
       this.diagnostics.log(`thread.read: ${messageOf(error)}`);
