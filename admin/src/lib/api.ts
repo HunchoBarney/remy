@@ -77,21 +77,20 @@ export async function downloadReservations() {
 }
 
 export function useResource<T>(path: string) {
-  const [data, setData] = useState<T>();
-  const [error, setError] = useState<ApiError>();
+  const [result, setResult] = useState<{ path: string; data?: T; error?: unknown }>();
   const [tick, setTick] = useState(0);
   useEffect(() => {
     let live = true;
     get<T>(path).then(
-      (value) => live && (setData(value), setError(undefined)),
-      (failure: ApiError) => live && setError(failure),
+      (data) => live && setResult({ path, data }),
+      (error: unknown) => live && setResult({ path, error }),
     );
     return () => {
       live = false;
     };
   }, [path, tick]);
   const reload = useCallback(() => setTick((n) => n + 1), []);
-  return { data, error, reload };
+  return { data: result?.path === path ? result.data : undefined, error: result?.path === path ? result.error : undefined, reload };
 }
 
 const MESSAGES: Record<string, string> = {

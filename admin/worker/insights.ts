@@ -39,7 +39,7 @@ export async function attention(source: Source, store: Store, now = Date.now()):
   return {
     failures: [...groups.values()].sort((a, b) => b.count - a.count),
     capped: people
-      .filter((person) => !person.owner && !person.revoked && person.centsToday >= overview.caps.home + (person.extraToday ?? 0))
+      .filter((person) => !person.owner && !person.revoked && !person.plan && person.centsToday >= overview.caps.home + (person.extraToday ?? 0))
       .map((person) => ({ id: person.id, name: person.name, cents: person.centsToday, cap: overview.caps.home + (person.extraToday ?? 0) })),
     newCrashes: inbox.crashes.filter((crash) => !seen.has(crash.id)).length,
     unreadFeedback: inbox.feedback.filter((note) => !read.has(note.id)).length,

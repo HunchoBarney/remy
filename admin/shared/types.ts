@@ -39,6 +39,7 @@ export interface Overview {
   day: string;
   activeToday: number | null;
   activeWeek: number | null;
+  betaCentsToday: number;
   /** The last 14 UTC days, oldest first. */
   days: Day[];
   latencyMs: { avg: number; p95: number } | null;
@@ -73,7 +74,7 @@ export interface Person {
   apps: number | null;
   requestsWeek: number | null;
   /** A paid plan and how much of it is used (0-100); null on the beta's caps. */
-  plan?: { name: Plan; percent: number } | null;
+  plan?: { name: Plan | "trial"; percent: number } | null;
   /** Extra allowance given for today, in cents. */
   extraToday?: number;
 }
@@ -241,6 +242,11 @@ export interface System {
 }
 
 export type Plan = "standard" | "pro" | "max";
+
+export interface PlanSync {
+  installs: number;
+  failed: number;
+}
 
 /** What a device registers as with the brain (docs/node-protocol.md). */
 export type DeviceKind = "mac" | "windows" | "ios" | "tv";

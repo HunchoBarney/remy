@@ -1,4 +1,4 @@
-import type { ApprovalKey, Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, Relink, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
+import type { ApprovalKey, Crash, Day, DeviceKind, FailureGroup, Feedback, Inbox, Install, Invite, Issued, Overview, Person, Plan, PlanSync, Relink, RequestDetail, RequestRow, System, Tier } from "../shared/types.ts";
 import { funnelOf } from "./insights.ts";
 import { type Assertion, type Source, SourceError } from "./source.ts";
 
@@ -12,7 +12,7 @@ interface BoundInstall { install: string; home: string; at: number; kind?: Devic
 /** `plan` is JARA-153's planUsage (#113); `extraCents` is today's extra allowance (proposed, with POST /admin/homes/:id/allowance). */
 interface Usage {
   day: string; caps: { home: number; all: number }; testers: number; owner: number;
-  homes: { home: string; cents: number; extraCents?: number; plan?: { plan: Plan | null; percent: number } }[];
+  homes: { home: string; cents: number; extraCents?: number; plan?: { plan: Plan | "trial" | null; percent: number } }[];
 }
 /** GET /admin/overview (remy#121, src/requests.ts): per-day counts and per-home figures, no content. */
 interface BrainOverview {
@@ -97,7 +97,7 @@ export function brainSource(brain: Fetcher): Source {
         };
       });
       return {
-        day: spent.day, days, caps: spent.caps,
+        day: spent.day, days, caps: spent.caps, betaCentsToday: spent.testers,
         activeToday: stats?.activeToday ?? null, activeWeek: stats?.activeWeek ?? null,
         latencyMs: stats?.latencyMs ?? null, topApps: stats?.topApps ?? null,
         missing: stats ? [] : ["requests", "active", "latency", "apps", "past spend"],
@@ -233,10 +233,22 @@ export function brainSource(brain: Fetcher): Source {
 
     // The request log (remy#121); until the brain has it, the page says so.
     async requests(filter) {
-      const query = new URLSearchParams({ limit: "200" });
-      for (const [key, value] of Object.entries(filter)) if (value !== undefined) query.set(key, String(value));
-      const [found, named] = await Promise.all([optional(call<{ requests: BrainRequest[] }>("GET", `/admin/requests?${query}`)), names()]);
-      return found ? found.requests.map((row) => ({ ...row, person: named.get(row.home) ?? "Unknown" })) : null;
+      const { outcome, ...scope } = filter;
+      const limit = 200;
+      const query = new URLSearchParams({ limit: String(limit) });
+      for (const [key, value] of Object.entries(scope)) if (value !== undefined) query.set(key, String(value));
+      const outcomes = outcome === "problems" ? ["failed", "stopped"] : [outcome];
+      const [found, named] = await Promise.all([
+        Promise.all(outcomes.map((value) => {
+          const params = new URLSearchParams(query);
+          if (value !== undefined) params.set("outcome", value);
+          return optional(call<{ requests: BrainRequest[] }>("GET", `/admin/requests?${params}`));
+        })),
+        names(),
+      ]);
+      if (found.some((batch) => !batch)) return null;
+      return found.flatMap((batch) => batch?.requests ?? []).sort((a, b) => b.at - a.at).slice(0, limit)
+        .map((row) => ({ ...row, person: named.get(row.home) ?? "Unknown" }));
     },
     async request(id, home) {
       const [{ steps, feedback: note, ...row }, named] = await Promise.all([action(call<BrainDetail>("GET", `/admin/requests/${encodeURIComponent(id)}${home ? `?home=${encodeURIComponent(home)}` : ""}`)), names()]);
@@ -265,7 +277,8 @@ export function brainSource(brain: Fetcher): Source {
     system: async () => (await optional(call<System>("GET", "/admin/version"))) ?? { brain: null, keys: null, poolCents: null, poolCap: null },
     allowance: (home, cents) => action(call<{ extraToday: number }>("POST", `/admin/homes/${home}/allowance`, { cents })),
     async setPlan(account, plan) {
-      await action(call("POST", `/admin/accounts/${account}/plan`, { plan }));
+      const { installs, failed } = await action(call<PlanSync>("POST", `/admin/accounts/${account}/plan`, { plan }));
+      return { installs, failed };
     },
   };
 }
