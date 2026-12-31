@@ -789,7 +789,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
     webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
     ...(mac ? [shortcutTool(direct)] : []),
-    ...(reaches.has("Calendar") ? [calendarTool(direct, turn, appApps)] : []), ...(reaches.has("Reminders") ? [remindersTool(calls, turn, appApps)] : []),
+    ...(reaches.has("Calendar") ? [calendarTool(direct, turn, appApps)] : []), ...(reaches.has("Reminders") ? [remindersTool(direct, turn, appApps)] : []),
     ...(plans ? [...planTools(plans, turn, mac || appApps?.includes("new_event") ? direct : undefined), ...(mac ? [] : planReads(plans, turn))] : []),
     ...(reaches.has("Mail") ? [mailTool(direct, turn, appApps)] : []), ...(reaches.has("Messages") ? [messagesTool(direct, appApps)] : []),
     ...(apps ? [appsTool(apps, turn, appOnly ? undefined : direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),

@@ -1,7 +1,5 @@
 import type { Tool } from "@openai/agents";
-import type { directCalls } from "./desktop.ts";
-import { FINAL, object, type Turn, jsonTool } from "./shared.ts";
-import { untrusted } from "../untrusted.ts";
+import { type Direct, FINAL, object, type Turn, jsonTool } from "./shared.ts";
 import { narrowed } from "../app-tools.ts";
 
 const ACTIONS = { list: "reminders", add: "add_reminder", complete: "complete_reminder", set_timer: "set_timer", timers: "timers", cancel_timer: "cancel_timer" };
@@ -10,6 +8,7 @@ export class ReminderResults {
   readonly items = new Map<string, "done" | "failed" | "unknown" | "skipped">();
   hadFailure = false;
   otherTools = false;
+  otherAction?: string;
   unknown = false;
 
   get failed() { return [...this.items.values()].filter((state) => state === "failed").length; }
@@ -25,7 +24,8 @@ export class ReminderResults {
 }
 
 /** The person's Reminders, and timers on the Mac. `offered`: the only node tools this Mac runs, for typed Chat. */
-export function remindersTool({ direct, directReport }: ReturnType<typeof directCalls>, turn: Turn, offered?: readonly string[]): Tool {
+export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly string[]): Tool {
+  const results = turn ? turn.reminderResults ??= new ReminderResults() : new ReminderResults();
   const { actions, description } = narrowed(ACTIONS, [
     offered && !offered.includes("set_timer") ? "Reminders." : "Reminders and timers.",
     "list: the open reminders with due dates, list name and an id (list keeps one list, by name).",
@@ -45,7 +45,7 @@ export function remindersTool({ direct, directReport }: ReturnType<typeof direct
     }, ["action"]),
     strict: false,
     execute: async ({ action, ...args }) => {
-      if (turn.mailScope && action !== "list") {
+      if (turn?.mailScope && action !== "list") {
         if (action !== "add" || (turn.mailScope.kind !== "reminder" && turn.mailScope.kind !== "check_in_reminder")) return "That change isn't available from an email offer.";
         const { title, list } = args;
         const due = turn.mailScope.kind === "check_in_reminder" ? turn.mailScope.due : args.due;
@@ -55,40 +55,45 @@ export function remindersTool({ direct, directReport }: ReturnType<typeof direct
         if (++turn.mailWrites > 1) return "That's the one reminder this email offer adds.";
         return direct("add_reminder", { title, due, ...(list ? { list } : {}) }, `Adding ${title} to Reminders`);
       }
+      results.otherAction = action === "complete" ? undefined : ACTIONS[action as keyof typeof ACTIONS] ?? ACTIONS.list;
       switch (action) {
         case "add": return direct("add_reminder", args, `Adding ${args.title} to Reminders`);
         case "complete": {
           const ids = [...new Set<string>((Array.isArray(args.ids) ? args.ids : []).map(String))];
           const single = !ids.length;
           if (single && typeof args.id === "string") ids.push(args.id);
-          if (!ids.length && !turn.uncertain) return direct("complete_reminder", { id: args.id, final: args.final }, "Completing the reminder");
-          const results = turn.reminderResults ??= new ReminderResults();
+          if (!ids.length && !turn?.uncertain && !results.unknown) return direct("complete_reminder", { id: args.id, final: args.final }, "Completing the reminder");
           for (const id of ids) if (!results.items.has(id)) results.items.set(id, "skipped");
-          if (turn.uncertain) {
-            if (results.unknown) turn.unconfirmed = results.summary();
+          if (turn?.uncertain || results.unknown) {
+            if (turn && results.unknown) turn.unconfirmed = results.summary();
             return "No more reminders attempted. A previous change is unconfirmed. Don't retry it.";
           }
           const failed: string[] = [];
           let completed = 0;
           for (const [n, id] of ids.entries()) {
             const step = single ? "Completing the reminder" : `Completing reminders: ${n + 1} of ${ids.length}`;
-            const result = await turn.call("complete_reminder", { id }, step, turn.node, single && args.final === true && !turn.openItem);
-            if (result.unsure || turn.uncertain) {
+            const before = turn?.steps.length;
+            const report = await direct("complete_reminder", single ? { id, final: args.final } : { id }, step);
+            const result = before === undefined ? undefined : turn?.steps[before];
+            const ok = result?.tool === "complete_reminder" ? result.ok : !turn && /^Completed\b/.test(report);
+            if (turn?.uncertain || result?.error === "unconfirmed" || (!result && !ok && !report.startsWith("Failed:"))) {
               results.items.set(id, "unknown");
               results.unknown = true;
-              turn.uncertain = true;
-              turn.unconfirmed = results.summary();
-              return `${turn.unconfirmed} Don't retry the change.`;
+              const summary = results.summary();
+              if (turn) {
+                turn.uncertain = true;
+                turn.unconfirmed = summary;
+              }
+              return `${summary} Don't retry the change.`;
             }
-            results.items.set(id, result.ok ? "done" : "failed");
-            if (result.ok) completed++;
+            results.items.set(id, ok ? "done" : "failed");
+            if (ok) completed++;
             else {
               results.hadFailure = true;
-              failed.push(`${id} (${untrusted(turn.node.device, (result.error ?? "unknown error").slice(0, 112))})`);
+              failed.push(`${id} (${report.slice(8, 120)})`);
             }
             if (single) {
-              const report = directReport(result, args.final);
-              if (args.final === true && result.ok && !turn.openItem && results.hadFailure) turn.finalText = results.summary();
+              if (turn && args.final === true && ok && !turn.openItem && results.hadFailure) turn.finalText = results.summary();
               return report;
             }
           }

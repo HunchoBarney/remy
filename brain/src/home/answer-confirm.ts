@@ -241,13 +241,6 @@ export async function finishAnswer(
     if (sent || macSent) reply = "Sent.";
   }
   if (reply === MAC_UNCONFIRMED || reply === UNCONFIRMED) { state = "error"; failure = "unconfirmed"; }
-  else if (turn.reminderResults?.hadFailure && state === "done" && !stopped && !approval?.partial) {
-    if (turn.reminderResults.failed) {
-      state = "error";
-      failure = "tool_failed";
-    }
-    if (turn.finalText === undefined && (state === "error" || !turn.reminderResults.otherTools)) reply = turn.reminderResults.summary();
-  }
   if (replay && host.pendingConfirm === replay) {
     replay.busy = false;
     if (keepConfirm?.mac && state === "confirm") {
@@ -273,6 +266,15 @@ export async function finishAnswer(
   }
   if (state === "confirm" && !keepConfirm && turn.consentAction?.tool === REMY_MAC && link.kind === "mac") {
     reply = buildMacConfirm(args, pre, prep, confirm, reply, unconfirmed, renewingMail, renewedMail, requestedRecipient);
+  }
+  if (turn.reminderResults?.hadFailure && state === "done" && !stopped && !approval?.partial) {
+    const results = turn.reminderResults;
+    const last = turn.steps.at(-1);
+    if (results.failed || (last && !last.ok && last.tool === results.otherAction)) {
+      state = "error";
+      failure = "tool_failed";
+    }
+    if (turn.finalText === undefined && !turn.recipient && !results.otherTools && !results.otherAction) reply = results.summary();
   }
   return finalizeAnswer(host, args, pre, prep, exec, {
     reply, state, failure, stopped, unconfirmed, confirm, keepConfirm, presentedClarification, learning, requestedRecipient,

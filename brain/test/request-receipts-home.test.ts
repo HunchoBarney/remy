@@ -7990,6 +7990,77 @@ test("clarification binding selects only its own recipient and leaves the send c
 
 const RECIPIENT_TOOLS = [{ name: "messages_send", description: "Send a fixture message", input_schema: { type: "object" } }];
 
+test("a failed addition is not reported as a recovered checkoff batch", async (t) => {
+  const f = fixture(t);
+  const ws = await f.connect("mac", { kind: "mac" });
+  const answer = "I couldn't add the new reminder.";
+  const requests = [{ action: "complete", ids: ["a", "b", "c"] }, { action: "complete", ids: ["b"] },
+    { action: "add", title: "Fixture", final: true }];
+  f.hooks.model = async () => {
+    const n = f.models();
+    return modelReply(n <= requests.length ? [{
+      type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: "reminders", status: "completed",
+      arguments: JSON.stringify(requests[n - 1]),
+    }] : [{ type: "message", id: "answer", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: answer, annotations: [] }] }], n);
+  };
+  const emit = ws.send.bind(ws);
+  const calls: string[] = [];
+  ws.send = (raw) => {
+    emit(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    const failed = call.tool === "add_reminder" || (call.args.id === "b" && !calls.includes("b"));
+    calls.push(call.args.id ?? call.tool);
+    void f.frame(ws, "result", { id: call.id, ...(failed ? { ok: false, error: "Not available." } : { ok: true }) });
+  };
+  const request = await spoken(f, ws, "Check off three reminders and add a new one");
+  assert.deepEqual(calls, ["a", "b", "c", "b", "add_reminder"]);
+  assert.equal(ws.last("reply")!.text, answer);
+  assert.equal(ws.last("reply")!.state, "error");
+  await f.frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).outcome, "error");
+});
+
+test("a partial checkoff does not orphan the next recipient question or bypass consent", async (t) => {
+  const f = fixture(t, true, true);
+  const ws = await f.connect("recipient", { kind: "mac", capabilities: [CLARIFICATION, "consent.tiers.v1"], tools: RECIPIENT_TOOLS });
+  const question = "Which one: Alex Kim or Alex Rivera?";
+  const choices: string[] = [];
+  const emit = ws.send.bind(ws);
+  ws.send = (raw) => {
+    emit(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    if (call.tool === "messages_send") choices.push(call.args.chat);
+    const result = call.tool === "complete_reminder" ? { ok: call.args.id !== "b" }
+      : call.args.chat === "Alex" ? { ok: false, error: question }
+      : { ok: false, consent: "Send fixture to Alex Rivera?", consent_tier: "tap", consent_token: "inert-send" };
+    queueMicrotask(() => void f.frame(ws, "result", { id: call.id, ...result }));
+  };
+  f.hooks.model = async () => {
+    const n = f.models();
+    return n > 2 ? modelReply(ANSWER, n) : modelReply([{
+      type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: n === 1 ? "reminders" : "messages", status: "completed",
+      arguments: JSON.stringify(n === 1 ? { action: "complete", ids: ["a", "b"] } : { action: "send", chat: "Alex", text: "Inert fixture" }),
+    }], n);
+  };
+  const request = await spoken(f, ws, "Check off two reminders and text Alex: inert fixture");
+  assert.equal(ws.last("reply")!.state, "error");
+  assert.equal(ws.last("reply")!.text, question);
+  assert.equal(f.access().pendingRecipient?.question, question);
+  const prompt = ws.last("clarification.prompt")!;
+  assert.equal(prompt.kind, "recipient");
+  assert.equal(prompt.text, question);
+  await f.frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).outcome, "error");
+  assert.deepEqual(choices, ["Alex"]);
+  await spoken(f, ws, "second", { id: prompt.id, revision: prompt.revision });
+  assert.deepEqual(choices, ["Alex", "Alex Rivera"]);
+  assert.ok(ws.last("confirm")?.id);
+  assert.equal(f.access().pendingConfirm?.id, ws.last("confirm")?.id);
+});
+
 for (const flag of [false, true]) {
   test(`clarification ${flag ? "on" : "off"}: a typed recipient follow-up still binds its question`, async (t) => {
     const f = fixture(t, true, flag);
