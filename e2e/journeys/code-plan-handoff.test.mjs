@@ -197,8 +197,12 @@ test("Create tests the actual two-builder checkout using the project's configure
   assert.equal(readFileSync(join(path, checkFile), "utf8"), assertion)
   clean(path)
 
+  t.diagnostic(JSON.stringify({ label: "tester checkout", plan: reviewed.id, reviewedRevision: reviewed.revision,
+    tester: tester.thread, run: tester.finished, worktree: relative(realpathSync(rig.mac.code.paths.worktrees), path),
+    revision, parents, tree, clean: true }))
+
   await main.getByRole("tab", { name: /^Tasks\b/ }).click()
-  await main.getByRole("tabpanel").getByRole("button", { name: /^Verify both edits\b/ }).click()
+  await main.getByRole("tabpanel").getByRole("button").filter({ has: page.getByText(titles[2], { exact: true }) }).click()
   await main.locator('button[data-pane="Tests"]').click()
   const setup = button("Set up tests"), run = button("Test everything")
   await setup.or(run).first().waitFor()
@@ -221,6 +225,6 @@ test("Create tests the actual two-builder checkout using the project's configure
   assert.equal(head(folder), base)
   clean(folder)
   assert.deepEqual(me.errors, [])
-  t.diagnostic(JSON.stringify({ plan: reviewed.id, reviewedRevision: reviewed.revision, tester: tester.thread, run: tester.finished,
-    command, revision, parents, tree, uiStatus: await status.innerText(), output, exit: 0 }))
+  t.diagnostic(JSON.stringify({ label: "configured test", plan: reviewed.id, reviewedRevision: reviewed.revision, tester: tester.thread,
+    run: tester.finished, command, revision, parents, tree, uiStatus: await status.innerText(), output, exit: 0 }))
 })
