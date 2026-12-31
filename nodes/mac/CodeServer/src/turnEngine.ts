@@ -570,7 +570,16 @@ export abstract class TurnEngine {
     // One that waits in the queue or is on its way is shown there, though the engine may still have it from an earlier turn.
     const hidden = [...(task?.replaced ?? []), ...(task?.queue ?? []).flatMap(({ messageId }) => messageId ?? []), ...(turn?.preparing ? [turn.messageId] : [])];
     try {
-      return await page(history(server, threadId), before, limit, hidden);
+      const read = history(server, threadId);
+      const opening = task?.interruptedOpening;
+      if (!opening) return await page(read, before, limit, hidden);
+      return await page(async (cursor) => {
+        const part = await read(cursor);
+        if (!part || part.older || part.items.some((item) => item.type === "user_message" && item.messageId === opening)) return part;
+        const { turnItems } = await this.conversation(threadId);
+        const original = turnItems.find((item) => item.type === "user_message" && item.messageId === opening);
+        return original ? { ...part, items: [original, ...part.items] } : part;
+      }, before, limit, hidden);
     } catch (error) {
       if (error instanceof ProtocolError) throw error;
       this.diagnostics.log(`thread.read: ${messageOf(error)}`);

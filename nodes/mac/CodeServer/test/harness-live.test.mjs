@@ -170,6 +170,14 @@ describe("adding to a task", { timeout: 900_000, concurrency: 2 }, () => {
       assert.equal(helper.lines.find(line => line.id === id), undefined);
       assert.equal(saved().commands.unread, undefined);
       assert.equal(providerStarted(run, threadId), false);
+      const unchanged = () => {
+        assert.deepEqual(inputs(run), taken ? ["Begin."] : []);
+        assert.equal(reads(), Number(taken));
+        assert.equal(received(run, "turn/steer").length, 0);
+      };
+      unchanged();
+      assert.deepEqual(saved().tasks[threadId].sent.map(one => one.text), ["Begin.", "And this."]);
+      assert.deepEqual(saved().tasks[threadId].queue.map(one => one.text), ["Later."]);
       await crash(helper);
       release();
 
@@ -186,6 +194,9 @@ describe("adding to a task", { timeout: 900_000, concurrency: 2 }, () => {
       assert.deepEqual((await helper.ok("thread.read", { threadId })).items.filter(one => one.kind === "user").map(one => one.text), ["Begin."]);
       for (const delivery of ["queue", "steer"]) await assert.rejects(helper.say(threadId, "Go on.", delivery), /heldQueue/);
       await assert.rejects(helper.ok("turn.start", { threadId, prompt: "Go on.", mode: "workspaceWrite" }), /heldQueue/);
+      unchanged();
+      assert.equal(saved().tasks[threadId].sent, undefined);
+      assert.deepEqual(saved().tasks[threadId].queue, []);
       await crash(helper);
       helper = await start(run);
       assert.deepEqual((await helper.thread(threadId)).queue, queue);
@@ -207,12 +218,21 @@ describe("adding to a task", { timeout: 900_000, concurrency: 2 }, () => {
       const check = (commandId) => helper.ok("turn.message", { threadId, text: "And this.", delivery: "steer", commandId, receiptOnly: true });
       assert.deepEqual(await check("unread"), receipt);
       await assert.rejects(check("missing"), /no receipt/);
+      const history = async () => (await helper.ok("thread.read", { threadId })).items.filter(one => one.kind === "user");
+      const [opening] = await history();
+      assert.equal(opening.text, "Begin.");
+      unchanged();
       const fresh = () => helper.ok("turn.message", { threadId, text: "Only this.", delivery: "steer", commandId: "fresh" });
       const [one, two] = await Promise.all([fresh(), fresh()]);
       assert.deepEqual(one, two);
       assert.equal(await helper.ended(one.turnId), "completed");
       assert.deepEqual(inputs(run), [...(taken ? ["Begin."] : []), "Only this."]);
       assert.equal(reads(), Number(taken) + 1);
+      const users = await history();
+      assert.deepEqual(users.map(one => one.text), ["Begin.", "Only this."]);
+      assert.equal(users[0].id, opening.id);
+      const older = await helper.ok("thread.read", { threadId, before: users[1].id });
+      assert.deepEqual(older.items.filter(one => one.kind === "user"), [opening]);
       assert.equal(received(run, "turn/steer").length, 0);
       assert.equal((await helper.thread(threadId)).queue, undefined);
       assert.equal(saved().tasks[threadId].sent, undefined);

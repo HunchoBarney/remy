@@ -960,11 +960,11 @@ export class Harness {
     });
     const replaced = messages.flatMap((message) => (message.next && runs(message) && message.next.messageId === undefined ? [message.messageId] : []));
     const { outcome, ...rest } = without(task, ({ messageId }) => messages.some((message) => message.messageId === messageId));
-    const uncertain = messages.some((message) => replaced.includes(message.messageId) && this.opening(task, message));
+    const interrupted = messages.find((message) => replaced.includes(message.messageId) && this.opening(task, message));
     const receipts = messages.map((message) => ({ commandId: message.commandId, turnId: message.next && runs(message) ? message.next.turnId : message.turnId }));
-    if (uncertain) {
+    if (interrupted) {
       const refused = [...next, ...(task.queue ?? [])].map(({ turnId, text, from }) => ({ turnId, text, ...(from && { from }) }));
-      this.state.saveTask({ ...paused(rest), outcome: "stopped", queue: [], refused }, ...receipts);
+      this.state.saveTask({ ...paused(rest), outcome: "stopped", queue: [], refused, interruptedOpening: interrupted.messageId }, ...receipts);
       for (const { turnId, text } of refused.toReversed()) this.emit("turn.waits", { threadId, turnId, text, uncertain: true });
       return false;
     }
