@@ -334,38 +334,52 @@ test("an interrupted check is neither repeated nor counted on restart", async (t
   });
 });
 
-test("a recorded push repairs the restart record without repeating the push", async (t) => {
-  const { root, brain, remote, start } = await setUp(t);
-  const pushed = Promise.withResolvers<void>();
-  const push = Workspaces.prototype.push;
-  let pushes = 0;
-  t.mock.method(Workspaces.prototype, "push", async function (this: Workspaces, ...args: Parameters<typeof push>) {
-    pushes++;
-    await push.apply(this, args);
-    if (pushes === 1) {
-      pushed.resolve();
-      await new Promise<never>((_, reject) => args[3].addEventListener("abort", () => reject(args[3].reason), { once: true }));
+test("a recorded push is recovered before resume or a queued Stop", async (t) => {
+  for (const scenario of ["resume", "stop", "dirty", "unpushed"] as const) await t.test(scenario, async (t) => {
+    const { root, brain, remote, start } = await setUp(t);
+    const pushed = Promise.withResolvers<void>();
+    const push = Workspaces.prototype.push;
+    let attempts = 0;
+    t.mock.method(Workspaces.prototype, "push", async function (this: Workspaces, ...args: Parameters<typeof push>) {
+      attempts++;
+      if (scenario !== "unpushed") await push.apply(this, args);
+      if (attempts === 1) {
+        pushed.resolve();
+        await new Promise<never>((_, reject) => args[3].addEventListener("abort", () => reject(args[3].reason), { once: true }));
+      }
+    });
+    const runner = start();
+    await brain.command("run.start", spec("a", [fix], { checks: [suite] }));
+    await pushed.promise;
+    await runner.close();
+
+    const runs = join(root, "runner", "runs");
+    const journal = Journal.open(runs).find((run) => run.id === "a")!;
+    const head = journal.saved.commit!;
+    assert.match(head, /^[0-9a-f]+$/);
+    assert.equal(journal.saved.pushed, undefined);
+    journal.append("push", { branch: "remy/a", commit: scenario === "unpushed" ? git(remote, "rev-parse", "main") : head, ok: true });
+    const tree = join(root, "runner", "work", "trees", "a");
+    if (scenario === "dirty") writeFileSync(join(tree, "after.txt"), "not pushed");
+
+    brain.commandsInWelcome = true;
+    const stop = scenario === "resume" ? undefined : brain.command("run.stop", { runId: "a" });
+    start();
+    if (stop) assert.deepEqual(await stop, { stopped: true, unconfirmed: [] });
+    assert.deepEqual(await brain.ended("a"), stop ? { state: "stopped" } : { state: "failed", reason: interruptedChecks });
+
+    const { pushed: recovered } = JSON.parse(readFileSync(join(runs, "a", "run.json"), "utf8"));
+    assert.equal(recovered, scenario === "unpushed" ? undefined : head);
+    if (scenario !== "unpushed") {
+      assert.equal(git(remote, "rev-parse", "remy/a"), head);
+      assert.deepEqual(await brain.command("run.push", { runId: "a" }), { pushed: true });
     }
+    assert.equal(attempts, 1);
+    const kept = scenario === "dirty" || scenario === "unpushed";
+    assert.deepEqual(await brain.command("run.close", { runId: "a" }), kept ? { closed: false, reason: "Its work isn't pushed yet." } : { closed: true });
+    assert.equal(existsSync(tree), kept);
+    if (scenario === "dirty") assert.equal(readFileSync(join(tree, "after.txt"), "utf8"), "not pushed");
   });
-  const runner = start();
-  await brain.command("run.start", spec("a", [fix], { checks: [suite] }));
-  await pushed.promise;
-  await runner.close();
-
-  const runs = join(root, "runner", "runs");
-  const journal = Journal.open(runs).find((run) => run.id === "a")!;
-  const head = git(remote, "rev-parse", "remy/a");
-  assert.equal(journal.saved.commit, head);
-  assert.equal(journal.saved.pushed, undefined);
-  journal.append("push", { branch: "remy/a", commit: head, ok: true });
-
-  start();
-  assert.deepEqual(await brain.ended("a"), { state: "failed", reason: interruptedChecks });
-  assert.equal(Journal.open(runs).find((run) => run.id === "a")!.saved.pushed, head);
-  assert.deepEqual(await brain.command("run.push", { runId: "a" }), { pushed: true });
-  assert.equal(pushes, 1);
-  assert.deepEqual(await brain.command("run.close", { runId: "a" }), { closed: true });
-  assert.equal(existsSync(join(root, "runner", "work", "trees", "a")), false);
 });
 
 test("a restart before any check starts can still check the recovered work", async (t) => {

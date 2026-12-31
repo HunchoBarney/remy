@@ -68,6 +68,12 @@ export class Journal {
         if (state) journal.saved.state = state as RunState;
         // A crash can cut the last line short. It was never sent, so its number is free again.
         if (torn) replace(file, journal.events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+        const { commit, pushed, spec } = journal.saved;
+        if (commit && pushed !== commit && journal.events.some(({ runId, kind, data }) =>
+          runId === spec.runId && kind === "push" && data.ok === true && data.branch === spec.branch && data.commit === commit)) {
+          journal.saved.pushed = commit;
+          try { journal.save(); } catch { return [journal]; }
+        }
         return [journal];
       } catch { return []; }
     });
