@@ -310,6 +310,33 @@ test("changing the project while the builder runs cannot retarget the tester", a
   assert.equal(mac.started.length, 1);
 });
 
+for (const when of ["running", "done"]) test(`a completed builder's output stays with its commit while a correction is ${when}`, async (t) => {
+  const { it, mac, device, begin, plan, runOf, end } = await office(t, undefined, 3);
+  const made = await begin(piece("a", device), piece("b", device), piece("test", device, ["a", "b"]));
+  await it.until(() => mac.started.length === 2);
+  const output = (run: string, name: string) => mac.report(run, { type: "message", text: name + " output" },
+    { type: "result", key: name, result: { kind: "note", title: name, url: "https://example.invalid/" + name } });
+  const original = runOf("a");
+  output(original, "original");
+  end("a");
+  await it.until(() => plan(made).pieces[0].state === "done");
+  const thread = plan(made).pieces[0].thread!;
+  await it.change({ op: "thread.send", thread, text: "Correct the first part." });
+  await it.until(() => mac.started.length === 3);
+  const correction = mac.started[2].run;
+  output(correction, "corrected");
+  if (when === "done") complete(mac, correction, "b".repeat(40));
+  await it.until(() => it.object("run", correction).state === when && it.list("result").some(({ run }) => run === correction));
+  assert.deepEqual(plan(made).pieces.map(({ state }) => state), ["done", "going", "waiting"]);
+  end("b");
+  await it.until(() => mac.started.length === 4);
+  const tester = mac.started[3];
+  assert.deepEqual([plan(made).pieces[0].finished, tester.title, tester.base, tester.pinned], [original, "test", "a".repeat(40), true]);
+  assert.doesNotMatch(tester.context!, /corrected/);
+  assert.match(tester.context!, /original output/);
+  assert.ok(tester.context!.includes("https://example.invalid/original"));
+});
+
 test("research needs no checkout and agreeing local parents can share a revision", async (t) => {
   const { it, mac, device, begin, end } = await office(t, () => say("Notes."));
   await begin(piece("notes"), piece("a", device, ["notes"]), piece("b", device), piece("test", device, ["a", "b", "notes"]));
