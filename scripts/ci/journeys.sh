@@ -12,14 +12,6 @@ node -e 'Promise.all([import("./rig.mjs"), import("./lib/cloud.mjs")]).then(([ri
 # Each journey starts from the app just built, never one left from an earlier run.
 rm -rf .cache/journeys
 export REMY_RIG_NO_BUILD=1
-if [[ ${GITHUB_EVENT_NAME:-} == pull_request && ${GITHUB_REPOSITORY:-} == HunchoBarney/remy &&
-      ${GITHUB_REF:-} == refs/pull/973/merge && ${GITHUB_BASE_REF:-} == main && ${GITHUB_HEAD_REF:-} == audit/create-plan-handoff-dec31 ]]; then
-  echo "== Create plan browser journey at $(git rev-parse HEAD)"
-  git cat-file commit HEAD | grep -E '^(tree|parent) [0-9a-f]{40}$'
-  node code/setup.mjs
-  node --test --test-concurrency=1 --test-timeout=240000 --test-force-exit --test-reporter=tap journeys/code-plan-handoff.test.mjs
-fi
-
 # --test-force-exit: a journey that breaks before it can close its window would otherwise hold the machine until CI gives up.
 # The slowest first, so none of them starts when the others are nearly done.
 slow=(waiting-card chat phone next limits voice voice-receipts mail shell fresh owner-limits phone-app)
