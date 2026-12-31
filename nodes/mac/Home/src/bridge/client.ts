@@ -733,14 +733,22 @@ export class RemyClient {
     if (message.type === "open") target ??= "open"
     if (target) {
       if (message.type === "task.errand") {
-        for (const [pending, reading] of this.session.pending) if (reading === target) return pending
+        for (const [pending, reading] of this.session.pending) {
+          if (reading !== target) continue
+          if (this.state.errors[target]) {
+            this.clearError(target)
+            this.waitForTaskErrand(pending, target)
+          }
+          return pending
+        }
       }
       if (assist) this.cancelReads(target)
       this.session.pending.set(id, target)
       if (target === "tasks-add") this.session.lateAdds.clear()
       if (message.type === "billing.open") this.session.billingPending.set(id, message.action)
       if (target !== "load-feed" && target !== "load-calendar") this.clearError(target)
-      if (target !== "composer") {
+      if (message.type === "task.errand") this.waitForTaskErrand(id, target)
+      else if (target !== "composer") {
         setTimeout(() => {
           this.retireGmailUnlink(id)
           this.session.appRemovals.delete(id)
@@ -748,7 +756,6 @@ export class RemyClient {
           this.session.feedDetailPreviews.delete(id)
           if (target.startsWith("load-")) this.session.requested.delete(id)
           if (!this.session.pending.delete(id)) return
-          if (message.type === "task.errand") this.cancelTaskErrand(id, message.task.id)
           if (target === "tasks-add") this.session.lateAdds.add(id)
           this.release(target)
           if (target === "tv-control") return this.fail(target, "This Mac didn’t confirm the change. Check TV settings before trying again.")
@@ -878,6 +885,12 @@ export class RemyClient {
 
   snooze(item: string, until: number, said: string): boolean { return snoozeFeedItem(this.host, item, until, said) }
   private dropSnoozes() { dropActiveSnoozes(this.host) }
+
+  private waitForTaskErrand(id: string, target: string) {
+    setTimeout(() => {
+      if (this.session.pending.get(id) === target) this.fail(target, "This is taking longer than expected.")
+    }, ANSWER_MS)
+  }
 
   cancelTaskErrand(id: string, task: string) {
     if (this.state.connection === "online" && this.state.features.includes("task.errand.cancel")) {

@@ -2,7 +2,7 @@
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { MotionConfig } from "motion/react"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { FeedItem, Inbound, Outbound, Suggestion, Task } from "@/bridge/types"
 import { openDetail, useDetail } from "@/lib/detail"
@@ -137,8 +137,76 @@ function mountErrandCard() {
   const say = (message: Inbound) => act(() => push(message))
   say({ type: "connection", state: "online" })
   say({ type: "features", types: ["task.errand", "task.errand.cancel", "task.help"] })
-  return { say, sent }
+  return { say, sent, client }
 }
+
+const lookupTimeout = "This is taking longer than expected."
+const filterTask = { id: "parts", list: "apple", title: "Buy a filter", notes: "First model" }
+const filterLists = [{ id: "apple", name: "Home", source: "mac", writable: true }] as const
+
+it.each([false, true])("uses a late errand answer after Home stops waiting (Retry: %s)", (retry) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    const { say, sent, client } = mountErrandCard()
+    const reads = () => sent.filter((message) => message.type === "task.errand")
+    const detail = { kind: "task", id: filterTask.id } as const
+    say({ type: "tasks", part: "mac", lists: [...filterLists], tasks: [filterTask] })
+    act(() => openDetail(detail))
+    const request = reads()[0]!
+    act(() => { vi.advanceTimersByTime(15_000) })
+    expect(client.state.errors["errand-parts"]).toBe(lookupTimeout)
+    expect(sent.filter((message) => message.type === "task.errand.cancel")).toEqual([])
+    if (retry) {
+      const button = [...document.querySelectorAll("button")].find((element) => element.textContent === "Retry")!
+      act(() => button.click())
+      expect(client.state.errors["errand-parts"]).toBeUndefined()
+      expect(reads()).toEqual([request])
+    }
+    act(() => { vi.advanceTimersByTime(5_000) })
+    say({ type: "errand", id: request.id, task: filterTask.id, checked_at: Date.now(), options: [],
+      facts: [{ label: "What you need", text: "Compatible filter", source: { url: "https://parts.example/filters" } }] })
+    expect(client.state.errors["errand-parts"]).toBeUndefined()
+    expect(document.body.textContent).toContain("Compatible filter")
+    act(() => openDetail(null))
+    act(() => openDetail(detail))
+    expect(document.body.textContent).toContain("Compatible filter")
+    expect(reads()).toEqual([request])
+    expect(sent.filter((message) => message.type === "task.errand.cancel")).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  { at: 12_000, deleted: false },
+  { at: 16_000, deleted: false },
+  { at: 16_000, deleted: true },
+])("cancels a closed card's obsolete errand at $at ms (deleted: $deleted)", ({ at, deleted }) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    const { say, sent, client } = mountErrandCard()
+    const sync = (tasks: Task[]) => say({ type: "tasks", part: "mac", lists: [...filterLists], tasks })
+    sync([filterTask])
+    act(() => openDetail({ kind: "task", id: filterTask.id }))
+    const request = sent.find((message) => message.type === "task.errand")!
+    act(() => openDetail(null))
+    act(() => { vi.advanceTimersByTime(at) })
+    expect(client.state.errors["errand-parts"]).toBe(at > 15_000 ? lookupTimeout : undefined)
+    expect(sent.filter((message) => message.type === "task.errand.cancel")).toEqual([])
+    sync(deleted ? [] : [{ ...filterTask, notes: "Second model" }])
+    expect(sent.filter((message) => message.type === "task.errand.cancel")).toEqual([
+      { type: "task.errand.cancel", id: request.id, task: filterTask.id },
+    ])
+    act(() => { vi.advanceTimersByTime(20_000 - at) })
+    say({ type: "errand", id: request.id, task: filterTask.id, checked_at: Date.now(), options: [],
+      facts: [{ label: "What you need", text: "Obsolete filter", source: { url: "https://parts.example/filters" } }] })
+    expect(client.state.errands[filterTask.id]).toBeUndefined()
+    expect(client.state.errors["errand-parts"]).toBeUndefined()
+    expect(sent.filter((message) => message.type === "task.errand")).toEqual([request])
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 it("cancels an in-flight errand after a closed card's task is edited or deleted", () => {
   const { say, sent } = mountErrandCard()

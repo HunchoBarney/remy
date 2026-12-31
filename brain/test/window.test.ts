@@ -5213,6 +5213,52 @@ test("a task withdrawal stops an in-flight errand saving without another lookup"
   }
 });
 
+test("two Macs share a slow errand lookup and can reuse its verified answer", async (t) => {
+  const now = Date.parse("2026-12-31T18:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  let searches = 0;
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+  const url = "https://parts.example/filters";
+  const { say, sent, ws, instance, connect } = home({ KEYS: { fetch: async () => {
+    searches++;
+    started.resolve();
+    await release.promise;
+    return Response.json({ id: "slow-errand", object: "response", status: "completed", usage, output: [
+      { type: "web_search_call", id: "search", status: "completed", action: { type: "search", query: "filters", sources: [{ type: "url", url }] } },
+      { type: "message", id: "answer", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
+        text: JSON.stringify({ facts: [{ label: "What you need", text: "Compatible filter", url }], options: [], next: { kind: "none", form: "", url: "" } }) }] },
+    ] });
+  } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
+  const other = connect();
+  await say({ type: "hello", device: "mac", tools: [] });
+  await other.say({ type: "hello", device: "mac", tools: [] });
+  const task = { id: "mac:filters", title: "Buy a filter", notes: "Model A" };
+  const first = say({ type: "task.errand", id: "first", task });
+  let second: Promise<void> | undefined;
+  const answer = (frames: typeof sent, id: string) => frames.find((frame) => frame.type === "errand" && frame.id === id);
+  try {
+    assert.equal(await Promise.race([started.promise.then(() => "started"), first.then(() => "finished")]), "started");
+    t.mock.timers.tick(10_000);
+    second = other.say({ type: "task.errand", id: "second", task: { ...task } });
+    await instance.webSocketMessage(other.ws as never, JSON.stringify({ type: "task.errand.cancel", id: "unrelated", task: task.id }));
+    const requests = instance.errandsLooking.get(task.id)?.requests;
+    assert.equal(requests?.get(ws as never), "first");
+    assert.equal(requests?.get(other.ws as never), "second");
+    t.mock.timers.tick(10_000);
+    assert.equal(answer(sent, "first"), undefined);
+    assert.equal(answer(other.sent, "second"), undefined);
+  } finally {
+    release.resolve();
+    await Promise.all([first, second]);
+  }
+  assert.equal(answer(sent, "first")?.facts[0].text, "Compatible filter");
+  assert.equal(answer(other.sent, "second")?.facts[0].text, "Compatible filter");
+  await say({ type: "task.errand", id: "reopen", task: { ...task } });
+  assert.equal(answer(sent, "reopen")?.facts[0].text, "Compatible filter");
+  assert.equal(searches, 1);
+});
+
 test("an edited errand only reuses help for its current task details", async () => {
   const url = "https://parts.example/filters";
   const searches: number[] = [];

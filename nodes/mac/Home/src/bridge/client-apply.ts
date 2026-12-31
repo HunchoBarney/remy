@@ -59,6 +59,11 @@ function applyConnectionFrame(host: ClientHost, message: Extract<Inbound, { type
     if (target) errors[target] = "Lost the connection to Remy's servers. Try again when it reconnects."
     session.pending.delete(id)
   }
+  for (const [id, target] of session.pending) {
+    if (!target.startsWith("errand-")) continue
+    session.pending.delete(id)
+    errors[target] = "Lost the connection to Remy's servers. Try again when it reconnects."
+  }
   host.cancelReads("load-devices", "device-link", "hosted")
   host.release("hosted")
   client.phone.disconnected()
@@ -597,10 +602,12 @@ function applyAuxFrame(host: ClientHost, message: Inbound): boolean {
       return true
     }
     case "errand": {
-      if (!message.id || session.pending.get(message.id) !== `errand-${message.task}`) return true
+      const target = `errand-${message.task}`
+      if (!message.id || session.pending.get(message.id) !== target) return true
       session.pending.delete(message.id)
       const { type: _type, id: _id, task, ...found } = message
-      host.set({ errands: { ...s.errands, [task]: found } })
+      const { [target]: _cleared, ...errors } = s.errors
+      host.set({ errors, errands: { ...s.errands, [task]: found } })
       return true
     }
     case "hosted.settings": {
