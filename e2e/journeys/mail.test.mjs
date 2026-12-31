@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
+import { makeModel } from "../lib/model.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -127,17 +128,41 @@ test("Activity says what Remy did without internal ids", async () => {
   assert.doesNotMatch(await me.page.getByRole("main").innerText(), /thread id|[0-9a-f]{16}/)
 })
 
+const boardCallSubject = "Can you join the board call at 4 tomorrow to review the deck?"
+let boardCallId
+
+test("the scripted mail reader expects a reply to the board call", async () => {
+  const [, response] = await makeModel({ thinks: 0 }).respond({
+    text: { format: { name: "mail_intents" } },
+    input: JSON.stringify([{ n: 0, subject: boardCallSubject, can_reply: true }]),
+  })
+  const { emails } = JSON.parse(response.output[0].content[0].text)
+  assert.equal(emails[0].reply_expected, true)
+})
+
+async function seeBoardCall(timeout) {
+  const deadline = Date.now() + timeout
+  const saved = await me.page.waitForFunction(({ messageId, subject }) => {
+    const snapshot = JSON.parse(localStorage.getItem("remy.home.snapshot"))
+    const feed = snapshot?.feed
+    if (!(feed?.at >= performance.timeOrigin) || snapshot.key !== window.remyHomeKey || feed.partial.includes("gmail")) return false
+    return feed.items.find(item => item.app === "gmail" && item.id.endsWith(":" + messageId) && item.title === subject)?.id
+  }, { messageId: boardCallId, subject: boardCallSubject }, { timeout })
+  const row = me.page.locator(`[data-item="${await saved.jsonValue()}"]`)
+  await row.getByText(boardCallSubject, { exact: true }).waitFor({ timeout: Math.max(1, deadline - Date.now()) })
+}
+
 test("a new email shows up within a minute", async () => {
   await me.go("Inbox")
-  rig.services.deliver({ from: "Priya Shah <priya.shah@acme.co>", subject: "Can you join the board call at 4 tomorrow?", body: "Sam, can you join? I need a yes or no today.\n\nPriya" })
-  await me.sees(/board call at 4/, 60_000)
+  boardCallId = rig.services.deliver({ from: "Priya Shah <priya.shah@acme.co>", subject: boardCallSubject, body: "Sam, can you join? I need a yes or no today.\n\nPriya" }).messageId
+  await seeBoardCall(60_000)
 })
 
 test("a new email is there after quitting and opening Remy again", async () => {
   await rig.restart()
   await me.reopen()
   await me.go("Inbox")
-  await me.sees(/board call at 4/, 15_000)
+  await seeBoardCall(15_000)
 })
 
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))
