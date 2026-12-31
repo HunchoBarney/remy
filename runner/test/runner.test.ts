@@ -229,14 +229,14 @@ test("a change after a successful check does not verify a different staged tree"
   const { brain, remote, start } = await setUp(t);
   const commit = Workspaces.prototype.commit;
   t.mock.method(Workspaces.prototype, "commit", function (this: Workspaces, ...args: Parameters<typeof commit>) {
-    writeFileSync(join(this.tree(args[0]), "sum.js"), "exports.sum = (a, b) => a - b;\n");
+    writeFileSync(join(this.tree(args[0]), "sum.js"), "exports.sum = (a, b) => a * b;\n");
     return commit.apply(this, args);
   });
   start();
   await brain.command("run.start", spec("a", [fix], { checks: [suite] }));
   assert.deepEqual(await brain.ended("a"), { state: "failed", reason: "Checks are unverified for the final files." });
   assert.equal(brain.of("a").find(({ kind }) => kind === "check")!.data.code, 0);
-  assert.equal(git(remote, "show", "remy/a:sum.js"), "exports.sum = (a, b) => a - b;");
+  assert.equal(git(remote, "show", "remy/a:sum.js"), "exports.sum = (a, b) => a * b;");
 });
 
 test("a zero exit is unverified when Git cannot capture the input", async (t) => {
