@@ -426,7 +426,7 @@ export type Command =
   /** `text`, only with a yes: the words to send instead of the ones he was asked about. */
   | { type: "request.answer"; request: string; yes: boolean; text?: string }
   | { type: "request.answer"; request: string; answers: Record<string, string[]> }
-  | { type: "issue.create"; title: string; patch?: IssuePatch; key?: string }
+  | { type: "issue.create"; title: string; patch?: IssuePatch; key?: string; dueDay?: string | null }
   /** `was` is the words he started from: a change made to them meanwhile is never written over. */
   | { type: "issue.update"; issue: string; patch: IssuePatch; was?: Pick<IssuePatch, "title" | "body"> }
   /** `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
