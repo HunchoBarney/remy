@@ -1,7 +1,7 @@
 import type { FolderSpec } from "../../../../../runner/src/protocol.ts";
 import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer, Question } from "../harness/publish.ts";
-import type { Queued } from "../harness/state.ts";
+import type { Queued, Task } from "../harness/state.ts";
 import type { TurnMode, TurnOutcome } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
 import type { Pull } from "./journal.ts";
@@ -40,9 +40,31 @@ export interface Standing {
   /** The run whose words that its agent never read are dealt with in this task. */
   readonly carries?: string | undefined;
   readonly firstPinnedTurn?: string;
+  readonly unresolvedPin?: true;
+}
+
+export function pinStatus(task: Task): Pick<Standing, "firstPinnedTurn" | "unresolvedPin"> {
+  if (!task.pinned) return {};
+  return {
+    firstPinnedTurn: task.firstTurnId,
+    ...(task.sent?.some((one) => one.checkPin && !one.over && one.turnId === task.turnId) && { unresolvedPin: true as const }),
+  };
+}
+
+export function matchesRecovery(turnId: string, key: string): boolean {
+  return turnId === key || (turnId.startsWith(key + "-") && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(turnId.slice(key.length + 1)));
+}
+
+export interface BuilderInput {
+  readonly workspace: string;
+  readonly run: string;
+  readonly head: string | null;
+  readonly finalCommand: string;
+  readonly recoveryTurn: string;
 }
 
 export interface Message {
+  readonly recoveryTurn?: string;
   /** Names it once, also after a restart. */
   readonly commandId?: string;
   readonly text: string;
@@ -85,6 +107,7 @@ export interface Host {
   /** Ends everything the task does. True once nothing of it runs. */
   stop(threadId: string): Promise<boolean>;
   changes(threadId: string): Promise<Changes | undefined>;
+  combine?(folder: string, inputs: readonly BuilderInput[]): Promise<string>;
   checkout(threadId: string): Promise<{ folder: string; head: string | null } | undefined>;
   diff(threadId: string): Promise<string>;
   /** What there is to see of one thing its agent did, so far if that still goes on. Undefined when the engine doesn't have it. */

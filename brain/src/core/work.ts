@@ -12,7 +12,7 @@ import { Plans } from "./plans.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, isCallThread, isOpen, neverBegan, NEXT, recordingCall, REMY_AGENT } from "./states.ts";
 import { botProblem, requireRoute, retryFolder, retryPolicy, routeProblem, subscriptionWork } from "./subscription.ts";
 import { dropFolders, expectCoder, expectRepo, folderOn, moveFolders, noCoder, PERSONAL, placeFolder, projectPrefix } from "./project-settings.ts";
-import { planPlace, unavailable } from "./plan-checkout.ts";
+import { checkoutChanged, pairChanged, planPlace, unavailable } from "./plan-checkout.ts";
 
 export * from "./states.ts";
 export { firstLine };
@@ -336,7 +336,7 @@ export class Work {
     }
     const repo = settled ? thread.workspace!.repo : run.repo;
     const pin = settled ? undefined : thread.pin;
-    const blocked = thread.pin && unavailable(store, thread.pin, run.runner, thread.project);
+    const blocked = thread.pin && (unavailable(store, thread.pin, run.runner, thread.project) ?? pairChanged(store, thread, run));
     if (blocked) return void this.moveRun(run.id, "failed", { reason: blocked });
     const folder = reviewed?.folder ?? pin?.folder ?? folderOn(store, run.runner!, project, repo);
     if (run.retry && reviewed) {
@@ -355,13 +355,15 @@ export class Work {
     // What he asked for himself follows what he allows by now. What an agent asked for never gets more than that agent had.
     const access = this.mayWrite(thread, agent) && (run.access === "write" || !run.parent) ? "write" : "read";
     const files = this.files.of(run);
+    const partial = (!settled || reviewed?.piece) && thread.pin?.partial;
+    if (partial) store.append(thread.id, { type: "step", step: "partial:" + run.id, title: this.plans.partial(thread), state: "done" }, run.id);
     const context = [issue ? this.brief(issue) : "", this.plans.brief(thread)].filter(Boolean).join("\n\n");
     this.order(store.set("run", run, { sent: true, reason: undefined, access, planPlace: place }), {
       op: "start", thread: thread.id, title: run.title, text: this.files.words(run, store.body(run.id)), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access,
       project: project && { id: project.id, name: project.name, repos: repos! }, folder, repo: repo ?? null,
-      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: pin?.head ?? thread.base, issue: run.issue, ...(context ? { context } : {}), ...(files.length ? { files } : {}), parent: run.parent,
-      ...(pin && { pinned: true }), ...(place && { report_checkout: true }),
+      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.pin?.pair ? thread.workspace?.base : pin?.head ?? thread.base, issue: run.issue, ...(context ? { context } : {}), ...(files.length ? { files } : {}), parent: run.parent,
+      ...(pin && { pinned: true, pair: pin.pair }), ...(partial && { partial }), ...(place && { report_checkout: true }),
     });
   }
 
@@ -375,12 +377,8 @@ export class Work {
   outdated(run: Run, start: Extract<RunnerCommand, { op: "start" }>): boolean {
     const agent = this.store.need("agent", run.agent);
     const thread = this.store.need("thread", run.thread);
-    if (this.billing && !start.workspace && run.runner !== BRAIN_RUNNER) {
-      const project = thread.project ? this.store.get("project", thread.project) : undefined;
-      if (!start.folder || !this.store.need("runner", run.runner!).folders?.some(({ folder }) => folder === start.folder) ||
-          (thread.pin ? !start.pinned || start.folder !== thread.pin.folder || start.base !== thread.pin.head : start.folder !== folderOn(this.store, run.runner!, project, run.repo))) return true;
-    }
-    return start.agent.instructions !== agent.instructions || (start.access === "write" && !this.mayWrite(this.store.need("thread", run.thread), agent));
+    if (this.billing && checkoutChanged(this.store, thread, run, start)) return true;
+    return start.agent.instructions !== agent.instructions || (start.access === "write" && !this.mayWrite(thread, agent));
   }
 
   /** Stops a run whose start wasn't answered. Once its device says it has stopped, the same work is queued as a new run, so whether it may start is decided anew. If it did all of it before that, that's it. */

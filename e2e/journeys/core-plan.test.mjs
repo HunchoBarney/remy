@@ -11,6 +11,7 @@ const until = async (what, look) => { for (let tries = 0; tries < 200; tries++) 
 const codes = async () => {
   runner ??= new Runner(rig.mac)
   runner.pins = true
+  runner.planPairs = true
   rig.mac.runner = runner
   runner.write = (message) => rig.mac.write(message)
   rig.mac.setOnline(false)
@@ -97,5 +98,7 @@ test("what waits for failed work says so, and starts only on his press", async (
   await group(other, "In progress", 2)
   assert.deepEqual(runner.started.map((one) => one.title), ["Write the page", "Check the links", "Draw two icons", "Publish the page"])
   assert.equal(runner.started[3].base, "a".repeat(40))
+  assert.deepEqual(runner.started[3].partial, { run: runner.started[0].run, failed: runner.started[1].run })
+  assert.equal(runner.started[3].pair, undefined)
   assert.deepEqual([...me.errors, ...other.errors].filter((error) => !/WebSocket|ERR_/.test(error)), [])
 })

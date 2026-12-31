@@ -3,7 +3,7 @@ import { CommandId, MessageId, ThreadId, type OrchestrationV2ThreadProjection } 
 import { join } from "node:path";
 import type { Options } from "./args.ts";
 import type { Pull } from "./core/journal.ts";
-import type { Host } from "./core/host.ts";
+import { pinStatus, type Host } from "./core/host.ts";
 import { CoreRuns, taskName } from "./core/runs.ts";
 import { readStep } from "./core/reading.ts";
 import type { Diagnostics } from "./diagnostics.ts";
@@ -345,7 +345,7 @@ export class Adapter extends TurnEngine {
         const { threadId, branch, base, outcome, sent, carries } = task;
         return {
           ...{ threadId, branch, base, outcome, carries },
-          ...(task.pinned && { firstPinnedTurn: task.firstTurnId }),
+          ...pinStatus(task),
           active: this.activeByThread.has(threadId),
           queued: !this.plan.needsSignOut && !this.plan.needsSignIn && nextQueued(task) !== undefined,
           paused: task.turnId === undefined && !!task.queue?.length,
@@ -379,7 +379,7 @@ export class Adapter extends TurnEngine {
       },
       parked: (commandId) => harness.parked(commandId),
       park: (threadId, words, error) => this.parkMessages(harness, threadId, words, error),
-      next: async (threadId, { commandId, text, ...asked }, review, resumePiece) => {
+      next: async (threadId, { commandId, text, recoveryTurn, ...asked }, review, resumePiece) => {
         await harness.recover();
         return this.ask(threadId, async (task, still) => {
           if (this.activeByThread.has(threadId)) fail("busy", "A turn is already running on this thread.");
@@ -387,7 +387,7 @@ export class Adapter extends TurnEngine {
           confirm();
           // Swift shows nothing of a project he removed, so he couldn't see or stop it here.
           if (!this.offered.has(task.projectId)) fail("stale", "This task's project isn't open in Remy on this computer any more.");
-          return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true, confirm, retry: !!review && !text, resumePiece }));
+          return begun(await this.nextTurn(harness, task, { turnId: recoveryTurn ?? newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true, confirm, retry: !!review && !text, resumePiece }));
         });
       },
       steer: (threadId, commandId, text) =>
@@ -438,6 +438,7 @@ export class Adapter extends TurnEngine {
         return stopped === true;
       },
       changes: (threadId) => harness.changes(threadId),
+      combine: (folder, inputs) => harness.combine(folder, inputs),
       checkout: (threadId) => harness.checkout(threadId),
       diff: (threadId) => harness.wholeDiff(threadId),
       step: (threadId, id) => this.call((client) => readStep(client, threadId, id, (text) => this.diagnostics.hide(text)), "Remy couldn't read that on this computer."),
@@ -907,7 +908,8 @@ export class Adapter extends TurnEngine {
       if (settled.some((one) => one === undefined)) continue;
       const answers = settled.map((one) => {
         const { message, read, id } = one!;
-        const next = { turnId: newTurnId(), text: message.text, from: [...(message.from ?? []), message.turnId], ...(id === undefined ? {} : { messageId: id }) };
+        const turnId = this.core?.replayTurn(threadId, harness.state, message) ?? newTurnId();
+        const next = { turnId, text: message.text, from: [...(message.from ?? []), message.turnId], ...(id === undefined ? {} : { messageId: id }) };
         return { ...message, ...(read ? {} : { next }) };
       });
       const waits = harness.settle(threadId, answers, hold || this.plan.needsSignOut);
@@ -956,11 +958,12 @@ export class Adapter extends TurnEngine {
   }
 
   /** Makes a run T3 began by itself for a message the task's turn. The message stays noted until that turn ends. */
-  private takeOver(harness: Harness, threadId: string, { messageId, commandId }: Sent): () => void {
+  private takeOver(harness: Harness, threadId: string, message: Sent): () => void {
+    const { messageId, commandId } = message;
     const task = harness.task(threadId)!;
     // Otherwise T3 went on to another message of his, and what the lost turn was writing ends there.
     const same = [...this.turns.values()].some((one) => one.messageId === messageId);
-    const turn = this.newTurn(threadId, task.path, task.mode, undefined, messageId);
+    const turn = this.newTurn(threadId, task.path, task.mode, this.core?.replayTurn(threadId, harness.state, message), messageId);
     this.given.delete(messageId);
     harness.resumed(threadId, { turnId: turn.turnId, messageId, mode: task.mode, model: task.model, effort: task.effort }, commandId);
     this.activeByThread.set(threadId, turn);

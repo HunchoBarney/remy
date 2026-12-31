@@ -69,7 +69,10 @@ export interface Thread extends Row {
   /** What he had open when he started it, so "this" means that. */
   about?: About;
   workspace?: Workspace;
-  pin?: { project: string; runner: string; folder: string; repo?: string; head: string; refused?: true };
+  pin?: { project: string; runner: string; folder: string; repo?: string; refused?: true } & (
+    | { head: string; pair?: never; partial?: { run: string; failed: string } }
+    | { pair: PlanPair; head?: never; partial?: never }
+  );
   /** Where its runs execute, over its agent's own. */
   runner?: string;
   /** The branch a new workspace starts from; without it, the project's default. */
@@ -99,6 +102,8 @@ export interface About { kind: "mail" | "event" | "thread" | "issue" | "agent"; 
 
 /** A thread's own copy of a repo on a runner. Files, diffs and terminal output stay there and are fetched when viewed. */
 export interface Workspace { runner: string; id: string; repo?: string; branch?: string; base?: string }
+export interface PlanInput { run: string; head: string }
+export type PlanPair = [PlanInput, PlanInput];
 export interface FolderCheckout { workspace: string; folder: string; head: string | null }
 
 export type Effort = "low" | "medium" | "high";
@@ -122,6 +127,7 @@ export interface Run extends Row {
   planPlace?: { folder: string; workspace: string };
   checkout?: FolderCheckout;
   pin_refused?: true;
+  reportedFailure?: true;
   /** The run that started it, the top of that tree, and how deep it is (0 for one a person started). */
   parent?: string;
   root: string;
@@ -291,6 +297,7 @@ export interface Runner extends Row {
   /** The folders he chose there; `folder` is the runner's own id, never a path. */
   folders?: RunnerFolder[];
   pins?: true;
+  plan_pairs?: true;
   /** He may merge the pull requests of its tasks from Remy (`pull.merge`). */
   merges?: true;
   /** Its agents can be given files. */
@@ -606,6 +613,8 @@ export type RunnerCommand = { command: string; run: string } & (
       workspace?: Workspace;
       base?: string;
       pinned?: true;
+      pair?: PlanPair;
+      partial?: { run: string; failed: string };
       report_checkout?: true;
       /** Copy his uncommitted changes into a new workspace. The runner refuses when `base` isn't what he has checked out. */
       include_uncommitted?: true;
@@ -645,7 +654,7 @@ export type RunnerReport =
 /** Runner → brain. */
 export type RunnerInbound =
   /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `files`: it takes files and `forget`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; merges?: true; files?: true; codex?: Runner["codex"]; receipts?: true; queue_review?: true; queue_continues?: true; runs: { run: string; active: boolean; begun?: string }[] }
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; plan_pairs?: true; merges?: true; files?: true; codex?: Runner["codex"]; receipts?: true; queue_review?: true; queue_continues?: true; runs: { run: string; active: boolean; begun?: string; launched?: true; in_flight?: true | "checking" }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
   | { type: "runner.accept"; command: string; missed?: true; waiting?: string; error?: string }
   /**

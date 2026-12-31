@@ -32,6 +32,8 @@ export interface Said {
   readonly given?: true;
 }
 
+export const saidCommand = ({ key, queue }: Said) => `core:${key}${queue ? ":own" : ""}`;
+
 /** The question whether to publish what a run did. His yes is on disk before the Brain hears that it came, and is for `offer` alone. */
 export interface Asking {
   readonly state: "asked" | "yes";
@@ -145,6 +147,7 @@ export class Journal {
   readonly begun = new Map<string, { readonly seq: number; readonly title: string }>();
   /** The last thing the agent said. */
   words = "";
+  checkout: { workspace: string; folder: string; head: string | null } | undefined;
   private readonly folder: string;
 
   private committed: string | undefined;
@@ -270,6 +273,7 @@ export class Journal {
       this.begun.set(id, { seq, title: String(data.title) });
     }
     if (kind === "step" && data.of !== undefined) this.begun.delete(this.steps.get(Number(data.of))?.id ?? "");
+    if (kind === "state" && data.state === "done" && data.checkout) this.checkout = data.checkout as Journal["checkout"];
     if (kind === "text" && data.from !== "me") this.words = String(data.text);
     if (kind === "request") this.open.add(seq);
     if (kind === "answered") this.open.delete(Number(String(data.requestId).split(".").at(-1)));

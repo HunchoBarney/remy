@@ -1,13 +1,19 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { Sent, State } from "../harness/state.ts";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import { ProtocolError } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
 import { Brought, type SentFiles } from "./files.ts";
-import type { Changes, Host } from "./host.ts";
-import type { Journal } from "./journal.ts";
+import { matchesRecovery, type Changes, type Host } from "./host.ts";
+import { saidCommand, type Journal } from "./journal.ts";
 import { stepOf } from "./steps.ts";
 import { Writing } from "./writing.ts";
-import { HELPED, askedOf, waitsFor } from "./words.ts";
+import { CUT, HELPED, askedOf, waitsFor } from "./words.ts";
 
+/** T3 takes 120,000 characters in one message. */
+const MESSAGE_CHARS = 115_000;
 const COMMAND_CHARS = 4_000;
+const missing = "Both finished tasks and their commits must be available on this Mac.";
 
 export interface Found {
   readonly changes: Changes | undefined;
@@ -30,6 +36,8 @@ interface Context {
   readonly closing: () => boolean;
   readonly mayGo: (run: Run) => boolean;
 }
+
+export const ATTEMPTS = 5;
 
 export class Run {
   readonly journal: Journal;
@@ -55,6 +63,7 @@ export class Run {
   recheck?: boolean;
   /** Its turn ended, or its helper did, and nobody has looked how yet. */
   fresh = false;
+  inFlight: boolean | "checking" = false;
   held = false;
   review?: string | undefined;
   resumePiece?: string | undefined;
@@ -73,6 +82,90 @@ export class Run {
     this.work = journal.saved.merge?.work ?? journal.saved.spec?.workspace ?? journal.runId;
     this.writing = new Writing(journal, context.live, (work) => this.guard(work));
     this.brought = new Brought(context.files, journal.runId, this.work);
+  }
+
+  note(runs: ReadonlyMap<string, Run>, taken: number) {
+    const { spec, cut } = this.journal.saved;
+    const first = runs.get(this.work)?.journal.saved.spec;
+    const combined = first?.pair && first.base ? `The combined starting commit is ${first.base}.` : "";
+    const ahead = [combined, spec?.instructions && `How to work:\n${spec.instructions}`, spec?.context && `What this work is about:\n${spec.context}`].filter(Boolean).join("\n\n");
+    this.telling = ahead;
+    const before = [...runs.values()].filter((other) => other.work === this.work).findLast(({ journal }) => journal.saved.gave !== undefined)?.journal.saved.gave;
+    const room = MESSAGE_CHARS - taken - CUT.length;
+    const fits = ahead.length <= room ? ahead : `${ahead.slice(0, Math.max(0, room))}\n[The rest didn't fit.]`;
+    return [ahead !== "" && ahead !== before ? fits : "", cut ? CUT : ""].filter(Boolean).join("\n\n") || undefined;
+  }
+
+  recoveryTurn(attempt = this.journal.saved.attempts, last = this.journal.saved.said.findLast(({ given }) => given)) {
+    const { runId } = this.journal;
+    const identity = [runId, attempt, last && saidCommand(last)];
+    return "turn-" + createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  }
+
+  replayTurn(state: State, message: Sent) {
+    const { runId, saved } = this.journal;
+    if (!saved.spec?.reportCheckout || saved.stopping || message.over || !this.threadId) return;
+    const task = state.task(this.threadId);
+    const first = state.command("core:" + runId);
+    if (!task || task.commandId !== "core:" + this.work || !first || first.threadId !== this.threadId || first.revoked || typeof first.turnId !== "string") return;
+    const pending = new Map<string, Sent>();
+    for (const one of task.sent ?? []) if (one.commandId && !one.over) pending.set(one.commandId, one);
+    const last = saved.said.findLast((word) => word.given || pending.has(saidCommand(word)));
+    const receipt = last ? state.command(saidCommand(last)) : first;
+    const lineage = [message.turnId, ...(message.from ?? [])];
+    if (!receipt) {
+      const joined = last && pending.get(saidCommand(last));
+      const key = message.commandId;
+      const own = key && pending.get(key)?.messageId === message.messageId && saved.said.some((word) => saidCommand(word) === key);
+      if (!joined || (!lineage.includes(joined.turnId) && !own)) return;
+    } else if (receipt.revoked || receipt.threadId !== this.threadId || typeof receipt.turnId !== "string") {
+      return;
+    } else if (!lineage.includes(receipt.turnId)) {
+      let continuation = false;
+      for (let attempt = 0; attempt <= Math.min(saved.attempts, ATTEMPTS); attempt++) {
+        const key = this.recoveryTurn(attempt, last);
+        if (lineage.some((turn) => matchesRecovery(turn, key))) {
+          continuation = true;
+          break;
+        }
+      }
+      if (!continuation) return;
+    }
+    return this.recoveryTurn(saved.attempts, last) + "-" + randomUUID();
+  }
+
+  builders(runs: ReadonlyMap<string, Run>) {
+    const spec = this.journal.saved.spec!;
+    const { pair, partial, folder, base } = spec;
+    const sources = partial && base && !pair ? [{ run: partial.run, head: base }, { run: partial.failed, head: null }] : pair;
+    if (!spec.pinned || !folder || sources?.length !== 2 || spec.workspace || spec.includeUncommitted)
+      throw new ProtocolError("stale", missing, { pinRefused: true });
+    const inputs = sources.map(({ run, head }) => {
+      const source = runs.get(run);
+      const receipt = source?.journal.checkout;
+      const saved = source?.journal.saved;
+      const first = source && runs.get(source.work)?.journal.saved.spec;
+      const last = saved?.said.at(-1);
+      if (!source || !first || !saved?.spec?.reportCheckout || saved.stopping || !saved.started ||
+          saved.spec.runId !== run || (last && !last.given) || first.thread !== saved.spec.thread || first.folder !== folder ||
+          [...runs.values()].some((other) => other.work === source.work && !other.journal.saved.merge && !other.journal.ended) ||
+          (head === null ? saved.state !== "failed" : saved.state !== "done" || receipt?.workspace !== source.work ||
+            receipt.folder !== folder || !receipt.head || receipt.head !== head))
+        throw new ProtocolError("stale", missing, { pinRefused: true });
+      return { run, head, workspace: source.work, finalCommand: last ? saidCommand(last) : "core:" + run, recoveryTurn: source.recoveryTurn() };
+    });
+    return { folder, inputs };
+  }
+
+  async integrated(runs: ReadonlyMap<string, Run>): Promise<string> {
+    const { host } = this.context;
+    const { folder, inputs } = this.builders(runs);
+    if (!host.combine || !this.journal.saved.spec?.pair || this.journal.saved.spec.partial) throw new ProtocolError("stale", missing, { pinRefused: true });
+    try {
+      return await host.combine(folder, inputs);
+    } catch (error) {
+      throw new ProtocolError("stale", error instanceof ProtocolError ? error.message : missing, { pinRefused: true });
+    }
   }
 
   /** The agent has read what it was told. What it still says while this helper closes doesn't mean that it got to its end, unless its turn is `over`. */

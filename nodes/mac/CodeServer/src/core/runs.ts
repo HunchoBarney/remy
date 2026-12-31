@@ -1,20 +1,18 @@
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { RunnerError, checkFiles, type Command, type Folder, type FolderSpec } from "../../../../../runner/src/protocol.ts";
 import type { MergeOffer } from "../harness/merge.ts";
-import { messageTexts, newTurnId } from "../harness/state.ts";
+import { messageTexts, newTurnId, type Sent, type State } from "../harness/state.ts";
 import { ProtocolError } from "../protocol.ts";
 import { Diffs } from "./diffs.ts";
 import type { Begun, Host, Standing } from "./host.ts";
 import { planRefusal, type CodexRoute } from "../plan.ts";
-import { Journal, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
+import { Journal, saidCommand, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
 import { StaleJournal } from "./journalWrite.ts";
 import { readAll, readOne } from "./printed.ts";
-import { Run, messageOf, type Found } from "./run.ts";
+import { ATTEMPTS, Run, messageOf, type Found } from "./run.ts";
 import { RunLink } from "./runLink.ts";
-import { CLOSED, CUT, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, failedOf } from "./words.ts";
+import { CLOSED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, failedOf } from "./words.ts";
 
-/** How often a run goes on by itself after it was cut off. */
-const ATTEMPTS = 5;
 /** How often what waits may fail to begin. */
 const STUCK = 3;
 /** How often it is tried to publish something while GitHub's answers get lost, and how long that waits in between. */
@@ -23,8 +21,6 @@ const RETRY_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
 /** How long a new helper takes at most to answer the Stop that it hears before anything else. */
 const STOP_FIRST_MS = 10_000;
-/** T3 takes 120,000 characters in one message. */
-const MESSAGE_CHARS = 115_000;
 const GO_ON = "Go on.";
 const HELD = "Messages are waiting. Check your ChatGPT plan and model, then retry or discard the messages on this Mac.";
 
@@ -230,7 +226,7 @@ export class CoreRuns {
     });
     this.runs.set(runId, run);
     this.link.sent.set(runId, saved.seen);
-    if (!journal.ended) this.look(run);
+    if (!journal.ended) run.inFlight = this.look(run)?.unresolvedPin && saved.started && !saved.stopping ? "checking" : false;
     else if (journal.live) {
       if (saved.state === "done") run.held = this.look(run)?.held === true;
       if (saved.state === "failed") run.held = this.look(run)?.paused === true;
@@ -387,7 +383,7 @@ export class CoreRuns {
       const paused = error instanceof ProtocolError && error.extra.reason === "heldQueue";
       const first: Said[] = !started && spec.workspace && !paused && (spec.prompt || spec.files?.length) ? [{ key: journal.runId, text: spec.prompt, ...(spec.files && { files: spec.files }) }] : [];
       for (const word of [...first, ...said]) {
-        const commandId = nameOf(word.queue ? word.key + ":own" : word.key);
+        const commandId = saidCommand(word);
         if (word.given || this.host.had(commandId)) continue;
         const text = await run.brought.whole(word.key, word);
         if (!this.mayGo(run)) return;
@@ -443,8 +439,15 @@ export class CoreRuns {
         else if (!spec.workspace || at) {
           const prompt = await run.brought.whole(journal.runId, { text: spec.prompt, files: spec.files });
           if (prompt === undefined) continue;
-          if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: prompt, ...choice }, spec, this.link.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
-          else {
+          if (!spec.workspace) {
+            if (spec.pair && !spec.base) {
+              const base = await run.integrated(this.runs);
+              if (!this.mayGo(run)) return;
+              journal.save({ spec: { ...spec, base } });
+            }
+            if (!this.mayGo(run)) return;
+            begin(started, await this.host.begin({ commandId, text: prompt, ...choice }, journal.saved.spec!, this.link.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
+          } else {
             const reviewing = run.review !== undefined || (!spec.prompt && !spec.files?.length);
             const reviewed = (firstWaiting: boolean) => {
               if (!this.mayGo(run)) return;
@@ -492,7 +495,7 @@ export class CoreRuns {
           continue;
         }
         if (journal.saved.cut) {
-          begin(() => {}, await this.host.next(at.threadId, { text: GO_ON, ...choice }));
+          begin(() => {}, await this.host.next(at.threadId, { text: GO_ON, ...choice, ...(spec.reportCheckout && { recoveryTurn: run.recoveryTurn() }) }));
           continue;
         }
         if (at.outcome === "stopped") return this.end(run, "stopped");
@@ -502,7 +505,7 @@ export class CoreRuns {
       if (word) {
         this.withdraw(run);
         if (saved.publish) journal.save({ publish: undefined });
-        const commandId = nameOf(word.queue ? `${word.key}:own` : word.key);
+        const commandId = saidCommand(word);
         const given = () => this.mark(run, word, { given: true });
         if (this.host.had(commandId)) {
           given();
@@ -1076,9 +1079,19 @@ export class CoreRuns {
     run.journal.add("state", { state: "queued" });
   }
 
+  replayTurn(threadId: string, state: State, message: Sent) {
+    return this.at(threadId)?.replayTurn(state, message);
+  }
+
+  dispatching(threadId: string, pending: boolean) {
+    const run = this.at(threadId);
+    if (run) run.inFlight = pending;
+  }
+
   /** The engine has its message, so the place it works in is settled. `same` when that is the message of a turn that lost the engine. */
   launched(threadId: string, same = false) {
     const run = this.at(threadId);
+    if (run) run.inFlight = false;
     const at = run && this.look(run);
     if (!run || !at) return;
     run.guard(() => {
@@ -1086,6 +1099,10 @@ export class CoreRuns {
       if (!same) run.writing.keep();
       if (run.journal.saved.state !== "queued") return this.link.report(run);
       this.place(run, at);
+      const first = this.runs.get(run.work)?.journal.saved.spec;
+      if (first?.pair && first.base === at.base && (run.work === run.journal.runId || run.resumePiece)) {
+        run.journal.add("step", { title: `Started at ${at.base} from ${first.pair.map(({ head }) => head).join(" and ")}` });
+      }
       run.journal.add("state", { state: "running" });
       this.link.report(run);
     });
@@ -1093,15 +1110,12 @@ export class CoreRuns {
 
   /** What the agent should know ahead of a message with this many characters. */
   note(threadId: string, taken: number): string | undefined {
-    const run = this.at(threadId);
-    if (!run) return undefined;
-    const { spec, cut } = run.journal.saved;
-    const ahead = [spec?.instructions && `How to work:\n${spec.instructions}`, spec?.context && `What this work is about:\n${spec.context}`].filter(Boolean).join("\n\n");
-    run.telling = ahead;
-    const before = [...this.runs.values()].filter((other) => other.work === run.work).findLast(({ journal }) => journal.saved.gave !== undefined)?.journal.saved.gave;
-    const room = MESSAGE_CHARS - taken - CUT.length;
-    const fits = ahead.length <= room ? ahead : `${ahead.slice(0, Math.max(0, room))}\n[The rest didn't fit.]`;
-    return [ahead !== "" && ahead !== before ? fits : "", cut ? CUT : ""].filter(Boolean).join("\n\n") || undefined;
+    return this.at(threadId)?.note(this.runs, taken);
+  }
+
+  builders(commandId: string | undefined) {
+    const first = commandId?.startsWith("core:") && this.runs.get(commandId.slice(5));
+    if (first && (first.journal.saved.spec?.pair || first.journal.saved.spec?.partial)) return first.builders(this.runs);
   }
 
   helped(taskId: string, params: Record<string, unknown>) {
