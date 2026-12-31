@@ -4,13 +4,15 @@ import { type Device, KIND, type Kind } from "../devices.ts";
 import {
   ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAILY_MINUTES, type Day, dayRefusal, iceServers, JOIN_MS,
   type Pairings, revokeTurn, screenEnds, type ScreenOps, type Session, SESSION_MS, SIGNALS_PER_SESSION, thisDay,
-  VIEWERS_PER_SOURCE,
+  type Size, VIEWERS_PER_SOURCE,
 } from "../screens.ts";
 import { untrusted } from "../untrusted.ts";
 import { NODES_SEEN, SCREEN_DAY, SCREEN_PAIRS, SCREEN_TURN } from "./constants.ts";
 import { attached, deviceId } from "./helpers.ts";
 import type { Env } from "./env.ts";
 import type { ScreenMessage, ScreenRecord } from "./types.ts";
+
+const RESIZE_MS = 3_000;
 
 interface ScreensHost {
   readonly homeCtx: DurableObjectState;
@@ -78,6 +80,7 @@ export function endScreenSession(host: ScreensHost, session: Session, reason: st
   if (!host.screenSessions.delete(session.id)) return;
   session.receiptJoin?.finish(false);
   session.receiptJoin = undefined;
+  session.tvLayout?.finish?.();
   session.answer?.(false);
   for (const timer of session.timers) clearTimeout(timer);
   const minutes = (Date.now() - session.started) / 60_000;
@@ -265,6 +268,10 @@ async function startScreenShow(
   }
 }
 
+function layoutName(size: Size): string {
+  return size === "small" ? "in a corner" : "full screen";
+}
+
 export function buildScreenOps(host: ScreensHost, ws: WebSocket, me: Device, text: string, turn: Turn, receiptRun: boolean): ScreenOps {
   const tvCall = async (session: Session, action: string) => {
     if (session.viewer.kind !== "tv" || !session.launcher || session.launcher !== attached(ws).conn || !attached(ws).tv) return;
@@ -276,10 +283,52 @@ export function buildScreenOps(host: ScreensHost, ws: WebSocket, me: Device, tex
       const session = screenFor(host, attached(ws).conn, named);
       if (typeof session === "string") return session;
       if (turn.canDispatch?.() === false) return "He stopped the request.";
+      if (size && session.viewer.kind === "tv") {
+        const viewer = host.socketOf(session.viewer.conn);
+        const unknown = "I couldn't confirm the size on his TV.";
+        if (turn.abort.signal.aborted) return "He stopped the request.";
+        if (session.state !== "live" || !viewer || viewer.readyState >= 2) {
+          session.appliedSize = undefined;
+          session.tvLayout?.finish?.();
+          return "The TV receiver isn't connected, so I couldn't resize it.";
+        }
+        session.tvLayout?.finish?.();
+        session.appliedSize = undefined;
+        const pending: NonNullable<Session["tvLayout"]> = { id: crypto.randomUUID() };
+        let sent = false;
+        const result = new Promise<Size | undefined>((resolve) => {
+          const deadline = Date.now() + RESIZE_MS;
+          const abort = () => finish();
+          const timer = setTimeout(abort, RESIZE_MS);
+          const finish = (applied?: Size) => {
+            clearTimeout(timer);
+            turn.abort.signal.removeEventListener("abort", abort);
+            pending.finish = undefined;
+            const confirmed = Date.now() < deadline ? applied : undefined;
+            session.appliedSize = confirmed;
+            resolve(confirmed);
+          };
+          pending.finish = finish;
+          session.tvLayout = pending;
+          turn.abort.signal.addEventListener("abort", abort, { once: true });
+          try {
+            viewer.send(JSON.stringify({ type: "screen.layout", session: session.id, size, layout_id: pending.id,
+              ...(session.corner ? { corner: session.corner } : {}) }));
+          } catch {
+            finish();
+            return;
+          }
+          session.size = size;
+          sent = true;
+        });
+        const [current] = await Promise.all([result, sent ? tvCall(session, size).catch(() => {}) : undefined]);
+        if (!current || session.tvLayout !== pending || !host.screenSessions.has(session.id)) return unknown;
+        if (current !== size) return `His TV didn't change to that size. It reported ${layoutName(current)}.`;
+        return current === "small" ? "Made it smaller on his TV." : "Made it full screen on his TV.";
+      }
       if (size) session.size = size;
       if (corner) session.corner = corner;
       host.socketOf(session.viewer.conn)?.send(JSON.stringify({ type: "screen.layout", session: session.id, size: session.size, ...(session.corner ? { corner: session.corner } : {}) }));
-      if (size) await tvCall(session, size);
       const on = KIND[session.viewer.kind].label;
       return size === "small" ? `Made it smaller on his ${on}.` : size === "full" ? `Made it full screen on his ${on}.` : `Asked his ${on} to move it to the ${corner!.replace("_", " ")}.`;
     },
@@ -293,8 +342,11 @@ export function buildScreenOps(host: ScreensHost, ws: WebSocket, me: Device, tex
     },
     status: () => {
       const all = [...host.screenSessions.values()];
-      return all.length ? all.map((session) => `His ${KIND[session.source.kind].label} on his ${KIND[session.viewer.kind].label}, ${session.size === "small" ? "in a corner" : "full screen"} (${session.id}).`).join(" ")
-        : "Nothing is showing right now.";
+      return all.length ? all.map((session) => {
+        const layout = session.viewer.kind !== "tv" ? layoutName(session.size)
+          : session.appliedSize ? `last confirmed ${layoutName(session.appliedSize)}` : "size unconfirmed";
+        return `His ${KIND[session.source.kind].label} on his ${KIND[session.viewer.kind].label}, ${layout} (${session.id}).`;
+      }).join(" ") : "Nothing is showing right now.";
     },
   };
 }
@@ -381,6 +433,14 @@ export async function handleScreenMessage(host: ScreensHost, ws: WebSocket, mess
       if (!session || !me.conn || (session.source.conn !== me.conn && session.viewer.conn !== me.conn)) return;
       const reason = typeof message.reason === "string" && /^[a-z_]{1,32}$/.test(message.reason) ? message.reason : "ended";
       if (message.state === "ended") return endScreenSession(host, session, reason);
+      if (session.state === "live" && session.viewer.kind === "tv" && session.viewer.conn === me.conn && me.keyed === true
+          && (message.state === "small" || message.state === "full")) {
+        if (session.tvLayout) {
+          if (message.layout_id === session.tvLayout.id) session.tvLayout.finish?.(message.state);
+        } else if (message.layout_id === undefined) {
+          session.appliedSize = message.state;
+        }
+      }
       console.log(JSON.stringify({ event: "screen_state", session: session.id.slice(0, 8), state: /^[a-z_]{1,16}$/.test(String(message.state)) ? message.state : "other" }));
       return;
     }

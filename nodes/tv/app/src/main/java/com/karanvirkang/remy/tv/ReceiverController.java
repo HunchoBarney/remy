@@ -235,6 +235,9 @@ final class ReceiverController {
     private void updateLayout() {
         if (!rendering || session == null || !active(session.id())) return;
         ui.applyLayout(layout);
+        String current = ui.appliedLayout();
+        String id = layout.takeResult(current);
+        if (id != null) send("screen.state", "session", session.id(), "state", current, "layout_id", id);
     }
 
     private void open(Link current, boolean retried) {
@@ -356,7 +359,8 @@ final class ReceiverController {
             case "screen.signal" -> signal(frame, id);
             case "screen.layout" -> {
                 if (!active(id)) return;
-                layout.fromBrain(NodeApi.string(frame, "size"));
+                String request = NodeApi.string(frame, "layout_id");
+                layout.fromBrain(NodeApi.string(frame, "size"), Proofs.sessionId(request) ? request : null);
                 updateLayout();
             }
             case "screen.ended" -> end("ended", false, true);

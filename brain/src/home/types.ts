@@ -276,7 +276,7 @@ export type ScreenMessage =
   | { type: "screen.join"; session: string }
   | { type: "screen.answer"; session: string; yes: boolean }
   | { type: "screen.signal"; session: string; sdp?: unknown; candidate?: unknown; proof?: unknown }
-  | { type: "screen.state"; session: string; state: string; reason?: string }
+  | { type: "screen.state"; session: string; state: string; reason?: string; layout_id?: string }
   | { type: "screen.stop"; session?: string };
 
 /** An answer to an invite, pressed in the calendar. */

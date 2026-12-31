@@ -305,12 +305,15 @@ test("no screen starts without his words, a pairing, the viewer's pinned key, a 
   }
 });
 
-test("his Mac on his TV: the Mac launches the receiver, only the paired TV may join, and smaller and close reach the TV and the Mac", async () => {
+test("his Mac on his TV: the Mac launches the receiver, only the paired TV may join, and delivery alone doesn't confirm a smaller layout", async () => {
   const { tell, settled, connect, bodies } = home((body) => {
     const seen = outputs(body);
     const said = JSON.stringify((body.input as any[]).filter((item) => item.role === "user").at(-1));
     if (said.includes("close it")) return seen.has("c3") ? [say("Closed.")] : [call("c3", "screens", { action: "close" })];
-    if (said.includes("make it smaller")) return seen.has("c2") ? [say("Smaller.")] : [call("c2", "screens", { action: "resize", size: "small" })];
+    if (said.includes("make it smaller")) {
+      const report = seen.get("c2");
+      return typeof report === "string" ? [say(report)] : [call("c2", "screens", { action: "resize", size: "small" })];
+    }
     return seen.has("c1") ? [say("Opening.")] : [call("c1", "screens", { action: "show", on: "tv" })];
   });
   const mac = await connect("a1", { ...MAC, tv: true }, 1);
@@ -345,16 +348,80 @@ test("his Mac on his TV: the Mac launches the receiver, only the paired TV may j
   assert.equal(of(back, "screen.view")[0].session, session);
   assert.equal(of(mac, "screen.start")[0].session, session);
 
+  const send = back.send;
+  back.send = (message: string) => {
+    send(message);
+    const parsed = JSON.parse(message);
+    if (parsed.type === "screen.layout") {
+      queueMicrotask(() => tell(back, { type: "screen.state", session, state: "full", layout_id: parsed.layout_id }));
+    }
+  };
   await tell(mac, { type: "request", id: "r2", text: "make it smaller" });
   await settled();
   assert.deepEqual(of(back, "screen.layout").map((message) => message.size), ["small"]);
   assert.deepEqual(tvCalls.map((args) => args.action), ["launch", "small"]);
+  assert.equal(outputs(bodies.at(-1)).get("c2"), "His TV didn't change to that size. It reported full screen.");
 
   await tell(mac, { type: "request", id: "r3", text: "close it" });
   await settled();
   assert.deepEqual(tvCalls.map((args) => args.action), ["launch", "small", "close"]);
   assert.deepEqual(of(back, "screen.ended").map((message) => message.reason), ["closed"]);
 });
+test("TV resize accepts only timely applied state for the current request from its live viewer", async (t) => {
+  const { instance, connect } = home(() => []);
+  const mac = await connect("a1", { ...MAC, tv: true }, 1);
+  const tv = await connect("d4", { device: { kind: "tv", name: "TV", remote: true }, screens: { view: true } }, 2);
+  const session = "synthetic-tv-session";
+  let hints = 0;
+  const turn = { abort: new AbortController(), call: async () => { hints++; return { ok: true }; } };
+  const ops = instance.screenOps(mac as never, { kind: "mac" } as never, "resize", turn as never, false);
+  const active = {
+    id: session, size: "full", state: "live", started: Date.now(), expires: Date.now() + 60_000, signals: 0, timers: [], turn: [],
+    source: { node: node("a1"), conn: "a1", kind: "mac", name: "Mac", key: KEY("a1") },
+    viewer: { node: node("d4"), conn: "d4", kind: "tv", name: "TV", key: KEY("d4") }, launcher: "a1",
+  } as const;
+  instance.screenSessions.set(session, { ...active, source: { ...active.source }, viewer: { ...active.viewer }, timers: [], turn: [] });
+  const observe = (ws: Socket, state: string, layout_id?: string) =>
+    instance.screen(ws as never, { type: "screen.state", session, state, layout_id });
+  const last = () => of(tv, "screen.layout").at(-1)?.layout_id;
+
+  assert.match(ops.status(), /size unconfirmed/);
+  await observe(tv, "full");
+  assert.match(ops.status(), /last confirmed full screen/);
+
+  const first = ops.layout({ size: "full" });
+  const older = last();
+  const second = ops.layout({ size: "small" });
+  const current = last();
+  assert.equal(typeof current, "string");
+  assert.notEqual(current, older);
+  assert.match(await first, /couldn't confirm/);
+  await observe(tv, "full", older);
+  await observe(tv, "small");
+  await observe(mac, "small", current);
+  assert.match(ops.status(), /size unconfirmed/);
+  await observe(tv, "small", current);
+  assert.equal(await second, "Made it smaller on his TV.");
+  await observe(tv, "full", older);
+  await observe(tv, "full", current);
+  assert.match(ops.status(), /last confirmed in a corner/);
+
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const missing = ops.layout({ size: "full" });
+  const late = last();
+  t.mock.timers.tick(3_000);
+  assert.match(await missing, /couldn't confirm/);
+  await observe(tv, "full", late);
+  assert.match(ops.status(), /size unconfirmed/);
+  t.mock.timers.reset();
+
+  tv.closed.push(1000);
+  assert.match(await ops.layout({ size: "small" }), /receiver isn't connected/);
+  assert.match(ops.status(), /size unconfirmed/);
+  assert.equal(of(tv, "screen.layout").length, 3);
+  assert.equal(hints, 3);
+});
+
 test("a sign-out the brain makes ends the session and revokes its TURN credentials at once, and a socket without a device key outside the session can't stop it or unpair", async () => {
   const user = "cd".repeat(24);
   const asked: string[] = [];

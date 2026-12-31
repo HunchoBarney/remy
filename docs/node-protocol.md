@@ -295,7 +295,7 @@ One device's screen, live on another, view-only: "Hey Remy, pull up my Mac on my
   - Every other field is dropped. The limits are 16,000 characters of SDP, 1,000 per candidate and 400 messages a session.
   - `proof` is the sender's possession-key signature over its DTLS fingerprint and the session, which the other end checks against the key it pinned.
   - Both ends are re-admitted with jarvis-keys before each relayed message. A message from any other socket is dropped.
-- **Size.** `screen.layout {session, size: "full" | "small", corner?}` goes to the viewer, which answers with `screen.state {session, state}`.
+- **Size.** `screen.layout {session, size: "full" | "small", corner?, layout_id?}` goes to the viewer. For a TV resize, Brain sends a unique `layout_id` and waits for the paired viewer's `screen.state {session, state, layout_id}`. The receiver reports the observed `full` or `small`, even when a resize is refused and the old layout remains. A report without the matching ID (including from older receivers), or one received after the wait expires, doesn't confirm a resize.
 - **Ending.** A session ends on:
   - `screen.stop {session?}` from a device in the session, or from any keyed device naming the session (with no session: every session that device is in). Stop skips the rate limit and the queue other screen messages wait in, so it always lands. Or `screen.state {state: "ended", reason}` from either end;
   - either end disconnecting, being signed out, unpaired or having its device key reset, including a session a restart lost from memory;

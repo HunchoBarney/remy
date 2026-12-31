@@ -179,6 +179,46 @@ public class ProtocolTest {
         assertFalse(current.mediaStarted(SESSION, 5000, deadline));
     }
 
+    @Test public void resizeReportsTheObservedModeAfterRefusalOrTransition() {
+        LayoutHints layout = new LayoutHints();
+        layout.fromBrain("small", "declined");
+        assertNull(layout.takeResult("full"));
+        assertTrue(layout.trySmall(true, false));
+        assertNull(layout.takeResult("full"));
+        layout.smallRequestResult(false);
+        assertEquals("declined", layout.takeResult("full"));
+        assertNull(layout.takeResult("full"));
+
+        layout.fromBrain("small", "retry");
+        assertTrue(layout.trySmall(true, false));
+        layout.smallRequestResult(true);
+        assertNull(layout.takeResult("small"));
+        layout.modeChanged();
+        assertEquals("retry", layout.takeResult("small"));
+    }
+
+    @Test public void aNewResizeWaitsForAnOppositeTransitionInsteadOfConfirmingTheOldMode() {
+        LayoutHints layout = new LayoutHints();
+        layout.fromBrain("small", "enter");
+        assertTrue(layout.trySmall(true, false));
+        layout.smallRequestResult(true);
+
+        layout.fromBrain("full", "leave");
+        assertNull(layout.takeResult("full"));
+        layout.modeChanged();
+        assertTrue(layout.takeFullTransition(true));
+
+        layout.fromBrain("small", "stay-small");
+        assertFalse(layout.trySmall(true, true));
+        assertNull(layout.takeResult("small"));
+        layout.modeChanged();
+        assertNull(layout.takeResult("full"));
+        assertTrue(layout.trySmall(true, false));
+        layout.smallRequestResult(true);
+        layout.modeChanged();
+        assertEquals("stay-small", layout.takeResult("small"));
+    }
+
     @Test public void adbNeverSetsTheDesiredLayoutOrAppliesClose() {
         LayoutHints layout = new LayoutHints();
         assertFalse(layout.matchesHint("small"));
