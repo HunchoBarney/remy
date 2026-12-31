@@ -86,7 +86,7 @@ export interface MailServices {
   readonly cleanupEstimates: Map<string, Promise<{ total: number; month: number; } | undefined>>;
   memoryFor(home: string | undefined): Memory;
   placeForWindow(ws?: WebSocket): Promise<Place | undefined>;
-  apps(home: string | undefined, metered?: boolean, canDispatch?: (read?: boolean) => boolean, send?: SendApproval): Promise<ComposioApps | undefined>;
+  apps(home: string | undefined, metered?: boolean, canDispatch?: (read?: boolean) => boolean, send?: SendApproval, verifyDispatch?: (signal?: AbortSignal) => Promise<boolean>): Promise<ComposioApps | undefined>;
   repeats: Promise<unknown>;
   pushApps(home: string | undefined, signin?: SignIn): Promise<void>;
   connectScanCapable(node: Partial<Attachment>): boolean;

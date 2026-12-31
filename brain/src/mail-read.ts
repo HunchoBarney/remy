@@ -1017,6 +1017,27 @@ export async function mailAccount(run: MailRun, key: string, signal?: AbortSigna
   return { key, ...result, ...me };
 }
 
+export const REVIEW_SENDER = "Check the sending address and review the email again before sending.";
+
+export async function confirmedSender(run: MailRun, signal?: AbortSignal) {
+  const [sendAs, profile] = await Promise.all([
+    run("GMAIL_LIST_SEND_AS", {}, signal) as Promise<Raw>,
+    run("GMAIL_GET_PROFILE", {}, signal) as Promise<Raw>,
+  ]);
+  const rows = sendAs?.sendAs ?? sendAs?.send_as;
+  const primary = text(profile?.emailAddress ?? profile?.email_address).trim();
+  if (!EMAIL.test(primary) || !Array.isArray(rows) || !rows.every(isGmailRow)) throw new Refusal(REVIEW_SENDER);
+  if (rows.some((one) => (one.isDefault !== undefined && typeof one.isDefault !== "boolean")
+    || (one.isPrimary !== undefined && typeof one.isPrimary !== "boolean")
+    || (one.isPrimary && one.sendAsEmail !== primary))) throw new Refusal(REVIEW_SENDER);
+  const defaults = rows.filter((one) => one.isDefault === true);
+  const sender = defaults.length === 1 ? defaults[0]
+    : rows.length === 1 && rows[0].isPrimary === true && rows[0].isDefault === undefined ? rows[0] : undefined;
+  const address = text(sender?.sendAsEmail).trim();
+  if (!EMAIL.test(address) || (sender?.verificationStatus !== undefined && sender.verificationStatus !== "accepted")) throw new Refusal(REVIEW_SENDER);
+  return { address, primary, signature: htmlText(text(sender?.signature)).slice(0, 2000) };
+}
+
 /** Who mail sent from this mailbox comes from. */
 export async function mailSender(run: MailRun, signal?: AbortSignal, draft = false, labels = false): Promise<Pick<MailAccount, "address" | "name" | "signature" | "labelsFor"> & { primary?: string }> {
   const failed = (error: unknown) => { if (draft) throw error; return undefined; };

@@ -24,7 +24,7 @@ interface AppHost extends Pick<MailServices,
  * The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window.
  * Its calls are metered unless `metered` is false, which only a disconnect uses, so a capped home can still revoke an app.
  */
-export async function apps(host: AppHost, home: string | undefined, metered = true, canDispatch?: (read?: boolean) => boolean, send?: SendApproval): Promise<ComposioApps | undefined> {
+export async function apps(host: AppHost, home: string | undefined, metered = true, canDispatch?: (read?: boolean) => boolean, send?: SendApproval, verifyDispatch?: (signal?: AbortSignal) => Promise<boolean>): Promise<ComposioApps | undefined> {
   if (!host.homeEnv.COMPOSIO_API_KEY || !home) return undefined;
   let key = await host.homeCtx.storage.get<string>("appsKey");
   if (!key) await host.homeCtx.storage.put("appsKey", (key = crypto.randomUUID()));
@@ -41,7 +41,7 @@ export async function apps(host: AppHost, home: string | undefined, metered = tr
     working: (accounts) => host.recorded((record) => record.connected(accounts)),
     removed: ({ app, id }) => host.recorded((record) => record.forgetAccount(app, id)),
     drafted: (action, data) => draftedInChat(host.feed, action, data),
-  }, metered ? host.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
+  }, metered ? host.metered("composio", home, canDispatch, false, verifyDispatch, send) : undefined, callback);
   const github = host.gitHub(home);
   return github ? withGitHub(apps, github, gitHubGuard(canDispatch, send)) : apps;
 }

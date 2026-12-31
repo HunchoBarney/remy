@@ -9,7 +9,7 @@ import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { editLabel } from "./mail-labels.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, editingDraft, gmailId, inFlightDraft, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, sameDraft, sameReplyDraft, sentEvidence, sentWords, type Sorter, threadId, threadMessages, type UnsentDraft, unseenIn, unsentDraft, unseen } from "./mail-read.ts";
+import { carries, confirmedSender, REVIEW_SENDER, deliveryText, draftFiles, draftMade, type Drafts, draftIds, editingDraft, gmailId, inFlightDraft, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, sameDraft, sameReplyDraft, sentEvidence, sentWords, type Sorter, threadId, threadMessages, type UnsentDraft, unseenIn, unsentDraft, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, DraftSaves, fileOf, replyHistory, reviewSource, saveDraft, sentCopy, StandaloneSaves } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -57,6 +57,7 @@ interface Mailboxes {
 }
 export interface MailHost {
   apps(canDispatch?: () => boolean): Promise<Mailboxes | undefined>;
+  sendingAs?(canDispatch: () => boolean, verifyDispatch: (signal?: AbortSignal) => Promise<boolean>): Promise<Mailboxes | undefined>;
   storage: { get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<unknown> };
   sql: Sql;
   /** Shows every open Home what's in the outbox. */
@@ -125,6 +126,7 @@ export class MailDesk {
   private readonly standalone = new StandaloneSaves((mail, draft) => this.free(mail, draft));
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */
   private readonly retired = new Set<string>();
+  private readonly senders = new Map<string, { mail: MailCompose; primary: string; from: string; signal?: AbortSignal }>();
   private readonly accepted = new WeakMap<MailCompose, { revision: number; id: string }>();
   /** Whom he has written to lately and when, by mailbox. Never stored. */
   private readonly sent = new Map<string, { at: number; read: Promise<MailSent | undefined> }>();
@@ -264,10 +266,38 @@ export class MailDesk {
     return current;
   }
 
+  async sendAs(mail: MailCompose, primary: string, from: string, signal?: AbortSignal) {
+    if (this.senders.has(mail.key)) return this.outbox.sendNow(mail);
+    this.senders.set(mail.key, { mail, primary, from, signal });
+    try { return await this.outbox.sendNow(mail); }
+    finally { this.senders.delete(mail.key); }
+  }
+
+  private async sendingAs(route: Route, mail: MailCompose, before?: () => void) {
+    const review = this.senders.get(mail.key);
+    if (!review || JSON.stringify(review.mail) !== JSON.stringify(mail)) throw new Refusal(REVIEW_SENDER);
+    const current = () => {
+      if (review.signal?.aborted || this.senders.get(mail.key) !== review) throw new Refusal(REVIEW_SENDER);
+      before?.();
+      return true;
+    };
+    const verify = async (signal?: AbortSignal) => {
+      current();
+      const stop = signal && review.signal ? AbortSignal.any([signal, review.signal]) : signal ?? review.signal;
+      const sender = await confirmedSender(this.reader(route), stop).catch(() => undefined);
+      if (!sender || sender.primary !== review.primary || sender.address !== review.from || stop?.aborted) throw new Refusal(REVIEW_SENDER);
+      return current();
+    };
+    if (this.host.sendingAs) return this.host.sendingAs(current, verify);
+    const apps = await this.host.apps(current);
+    await verify();
+    return apps;
+  }
+
   /** One write to a mailbox, never tried again here: whoever asked decides what an unclear answer means. */
   private writer(route: Route, agent = false, received?: (made: NonNullable<ReturnType<typeof draftMade>>) => void, before?: () => void, composing?: MailCompose, permit?: ReplyPermit): MailRun {
     return async (tool, args) => {
-      const apps = await this.host.apps(permit?.canDispatch);
+      const apps = tool === "GMAIL_SEND_EMAIL" && composing?.signed ? await this.sendingAs(route, composing, before) : await this.host.apps(permit?.canDispatch);
       if (!apps) throw new Refusal("Cloud apps aren't available");
       const update = composing && tool === "GMAIL_UPDATE_DRAFT" && typeof args.draft_id === "string" ? args.draft_id : undefined;
       const read = this.reader(route);

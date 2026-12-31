@@ -377,6 +377,86 @@ test("after his yes exactly that email goes, once, and only while the agent may 
   assert.equal(composio.of("GMAIL_REPLY_TO_THREAD").length, 1);
 });
 
+test("a new email requires the reviewed mailbox and From, not just the same connection", async () => {
+  const { give, asked, ask, composio, desk, mine } = asking();
+  const agent = give([{ app: "gmail", key: work, access: "write" }], undefined, undefined, { ask })!;
+  const propose = async () => {
+    await agent.use({ action: "send", to: "alex@example.test", body: "Hello" }).catch(() => {});
+    return asked.at(-1)!;
+  };
+  const first = await propose();
+  assert.deepEqual(first.details[0], { label: "From", value: mine.address });
+  const changed = composio.connect("ca_work", new FakeMailbox("changed@example.test"));
+  const result = await sendApproved(desk, "all", first.action.arguments);
+  assert.equal(result.ok, false);
+  assert.match(result.unsent ?? "", /review the email again/);
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
+  composio.connect("ca_work", mine);
+  await sendApproved(desk, "all", first.action.arguments);
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
+  composio.connect("ca_work", changed);
+  const next = await propose();
+  assert.deepEqual(next.details[0], { label: "From", value: changed.address });
+  assert.equal((await sendApproved(desk, "all", next.action.arguments)).ok, true);
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
+  assert.deepEqual(changed.messages.map(({ from }) => from), ["Kay <changed@example.test>"]);
+});
+
+test("a missing, ambiguous or changed sender cannot use a new mail approval", async () => {
+  for (const mode of ["legacy", "unsigned", "read failed", "missing", "ambiguous", "alias", "primary", "no profile"]) {
+    const { give, asked, ask, composio, desk, mine } = asking();
+    const agent = give([{ app: "gmail", key: work, access: "write" }], undefined, undefined, { ask })!;
+    const alias = { sendAsEmail: "team@example.test", isDefault: true };
+    let identities = [alias];
+    const run = mine.run.bind(mine);
+    mine.run = (tool, args) => tool === "GMAIL_LIST_SEND_AS" ? { sendAs: identities } : run(tool, args);
+    await agent.use({ action: "send", to: "alex@example.test", body: "Hello" }).catch(() => {});
+    const yes = asked[0].action.arguments;
+    assert.deepEqual(asked[0].details.slice(0, 2), [{ label: "Mailbox", value: mine.address }, { label: "From", value: alias.sendAsEmail }]);
+    if (mode === "legacy") { delete yes.primary; delete yes.from; }
+    if (mode === "unsigned") delete yes.signed;
+    if (mode === "read failed") composio.fault = (tool) => tool === "GMAIL_LIST_SEND_AS" ? "refused" : undefined;
+    if (mode === "missing") identities = [];
+    if (mode === "ambiguous") identities.push({ sendAsEmail: mine.address, isDefault: true });
+    if (mode === "alias") identities = [{ sendAsEmail: mine.address, isDefault: true }];
+    if (mode === "primary" || mode === "no profile") {
+      const current = mine.run.bind(mine);
+      mine.run = (tool, args) => tool === "GMAIL_GET_PROFILE" ? { emailAddress: mode === "primary" ? "changed@example.test" : "" } : current(tool, args);
+    }
+    assert.equal((await sendApproved(desk, "all", yes)).ok, false, mode);
+    assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0, mode);
+  }
+});
+
+test("unchanged new mail sends the full review once without adding a new signature", async () => {
+  const { give, asked, ask, composio, desk, mine } = asking();
+  const agent = give([{ app: "gmail", key: work, access: "write" }], undefined, undefined, { ask })!;
+  mine.signature = "<div>Original</div>";
+  await agent.use({ action: "send", to: "alex@example.test, bo@example.test", cc: "cam@example.test", subject: "Plan", body: "Hello" }).catch(() => {});
+  const yes = asked[0].action.arguments;
+  assert.deepEqual(asked[0].details.at(-1), { label: "Message", value: "Hello\n\nOriginal" });
+  mine.signature = "Different";
+  const approve = () => sendApproved(desk, "all", yes);
+  assert.equal((await approve()).ok, true);
+  await approve();
+  assert.deepEqual(composio.of("GMAIL_SEND_EMAIL"), [{
+    tool: "GMAIL_SEND_EMAIL", account: "ca_work",
+    args: { recipient_email: "alex@example.test", extra_recipients: ["bo@example.test"], cc: ["cam@example.test"], subject: "Plan", body: "Hello\n\nOriginal", is_html: false, include_signature: false },
+  }]);
+});
+
+test("new mail never proposes a guessed From or a message too long to review with its signature", async () => {
+  const { give, asked, ask, mine } = asking();
+  const agent = give("all", undefined, undefined, { ask })!;
+  mine.signature = "Signature";
+  const propose = (body: string) => agent.use({ action: "send", to: "alex@example.test", body });
+  assert.match(await propose("x".repeat(20_000)), /too long/);
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => tool === "GMAIL_LIST_SEND_AS" ? { sendAs: [{ sendAsEmail: "maybe@example.test" }] } : run(tool, args);
+  assert.match(await propose("Hello"), /review the email again/);
+  assert.deepEqual(asked, []);
+});
+
 test("the same approval can confirm a delayed Sent copy but cannot send it again", async (t) => {
   const { composio, mine, give, asked, ask, desk } = asking();
   await give("all", undefined, undefined, { ask })!.use({ action: "send", to: "sam@acme.example", subject: "Meeting", body: "Friday works" }).catch(() => {});
