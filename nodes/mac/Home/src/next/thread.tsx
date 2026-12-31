@@ -16,6 +16,7 @@ import { Ask, useBoxFiles, useBoxWords } from "./ask"
 import { agentOf, BotFace, Dot, Face, IssueGlyph, Since, stateWords, statusOf, useToday } from "./bits"
 import { NextStep, useHere } from "./code/here"
 import { SentFiles } from "./files"
+import { HostedUsage } from "./hosted-usage"
 import { ThreadMenu } from "./manage"
 import { CheckMark, PullIcon, pullState, WorkPane, type Pane } from "./pane"
 import { Prose, WebLink } from "@/components/prose"
@@ -72,7 +73,7 @@ export const Line = memo(function Line({ entry, route, lead }: { entry: Entry; r
     <div className="flex gap-2.5">
       <span className="talk-lead w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
       <div className="min-w-0 flex-1">
-        {entry.kind === "say" && <Prose text={entry.text} />}
+        {entry.kind === "say" && <><Prose text={entry.text} />{entry.hostedUsage && <HostedUsage usage={entry.hostedUsage} />}</>}
         {entry.kind === "steps" && <Steps entry={entry} />}
         {entry.kind === "team" && <Team threads={work.threads.filter((t) => entry.threads.includes(t.id))} route={route} />}
         {request && <RequestCard request={request} route={route} inThread />}

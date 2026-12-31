@@ -108,6 +108,7 @@ export type Effort = "low" | "medium" | "high";
  * total counts. Without, they are the run's own when the brain did it, and unclear, so not counted, when a computer did.
  */
 export interface Usage { input: number; output: number; cached?: number; cents?: number; session?: string }
+export type HostedRunUsage = Pick<Usage, "input" | "cached" | "output" | "cents">
 
 export interface Run extends Row {
   thread: string;
@@ -548,6 +549,7 @@ export type CoreErrorCode = "invalid" | "not_found" | "conflict" | "limit" | "re
 /** Brain → client. */
 export type CoreOutbound =
   | { type: "core"; id: string; revision: number; changes?: CoreChange[]; events?: CoreEvent[]; reset?: true; cursor?: string; more?: boolean;
+      hosted_usage?: [run: string, usage: HostedRunUsage][];
       /** What a change made or touched: its object's id. */
       made?: string;
       /** Each imported issue in the order sent: its key here, and whether this import made it. */

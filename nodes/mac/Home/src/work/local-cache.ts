@@ -203,6 +203,8 @@ export class WorkLocalCache {
     this.evictLogs()
   }
 
+  dropLog(id: string) { this.recentLogs.delete(id) }
+
   async read(expectedKey = this.keyOf()): Promise<WorkCacheRecord | null> {
     if (!expectedKey || !this.storage.available || expectedKey !== this.keyOf()) return null
     const epoch = this.epoch

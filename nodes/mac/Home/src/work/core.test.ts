@@ -36,6 +36,7 @@ interface Work {
   createAgent(draft: { name: string; instructions: string }, old?: string): { id: string }
   dispatch(run: Run): void
   told(run: Run, instruction: string): void
+  deleteThread(thread: string): void
   moveRun(run: string, state: Run["state"], more?: { reason?: string; cut?: true }): Run | undefined
   say(thread: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void
   ask(request: Partial<Request> & Pick<Request, "kind" | "title">): Request
@@ -71,6 +72,7 @@ async function home(subscription = false) {
   const listeners = new Set<(message: Inbound) => void>()
   let held: (() => void)[] | undefined
   let before: (message: CoreInbound) => void = () => {}
+  let holdAnswer: (message: CoreInbound, reply: CoreOutbound) => boolean = () => false
   const push = (message: unknown) => listeners.forEach((l) => l(message as Inbound))
   const window = { logs: [] as string[], send: (message: CoreOutbound) => { if (mac.online) push(message) } }
   /** The Mac between them: it can lose the connection, or lose only the answers. */
@@ -90,7 +92,7 @@ async function home(subscription = false) {
         if (message.type === "core.fetch" && "file" in message) return void core.fetch(message).then((reply) => { if (!mac.deaf) push(reply) })
         const reply = core.handle(message, "mac")
         if (message.type === "core.watch") window.logs = message.logs
-        if (!mac.deaf) queueMicrotask(() => push(reply))
+        if (!mac.deaf && !holdAnswer(message, reply)) queueMicrotask(() => push(reply))
         if (message.type === "core.watch") for (const live of core.written(message.logs)) queueMicrotask(() => push({ type: "core.live", ...live }))
       }
       if (held) held.push(deliver)
@@ -116,7 +118,7 @@ async function home(subscription = false) {
   const take = () => held!.splice(0)
   const release = () => { const late = held; held = undefined; late?.forEach((deliver) => deliver()) }
   const runOf = (thread: string) => core.store.all("run", { thread }).at(0)!
-  return { core, mac, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, take, release, before: (then: typeof before) => { before = then }, runOf, read: store.read }
+  return { core, mac, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, take, release, before: (then: typeof before) => { before = then }, holdAnswer: (when: typeof holdAnswer) => { holdAnswer = when }, runOf, read: store.read }
 }
 /** Longer than the core holds changes to send them together. */
 const settle = () => new Promise((done) => setTimeout(done, 70))
@@ -125,6 +127,253 @@ const stops: (() => void)[] = []
 const open = async (...args: Parameters<typeof home>) => { const h = await home(...args); stops.push(h.stop); return h }
 beforeEach(() => { const kept = new Map<string, string>(); vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) }) })
 afterEach(() => { vi.useRealTimers(); stops.splice(0).forEach((stop) => stop()); vi.unstubAllGlobals() })
+
+it("loads a saved hosted receipt beyond the newest 50 runs with its own Earlier page", async () => {
+  const h = await open()
+  const id = h.core.change((work) => work.createThread({ title: "Weekend ideas" }).id).value
+  const other = h.core.change((work) => work.createThread({ title: "Other chat" }).id).value
+  const complete = (thread: string, n: number) => h.core.change((work) => {
+    const run = work.startRun(thread, { text: "Check the list" })
+    h.core.store.set("run", run, { sent: true, ...(n !== 1 && { usage: { input: 800 + n, cached: 43, output: 70, cents: 0.38 } }) })
+    work.moveRun(run.id, "running")
+    for (const step of ["look", "check"]) h.core.store.append(thread, { type: "step", step, title: step, state: "done" }, run.id)
+    work.say(thread, "Answer " + n, "agent", run)
+    work.moveRun(run.id, "done")
+    return run.id
+  }).value
+  let clock = Date.now()
+  const now = vi.spyOn(Date, "now").mockImplementation(() => ++clock)
+  const runs: string[] = []
+  let unrelated: string
+  try {
+    for (let n = 0; n <= 50; n++) runs.push(complete(id, n))
+    unrelated = complete(other, 99)
+  } finally { now.mockRestore() }
+
+  const opened = h.core.handle({ type: "core.get", id: "read", query: { op: "read", kind: "thread", id } }, "mac")
+  expect(opened.type).toBe("core")
+  if (opened.type !== "core") throw new Error("Read refused")
+  const recent = opened.changes!.flatMap((change) => change.kind === "run" && "object" in change ? [change.object.id] : [])
+  expect(recent).toHaveLength(50)
+  expect(recent).not.toContain(runs[0])
+
+  await settle()
+  await h.connect()
+  h.source.open(id)
+  const replies = () => h.source.entries(id)?.filter((entry) => entry.kind === "say")
+  await vi.waitFor(() => expect(replies()?.at(-1)).toMatchObject({ text: "Answer 50", hostedUsage: { input: 850 } }))
+  expect(replies()?.some(({ text }) => text === "Answer 0")).toBe(false)
+
+  while (h.source.earlier(id)) {
+    const earlier = h.source.earlier(id)!
+    await Promise.all([earlier(), earlier()])
+  }
+  expect(replies()).toHaveLength(51)
+  expect(replies()?.[0]).toMatchObject({ text: "Answer 0", hostedUsage: { input: 800, cached: 43, output: 70, cents: 0.38 } })
+  expect(replies()?.[1]).toMatchObject({ text: "Answer 1" })
+  expect(replies()?.[1].hostedUsage).toBeUndefined()
+  for (const sent of h.mac.sent) {
+    if (sent.type !== "core.get" || sent.query.op !== "events" || sent.query.before === undefined) continue
+    const page = h.core.handle(sent, "mac")
+    if (page.type !== "core") throw new Error("Page refused")
+    const onPage = new Set(page.events?.flatMap(({ log, body, run }) => log === id && body.type === "message" && body.from === "agent" && run ? [run] : []))
+    for (const [run] of page.hosted_usage ?? []) {
+      expect(onPage.has(run)).toBe(true)
+      expect(run).not.toBe(unrelated)
+    }
+  }
+  const newest = h.core.handle({ type: "core.get", id: "last200", query: { op: "events", log: id, limit: 200 } }, "mac")
+  expect(newest).toMatchObject({ type: "core", more: true })
+  if (newest.type !== "core") throw new Error("Page refused")
+  expect(newest.events).toHaveLength(200)
+  expect(newest.events?.some(({ run }) => run === runs[0])).toBe(false)
+  const reset = async (offline?: () => void) => {
+    const start = h.mac.sent.length
+    h.drop()
+    offline?.()
+    const { changes } = h.core.change(() => {
+      for (let n = 0; n < 501; n++) h.core.store.add("contact", { id: crypto.randomUUID(), name: "Contact " + n, emails: [], phones: [] })
+    })
+    expect(changes).toHaveLength(501)
+    await settle()
+    await h.connect()
+    const sync = h.mac.sent.slice(start).find((sent) => sent.type === "core.get" && sent.query.op === "sync")
+    expect(sync).toBeDefined()
+    expect(h.core.handle(sync!, "mac")).toMatchObject({ type: "core", reset: true })
+    return start
+  }
+  expect(replies()?.[2]).toMatchObject({ text: "Answer 2", hostedUsage: { input: 802 } })
+  const previous = h.source["hostedUsage"].get(id)
+  expect(previous?.has(runs[0])).toBe(true)
+  const start = await reset(() => {
+    complete(id, 51)
+    h.core.change(() => {
+      const oldest = h.core.store.need("run", runs[0])
+      h.core.store.set("run", oldest, { usage: { input: 1200, output: 92 } })
+      h.core.store.remove("run", runs[2])
+    })
+  })
+  await vi.waitFor(() => expect(replies()?.[0]).toMatchObject({ text: "Answer 0", hostedUsage: { input: 1200, output: 92 } }))
+  expect(previous?.size).toBe(0)
+  expect(h.source["hostedUsage"].get(id)).not.toBe(previous)
+  expect(replies()?.[1].hostedUsage).toBeUndefined()
+  expect(replies()?.[2]).toMatchObject({ text: "Answer 2" })
+  expect(replies()?.[2].hostedUsage).toBeUndefined()
+  expect(replies()?.at(-1)).toMatchObject({ text: "Answer 51", hostedUsage: { input: 851 } })
+  const checks = h.mac.sent.slice(start).flatMap((sent) => sent.type === "core.get" && sent.query.op === "events" &&
+    sent.query.before !== undefined && sent.query.after !== undefined ? [sent.query] : [])
+  expect(checks).toHaveLength(1)
+  expect(checks[0]).toMatchObject({ log: id, limit: expect.any(Number) })
+  expect(checks[0].limit).toBeLessThanOrEqual(200)
+  expect(checks[0].before! - checks[0].after!).toBeLessThanOrEqual(201)
+
+  let delayed: CoreOutbound | undefined
+  h.holdAnswer((sent, reply) => {
+    if (delayed || sent.type !== "core.get" || sent.query.op !== "events" || sent.query.log !== id || reply.type !== "core" ||
+        !reply.hosted_usage?.some(([run]) => run === runs[0])) return false
+    delayed = reply
+    return true
+  })
+  await reset()
+  await vi.waitFor(() => expect(delayed).toBeDefined())
+  expect(replies()?.[0]).toMatchObject({ text: "Answer 0" })
+  expect(replies()?.[0].hostedUsage).toBeUndefined()
+  h.core.change(() => h.core.store.remove("run", runs[0]))
+  await settle()
+  h.push(delayed)
+  await settle()
+  expect(replies()?.[0].hostedUsage).toBeUndefined()
+  expect(replies()?.[1].hostedUsage).toBeUndefined()
+  expect(replies()?.[2].hostedUsage).toBeUndefined()
+  expect(replies()?.at(-1)).toMatchObject({ text: "Answer 51", hostedUsage: { input: 851 } })
+})
+
+it("evicts loaded hosted receipts for confirmed run and chat deletions, not unrelated receipts", async () => {
+  const h = await open()
+  const seed = (title: string) => h.core.change((work) => {
+    const thread = work.createThread({ title }).id
+    const runs = Array.from({ length: 52 }, (_, n) => {
+      const run = work.startRun(thread, { text: "Check the list" })
+      h.core.store.set("run", run, { sent: true, usage: { input: 800 + n, output: 70 } })
+      work.moveRun(run.id, "running")
+      work.say(thread, "Answer " + n, "agent", run)
+      work.moveRun(run.id, "done")
+      return run.id
+    })
+    return { thread, runs }
+  }).value
+  const a = seed("Weekend ideas"), b = seed("Other chat")
+  const receipts = h.source["hostedUsage"]
+  await settle()
+  await h.connect()
+  h.source.open(a.thread)
+  h.source.open(b.thread)
+  for (const { thread } of [a, b]) {
+    await vi.waitFor(() => expect(h.source.earlier(thread)).toBeDefined())
+    while (h.source.earlier(thread)) await h.source.earlier(thread)!()
+  }
+  const saved = receipts.get(a.thread)
+  expect(saved?.get(a.runs[0])).toMatchObject({ input: 800 })
+  expect(saved?.get(a.runs[1])).toMatchObject({ input: 801 })
+  const other = receipts.get(b.thread)
+  expect(other?.get(b.runs[0])).toMatchObject({ input: 800 })
+  expect(h.source.entries(a.thread)?.some((entry) => entry.kind === "say" && entry.hostedUsage)).toBe(true)
+
+  h.core.change(() => h.core.store.remove("run", a.runs[0]))
+  await vi.waitFor(() => expect(saved?.has(a.runs[0])).toBe(false))
+  expect(saved?.get(a.runs[1])).toMatchObject({ input: 801 })
+  expect(receipts.get(b.thread)).toBe(other)
+  expect(h.source["said"].has(a.thread)).toBe(false)
+
+  h.elsewhere({ op: "thread.delete", thread: a.thread })
+  await vi.waitFor(() => expect(receipts.get(a.thread)).toBeUndefined())
+  expect(saved?.size).toBe(0)
+  expect(other?.get(b.runs[0])).toMatchObject({ input: 800 })
+  expect(receipts.get(b.thread)).toBe(other)
+  h.source["forget"](b.thread)
+  expect(receipts.get(b.thread)).toBeUndefined()
+  expect(other?.size).toBe(0)
+})
+
+it.each(["Delete", "Forget"] as const)("%s drops a shown chat before its single delayed Earlier page returns", async (action) => {
+  const h = await open()
+  const { id, keep } = h.core.change((work) => {
+    const id = work.createThread({ title: "Weekend ideas" }).id
+    const keep = work.createThread({ title: "Keep this chat", ...(action === "Delete" && { parent: id }) }).id
+    const run = work.startRun(id, { text: "Check the list" })
+    h.core.store.set("run", run, { sent: true, usage: { input: 800, output: 70 } })
+    work.moveRun(run.id, "running")
+    work.say(id, "Older saved reply", "agent", run)
+    work.moveRun(run.id, "done")
+    for (let n = 0; n < 55; n++) work.say(id, "Newer reply " + n, "agent")
+    work.say(keep, "Still here", "agent")
+    return { id, keep }
+  }).value
+  await settle()
+  await h.connect()
+  h.source.open(id)
+  h.source.open(keep)
+  await vi.waitFor(() => expect(h.source.earlier(id)).toBeDefined())
+  await vi.waitFor(() => expect(said(h.source.entries(keep))).toEqual(["Still here"]))
+
+  let delayed: CoreOutbound | undefined
+  h.holdAnswer((sent, reply) => {
+    if (sent.type !== "core.get" || sent.query.op !== "events" || sent.query.log !== id || sent.query.before === undefined) return false
+    delayed = reply
+    return true
+  })
+  const start = h.mac.sent.length
+  const pending = h.source.earlier(id)!()
+  await vi.waitFor(() => expect(delayed).toMatchObject({ type: "core" }))
+  expect(delayed).toMatchObject({ events: expect.arrayContaining([expect.objectContaining({ body: expect.objectContaining({ text: "Older saved reply" }) })]) })
+  expect(said(h.source.entries(id))).not.toContain("Older saved reply")
+  const copy = h.source["copy"], prepend = vi.spyOn(copy, "prepend")
+  const hotCache = h.source["cache"]["recentLogs"]
+  hotCache.set(id, copy.logs.get(id)!)
+  hotCache.set(keep, copy.logs.get(keep)!)
+
+  if (action === "Delete") h.elsewhere({ op: "thread.delete", thread: id })
+  else h.core.change((work) => work.deleteThread(id))
+  await vi.waitFor(() => expect(copy.get("thread", id)).toBeUndefined())
+  h.push(delayed)
+  await pending
+  expect(prepend).not.toHaveBeenCalled()
+  expect(copy.logs.has(id)).toBe(false)
+  expect(hotCache.has(id)).toBe(false)
+  expect(hotCache.has(keep)).toBe(true)
+  expect(h.source.entries(id)).toBeUndefined()
+  expect(h.source.earlier(id)).toBeUndefined()
+  expect(h.source["hostedUsage"].get(id)).toBeUndefined()
+  expect(said(h.source.entries(keep))).toEqual(["Still here"])
+  expect(h.mac.sent.slice(start).filter((sent) => sent.type === "core.get" && sent.query.op === "events" &&
+    sent.query.log === id && sent.query.before !== undefined)).toHaveLength(1)
+})
+
+it("does not start a log with a thread read that answered before deletion", async () => {
+  const h = await open()
+  const id = h.core.change((work) => {
+    const thread = work.createThread({ title: "Weekend ideas" }).id
+    work.say(thread, "Saved reply", "agent")
+    return thread
+  }).value
+  await h.connect()
+  let delayed: CoreOutbound | undefined
+  h.holdAnswer((sent, reply) => {
+    if (sent.type !== "core.get" || sent.query.op !== "read" || sent.query.kind !== "thread" || sent.query.id !== id) return false
+    delayed = reply
+    return true
+  })
+  h.source.open(id)
+  await vi.waitFor(() => expect(delayed).toMatchObject({ type: "core", events: expect.any(Array) }))
+  const copy = h.source["copy"], begin = vi.spyOn(copy, "begin")
+  h.elsewhere({ op: "thread.delete", thread: id })
+  await vi.waitFor(() => expect(copy.get("thread", id)).toBeUndefined())
+  h.push(delayed)
+  await settle()
+  expect(begin).not.toHaveBeenCalled()
+  expect(copy.logs.has(id)).toBe(false)
+  expect(h.source.entries(id)).toBeUndefined()
+})
 
 it("asks a brain without the core for nothing, and says so when a press can't be sent", async () => {
   const h = await open()

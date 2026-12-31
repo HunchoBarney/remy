@@ -108,9 +108,11 @@ const wordsOf = ({ tool, arguments: args }: AppAction) => {
 };
 
 /** What one model reply took. */
-export const usageOf = (model: string, reply: OpenAI.Responses.Response): Usage => ({
-  input: reply.usage?.input_tokens ?? 0, output: reply.usage?.output_tokens ?? 0, cached: reply.usage?.input_tokens_details?.cached_tokens ?? 0, cents: replyCents(model, reply),
-});
+export function usageOf(model: string, reply: OpenAI.Responses.Response): Usage {
+  const { input_tokens: input, output_tokens: output, input_tokens_details } = reply.usage ?? {};
+  const cached = input_tokens_details?.cached_tokens, cents = replyCents(model, reply);
+  return { input: input ?? 0, output: output ?? 0, ...(cached != null && { cached }), ...((cents > 0 || (input != null && output != null)) && { cents }) };
+}
 
 function callTitle({ name, args }: ToolCall): string {
   const given = parsed(args);
