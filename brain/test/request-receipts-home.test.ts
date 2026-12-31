@@ -6386,6 +6386,50 @@ test("an iPhone can recover its own off-socket reply without a receipt or anothe
   assert.deepEqual(said(), ["The fixture has one event tomorrow."]);
 });
 
+test("iPhone legacy recovery cannot take the window token of a queued receipt status", async (t) => {
+  const { frame, drain, held, asked, models, connect, drop, hooks, stored } = droppedMac(t);
+  const id = "ios-r-1-mixed";
+  const ws = await connect("phone", { kind: "ios", offered: false });
+  await frame(ws, "request", { id, text: "Plan tomorrow", via: "typed" });
+  await asked;
+  drop(ws);
+  held.resolve("The offline fixture finished.");
+  await drain();
+
+  const back = await connect("phone", { kind: "ios" });
+  assert.ok(back.last("features")!.types.includes(CAP));
+  const requests = [crypto.randomUUID(), crypto.randomUUID()];
+  for (const request of requests) await frame(back, "request.reserve", { request });
+  back.sent.length = 0;
+
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  stored.set("rateBuckets", { window: { tokens: 2, at: now } });
+  const checking = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  hooks.key = async () => {
+    checking.resolve();
+    await release.promise;
+    return KEY;
+  };
+
+  const first = frame(back, "request.status", { request: requests[0] });
+  await checking.promise;
+  const second = frame(back, "request.status", { request: requests[1] });
+  const probe = frame(back, "request.resume", { id });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  release.resolve();
+  await Promise.all([first, second, probe]);
+
+  assert.deepEqual(back.sent.map(({ type, request, state }) => [type, request, state]),
+    requests.map((request) => ["request.receipt", request, "reserved"]));
+  now += 1_000;
+  await frame(back, "request.resume", { id });
+  const reply = back.last("reply");
+  assert.deepEqual([reply?.id, reply?.text, reply?.resumed], [id, "The offline fixture finished.", true]);
+  assert.equal(models(), 1);
+});
+
 test("Finish it starts the request on an app-only Mac, but not once its connection is gone", async (t) => {
   for (const gone of [false, true]) await t.test(gone ? "gone" : "open", async (t) => {
     const { drain, held, mac, frame, drop, access, models, said } = plainMac(t);
