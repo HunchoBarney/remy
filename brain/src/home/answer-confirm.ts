@@ -274,8 +274,11 @@ export async function finishAnswer(
       failure = "tool_failed";
     }
     if (!turn.recipient && !results.otherTools) {
-      if (turn.finalText === undefined && !results.otherActions.length) reply = results.summary();
-      else if ((results.failed || results.otherFailure) && claimsDone(reply)) reply = results.failureReply();
+      if (!results.otherActions.size) {
+        if (turn.finalText === undefined) reply = results.summary();
+      } else if ((results.failed || results.otherFailure) && claimsDone(reply)) {
+        reply = turn.finalText === undefined ? results.failureReply() : `${reply} ${results.failureReply()}`;
+      }
     }
   }
   return finalizeAnswer(host, args, pre, prep, exec, {
