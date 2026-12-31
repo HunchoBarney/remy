@@ -16,6 +16,7 @@ export interface ErrandOption { name: string; price: string; why: string; source
 export type NextStep = { kind: "fill_form"; label: string; url: string } | { kind: "save_note"; label: string };
 /** Nothing in facts and options means the task isn't one the web answers. */
 export interface Errand { facts: ErrandFact[]; options: ErrandOption[]; next?: NextStep; checked_at: number }
+export type ErrandLookup = { input: string; superseded: boolean; result: Promise<Errand | undefined> };
 
 const OPTIONS = 3;
 const FORM = /^[a-z][a-z-]*(?: [a-z][a-z-]*)?$/i;

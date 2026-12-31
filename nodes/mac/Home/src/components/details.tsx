@@ -422,13 +422,14 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
   const [started, setStarted] = useState(false)
   const hasResult = Boolean(found)
   const lookupMissing = useEffectEvent(lookUp)
+  const allDay = task.due_all_day === true
   useEffect(() => {
     if (looks && !hasResult) lookupMissing()
-  }, [task.id, looks, hasResult])
+  }, [task.id, task.title, task.notes, task.due, allDay, looks, hasResult])
   const helpError = errors[helping]
   useEffect(() => {
-    if (helpError) setStarted(false)
-  }, [helpError])
+    setStarted(false)
+  }, [helpError, task.id, task.title, task.notes, task.due, allDay])
   const next = answered ? found?.next?.label : undefined
   const more = Boolean(task.notes || subtasks.length || task.source)
   return (

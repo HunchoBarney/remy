@@ -17,6 +17,7 @@ import {
   FEED_DETAIL_PREFIX,
   MAIL_SEARCH_PREFIX,
   RUN_STEPS,
+  TASK_ASSIST_SUFFIX,
   initial,
   list,
   listed,
@@ -192,8 +193,25 @@ function applyTasksFrame(host: ClientHost, message: Extract<Inbound, { type: "ta
   const was = session.taskParts[message.part ?? "brain"]
   session.taskParts[message.part ?? "brain"] = { lists: list(message.lists, was?.lists ?? []), tasks: list(message.tasks, was?.tasks ?? []) }
   const parts = [session.taskParts.mac, session.taskParts.brain].filter((p) => p !== undefined)
+  const tasks = parts.flatMap((p) => p.tasks)
+  const current = new Map(tasks.map((task) => [task.id, task]))
+  const changed = (s.tasks?.tasks ?? []).filter((before) => {
+    const after = current.get(before.id)
+    return !after || before.title !== after.title || before.notes !== after.notes || before.due !== after.due ||
+      Boolean(before.due_all_day) !== Boolean(after.due_all_day) || Boolean(before.done) !== Boolean(after.done)
+  })
+  const retired = changed.length ? { errands: { ...s.errands }, errors: { ...s.errors } } : undefined
+  if (retired) {
+    const targets = changed.flatMap(({ id }) => {
+      delete retired.errands[id]
+      return [`errand-${id}`, `task-help-${id}`]
+    })
+    for (const target of targets) delete retired.errors[target]
+    host.cancelReads(...targets)
+  }
   host.set({
-    tasks: { lists: parts.flatMap((p) => p.lists), tasks: parts.flatMap((p) => p.tasks) },
+    tasks: { lists: parts.flatMap((p) => p.lists), tasks },
+    ...retired,
     loaded: { ...s.loaded, tasks: s.loaded.tasks || confirmed },
     ...(confirmed && target === "tasks-add" ? { sent: { ...s.sent, "tasks-add": Date.now() } } : {}),
   })
@@ -427,6 +445,7 @@ function applyErrorFrame(host: ClientHost, message: Extract<Inbound, { type: "er
   if ((message.id?.startsWith(MAIL_SEARCH_PREFIX) || message.id?.startsWith(EVENT_SEARCH_PREFIX)) && !session.pending.has(message.id)) return
   if (message.id?.startsWith("core-") || message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !session.pending.has(message.id))) return
   if (message.id?.startsWith("catalog-") && (message.id !== session.browsing || !session.pending.has(message.id))) return
+  if (message.id?.endsWith(TASK_ASSIST_SUFFIX) && !session.pending.has(message.id)) return
   const target = session.pending.get(message.id) ?? "global"
   if (target === "tv" && message.error === "TV control is off on this Mac." && s.settings?.tv) {
     host.set({ settings: { ...s.settings, tv: { ...s.settings.tv, on: false } } })
@@ -570,7 +589,8 @@ function applyAuxFrame(host: ClientHost, message: Inbound): boolean {
       return true
     }
     case "errand": {
-      if (message.id) session.pending.delete(message.id)
+      if (!message.id || session.pending.get(message.id) !== `errand-${message.task}`) return true
+      session.pending.delete(message.id)
       const { type: _type, id: _id, task, ...found } = message
       host.set({ errands: { ...s.errands, [task]: found } })
       return true

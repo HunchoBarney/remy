@@ -20,8 +20,9 @@ import { ProjectPick } from "./project"
 import { TodosSide } from "./todos-side"
 
 type Show = "all" | "mine" | "bots" | "done"
+type TodoShow = "mine" | "undated" | "done"
 const shows: { show: Show; label: string }[] = [{ show: "all", label: "Open" }, { show: "mine", label: "Yours" }, { show: "bots", label: "With bots" }, { show: "done", label: "Done" }]
-const todoShows = shows.filter((s) => s.show === "mine" || s.show === "done")
+const todoShows: { tab: TodoShow; label: string }[] = [{ tab: "mine", label: "Open" }, { tab: "undated", label: "No date" }, { tab: "done", label: "Done" }]
 const showChoice = keptChoice<Show>("remy.issues.show", "all", (v): v is Show => shows.some((s) => s.show === v))
 const boardChoice = keptChoice<boolean>("remy.issues.board", false, (v): v is boolean => typeof v === "boolean")
 /** Room at the end of a list to scroll its last row clear of three notices, which cover the bottom of the window. */
@@ -33,11 +34,12 @@ const ROW = 38
 const order: IssueState[] = ["review", "doing", "todo", "backlog", "done", "canceled"]
 
 /** His to-dos are everything on his own plate; Code's issues are the ones that belong to a project. */
-export function matching(issues: Issue[], show: Show, project?: string, todos?: boolean) {
+export function matching(issues: Issue[], show: Show | TodoShow, project?: string, todos?: boolean) {
   return issues.filter((i) => {
     if (todos ? i.project && i.assignee !== "me" : !i.project || (project && i.project !== project)) return false
     if (closed(i)) return show === "done"
     if (show === "done") return false
+    if (show === "undated") return i.assignee === "me" && i.due === undefined
     return show === "mine" ? i.assignee === "me" : show === "bots" ? Boolean(i.assignee) && i.assignee !== "me" : true
   }).sort((a, b) => (todos ? (a.due ?? Infinity) - (b.due ?? Infinity) || 0 : 0) || order.indexOf(a.state) - order.indexOf(b.state) || b.priority - a.priority || b.at - a.at)
 }
@@ -149,8 +151,8 @@ export function Issues({ route, container, todos }: { route: Route; container: H
   const chosen = useProject()
   const project = todos ? undefined : chosen
   const kept = showChoice.use()
-  const [mine, setMine] = useState<Show>("mine")
-  const show = todos ? mine : kept
+  const todoShow = place.todoFilter ?? "mine"
+  const show = todos ? todoShow : kept
   const board = boardChoice.use()
   const [cursor, setCursor] = useState<string>()
   const [menu, setMenu] = useState<Menu>()
@@ -162,7 +164,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
   const at = Math.max(0, issues.findIndex((i) => i.id === cursor))
   const current = issues[at]
   const own = current && !isTask(current)
-  const open = (id: string) => { setCursor(id); route.go({ area, page, id }) }
+  const open = (id: string) => { setCursor(id); route.go({ area, page, id, todoFilter: todos ? place.todoFilter : undefined }) }
   const create = () => sendTitle(async (text, key) => {
     const answer = todos ? await addToDo(run, text, key) : await run({ type: "issue.create", key, title: text, patch: { ...(show === "mine" && { assignee: "me" }), project: into } })
     if (answer?.id) setCursor(answer.id)
@@ -189,7 +191,9 @@ export function Issues({ route, container, todos }: { route: Route; container: H
   return (
     <div className="@container/issues flex h-full flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 pr-3 pl-2">
-        <Tabs label="Show" on={show} pick={(next) => (todos ? setMine : showChoice.set)(next)} tabs={(todos ? todoShows : shows).map((s) => ({ tab: s.show, label: todos && s.show === "mine" ? "Open" : s.label, count: matching(work.issues, s.show, project?.id, todos).length }))} />
+        {todos
+          ? <Tabs label="Show" on={todoShow} pick={(tab) => route.go({ area: "home", page, todoFilter: tab === "mine" ? undefined : tab })} tabs={todoShows.map((s) => ({ ...s, count: matching(work.issues, s.tab, undefined, true).length }))} />
+          : <Tabs label="Show" on={kept} pick={showChoice.set} tabs={shows.map((s) => ({ tab: s.show, label: s.label, count: matching(work.issues, s.show, project?.id).length }))} />}
         <span className="flex-1" />
         {!todos && <ProjectPick />}
         <Button size="icon-sm" variant="ghost" aria-label={board ? "List" : "Board"} title={(board ? "List" : "Board") + " (B)"} onClick={() => boardChoice.set(!board)}>{board ? <List /> : <Columns3 />}</Button>
@@ -201,7 +205,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
       )}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
-        {board ? <Board issues={show === "done" ? issues : [...issues, ...matching(work.issues, "done", project?.id, todos).filter((i) => show !== "mine" || todos || i.assignee === "me")]} open={open} /> : (
+        {board ? <Board issues={show === "done" || show === "undated" ? issues : [...issues, ...matching(work.issues, "done", project?.id, todos).filter((i) => show !== "mine" || todos || i.assignee === "me")]} open={open} /> : (
           <div role="listbox" aria-label={todos ? "To-dos" : "Issues"} className={cn("h-full overflow-y-auto px-4 pt-2", CLEAR)}>
             {/* One list and not a list for each state, so a row that moves keeps its open menu and its focus. The first of a state draws the surface they all lie on. */}
             {groups.flatMap((some) => some.map((i, n) => (
@@ -210,11 +214,11 @@ export function Issues({ route, container, todos }: { route: Route; container: H
                 <Row issue={i} route={route} on={current?.id === i.id} first={!n} last={n === some.length - 1} menu={current?.id === i.id ? menu : undefined} setMenu={(m) => { setCursor(i.id); setMenu(m) }} open={() => open(i.id)} hover={() => !menu && setCursor(i.id)} />
               </div>
             )))}
-            {!issues.length && !work.loading && <p className="px-3.5 py-2 text-body text-muted-foreground">{show === "done" ? "Nothing done yet" : todos ? "Nothing on your list" : "No issues"}{project && <Button size="xs" variant="ghost" className="ml-2" onClick={() => projectChoice.set("")}>All projects</Button>}</p>}
+            {!issues.length && !work.loading && <p className="px-3.5 py-2 text-body text-muted-foreground">{show === "done" ? "Nothing done yet" : show === "undated" ? "No undated to-dos" : todos ? "Nothing on your list" : "No issues"}{project && <Button size="xs" variant="ghost" className="ml-2" onClick={() => projectChoice.set("")}>All projects</Button>}</p>}
           </div>
         )}
         </div>
-        {todos && !board && <TodosSide done={show === "done" ? [] : matching(work.issues, "done", undefined, true)} route={route} />}
+        {todos && !board && show !== "undated" && <TodosSide done={show === "done" ? [] : matching(work.issues, "done", undefined, true)} route={route} />}
       </div>
       <IssueCard id={place.page === page ? place.id : undefined} route={route} container={container} />
     </div>

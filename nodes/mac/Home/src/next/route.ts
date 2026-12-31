@@ -3,9 +3,9 @@ import type { Issue, Thread } from "@/work/model"
 
 export type Area = "home" | "mail" | "code" | "bots" | "calendar" | "contacts" | "notes" | "devices" | "settings"
 /** Where the window is: an area, the page open in it, and what that page shows. */
-export interface Place { area: Area; page?: string; id?: string; resumeNotes?: true }
+export interface Place { area: Area; page?: string; id?: string; resumeNotes?: true; todoFilter?: "undated" | "done" }
 
-const same = (a: Place, b: Place) => a.area === b.area && a.page === b.page && a.id === b.id
+const same = (a: Place, b: Place) => a.area === b.area && a.page === b.page && a.id === b.id && a.todoFilter === b.todoFilter
 
 /** One history over every area. Each area also remembers where he left it, so coming back is coming back. */
 export class Route {

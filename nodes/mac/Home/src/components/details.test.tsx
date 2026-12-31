@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { MotionConfig } from "motion/react"
 import { afterEach, describe, expect, it } from "vitest"
 import { RemyClient } from "@/bridge/client"
-import type { FeedItem, Inbound, Outbound, Suggestion } from "@/bridge/types"
+import type { FeedItem, Inbound, Outbound, Suggestion, Task } from "@/bridge/types"
 import { openDetail, useDetail } from "@/lib/detail"
 import { RemyProvider } from "@/state"
 import { TooltipProvider } from "./ui/tooltip"
@@ -67,6 +67,62 @@ it("keeps an opened email in full when the list behind it is refreshed, and read
   answer("Two changes, and a 90 day exit.")
   expect(document.body.textContent).toContain("a 90 day exit")
   expect(reads()).toHaveLength(2)
+})
+
+it("refreshes errand help for the same task after edits and ignores retired replies", () => {
+  let push: (m: Inbound) => void = () => {}
+  const sent: Outbound[] = []
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (l) => { push = l; return () => {} } })
+  client.start()
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  act(() => root.render(<TooltipProvider><MotionConfig reducedMotion="always"><RemyProvider client={client}><DetailHost container={document.body} go={() => {}} /></RemyProvider></MotionConfig></TooltipProvider>))
+  unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+  const say = (message: Inbound) => act(() => push(message))
+  const lists = [{ id: "apple", name: "Home", source: "mac", writable: true }]
+  let item: Task = { id: "filters", list: "apple", title: "Buy filters", notes: "First model" }
+  const sync = (patch: Partial<Task> = {}) => {
+    item = { ...item, ...patch }
+    say({ type: "tasks", part: "mac", lists, tasks: [item] })
+  }
+  const reads = () => sent.filter((m) => m.type === "task.errand")
+  const answer = (n: number, text: string) => say({ type: "errand", id: reads()[n]!.id, task: item.id,
+    checked_at: Date.now(), facts: [{ label: "What you need", text, source: { url: "https://parts.example/filters" } }],
+    options: [], next: { kind: "save_note", label: "Save this answer" } })
+  const visible = () => document.body.textContent
+  say({ type: "connection", state: "online" })
+  say({ type: "features", types: ["task.errand", "task.help"] })
+  sync()
+  act(() => openDetail({ kind: "task", id: item.id }))
+  answer(0, "First compatible filter")
+  sync()
+  expect(reads()).toHaveLength(1)
+  expect(visible()).toContain("First compatible filter")
+  act(() => { [...document.querySelectorAll("button")].find((b) => b.textContent === "Save this answer")!.click() })
+  const help = sent.find((m) => m.type === "task.help")!
+  expect(visible()).toContain("On it")
+
+  sync({ notes: "Second model" })
+  expect(visible()).not.toContain("First compatible filter")
+  expect(visible()).not.toContain("On it")
+  expect(reads()[1]?.task.notes).toBe("Second model")
+  sync({ due: new Date(2031, 0, 3).getTime() })
+  expect(reads()[2]?.task.due).toBe(item.due)
+  answer(2, "Filter by the deadline")
+  answer(1, "Obsolete answer")
+  say({ type: "error", id: help.id!, error: "Obsolete help error" })
+  expect(visible()).toContain("Filter by the deadline")
+  expect(visible()).not.toMatch(/Obsolete answer|Obsolete help error/)
+  sync({ due_all_day: true })
+  expect(reads()[3]?.task.due_all_day).toBe(true)
+  expect(visible()).not.toContain("Filter by the deadline")
+  sync({ title: "Order a cartridge" })
+  expect(reads()[4]?.task.title).toBe("Order a cartridge")
+  answer(3, "Another obsolete answer")
+  expect(visible()).not.toContain("Another obsolete answer")
+  answer(4, "Correct cartridge")
+  expect(visible()).toContain("Correct cartridge")
+  expect(reads()).toHaveLength(5)
 })
 
 it("gives the cursor back when a card closes, takes it when opened again mid-fade, and leaves it on the page when where it was has gone", async () => {

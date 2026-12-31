@@ -34,6 +34,7 @@ import {
   SAVE_MS,
   SEND_UNCONFIRMED,
   SENT_WRITES,
+  TASK_ASSIST_SUFFIX,
   YEAR_ANSWER_MS,
   appRequestId,
   clearedHomePatch,
@@ -710,7 +711,8 @@ export class RemyClient {
 
   send(message: Write, target?: string) {
     const request = message.type === "apps.connect" ? "apps-connect-" + appRequestId() : nextId()
-    const id = message.id ?? (HOME_SCOPED.test(message.type) ? `home-${this.state.homeGeneration}-${request}` : request)
+    const assist = target && (message.type === "task.errand" || message.type === "task.help")
+    const id = message.id ?? (HOME_SCOPED.test(message.type) ? `home-${this.state.homeGeneration}-${request}${assist ? TASK_ASSIST_SUFFIX : ""}` : request)
     if (message.type === "feed.review.cancel" && !this.canReviewGmail()) return id
     if (this.heldForStale(message)) return id
     if (message.type === "apps.connect") {
@@ -730,6 +732,7 @@ export class RemyClient {
     }
     if (message.type === "open") target ??= "open"
     if (target) {
+      if (assist) this.cancelReads(target)
       this.session.pending.set(id, target)
       if (target === "tasks-add") this.session.lateAdds.clear()
       if (message.type === "billing.open") this.session.billingPending.set(id, message.action)

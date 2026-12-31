@@ -2,7 +2,7 @@ import type { ActivityItem } from "../apps.ts";
 import { type Ask, type Calendar, type GoogleCalendarRoute, madeEvent, Refusal, REMY_DELETE_EVENT, type Undos } from "../calendar.ts";
 import { deletePressed, type PressedDelete } from "../calendar-delete.ts";
 import { readYear } from "../calendar-year.ts";
-import { type Errand, errand, taskNote, taskRequest } from "../errand.ts";
+import { type Errand, type ErrandLookup, errand, taskNote, taskRequest } from "../errand.ts";
 import type { EventAsk } from "../event-contract.ts";
 import type { Execute, Related } from "../feed.ts";
 import { type Budget, keysClient } from "../keys.ts";
@@ -28,7 +28,7 @@ interface WindowCalendarHost {
   readonly tasks: Tasks;
   readonly undos: Undos;
   readonly eventSearches: WeakMap<WebSocket, AbortController>;
-  errandsLooking: Map<string, Promise<Errand>>;
+  errandsLooking: Map<string, ErrandLookup>;
   readonly coreOn: boolean;
   wiped: boolean;
   cloud(home: string | undefined, canDispatch?: () => boolean, signal?: AbortSignal): Promise<{ apps: string[]; run?: Execute }>;
@@ -85,6 +85,13 @@ async function handleCalendarWrite(
   return send({ type: "activity", item });
 }
 
+const errandInput = (task: NonNullable<ReturnType<typeof windowTask>>) => JSON.stringify([task.title, task.notes, task.due, task.due_all_day]);
+const errandPrefix = (id: string) => "v2:" + JSON.stringify([id]) + ":";
+async function errandKey(id: string, input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return errandPrefix(id) + Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function handleTaskErrand(
   host: WindowCalendarHost,
   ctx: WindowContext,
@@ -94,25 +101,44 @@ async function handleTaskErrand(
   const task = windowTask(message.task);
   if (!task) return send({ type: "error", id: message.id, error: "That task has gone." });
   if (host.homeEnv.WEB_SEARCH_SOURCES !== "on") return send({ type: "error", id: message.id, error: "Remy can't look this up yet." });
-  const kept = await host.errandFor(task.key);
-  if (kept) return send({ type: "errand", id: message.id, task: task.id, ...kept });
-  let looking = host.errandsLooking.get(task.key);
-  if (!looking) {
+  const input = errandInput(task);
+  let lookup = host.errandsLooking.get(task.id);
+  if (lookup?.input !== input) {
+    if (lookup) lookup.superseded = true;
     const { install, macPlace, ipPlace, locationTimeZone } = attached(ws);
-    looking = (async () => {
-      const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await host.homeCtx.storage.get<Place>("placeSet"), locationTimeZone);
-      const { verificationFailed, ...value } = await errand(keysClient(host.homeEnv, install, undefined, undefined, host.budget(home), undefined, host.inLine(install, RANK.first)), host.homeEnv.MODEL, task, Date.now(), timeZone, place);
-      if (verificationFailed) throw new Refusal("I couldn't verify an answer for this task. Try again.");
-      if (!value.facts.length && !value.options.length) return value;
-      const saved = await host.homeCtx.storage.get<Record<string, Errand>>("errands") ?? {};
-      if (host.wiped) return value;
-      for (const [key, one] of Object.entries(saved)) if (Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete saved[key];
-      await host.homeCtx.storage.put("errands", { ...saved, [task.key]: value });
-      return value;
-    })().finally(() => host.errandsLooking.delete(task.key));
-    host.errandsLooking.set(task.key, looking);
+    const pending: ErrandLookup = {
+      input, superseded: false,
+      result: (async () => {
+        const key = await errandKey(task.id, input);
+        const kept = await host.errandFor(key);
+        if (pending.superseded || host.wiped) return;
+        if (kept) return kept;
+        const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await host.homeCtx.storage.get<Place>("placeSet"), locationTimeZone);
+        if (pending.superseded || host.wiped) return;
+        const { verificationFailed, ...value } = await errand(keysClient(host.homeEnv, install, undefined, undefined, host.budget(home), undefined, host.inLine(install, RANK.first)), host.homeEnv.MODEL, task, Date.now(), timeZone, place);
+        if (pending.superseded || host.wiped) return;
+        if (verificationFailed) throw new Refusal("I couldn't verify an answer for this task. Try again.");
+        if (!value.facts.length && !value.options.length) return value;
+        const saved = await host.homeCtx.storage.get<Record<string, Errand>>("errands") ?? {};
+        if (pending.superseded || host.wiped) return;
+        for (const [old, one] of Object.entries(saved)) {
+          if (old.includes("\n") || old.startsWith(errandPrefix(task.id)) || Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete saved[old];
+        }
+        await host.homeCtx.storage.put("errands", { ...saved, [key]: value });
+        return value;
+      })().finally(() => {
+        if (host.errandsLooking.get(task.id) === pending) host.errandsLooking.delete(task.id);
+      }),
+    };
+    host.errandsLooking.set(task.id, lookup = pending);
   }
-  return send({ type: "errand", id: message.id, task: task.id, ...(await looking) });
+  try {
+    const value = await lookup.result;
+    if (!lookup.superseded && !host.wiped && value) return send({ type: "errand", id: message.id, task: task.id, ...value });
+  } catch (error) {
+    if (!lookup.superseded && !host.wiped) throw error;
+  }
+  if (!host.wiped) return send({ type: "error", id: message.id, error: "This task changed. Open it again." });
 }
 
 export async function handleCalendarWindow(host: WindowCalendarHost, ctx: WindowContext, message: CalendarWindowMessage): Promise<void> {
@@ -227,7 +253,10 @@ export async function handleCalendarWindow(host: WindowCalendarHost, ctx: Window
     case "task.help": {
       const task = windowTask(message.task);
       if (!task) return send({ type: "error", id: message.id, error: "That task has gone." });
-      const found = await host.errandFor(task.key);
+      const input = errandInput(task);
+      const kept = await host.errandFor(await errandKey(task.id, input));
+      const looking = host.errandsLooking.get(task.id);
+      const found = !looking || looking.input === input ? kept : undefined;
       const request = taskRequest(message.step === true, found);
       if (!request) return send({ type: "error", id: message.id, error: "That lookup has expired. Open the task again." });
       send({ type: "ok", id: message.id });

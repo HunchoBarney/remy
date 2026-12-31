@@ -250,12 +250,12 @@ export function trySend(socket: WebSocket | undefined, frame: Record<string, unk
   try { socket?.send(JSON.stringify(frame)); } catch { return; }
 }
 
-export const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; id: string }) | undefined => {
+export const windowTask = (task: WindowTask | undefined): (ErrandTask & { id: string }) | undefined => {
   const id = typeof task?.id === "string" ? task.id.slice(0, 200) : "";
   const title = typeof task?.title === "string" ? task.title.trim() : "";
   if (!id || !title) return undefined;
   const due = typeof task?.due === "number" && Number.isFinite(task.due) ? task.due : undefined;
-  return { id, key: id + "\n" + title, title, ...(typeof task?.notes === "string" && task.notes.trim() ? { notes: task.notes } : {}),
+  return { id, title, ...(typeof task?.notes === "string" && task.notes.trim() ? { notes: task.notes } : {}),
     ...(due !== undefined ? { due, ...(task?.due_all_day === true ? { due_all_day: true } : {}) } : {}) };
 };
 
