@@ -119,6 +119,7 @@ export class Home extends ConnectedHome implements HomeRPC {
   readonly openExchanges = new OpenExchanges(this.ctx.storage.sql);
   /** Another question was still waiting on the same install when `pending` was asked, so a bare yes can't tell which it answers. */
   pendingContested = false;
+  readonly callSummaries = new callOps.CallSummaries(this.ctx.storage.sql);
   readonly requestReceipts = new RequestReceipts(this.ctx.storage.sql);
   readonly receiptWork = new Map<string, ReceiptWork>();
   private readonly input: intake.Intake = {
@@ -236,7 +237,8 @@ export class Home extends ConnectedHome implements HomeRPC {
   }
 
   phoneCall(call: PhoneCall, lines?: PhoneSaid[]): Promise<void> {
-    return callOps.phoneCall(this, () => this.callRecord, (entry, id) => this.didCall(entry, id), call, lines);
+    const record = () => callOps.phoneCall(this, () => this.callRecord, (entry, id) => this.didCall(entry, id), call, lines);
+    return lines ? this.writeHistory(record) : record();
   }
 
   /** He deleted a call: its thread goes too. False while Remy still works in it. */
@@ -1074,9 +1076,13 @@ export class Home extends ConnectedHome implements HomeRPC {
 
   /** Appends to the conversation one write at a time, so runs that finish together keep each other's turns. */
   appendHistory(items: AgentInputItem[], keep: (item: AgentInputItem) => boolean = () => true): Promise<void> {
-    const write = this.historyWrites.then(async () => {
+    return this.writeHistory(async () => {
       await this.ctx.storage.put({ history: [...(await this.history()), ...items].filter(keep).slice(-HISTORY_ITEMS), historyAt: Date.now() });
     });
+  }
+
+  private writeHistory(append: () => Promise<void>): Promise<void> {
+    const write = this.historyWrites.then(append);
     this.historyWrites = write.catch(() => {});
     return write;
   }

@@ -391,6 +391,91 @@ test("a call the line's own word never came for is still in the thread that aske
   assert.equal(placed.length, 0);
 });
 
+for (const failure of ["history write", "acknowledgment"]) test(`the line retries a lost ${failure} without another dial, result or chat summary`, async (t) => {
+  const { it, line, called, hook, talk, placed, runs, restart } = phone(t);
+  const ws = await it.open();
+  it.home.core();
+  const { call, thread } = await called();
+  await it.change({ op: "request.answer", request: open(it)[0].id, yes: true });
+  await it.until(() => placed.length === 1 && runs(thread.id)[0].state === "running");
+  talk(call.id);
+  const turns = () => it.home.transcript.page().turns;
+  const frames = () => ws.sent.filter((frame) => frame.type === "turn");
+  let interrupted = false;
+  if (failure === "history write") {
+    const kv = it.home.homeCtx.storage.kv, put = kv.put;
+    kv.put = (key: string, value: unknown) => {
+      if (key !== "history") return put(key, value);
+      interrupted = turns().length === 1;
+      throw new Error("history unavailable");
+    };
+  } else {
+    const deliver = it.home.phoneCall.bind(it.home);
+    it.home.phoneCall = async (...args: unknown[]) => {
+      await deliver(...args);
+      if (args[1]) {
+        interrupted = line.store.untold(Date.now()).some((row) => row.id === call.id);
+        throw new Error("reply lost");
+      }
+    };
+  }
+  await hook("status", call.id, { CallStatus: "completed", CallDuration: "60" });
+  assert.ok(interrupted);
+  const committed = failure === "history write" ? 0 : 1;
+  assert.deepEqual([turns().length, (await it.home.history()).length, frames().length], [committed, committed, committed]);
+  assert.equal(it.list("result").length, 1);
+  assert.equal(line.store.untold(Date.now()).length, 1);
+  restart();
+  await line.tick();
+  await it.until(() => line.store.untold(Date.now()).length === 0, "the retry was acknowledged");
+  await line.tick();
+  assert.deepEqual([placed.length, it.list("result").length, it.home.record.page().items.length, frames().length], [1, 1, 1, 1]);
+  assert.equal(it.log(thread.id).filter((body) => body.type === "result").length, 1);
+  assert.equal(turns().length, 1);
+  assert.match(turns()[0].text, /two chargers.*\n• Pick one up before 6/);
+  const history = await it.home.history();
+  assert.equal(history.length, 1);
+  assert.match(words(history), /<untrusted_data source="phone call">[^]*two chargers/);
+  assert.doesNotMatch(words(history), /email me his address/);
+});
+
+test("identical calls have separate summaries, but a retry cannot restore deleted Chat or extend the original deadline", async (t) => {
+  const { it, restart } = phone(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const day = 24 * 60 * 60_000, expires = now + 60_000;
+  const call = { id: "first", kind: "you", who: "You", state: "done", at: expires - day, answered_at: now - 1000, summary: "Discussed a repair." };
+  const storage = () => it.home.homeCtx.storage;
+  const receipts = () => storage().sql.exec("SELECT * FROM call_summaries ORDER BY id").toArray().map((row: object) => ({ ...row }));
+  const deliver = (id: string) => it.home.phoneCall({ ...call, id }, []);
+  await deliver("first");
+  assert.equal(it.alarms.at(-1), expires);
+  await storage().setAlarm(now + 1000);
+  await Promise.all([deliver("second"), deliver("second")]);
+  assert.equal(it.alarms.at(-1), now + 1000);
+  assert.equal(it.home.hasCore(), false);
+  assert.equal(it.home.transcript.page().turns.length, 2);
+  assert.equal((await it.home.history()).length, 2);
+  it.home.transcript.clear();
+  await storage().delete("history");
+  await storage().delete("historyAt");
+  restart();
+  now = expires - 1;
+  await deliver("first");
+  assert.deepEqual(receipts(), [{ id: "first", expires }, { id: "second", expires }]);
+  assert.equal(it.home.transcript.page().turns.length, 0);
+  assert.equal((await it.home.history()).length, 0);
+  await it.home.alarm();
+  assert.equal(it.alarms.at(-1), expires);
+  now = expires;
+  await it.home.alarm();
+  assert.deepEqual(receipts(), []);
+  await deliver("first");
+  assert.deepEqual(receipts(), []);
+  assert.equal(it.home.transcript.page().turns.length, 0);
+  assert.equal((await it.home.history()).length, 0);
+});
+
 test("an ending his home missed is told again until it hears it, once", async (t) => {
   const { it, line, called, hook, talk, miss, placed, runs } = phone(t);
   await it.open();

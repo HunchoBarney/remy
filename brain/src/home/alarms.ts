@@ -17,6 +17,7 @@ import {
 import { attached } from "./helpers.ts";
 import type { ScreenRecord, Seat } from "./types.ts";
 import type { AnswerHost } from "./answer-precheck.ts";
+import type { CallSummaries } from "./call-ops.ts";
 import type { MailServices } from "./mail-services.ts";
 
 interface AlarmHost extends Pick<AnswerHost,
@@ -24,6 +25,7 @@ interface AlarmHost extends Pick<AnswerHost,
   | "homeEnv" | "inLine" | "mayApprove" | "pendingRun" | "pendingConfirm" | "recorded" | "refreshMail"
   | "requestReceipts" | "savedCleanup" | "schedule" | "screenSessions" | "tasks" | "tier" | "wiped" | "working"
 >, Pick<MailServices, "homeMailDesk" | "mailEnabled" | "prunedPushSockets" | "resumes" | "revokedScanSockets" | "suggestions" | "sweepResumes"> {
+  readonly callSummaries: CallSummaries;
   readonly botSessions: WeakMap<WebSocket, object>;
   botAnswerer(home: string, install: string | undefined, timeZone: string, rank: Rank): ReturnType<typeof botAnswerer>;
   botsChanged(home: string, revision: number, asked?: WebSocket): void;
@@ -36,6 +38,11 @@ interface SweepLinks {
 }
 
 export async function alarm(host: AlarmHost, links: SweepLinks, screenSweep: () => Promise<boolean>, coreSeat: () => Promise<Seat>): Promise<void> {
+  const nextSummary = host.callSummaries.prune();
+  if (Number.isFinite(nextSummary)) {
+    const set = await host.homeCtx.storage.getAlarm();
+    if (set === null || set > nextSummary) await host.homeCtx.storage.setAlarm(nextSummary);
+  }
   if (!host.wiped) host.calendar.cache.expireCalendarEvents();
   host.recorded((record) => record.prune());
   host.sweepResumes();
@@ -168,7 +175,7 @@ export async function schedule(host: AlarmHost, links: SweepLinks, turns: TurnLo
     expires ?? Infinity, revoke, cleanup, resumes, host.requestReceipts.prune(now) ?? Infinity, bots, (await host.homeMailDesk())?.outbox.next() ?? Infinity, host.hasCore() ? host.core().agents!.next() : Infinity,
     links.gitHubKept(await host.homeCtx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity, links.whoopKept(await host.homeCtx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
   // What the core needs may have come sooner while this looked at the rest.
-  const at = Math.min(next, host.hasCore() ? host.core().agents!.next() : Infinity);
+  const at = Math.min(next, host.callSummaries.prune(), host.hasCore() ? host.core().agents!.next() : Infinity);
   if (!Number.isFinite(at)) return;
   wake(at);
   await host.homeCtx.storage.setAlarm(at);

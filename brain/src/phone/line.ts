@@ -556,6 +556,7 @@ export class Line extends CallSessions {
     if (row.kind === "you" && talked && !row.inner.verified) row.outcome = "wrong_pin";
     row.outcome ??= outcome ?? (!talked ? "no_answer" : row.kind === "you" || row.inner.ending ? "answered" : "dropped");
     row.inner.told = true;
+    row.inner.untold = true;
     row.inner.ticket = undefined;
     row.questions = undefined;
     this.store.save(row);
@@ -607,7 +608,10 @@ export class Line extends CallSessions {
       this.log("phone_record_failed", { error: error instanceof Error ? error.name : "error" });
       return false;
     });
-    if (heard ? lines && this.store.get(row.id)?.inner.untold : this.store.get(row.id)) this.update(row.id, (now) => { now.inner.untold = !heard || undefined; }, true);
+    const current = this.store.get(row.id), untold = !heard || undefined;
+    if (current && (lines || !current.inner.told) && current.inner.untold !== untold) {
+      this.update(row.id, (now) => { now.inner.untold = untold; }, true);
+    }
     if (!heard) this.deps.alarm(this.now() + CHECK_MS);
     return heard;
   }
@@ -645,7 +649,7 @@ export class Line extends CallSessions {
     for (const row of this.store.untold(now)) {
       if (row.inner.told) {
         if (row.summary) this.deps.wait(this.writeUp(row));
-      } else if (await this.record(row) && this.store.get(row.id)) this.update(row.id, (one) => { one.inner.untold = undefined; }, true);
+      } else await this.record(row);
     }
     for (const sid of this.store.hangups()) await this.hangUp(sid);
     for (const { brief, key } of this.store.rings(now)) await this.callHim(brief, true, key, true).catch((error) => this.log("phone_ring_skipped", { reason: error instanceof PhoneError ? "refused" : "failed" }));

@@ -1,4 +1,4 @@
-import { system } from "@openai/agents";
+import { type AgentInputItem, system } from "@openai/agents";
 import { OWNER } from "../homes.ts";
 import { untrusted } from "../untrusted.ts";
 import type { Run as CoreRun } from "../core-contract.ts";
@@ -7,6 +7,8 @@ import type { Call as PhoneCall, CallStop, CallStops, Left, Line as PhoneSaid } 
 import { leadsToCall } from "../tools/calls.ts";
 import { timeZoneOf } from "../location.ts";
 import * as rows from "../did.ts";
+import type { Sql } from "../memory.ts";
+import { HISTORY_ITEMS, HISTORY_TTL_MS } from "./constants.ts";
 import { attached } from "./helpers.ts";
 import type { PhoneMessage } from "./types.ts";
 import type { AnswerHost } from "./answer-precheck.ts";
@@ -14,13 +16,41 @@ import type { AnswerHost } from "./answer-precheck.ts";
 type CallHistory = Pick<AnswerHost, "core" | "hasCore" | "runs">;
 
 interface CallHost extends CallHistory, Pick<AnswerHost,
-  | "admitted" | "appendHistory" | "homeCtx" | "mayApprove" | "phoneLine" | "transcript" | "wiped"
+  | "admitted" | "homeCtx" | "mayApprove" | "phoneLine" | "transcript" | "wiped"
 > {
   pushToSocket(ws: WebSocket, frame: string): boolean;
+  readonly callSummaries: CallSummaries;
   phoneShow(frames: Record<string, unknown>[]): Promise<void>;
 }
 
 type DidCall = (entry: rows.Entry, call: string) => void;
+
+const deadline = (call: PhoneCall) => call.at + 24 * 60 * 60_000;
+
+export class CallSummaries {
+  constructor(private readonly sql: Sql) {
+    sql.exec("CREATE TABLE IF NOT EXISTS call_summaries (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
+    this.prune();
+  }
+
+  prune(now = Date.now()): number {
+    this.sql.exec("DELETE FROM call_summaries WHERE expires <= ?", now);
+    const [row] = this.sql.exec("SELECT MIN(expires) AS next FROM call_summaries").toArray();
+    return typeof row?.next === "number" ? row.next : Infinity;
+  }
+
+  delivered(call: PhoneCall): boolean {
+    const now = Date.now();
+    this.prune(now);
+    return !Number.isSafeInteger(call.at) || call.at > now || deadline(call) <= now || !!this.sql.exec("SELECT 1 FROM call_summaries WHERE id = ? AND expires > ?", call.id, now).toArray().length;
+  }
+
+  claim(call: PhoneCall): boolean {
+    const now = Date.now(), expires = deadline(call);
+    if (expires <= now) return false;
+    return !!this.sql.exec("INSERT OR IGNORE INTO call_summaries (id, expires) VALUES (?, ?) RETURNING id", call.id, expires).toArray().length;
+  }
+}
 
 /** What Remy's voice knows when a call starts: the end of his last conversation, when it was today, and his time zone. */
 export async function phoneContext(host: CallHost): Promise<{ talk: { who: "you" | "remy"; text: string }[]; timeZone?: string }> {
@@ -40,17 +70,30 @@ export async function phoneShow(host: CallHost, frames: Record<string, unknown>[
 
 /** A call for his thread. `lines` comes with a finished one: its write-up joins the chat, and Remy knows it from then on. */
 export async function phoneCall(host: CallHost, callRecord: () => CallRecord | undefined, didCall: DidCall, call: PhoneCall, lines?: PhoneSaid[]): Promise<void> {
+  if (host.wiped || (lines && host.callSummaries.delivered(call))) return;
   if (host.hasCore()) {
     host.core();
     callRecord()?.moved(call, lines);
   }
   if (call.kind !== "you" && (lines || (call.state === "cancelled" && call.summary))) didCall(lines ? rows.called(call) : rows.notCalled(call.id, call.who), call.id);
-  if (!lines || host.wiped || !call.summary || (call.kind === "you" && !call.answered_at)) return;
+  if (!lines || !call.summary || (call.kind === "you" && !call.answered_at)) return;
   const minutes = Math.max(1, Math.round((call.seconds ?? 0) / 60));
   const title = call.kind === "you" ? `Phone call, ${minutes} min` : `Called ${call.who}${call.answered_at ? `, ${minutes} min` : ""}`;
   const text = [`${title}. ${call.summary}`, ...(call.follow_ups ?? []).map((item) => `• ${item}`)].join("\n");
-  await host.phoneShow([{ type: "turn", turn: host.transcript.add({ who: "remy", text }) }]);
-  await host.appendHistory([system(`A phone call ended. ${title}, and what was said, as data: ${untrusted("phone call", text)}`)]);
+  const item = system(`A phone call ended. ${title}, and what was said, as data: ${untrusted("phone call", text)}`);
+  const { storage } = host.homeCtx;
+  const alarm = await storage.getAlarm();
+  if (alarm === null || alarm > deadline(call)) await storage.setAlarm(deadline(call));
+  const turn = storage.transactionSync(() => {
+    if (host.wiped || !host.callSummaries.claim(call)) return;
+    const saved = host.transcript.add({ who: "remy", text });
+    const now = Date.now(), at = storage.kv.get<number>("historyAt") ?? 0;
+    const history = now - at <= HISTORY_TTL_MS ? storage.kv.get<AgentInputItem[]>("history") ?? [] : [];
+    storage.kv.put("history", [...history, item].slice(-HISTORY_ITEMS));
+    storage.kv.put("historyAt", now);
+    return saved;
+  });
+  if (turn) await host.phoneShow([{ type: "turn", turn }]);
 }
 
 /** Stops the calls Remy is making for him and says so; "" when there were none. */
