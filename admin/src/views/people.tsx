@@ -169,7 +169,7 @@ function PersonCard({ person, cap, onClose, onChanged, onIssued }: { person: Per
             {!person.plan && cap !== undefined && (
               <>
                 <div className="mb-1.5 flex justify-between text-[11px] text-muted">
-                  <span>Beta daily cap{person.extraToday ? ` · +${dollars(person.extraToday)} today` : ""}</span>
+                  <span>Beta cap · whole-day spend{person.extraToday ? ` · +${dollars(person.extraToday)} today` : ""}</span>
                   <span>{dollars(person.centsToday)} of {dollars(cap + (person.extraToday ?? 0))}</span>
                 </div>
                 <Meter value={person.centsToday} max={cap + (person.extraToday ?? 0)} />

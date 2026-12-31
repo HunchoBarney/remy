@@ -235,7 +235,7 @@ export function demoSource(): Source {
       const week = s.days.slice(-7);
       return {
         day: utcDay(now), days: s.days, activeToday: s.days[13].active,
-        betaCentsToday: s.people.filter((person) => !person.owner && !person.plan).reduce((total, person) => total + person.centsToday, 0),
+        currentBetaCentsToday: s.people.filter((person) => !person.owner && !person.plan).reduce((total, person) => total + person.centsToday, 0),
         activeWeek: s.people.filter((person) => !person.owner && !person.revoked && (person.lastSeen ?? 0) > now - 7 * DAY_MS).length,
         latencyMs: { avg: 2380, p95: 6900 },
         topApps: APPS.map(([app, share]) => ({ app, requests: Math.round(share * week.reduce((sum, day) => sum + day.ok + day.failed + day.stopped, 0) / 100) })),

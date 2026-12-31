@@ -42,7 +42,7 @@ export function NeedsAttention({ className }: { className?: string }) {
           {data.missing.includes("requests") && <li className="px-5 py-2.5 text-[13px] text-faint">Failures not reported by the brain yet</li>}
           {data.capped.map((person) => (
             <Row key={person.id} aside={`${dollars(person.cents)} of ${dollars(person.cap)}`} onClick={() => go("people", { id: person.id })}>
-              <Pill tone="violet">Cap</Pill><span className="font-medium">{person.name}</span><span className="text-muted">hit today's cap</span>
+              <Pill tone="violet">Cap</Pill><span className="font-medium">{person.name}</span><span className="text-muted">at beta cap (whole-day spend)</span>
             </Row>
           ))}
           {data.relinks.map((move) => (

@@ -97,7 +97,7 @@ export function brainSource(brain: Fetcher): Source {
         };
       });
       return {
-        day: spent.day, days, caps: spent.caps, betaCentsToday: spent.testers,
+        day: spent.day, days, caps: spent.caps, currentBetaCentsToday: spent.testers,
         activeToday: stats?.activeToday ?? null, activeWeek: stats?.activeWeek ?? null,
         latencyMs: stats?.latencyMs ?? null, topApps: stats?.topApps ?? null,
         missing: stats ? [] : ["requests", "active", "latency", "apps", "past spend"],

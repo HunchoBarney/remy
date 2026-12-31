@@ -52,8 +52,8 @@ export function OverviewView() {
         />
         <Stat label="Average latency" value={data.latencyMs ? data.latencyMs.avg / 1000 : null} format={{ maximumFractionDigits: 1 }} suffix=" s"
           sub={data.latencyMs ? `p95 ${(data.latencyMs.p95 / 1000).toFixed(1)} s` : undefined} />
-        <Stat label="Beta spend today" value={data.betaCentsToday / 100} format={{ style: "currency", currency: "USD" }} sub={`of ${dollars(data.caps.all, 0)} cap · you ${dollars(today.ownerCents)}`}>
-          <Meter value={data.betaCentsToday} max={data.caps.all} className="mt-1" />
+        <Stat label="Today · current beta accounts" value={data.currentBetaCentsToday / 100} format={{ style: "currency", currency: "USD" }} sub={`Whole-day spend · ${dollars(data.caps.all, 0)} cap · you ${dollars(today.ownerCents)}`}>
+          <Meter value={data.currentBetaCentsToday} max={data.caps.all} className="mt-1" />
         </Stat>
         <Stat label="Feedback this week" value={sum(week, (row) => row.feedback)} sub={`${sum(week, (row) => row.crashes)} crash reports`} />
       </div>
@@ -122,7 +122,7 @@ export function OverviewView() {
             )}
           </div>
         </Card>
-        <Card title="Beta spend by tester">
+        <Card title="Spend by current beta tester" aside="Whole day">
           {!people.data ? <div className="p-5"><Loading error={people.error} retry={people.reload} /></div> : <ul className="grid gap-3 px-5 pt-4 pb-5">
             {testers.length ? testers.slice(0, 7).map((person) => (
               <li key={person.id} className="grid gap-1.5 text-[13px]">

@@ -53,15 +53,16 @@ test("Problems asks the Brain for failed and stopped rows before merging the new
   await assert.rejects(source.requests({ ...scope, outcome: "problems" }), { status: 502, code: "unavailable" });
 });
 
-test("paid and trial spend stay out of beta warnings and the daily beta total", async () => {
+test("beta cap figures use whole-day spend for homes currently on beta", async () => {
   const now = Date.now();
   const day = new Date(now).toISOString().slice(0, 10);
   let betaSpend = 0;
+  let onPaidPlan = true;
   const source = sourceWith(async (address) => {
     switch (new URL(address).pathname) {
-      case "/admin/usage": return Response.json({ day, caps: { home: 200, all: 2500 }, testers: betaSpend, owner: 700, homes: [
+      case "/admin/usage": return Response.json({ day, caps: { home: 200, all: 2500 }, testers: betaSpend + (onPaidPlan ? 0 : 2800), owner: 700, homes: [
         { home: "owner", cents: 700 }, { home: beta, cents: betaSpend, extraCents: 50 },
-        { home: paid, cents: 2800, plan: { plan: "pro", percent: 40 } },
+        { home: paid, cents: 2800, ...(onPaidPlan ? { plan: { plan: "pro", percent: 40 } } : {}) },
         { home: trial, cents: 900, plan: { plan: "trial", percent: 60 } },
       ] });
       case "/admin/overview": return Response.json({ days: [{ day, testerCents: 3700 + betaSpend }], homes: {} });
@@ -75,14 +76,25 @@ test("paid and trial spend stay out of beta warnings and the daily beta total", 
     }
   });
   const store = { marked: async () => new Set<string>() };
-  assert.equal((await source.overview()).betaCentsToday, 0);
+  assert.equal((await source.overview()).currentBetaCentsToday, 0);
   assert.deepEqual((await attention(source, store, now)).capped, []);
   betaSpend = 249;
   assert.deepEqual((await attention(source, store, now)).capped, []);
   betaSpend = 250;
   const overview = await source.overview();
-  assert.equal(overview.betaCentsToday, 250);
+  assert.equal(overview.currentBetaCentsToday, 250);
   assert.equal(overview.days.find((row) => row.day === day)?.testerCents, 3950, "historical spend still includes paid homes");
   assert.deepEqual((await attention(source, store, now)).capped, [{ id: beta, name: beta, cents: 250, cap: 250 }]);
   assert.equal((await source.people()).find((person) => person.id === paid)?.centsToday, 2800);
+
+  onPaidPlan = false;
+  const afterSwitch = await source.overview();
+  assert.equal(afterSwitch.currentBetaCentsToday, 3050, "no new spend; Beta now includes the switched home's whole day");
+  assert.equal(afterSwitch.days.find((row) => row.day === day)?.testerCents, 3950);
+  assert.deepEqual((await attention(source, store, now)).capped.map((person) => [person.id, person.cents, person.cap]),
+    [[beta, 250, 250], [paid, 2800, 200]]);
+
+  onPaidPlan = true;
+  assert.equal((await source.overview()).currentBetaCentsToday, 250);
+  assert.deepEqual((await attention(source, store, now)).capped.map((person) => person.id), [beta]);
 });

@@ -39,7 +39,8 @@ export interface Overview {
   day: string;
   activeToday: number | null;
   activeWeek: number | null;
-  betaCentsToday: number;
+  /** Whole-day spend of homes currently on the beta's caps. */
+  currentBetaCentsToday: number;
   /** The last 14 UTC days, oldest first. */
   days: Day[];
   latencyMs: { avg: number; p95: number } | null;
@@ -201,7 +202,7 @@ export interface FailureGroup {
 export interface Attention {
   /** Failed and stopped requests since yesterday (UTC), by app and reason, most first. */
   failures: { app: string; reason: string; outcome: Outcome; count: number }[];
-  /** Testers at or past their daily cap today. */
+  /** Current beta testers at or past their cap, using the whole day's spend. */
   capped: { id: string; name: string; cents: number; cap: number }[];
   /** Crash reports since the owner last opened the inbox. */
   newCrashes: number;
