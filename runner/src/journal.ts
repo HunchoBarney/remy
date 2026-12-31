@@ -20,6 +20,7 @@ interface Saved {
   said?: ({ key: string } & Words)[];
   /** The engine's summary, once it is done. What is left is to check and deliver the work. */
   summary?: string;
+  checked?: { tree: string; steps: number[] };
   /** What the work branched from, and what of it is committed and pushed. */
   from?: string;
   commit?: string;

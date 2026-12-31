@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { Workspaces } from "../src/workspace.ts";
 import { env, fix, git, node, setUp, spec, test as suite } from "./harness.ts";
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -193,6 +194,88 @@ test("failures say what happened and keep the work", async (t) => {
   assert.deepEqual(await brain.command("run.push", { runId: "push" }, "two"), { pushed: true });
   assert.equal(git(remote, "show", "remy/push:go.txt"), "go");
   assert.equal((await brain.command("run.close", { runId: "push" })).closed, true);
+});
+
+test("Stop interrupts a check without reporting a pass or pushing its work", async (t) => {
+  const { brain, remote, start } = await setUp(t);
+  start();
+  const check = { name: "hold", command: `${node} -e "setInterval(()=>{},500)"` };
+  await brain.command("run.start", spec("a", [fix], { checks: [check] }));
+  await brain.event("a", ({ kind, data }) => kind === "step" && data.title === "Check: hold" && data.started === true);
+  assert.deepEqual(await brain.command("run.stop", { runId: "a" }), { stopped: true, unconfirmed: [] });
+  assert.equal((await brain.ended("a")).state, "stopped");
+  assert.equal(brain.of("a").some(({ kind }) => kind === "check"), false);
+  assert.equal(git(remote, "branch", "--list", "remy/a"), "");
+});
+
+test("a check that changes its own input does not verify the files it leaves", async (t) => {
+  const { brain, remote, start } = await setUp(t);
+  const source = [
+    "require('node:assert/strict').equal(require('./sum').sum(2, 3), 5);",
+    "require('node:fs').writeFileSync('sum.js', 'exports.sum = (a, b) => a - b;\\n');",
+  ].join("\n");
+  start();
+  await brain.command("run.start", spec("a", [fix, { write: "mutate.cjs", text: source }], {
+    checks: [{ name: "mutate", command: `${node} mutate.cjs` }],
+  }));
+  assert.deepEqual(await brain.ended("a"), { state: "failed", reason: "Checks are unverified for the final files." });
+  const check = brain.of("a").find(({ kind }) => kind === "check")!;
+  assert.equal(check.data.code, 0);
+  assert.equal(check.data.ok, false);
+  assert.equal(git(remote, "show", "remy/a:sum.js"), "exports.sum = (a, b) => a - b;");
+});
+
+test("a change after a successful check does not verify a different staged tree", async (t) => {
+  const { brain, remote, start } = await setUp(t);
+  const commit = Workspaces.prototype.commit;
+  t.mock.method(Workspaces.prototype, "commit", function (this: Workspaces, ...args: Parameters<typeof commit>) {
+    writeFileSync(join(this.tree(args[0]), "sum.js"), "exports.sum = (a, b) => a - b;\n");
+    return commit.apply(this, args);
+  });
+  start();
+  await brain.command("run.start", spec("a", [fix], { checks: [suite] }));
+  assert.deepEqual(await brain.ended("a"), { state: "failed", reason: "Checks are unverified for the final files." });
+  assert.equal(brain.of("a").find(({ kind }) => kind === "check")!.data.code, 0);
+  assert.equal(git(remote, "show", "remy/a:sum.js"), "exports.sum = (a, b) => a - b;");
+});
+
+test("a zero exit is unverified when Git cannot capture the input", async (t) => {
+  const { brain, remote, start } = await setUp(t);
+  start();
+  await brain.command("run.start", spec("a", [fix, { write: ".git/remy-index-a.lock", text: "locked" }], { checks: [suite] }));
+  assert.deepEqual(await brain.ended("a"), { state: "failed", reason: "Checks are unverified for the final files." });
+  const check = brain.of("a").find(({ kind }) => kind === "check")!;
+  assert.equal(check.data.code, 0);
+  assert.equal(check.data.ok, false);
+  assert.equal(git(remote, "show", "remy/a:sum.js"), "exports.sum = (a, b) => a + b;");
+});
+
+test("a restart only reuses recorded results for the same tree", async (t) => {
+  for (const scenario of ["changed", "legacy", "unchanged"] as const) await t.test(scenario, async (t) => {
+    const { root, brain, remote, start } = await setUp(t);
+    const runner = start();
+    const hold = { name: "hold", command: `${node} hold.cjs` };
+    const path = join(root, "runner", "work", "trees", "a");
+    await brain.command("run.start", spec("a", [fix, { write: "hold.cjs", text: "if (!require('fs').existsSync('.git/release')) setInterval(() => {}, 500);" }], { checks: [suite, hold] }));
+    await brain.event("a", ({ kind, data }) => kind === "check" && data.name === "test" && data.ok === true);
+    await runner.close();
+
+    if (scenario === "changed") writeFileSync(join(path, "sum.js"), "exports.sum = (a, b) => a - b;\n");
+    if (scenario === "legacy") {
+      const file = join(root, "runner", "runs", "a", "run.json");
+      const saved = JSON.parse(readFileSync(file, "utf8"));
+      delete saved.checked;
+      writeFileSync(file, JSON.stringify(saved));
+    }
+    writeFileSync(join(path, ".git", "release"), "");
+    start();
+    assert.deepEqual(await brain.ended("a"), scenario === "changed"
+      ? { state: "failed", reason: "Failing: test." }
+      : { state: "done", summary: "Did every step" });
+    const codes = brain.of("a").filter(({ kind, data }) => kind === "check" && data.name === "test").map(({ data }) => data.code);
+    assert.deepEqual(codes, scenario === "changed" ? [0, 1] : scenario === "legacy" ? [0, 0] : [0]);
+    assert.equal(git(remote, "show", "remy/a:sum.js"), scenario === "changed" ? "exports.sum = (a, b) => a - b;" : "exports.sum = (a, b) => a + b;");
+  });
 });
 
 test("deleting a thread keeps a copy whose work is nowhere else", async (t) => {

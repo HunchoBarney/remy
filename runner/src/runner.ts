@@ -7,7 +7,7 @@ import { Journal, replace, type Words } from "./journal.ts";
 import { CoreWire, type CoreWireOptions } from "./core-wire.ts";
 import { Link, type LinkOptions } from "./link.ts";
 import { Mask, plain, Printed } from "./output.ts";
-import { run, RUN_MARK, sweep } from "./proc.ts";
+import { run, RUN_MARK, sweep, type RunOptions } from "./proc.ts";
 import {
   checkFiles, checkRunId, checkSpec, type Command, type Commands, type Down, ENDED, type ErrorCode, type EventKind, PROTOCOL, type RunEvent, RunnerError, type RunnerInfo, type RunSpec, type RunState, whyNot,
 } from "./protocol.ts";
@@ -570,18 +570,18 @@ export class Runner {
       signal.throwIfAborted();
       // From here on a restart carries on with what is left, and doesn't repeat what the Brain was told.
       journal.update({ summary });
-      const checks = await Promise.all((spec.checks ?? []).map(async (check) => {
-        const before = journal.events.find(({ kind, data }) => kind === "check" && data.name === check.name);
-        if (before) return { name: check.name, ok: before.data.ok === true };
-        const step = this.began(live, `Check: ${check.name}`, check.command);
-        const ran = await run(check.command, { cwd, env, signal, as, heard: step.printed });
-        this.keepPrinted(live, step.seq);
-        this.emit(journal, "check", { name: check.name, of: step.seq, ok: ran.code === 0, code: ran.code, ms: ran.ms });
-        return { name: check.name, ok: ran.code === 0 };
-      }));
-      if (spec.access === "write") await this.deliver(live, journal.saved.from!, summary);
-      const failing = checks.filter((check) => !check.ok).map((check) => check.name);
-      if (failing.length) throw new Error(`Failing: ${failing.join(", ")}.`);
+      const checked = spec.checks?.length ? await this.verify(live, { cwd, env, signal, as }) : undefined;
+      const tree = spec.access === "write"
+        ? await this.deliver(live, journal.saved.from!, summary, checked !== undefined)
+        : checked && await this.workspaces.proofTree(spec, signal);
+      signal.throwIfAborted();
+      if (checked) {
+        const failing = checked.results.filter(({ code }) => code !== 0).map(({ name }) => name);
+        const failed = failing.length ? `Failing: ${failing.join(", ")}.` : "";
+        const unverified = tree === undefined || tree !== checked.tree || checked.results.some(({ matched }) => !matched);
+        if (unverified) throw new Error(["Checks are unverified for the final files.", failed].filter(Boolean).join(" "));
+        if (failed) throw new Error(failed);
+      }
       return summary;
     } catch (error) {
       // A command cut short by a stop reports its own error; the stop is the reason.
@@ -590,6 +590,43 @@ export class Runner {
       clearTimeout(limit);
       for (const { end } of [...live.printing.values()]) end();
     }
+  }
+
+  private async verify(live: Live, options: RunOptions & { signal: AbortSignal }) {
+    const { journal } = live;
+    const { spec } = journal.saved;
+    const tree = await this.workspaces.proofTree(spec, options.signal);
+    const saved = journal.saved.checked;
+    const steps = tree !== undefined && saved?.tree === tree && Array.isArray(saved.steps) ? saved.steps : [];
+    journal.update({ checked: tree === undefined ? undefined : { tree, steps } });
+
+    let snapshot = Promise.resolve(tree);
+    let reusable = tree !== undefined;
+    const results = await Promise.all(spec.checks!.map(async ({ name, command }) => {
+      const last = journal.events.findLast(({ kind, data }) => kind === "check" && data.name === name);
+      if (last && typeof last.data.of === "number" && steps.includes(last.data.of)) {
+        const { code, ok } = last.data;
+        if ((code === null || Number.isInteger(code)) && ok === (code === 0))
+          return { name, code, matched: true };
+      }
+
+      const step = this.began(live, `Check: ${name}`, command);
+      const ran = await run(command, { ...options, heard: step.printed });
+      const after = await (snapshot = snapshot.then(() => this.workspaces.proofTree(spec, options.signal)));
+      const matched = tree !== undefined && after === tree;
+      if (!matched && reusable) {
+        reusable = false;
+        journal.update({ checked: undefined });
+      }
+      if (matched && reusable) {
+        const steps = [...journal.saved.checked!.steps, step.seq];
+        journal.update({ checked: { tree, steps } });
+      }
+      this.keepPrinted(live, step.seq);
+      this.emit(journal, "check", { name, of: step.seq, ok: matched && ran.code === 0, code: ran.code, ms: ran.ms });
+      return { name, code: ran.code, matched };
+    }));
+    return { tree, results };
   }
 
   /** Says that a command began, and keeps what it prints here until it ends. */
@@ -640,15 +677,19 @@ export class Runner {
     return { session, gave: all.findLast((saved) => saved.session === session && saved.gave !== undefined)?.gave };
   }
 
-  private async deliver(live: Live, from: string, summary: string): Promise<void> {
+  private async deliver(live: Live, from: string, summary: string, checked: boolean): Promise<string | undefined> {
     const { journal, abort: { signal } } = live;
     const { spec } = journal.saved;
     const commit = await this.workspaces.commit(spec, from, summary, signal);
-    if (!commit) return;
+    const tree = checked ? await this.workspaces.proofTree(spec, signal, commit ?? from) : undefined;
+    if (!commit) return tree;
     const told = (kind: EventKind) => journal.events.some((event) => event.kind === kind && event.data.commit === commit && event.data.ok !== false);
     if (!told("commit")) this.emit(journal, "commit", { branch: spec.branch, commit, ...(await this.workspaces.stat(spec, from, signal)) });
     journal.update({ commit });
-    if (told("push")) return journal.update({ pushed: commit });
+    if (told("push")) {
+      journal.update({ pushed: commit });
+      return tree;
+    }
     try {
       await this.workspaces.push(spec, from, commit, signal);
     } catch (error) {
@@ -658,6 +699,7 @@ export class Runner {
     }
     this.emit(journal, "push", { branch: spec.branch, commit, ok: true });
     journal.update({ pushed: commit });
+    return tree;
   }
 
   private ask(live: Live, question: { title: string; detail?: string }): Promise<boolean> {

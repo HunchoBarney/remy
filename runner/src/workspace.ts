@@ -110,6 +110,18 @@ export class Workspaces {
     return head === from ? undefined : head;
   }
 
+  async proofTree(spec: RunSpec, signal: AbortSignal, head?: string): Promise<string | undefined> {
+    try {
+      const result = head === undefined
+        ? await this.inside(spec, ["write-tree"], signal, await this.staged(spec, signal))
+        : await this.inside(spec, ["rev-parse", "--verify", `${head}^{tree}`], signal);
+      return commit(result.out);
+    } catch {
+      signal.throwIfAborted();
+      return undefined;
+    }
+  }
+
   async stat(spec: RunSpec, from: string, signal: AbortSignal): Promise<{ files: number; added: number; removed: number }> {
     const { out } = await this.inside(spec, ["diff", "--numstat", from, "HEAD"], signal);
     const lines = out.split("\n").filter(Boolean).map((line) => line.split("\t"));
