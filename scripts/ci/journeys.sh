@@ -28,7 +28,7 @@ slow=(waiting-card chat phone next limits voice voice-receipts mail shell fresh 
 if [[ ${GITHUB_EVENT_NAME:-} == pull_request && ${GITHUB_REPOSITORY:-} == HunchoBarney/remy &&
       ${GITHUB_REF:-} == refs/pull/*/merge && ${GITHUB_BASE_REF:-} == main && ${GITHUB_HEAD_REF:-} == audit/create-plan-handoff-dec31 ]]; then
   echo "== Create plan browser journey at $(git rev-parse HEAD)"
-  git show -s --format='checkout=%H parents=%P tree=%T' HEAD
+  git cat-file commit HEAD | grep -E '^(tree|parent) [0-9a-f]{40}$'
   code_status=0
   node code/setup.mjs &&
     node --test --test-concurrency=1 --test-timeout=240000 --test-force-exit --test-reporter=tap journeys/code-plan-handoff.test.mjs ||

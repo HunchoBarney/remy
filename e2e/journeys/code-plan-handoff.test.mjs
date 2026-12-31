@@ -91,23 +91,38 @@ test("Create tests the actual two-builder checkout using the project's configure
   await field("First task").fill(titles[0])
   await button("Save draft").click()
   await button("Start 1 task").waitFor()
+  const saved = async (edit) => {
+    const before = await plan()
+    const at = rig.mac.pageFrames.length
+    await edit()
+    const frames = () => rig.mac.pageFrames.slice(at)
+    const sent = await until("Create sending plan.update", () => frames().find(({ to, message }) =>
+      to === "mac" && message.command?.op === "plan.update")?.message)
+    assert.equal(sent.command.expect, before.revision)
+    const reply = await until("Create hearing the save acknowledgment", () => frames().find(({ to, message }) =>
+      to === "page" && message.id === sent.id)?.message)
+    assert.equal(reply.type, "core", reply.code)
+    assert.equal((await plan()).revision, reply.revision)
+  }
   const add = field("Add a task")
   for (const title of titles.slice(1)) {
+    await add.click()
     await add.fill(title)
-    await button("Add this task").click()
-    await until(title + " being saved", async () => (await plan())?.pieces.some((one) => one.title === title))
+    await saved(() => button("Add this task").click())
+    assert.ok((await plan()).pieces.some((one) => one.title === title), title + " was not saved")
+    await until("the prior add clearing from Create", async () => !(await add.inputValue()))
   }
   const task = (title) => main.getByRole("listitem", { name: title, exact: true })
   for (const [i, text] of instructions.entries()) {
     const words = task(titles[i]).getByRole("textbox", { name: /is asked/ })
     await words.fill(text)
-    await words.press("Tab")
-    await until(titles[i] + " instructions being saved", async () => (await plan())?.pieces[i].text === text)
+    await saved(() => words.press("Tab"))
+    assert.equal((await plan()).pieces[i].text, text)
   }
   for (const [i, title] of titles.slice(0, 2).entries()) {
     await task(titles[2]).getByRole("button", { name: /^Waits for/ }).click()
-    await page.getByRole("menuitemcheckbox", { name: title, exact: true }).click()
-    await until(title + " dependency being saved", async () => (await plan())?.pieces[2].after.length === i + 1)
+    await saved(() => page.getByRole("menuitemcheckbox", { name: title, exact: true }).click())
+    assert.equal((await plan()).pieces[2].after.length, i + 1)
     await page.keyboard.press("Escape")
     await page.getByRole("menu").waitFor({ state: "detached" })
   }
