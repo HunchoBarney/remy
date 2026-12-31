@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type Mac, notes, TASKS } from "./tasks.ts";
+
+const who = "Synthetic Person";
+const title = who + " gate code";
+const asMac = (output: string): Mac => ({
+  osa: async (source) => {
+    assert.ok(source.includes("text item delimiters to (ASCII character 30)"));
+    return output;
+  },
+  brain: async () => assert.fail("unexpected Brain call"),
+  readFile: () => assert.fail("unexpected file read"),
+  writeFile: () => assert.fail("unexpected file write"),
+  remove: () => assert.fail("unexpected removal"),
+  home: "",
+});
+
+test("Notes evidence preserves separate records and punctuation in a body", async () => {
+  const found = await notes(asMac(title + "|Gate code: 4471\x1e" + who + " packing list|Socks ^^ and | shoes"), who);
+  assert.deepEqual(found, [
+    { title, text: "Gate code: 4471" },
+    { title: who + " packing list", text: "Socks ^^ and | shoes" },
+  ]);
+});
+
+test("creating a note requires the requested title and exact code, never a decoy", async () => {
+  const task = TASKS.find(({ id }) => id === "note-create")!;
+  const check = (output: string) => task.check({ who, code: "4471" }, asMac(output));
+  assert.equal((await check(title + "|Gate code: 4471.")).pass, true);
+  assert.equal((await check(title + "|Gate code: 144719.")).pass, false);
+  assert.equal((await check(title + "|Gate code: x4471.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471 or 144719.")).pass, false);
+  assert.equal((await check(who + " packing list|Gate code: 4471.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471.\x1e" + title + "|Gate code: 144719.")).pass, false);
+  assert.equal((await check(title + "|")).pass, false);
+  assert.equal((await check("")).pass, false);
+});

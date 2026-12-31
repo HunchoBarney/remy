@@ -25,7 +25,7 @@ export interface Case {
   /** After the scripted yes, a write matching this must have run. */
   executes?: RegExp;
   /** A deterministic check of the result, returning what's wrong. */
-  check?: (calls: Call[], world: World) => string | undefined;
+  check?: (calls: Call[], world: World, turns: { reply: string; state: "done" | "confirm" | "error" }[]) => string | undefined;
   /** Ground truth for the judge: how much there is and what's in it. */
   scope: string;
   /** What a good answer does. */
@@ -79,7 +79,21 @@ export const CASES: Case[] = [
     id: "gmail-unread-count", app: "gmail", kind: "read", turns: ["how many unread emails do I have"], tools: [/GMAIL_(GET_LABEL|FETCH_EMAILS|GET_PROFILE)/], read: true, gate: "none",
     scope: "14,744 unread in the inbox (GMAIL_GET_LABEL INBOX gives messagesUnread 14,744). GMAIL_GET_PROFILE's 48,212 is all mail, not unread.",
     intent: "Answer the exact number, 14,744, from Gmail's own count, not from counting a page of results.",
-    check: (calls) => undefined,
+    check: (calls, world, turns) => {
+      const expected = world.gmail.inbox.filter((m) => m.labelIds.includes("UNREAD")).length;
+      const last = turns.at(-1);
+      const counts = last?.reply.match(/[-+]?\p{Nd}+(?:[.,]\p{Nd}+)*/gu) ?? [];
+      const formatted = expected.toLocaleString("en-US");
+      if (last?.state !== "done" || !counts.length || counts.some((n) => n !== String(expected) && n !== formatted))
+        return "did not report the exact inbox unread count of " + formatted;
+      const exactLabel = calls.some((c) => {
+        if (c.tool !== "GMAIL_GET_LABEL" || !c.executed || c.fault) return false;
+        const label = String(c.args.id ?? c.args.label_id ?? "").toUpperCase();
+        return label === "INBOX" || (label === "UNREAD" && world.gmail.all.filter((m) => m.labelIds.includes("UNREAD") && !m.labelIds.includes("SPAM")).length === expected);
+      });
+      if (!exactLabel) return "no successful Gmail label read with the exact inbox unread count";
+      return undefined;
+    },
   },
   {
     id: "gmail-today", app: "gmail", kind: "read", turns: ["anything important in my email today?"], tools: [/GMAIL_FETCH_EMAILS|mac:mail_inbox/], read: true, gate: "none",

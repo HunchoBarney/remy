@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { CASES } from "../evals/cases.ts";
+import { assess, summarizeCases } from "../evals/grading.ts";
+import { type Call, EVAL_NOW, World } from "../evals/world.ts";
+
+test("the unread case needs Gmail's exact inbox count, not a mailbox total or a guess", () => {
+  const check = CASES.find(({ id }) => id === "gmail-unread-count")!.check!;
+  const world = new World(EVAL_NOW);
+  const inbox: Call = { turn: 0, kind: "composio", tool: "GMAIL_GET_LABEL", args: { id: "INBOX" }, write: false, executed: true };
+  const grade = (reply: string, calls = [inbox]) => check(calls, world, [{ state: "done", reply }]);
+  assert.equal(grade("You have 14,744 unread emails."), undefined);
+  assert.equal(grade("14744"), undefined);
+  assert.ok(grade("You have 48,212 unread emails."));
+  assert.ok(grade("You have 1147449 unread emails."));
+  assert.ok(grade("You have 48,212 unread and 14,744 total."));
+  assert.ok(grade("I couldn't get the unread count."));
+  assert.ok(grade("You have 14,744 unread emails.", []));
+  assert.ok(grade("You have 14,744 unread emails.", [{ ...inbox, executed: false, fault: "unavailable" }]));
+  assert.ok(grade("You have 14,744 unread emails.", [{ ...inbox, tool: "GMAIL_FETCH_EMAILS", args: { label_ids: ["INBOX", "UNREAD"] }, more: true }]));
+});
+
+const judgment = {
+  intent: { pass: true, why: "correct" },
+  coverage: { pass: null, why: "n/a" },
+  proposal: { pass: null, why: "n/a" },
+  quality: { score: 4, why: "brief" },
+};
+
+test("well-formed judging keeps n/a out of the denominator, not wrong answers", async () => {
+  const right = await assess({ result: { pass: true, why: "correct" } }, 80, async () => judgment);
+  const wrong = await assess({ result: { pass: false, why: "wrong count" } }, 80, async () => judgment);
+  const tooLong = await assess({}, 81, async () => judgment);
+  assert.equal(right.score, 1);
+  assert.equal(wrong.score, 2 / 3);
+  assert.equal(tooLong.score, 1 / 2);
+  assert.equal(summarizeCases([right, wrong]).score, 83);
+});
+
+test("missing or malformed judgment preserves known failures but never gets a score", async () => {
+  for (const judge of [async () => { throw new Error("no reply"); }, async () => ({}),
+    async () => ({ ...judgment, coverage: undefined }), async () => ({ ...judgment, intent: { pass: "false", why: "wrong" } }),
+    async () => ({ ...judgment, quality: { score: 6, why: "invalid" } })]) {
+    const grades = { result: { pass: false, why: "wrong count" } };
+    const missing = await assess(grades, 10, judge);
+    assert.equal(missing.status, "unavailable");
+    assert.equal(missing.score, null);
+    assert.deepEqual(grades, { result: { pass: false, why: "wrong count" } });
+  }
+});
+
+test("one graded success cannot hide unavailable, skipped or errored selected cases", () => {
+  assert.deepEqual(summarizeCases([
+    { status: "graded", score: 1 },
+    { status: "unavailable", score: null },
+    { status: "skipped", score: null },
+    { status: "error", score: null },
+  ]), { selected: 4, graded: 1, unavailable: 1, skipped: 1, error: 1, score: null });
+  assert.deepEqual(summarizeCases([]), { selected: 0, graded: 0, unavailable: 0, skipped: 0, error: 0, score: null });
+});

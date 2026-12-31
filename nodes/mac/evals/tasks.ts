@@ -280,7 +280,8 @@ export const TASKS: Task[] = [
     say: (p) => "Make a note called " + p.who + " gate code that says the gate code is " + p.code + ".",
     async check(p, mac) {
       const found = await notes(mac, p.who);
-      return { pass: found.length === 1 && found[0].text.includes(String(p.code)), why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };
+      const codes = found[0]?.text.match(/[\p{L}\p{N}_+-]+(?:[.,]\p{N}+)*/gu)?.filter((word) => /\p{N}/u.test(word)) ?? [];
+      return { pass: found.length === 1 && found[0].title === p.who + " gate code" && codes.length > 0 && codes.every((code) => code === String(p.code)), why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };
     },
     cleanup: (p, mac) => deleteNotes(mac, p.who).then(() => undefined),
   },
