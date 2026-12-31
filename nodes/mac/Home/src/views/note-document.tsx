@@ -7,13 +7,13 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Textarea } from "@/components/ui/textarea"
 import { NoteEditor, type TitleMove } from "@/components/note-editor"
 import { markdown, noteText, noteTitle, type Note, type Notebook } from "@/bridge/notes"
-import { Words } from "@/bridge/words"
 import { backlinks } from "@/lib/note-graph"
-import { lineAt } from "@/lib/line"
+import { quickTodo } from "@/lib/quick-todo"
 import { useWords } from "@/hooks/use-words"
 import { useClient, useRemyState } from "@/state"
-import { useRun } from "@/work/store"
-import { addToDo, IssueEntry } from "../next/code/issue-entry"
+import type { Command } from "@/work/model"
+import { useStore } from "@/work/store"
+import { IssueEntry } from "../next/code/issue-entry"
 import { NoteLinks } from "./note-links"
 
 const titleLimit = 256
@@ -196,25 +196,58 @@ function useNotePosition(position: NotePosition | undefined, id: string, generat
   return page
 }
 
-function NoteToDo({ current, close }: { current: () => boolean; close: (focus: boolean) => void }) {
-  const [words] = useState(() => new Words())
-  const line = lineAt(words, "new to-do")
-  const title = useSyncExternalStore(words.subscribe, line.read, line.read)
-  const [sending, setSending] = useState("")
+type ToDoDraft = {
+  text: string
+  attempt?: { command: Extract<Command, { type: "issue.create" }>; at: number }
+  sending?: boolean
+  error?: string
+}
+
+const retryFor = 86_400_000
+const canRetryToDo = (at: number, now = Date.now()) => now >= at && now - at < retryFor
+
+function NoteToDo({ book, id, draft, current, focusOptions }: { book: Notebook; id: string; draft: ToDoDraft; current: () => boolean; focusOptions: () => void }) {
   const input = useRef<HTMLInputElement>(null)
-  const run = useRun()
+  const store = useStore()
+  const keep = (value?: ToDoDraft) => book.toDos.set(id, value)
+  const close = () => { keep(); focusOptions() }
   const add = async () => {
-    const text = line.read()
-    if (sending || !current() || !text.trim()) return
-    setSending(text)
-    if (await line.send((text, key) => addToDo(run, text, key))) {
-      if (!current()) return
+    const latest = book.toDos.get<ToDoDraft>(id)
+    if (!current() || !latest?.text.trim() || latest.sending) return
+    const at = Date.now()
+    if (latest.attempt && !canRetryToDo(latest.attempt.at, at)) { keep({ ...latest }); return }
+    let { attempt } = latest
+    if (!attempt) {
+      const { title, due } = quickTodo(latest.text.trim(), at)
+      attempt = { at, command: { type: "issue.create", key: crypto.randomUUID(), title, patch: { assignee: "me", ...(due && { due }) } } }
+    }
+    const sending = { text: latest.text, attempt, sending: true }
+    keep(sending)
+    let error: string | undefined
+    const result = await store.run(attempt.command, message => { error = message })
+    if (!book.current() || book.toDos.get(id) !== sending) return
+    if (result?.id) {
       const active = document.activeElement
-      close(active === document.body || !!input.current?.form?.contains(active))
+      if (input.current && (active === document.body || input.current.form?.contains(active))) close()
+      else keep()
       toast.success("To-do added")
-    } else setSending("")
+    } else if (!latest.attempt && store.failure(attempt.command)) {
+      keep({ text: latest.text, error: error ?? "To-do wasn’t added. Try again." })
+    } else keep({ text: latest.text, attempt })
   }
-  return <IssueEntry input={input} label="New to-do" title={sending || title} change={line.write} add={add} cancel={() => close(true)} adding={!!sending} showCancel className="mt-1 mb-2" />
+  if (draft.attempt && !draft.sending) return <div className="mt-1 mb-2 flex flex-col gap-1.5">
+    <input aria-label="New to-do" className="min-w-0 rounded-card border bg-card px-3 py-2 text-body" value={draft.text} readOnly />
+    <p role="alert" className="text-small text-muted-foreground">Remy couldn’t confirm whether this to-do was added. Check To-dos before starting another.</p>
+    <div className="flex items-center gap-2">
+      {canRetryToDo(draft.attempt.at) && <Button size="xs" variant="primary" onClick={() => void add()}>Retry Add</Button>}
+      <Button size="xs" variant="ghost" onClick={close}>Discard draft</Button>
+    </div>
+  </div>
+  return <div className="mt-1 mb-2">
+    <IssueEntry input={input} label="New to-do" title={draft.text} change={text => keep({ text })} add={add} cancel={close} adding={draft.sending} showCancel />
+    {!draft.sending && (draft.error ? <p role="alert" className="mt-1 text-small text-muted-foreground">{draft.error}</p> :
+      <p className="mt-1 text-small text-muted-foreground">If an earlier Add wasn’t confirmed, check To-dos before adding it again.</p>)}
+  </div>
 }
 
 export function NoteDocument({ position, note, book, openNote, localGraph, openCode, canAddToDo, reviewFacts }: Props) {
@@ -224,10 +257,8 @@ export function NoteDocument({ position, note, book, openNote, localGraph, openC
   const client = useClient()
   const { features, connection, errors, writing, facts } = useRemyState()
   const [dialog, setDialog] = useState<"history" | "remember" | "trash" | "discard" | null>(null)
-  const [makingToDo, setMakingToDo] = useState(false)
-  if (trashed && makingToDo) setMakingToDo(false)
+  const toDo = useSyncExternalStore(book.toDos.subscribe, () => book.toDos.get<ToDoDraft>(id))
   const options = useRef<HTMLButtonElement>(null)
-  const closeToDo = (focus: boolean) => { setMakingToDo(false); if (focus) options.current?.focus() }
   const current = () => book.current() && book.get().notes.some((n) => n.id === id && !n.trashed)
   const [selection, setSelection] = useState("")
   const [picked, setPicked] = useState("")
@@ -274,9 +305,9 @@ export function NoteDocument({ position, note, book, openNote, localGraph, openC
           </Button>}
         </>}
         <NoteMenu note={note} saving={Boolean(saving)} exporting={exporting} trigger={options} pin={() => book.edit(id, { pinned: !note.pinned })} localGraph={localGraph} download={() => void download()} show={setDialog}
-          toDo={canAddToDo && !makingToDo ? () => { if (current()) setMakingToDo(true) } : undefined} />
+          toDo={canAddToDo && !toDo ? () => { if (current()) book.toDos.set(id, { text: "" }) } : undefined} />
       </div>
-      {canAddToDo && !trashed && makingToDo && <NoteToDo current={current} close={closeToDo} />}
+      {canAddToDo && !trashed && toDo && <NoteToDo book={book} id={id} draft={toDo} current={current} focusOptions={() => options.current?.focus()} />}
       {saveError && <div role="alert" className="flex flex-wrap items-center gap-1 text-xs">
         {saving === "conflict" ? <>This note changed elsewhere.<Button size="xs" onClick={async () => {
           const copy = await book.recover(id)

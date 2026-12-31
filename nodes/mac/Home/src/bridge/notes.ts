@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react"
 import { useClient, useRemyState } from "@/state"
 import type { RemyClient } from "./client"
 import { isNative } from "./native"
+import { Words } from "./words"
 
 export interface NoteLink { kind: "event" | "task" | "code"; id: string; label: string }
 export interface Note {
@@ -55,6 +56,7 @@ export function matchingNotes(notes: Note[], query: string, trash = false) {
 }
 
 export class Notebook {
+  readonly toDos = new Words()
   private snapshot: Snapshot = { notes: [], status: "initial", saves: {} }
   private listeners = new Set<() => void>()
   private timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -62,6 +64,7 @@ export class Notebook {
   private originals = new Map<string, Note>()
   constructor(readonly session: string, readonly request: NotesBridge, readonly current = () => true) {}
   retire() {
+    this.toDos.retire()
     this.timers.forEach(timer => clearTimeout(timer))
     this.timers.clear()
     this.originals.clear()

@@ -20,6 +20,7 @@ const newToDo = () => me.page.getByRole("menuitem", { name: "New to-do", exact: 
 before(async () => {
   rig = await startRig({ core: true })
   const seed = (id, title, body, trashed) => notes({ op: "save", note: { id, title, body, trashed, version: 0, pinned: false, links: [], createdAt: Date.now(), editedAt: Date.now() } })
+  assert.equal(seed("zz-kiln", "Kiln notes", "", false).note.version, 1)
   assert.equal(seed(id, title, originalBody, false).note.version, 1)
   assert.equal(seed("old", "Old workshop notes", "", true).note.version, 1)
   me = await person(rig, { width: 1263, height: 686, dark: true })
@@ -120,5 +121,117 @@ test("an open note stays in sight while he adds a normal to-do in his own words"
   assert.equal(await box("Title").inputValue(), task)
   assert.equal(creations().length, 1, "no to-do was added again")
   assert.equal(noteWrites.length, 1, "only the original note edit attempted a write")
+  assert.deepEqual(me.errors, [])
+})
+
+const startToDo = async () => {
+  await options().click()
+  await newToDo().click()
+  await box("New to-do").waitFor()
+}
+
+function holdCreateReply(task) {
+  const mac = rig.mac
+  const from = mac.pageFrames.length
+  const presses = () => mac.pageFrames.slice(from)
+    .filter(({ to, message }) => to === "mac" && message.type === "core.change" && message.command.op === "issue.create")
+    .map(({ message }) => message)
+  const { promise: committed, resolve, reject } = Promise.withResolvers()
+  const timer = setTimeout(() => reject(new Error("No create receipt reached the synthetic Mac")), 15_000).unref()
+  const send = mac.send
+  mac.send = function (message) {
+    const first = presses()[0]
+    if (first?.command.issue.title === task && first.id === message.id) {
+      clearTimeout(timer)
+      return resolve(message)
+    }
+    send.call(this, message)
+  }
+  return { presses, committed, restore: () => { clearTimeout(timer); mac.send = send } }
+}
+
+const storedToDos = async (title) => {
+  const result = await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "issue" } })
+  assert.equal(result.type, "core")
+  return result.changes.flatMap(({ object }) => object?.title === title ? [object] : [])
+}
+
+test("a committed Add with no reply keeps its words and one task across notes", async () => {
+  const task = "Check kiln hinges", words = task + " tomorrow 3 pm", other = "Bring gloves — 作業用"
+  const note = saved()
+  await me.go("Notes")
+  await button(/^Workshop notes/).click()
+  await startToDo()
+  const held = holdCreateReply(task)
+  try {
+    await box("New to-do").fill(words)
+    await button("Add").click()
+    const receipt = await held.committed
+    assert.equal(receipt.type, "core")
+    assert.ok(receipt.made, "the withheld reply is a real create receipt")
+    const [created] = await storedToDos(task)
+    assert.equal(created.id, receipt.made, "Brain committed before the page saw a receipt")
+
+    await button(/^Kiln notes/).click()
+    await startToDo()
+    assert.equal(await box("New to-do").inputValue(), "")
+    await box("New to-do").fill(other)
+    await button(/^Workshop notes/).click()
+    await box("New to-do").waitFor()
+    assert.equal(await box("New to-do").inputValue(), words)
+    await me.page.getByRole("alert").filter({ hasText: "couldn’t confirm whether this to-do was added" }).waitFor({ timeout: 35_000 })
+    assert.equal(await box("New to-do").inputValue(), words)
+    assert.equal(held.presses().length, 1, "navigation and timeout did not issue another write")
+
+    await button("Retry Add").click()
+    await box("New to-do").waitFor({ state: "detached" })
+    const [first, retry] = held.presses()
+    assert.equal(held.presses().length, 2)
+    assert.notEqual(retry.id, first.id, "a new transport request")
+    assert.equal(retry.key, first.key, "the same creation identity")
+    assert.deepEqual(retry.command, first.command)
+    assert.deepEqual(await storedToDos(task), [created], "retry resolved to the original task")
+    assert.deepEqual(saved(), note, "neither Add touched the note")
+
+    await button(/^Kiln notes/).click()
+    assert.equal(await box("New to-do").inputValue(), other)
+    await button("Cancel").click()
+    await startToDo()
+    assert.equal(await box("New to-do").inputValue(), "", "Cancel still discards only this draft")
+    await button("Cancel").click()
+    assert.equal(held.presses().length, 2)
+  } finally { held.restore() }
+  assert.deepEqual(me.errors, [])
+})
+
+test("reloading before a committed Add reply never resends it or guesses the outcome", async () => {
+  const task = "Clean the test shelf"
+  await button(/^Workshop notes/).click()
+  await startToDo()
+  const held = holdCreateReply(task)
+  try {
+    await box("New to-do").fill(task)
+    await button("Add").click()
+    const receipt = await held.committed
+    assert.equal(receipt.type, "core")
+    assert.ok(receipt.made)
+    const before = await storedToDos(task)
+    assert.deepEqual(before.map(({ id }) => id), [receipt.made])
+
+    await me.reopen()
+    await me.go("Notes")
+    await button(/^Workshop notes/).click()
+    await startToDo()
+    assert.equal(await box("New to-do").inputValue(), "")
+    await me.page.getByText("If an earlier Add wasn’t confirmed, check To-dos before adding it again.", { exact: true }).waitFor()
+    assert.equal(await button("Retry Add").count(), 0)
+    assert.equal(await button("Add").isDisabled(), true)
+    assert.equal(held.presses().length, 1, "reload and reopening the composer never resend an Add")
+    assert.deepEqual(await storedToDos(task), before)
+    await button("Cancel").click()
+    await me.go("Tasks")
+    assert.equal(await box("New to-do").inputValue(), otherDraft)
+    await me.page.getByRole("option", { name: task }).waitFor()
+  } finally { held.restore() }
   assert.deepEqual(me.errors, [])
 })
