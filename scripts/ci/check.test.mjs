@@ -18,16 +18,35 @@ const after = (changed) => affected(tree(base), tree({ ...base, ...changed })).s
 test("a change runs the checks that read it, and no others", () => {
   assert.deepEqual(after({ "brain/src/index.ts": "2" }), ["brain", "journeys", "lint", "test-isolation"])
   assert.deepEqual(after({ "nodes/mac/README.md": "2" }), ["test-isolation"])
-  assert.deepEqual(after({ "vendor/t3code/apps/server/src/x.ts": "2" }), [])
+  assert.deepEqual(after({ "vendor/t3code/apps/server/src/x.ts": "2" }), ["code-server-core"])
   assert.deepEqual(after({}), [])
 })
 
 test("a file two parts of the app share runs both parts' checks", () => {
   assert.deepEqual(after({ "nodes/mac/Sources/Remy/HomeLink.swift": "2" }), ["home", "home-budget", "journeys", "lint", "swift", "test-isolation"])
-  assert.deepEqual(after({ "brain/src/bot-templates.ts": "2" }), ["brain", "home", "home-budget", "journeys", "lint", "test-isolation"])
-  assert.deepEqual(after({ "brain/src/core-contract.ts": "2" }), ["brain", "home", "home-budget", "journeys", "lint", "test-isolation"])
-  assert.deepEqual(after({ "brain/src/core/work.ts": "2" }), ["brain", "home", "home-budget", "journeys", "lint", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/bot-templates.ts": "2" }), ["brain", "code-server-core", "home", "home-budget", "journeys", "lint", "runner-core", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/core-contract.ts": "2" }), ["brain", "code-server-core", "home", "home-budget", "journeys", "lint", "runner-core", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/core/work.ts": "2" }), ["brain", "code-server-core", "home", "home-budget", "journeys", "lint", "runner-core", "test-isolation"])
   assert.ok(after({ "nodes/mac/package.json": "1" }).includes("journeys"), "settings above a folder whose packages it needs")
+})
+
+test("both adapters follow real Core changes, including removals, without running for every Brain edit", () => {
+  assert.ok(checks["runner-core"].testFiles.includes("test/core.test.ts"))
+  assert.ok(checks["code-server-core"].testFiles.includes("test/core.e2e.test.mjs"))
+  const adapters = (before, after) => affected(tree(before), tree(after)).filter((id) => id.endsWith("-core")).sort()
+  for (const path of ["brain/src/core/work.ts", "brain/src/core/runners.ts", "brain/src/core-contract.ts", "brain/src/phone/audio.ts",
+    "brain/package.json", "brain/pnpm-lock.yaml", "brain/tsconfig.json", "runner/test/core-brain.ts"]) {
+    const old = { [path]: "1" }, changed = { [path]: "2" }
+    for (const [a, b] of [[old, changed], [{}, changed], [old, {}]]) {
+      assert.deepEqual(adapters(a, b), ["code-server-core", "runner-core"], path)
+    }
+    assert.deepEqual(adapters(old, old), [], path)
+  }
+  for (const path of ["brain/src/index.ts", "brain/test/core.test.ts", "brain/README.md", "nodes/mac/Home/src/shell.tsx", "runner/pc/setup.ps1"]) {
+    assert.deepEqual(adapters({}, { [path]: "1" }), [], path)
+  }
+  assert.deepEqual(adapters({}, { "runner/test/core.test.ts": "1" }), ["runner-core"])
+  assert.deepEqual(adapters({}, { "nodes/mac/CodeServer/test/core.e2e.test.mjs": "1" }), ["code-server-core"])
 })
 
 test("adding, removing or changing the mode of a file counts as a change", () => {
@@ -69,7 +88,7 @@ test("a settings file above or beside a check's code runs it, and a document doe
 })
 
 test("a file that would be imported instead of an input runs the check", () => {
-  for (const file of ["brain/src/bot-templates.js", "brain/src/bot-templates.mjs"]) assert.deepEqual(after({ [file]: "1" }), ["brain", "home", "home-budget", "journeys", "lint", "test-isolation"], file)
+  for (const file of ["brain/src/bot-templates.js", "brain/src/bot-templates.mjs"]) assert.deepEqual(after({ [file]: "1" }), ["brain", "code-server-core", "home", "home-budget", "journeys", "lint", "runner-core", "test-isolation"], file)
   assert.ok(!after({ "brain/src/bot-templates-old.ts": "1" }).includes("home"))
 })
 
@@ -126,7 +145,9 @@ test("a check reads every repository file its own code imports", () => {
   for (const [id, check] of Object.entries(checks)) {
     if (!check.cwd || check.os === "macos") continue
     const code = /\.(m?[jt]sx?|cts)$/
-    const queue = files.filter((f) => f.startsWith(check.cwd + "/") && code.test(f)).map((file) => ({ file })), queued = new Set(queue.map((q) => q.file))
+    const suites = check.testFiles?.map((file) => check.cwd + "/" + file)
+    const roots = files.filter((f) => f.startsWith(check.cwd + "/") && code.test(f) && (!suites || !/\.test\.[^.]+$/.test(f) || suites.includes(f)))
+    const queue = roots.map((file) => ({ file })), queued = new Set(roots)
     for (let next; (next = queue.shift());) {
       const { file, globbed } = next
       let text = readFileSync(join(ROOT, file), "utf8")

@@ -42,6 +42,23 @@ and nothing else.
 
 On main, a newer commit takes the place of one still waiting, whose run then shows as cancelled: it was never tested on its own.
 
+### Coding adapters
+
+A change to the Brain inputs shared with Home's real Core, its lockfile or the shared runner fixture selects
+`runner-core` and `code-server-core`. The plan compares the PR merge tree with its first parent. Normal input-hash
+reuse applies: check the plan for prior passes, or check both job logs and their checkout SHAs when they ran.
+Brain tests and unrelated Worker code don't select the adapters. Top-level settings, the whole Core directory and
+the adapter's vendored T3 workspace are conservative inputs.
+
+- `scripts/check runner-core --force` (Node 24): Core and file-transfer tests, without the optional Codex binary.
+  Two binary-only cases skip. The scripted tests run the real Core.
+- `scripts/check code-server-core --force` (Node 26.14.0 and Corepack): build T3 and the adapter, then run
+  `core.e2e.test.mjs` and `core-left.test.mjs` with the bundled Core and a stand-in for Codex.
+
+CI runs these on Linux. They don't build release helpers or replace the full runner and code-server workflows.
+The browser journeys through Code are separate from these and `journeys`: use `cd e2e && npm run test:code`
+on the [Code rig](../../e2e/code/README.md).
+
 ## Linters and the size limit
 
 `scripts/lint` reads the code of the Brain, Home, the Mac app, the coding helper and the runner, and fails a change that
@@ -82,6 +99,7 @@ To change a rule, a limit or a version, do it in a pull request without other co
 | `cwd`, `node`, `python` | Where it runs and what CI installs first |
 | `install` | Runs only when the package files, their settings or Node changed |
 | `uses` | Other checks whose packages it needs installed too |
+| `testFiles` | For a partial suite, the test entry points used by both the command and the import audit. Helpers and transitive imports are still checked. |
 | `steps` | A list of steps. Commands inside one step run side by side. |
 | `cores` | How much of the machine it uses, so checks don't starve each other |
 | `inPlan` | Quick enough that CI runs it while planning, without a runner of its own |

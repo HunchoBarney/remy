@@ -139,6 +139,7 @@ const seconds = (since) => ((Date.now() - since) / 1000).toFixed(0) + " s"
 // ---- on a developer's machine ----
 
 function missing(check) {
+  if (typeof check.node === "string" && process.versions.node !== check.node) return `Node ${check.node}`
   if (check.os === "macos" && process.platform !== "darwin") return check.needs.why
   if (check.needs && spawnSync("bash", ["-c", `command -v ${check.needs.command}`]).status !== 0) return check.needs.why
 }
