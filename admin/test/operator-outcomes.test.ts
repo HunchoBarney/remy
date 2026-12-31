@@ -3,7 +3,6 @@ import { test } from "node:test";
 import type { Outcome } from "../shared/types.ts";
 import { brainSource } from "../worker/brain.ts";
 import { attention } from "../worker/insights.ts";
-import type { Store } from "../worker/store.ts";
 
 const beta = `acct_${"a".repeat(20)}`;
 const paid = `acct_${"b".repeat(20)}`;
@@ -75,7 +74,7 @@ test("paid and trial spend stay out of beta warnings and the daily beta total", 
       default: throw new Error("Unexpected Brain request");
     }
   });
-  const store = { marked: async () => new Set<string>() } as Store;
+  const store = { marked: async () => new Set<string>() };
   assert.equal((await source.overview()).betaCentsToday, 0);
   assert.deepEqual((await attention(source, store, now)).capped, []);
   betaSpend = 249;
