@@ -547,7 +547,8 @@ export class Runner {
         last.catch(() => {});
         return last;
       };
-      const summary = journal.saved.summary ?? (await this.options.engines[spec.engine]!.run({
+      const previousSummary = journal.saved.summary;
+      const summary = previousSummary ?? (await this.options.engines[spec.engine]!.run({
         spec: { ...spec, prompt: await inOrder({ text: spec.prompt, files: spec.files }, false) }, cwd, env, as, signal,
         session,
         ...(spec.context !== gave && { context: spec.context }),
@@ -570,19 +571,29 @@ export class Runner {
       signal.throwIfAborted();
       // From here on a restart carries on with what is left, and doesn't repeat what the Brain was told.
       journal.update({ summary });
-      const checked = spec.checks?.length ? await this.verify(live, { cwd, env, signal, as }) : undefined;
-      const delivered = spec.access === "write"
+      const interrupted = previousSummary !== undefined && spec.checks?.some(({ name }) =>
+        journal.events.some(({ kind, data }) =>
+          (kind === "check" && data.name === name) ||
+          (kind === "step" && data.started === true && data.title === `Check: ${name}`)));
+      const checked = !interrupted && spec.checks?.length ? await this.verify(live, { cwd, env, signal, as }) : undefined;
+      const alreadyPushed = interrupted && (journal.saved.pushed || journal.events.some(({ kind, data }) => kind === "push" && data.ok === true));
+      const delivered = spec.access === "write" && !alreadyPushed
         ? await this.deliver(live, journal.saved.from!, summary, checked !== undefined)
         : undefined;
       signal.throwIfAborted();
+      if (interrupted) throw new Error(spec.access === "write"
+        ? "Checks were interrupted and not repeated. Delivered files are unverified."
+        : "Checks were interrupted and not repeated.");
       if (checked) {
         const failing = checked.results.filter(({ code }) => code !== 0).map(({ name }) => name);
         const failed = failing.length ? `Failing: ${failing.join(", ")}.` : "";
         if (spec.access === "write") {
           const changed = checked.results.some(({ changed }) => changed) ||
             (delivered !== undefined && checked.input !== undefined && delivered !== checked.input.bytes);
-          const missing = delivered === undefined || checked.input === undefined || checked.results.some(({ matched }) => !matched);
+          const touched = checked.results.some(({ touched }) => touched);
+          const missing = delivered === undefined || checked.input === undefined || checked.results.some(({ observed }) => !observed);
           const title = changed ? "Check inputs differed; delivered files are unverified."
+            : touched ? "Check inputs may have changed; delivered files are unverified."
             : missing ? "Check inputs could not be established; delivered files are unverified."
             : "Checks ran on working files; delivered files are unverified.";
           if (!journal.events.some(({ kind, data }) => kind === "step" && data.title === title))
@@ -604,37 +615,16 @@ export class Runner {
     const { journal } = live;
     const { spec } = journal.saved;
     const input = await this.workspaces.checkInput(spec, options.signal);
-    const saved = journal.saved.checked;
-    const steps = input && saved?.bytes === input.bytes && Array.isArray(saved.steps) ? saved.steps : [];
-    journal.update({ checked: input && { bytes: input.bytes, steps } });
-
     let snapshot = Promise.resolve(input);
-    let reusable = input !== undefined;
     const results = await Promise.all(spec.checks!.map(async ({ name, command }) => {
-      const last = journal.events.findLast(({ kind, data }) => kind === "check" && data.name === name);
-      if (last && typeof last.data.of === "number" && steps.includes(last.data.of)) {
-        const { code, ok } = last.data;
-        if ((code === null || Number.isInteger(code)) && ok === (code === 0))
-          return { name, code, matched: true, changed: false };
-      }
-
       const step = this.began(live, `Check: ${name}`, command);
       const ran = await run(command, { ...options, heard: step.printed });
       const after = await (snapshot = snapshot.then(() => this.workspaces.checkInput(spec, options.signal)));
-      const changed = input !== undefined && after !== undefined &&
-        (after.bytes !== input.bytes || after.stamps !== input.stamps);
-      const matched = input !== undefined && after !== undefined && !changed;
-      if (!matched && reusable) {
-        reusable = false;
-        journal.update({ checked: undefined });
-      }
-      if (matched && reusable) {
-        const steps = [...journal.saved.checked!.steps, step.seq];
-        journal.update({ checked: { bytes: input.bytes, steps } });
-      }
       this.keepPrinted(live, step.seq);
       this.emit(journal, "check", { name, of: step.seq, ok: ran.code === 0, code: ran.code, ms: ran.ms });
-      return { name, code: ran.code, matched, changed };
+      return { name, code: ran.code, observed: after !== undefined,
+        changed: input !== undefined && after !== undefined && after.bytes !== input.bytes,
+        touched: input !== undefined && after !== undefined && after.stamps !== input.stamps };
     }));
     return { input, results };
   }
