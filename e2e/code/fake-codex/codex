@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { planHandoff } from "./plan-handoff.mjs";
 
 const VERSION = "0.166.0";
 const MODEL = "gpt-6-sol";
@@ -148,7 +149,7 @@ const commandItem = (turn, id, command, rest) => ({
 });
 
 /** Runs a real command in the working copy and reports it as Codex does. */
-const execute = async (turn, command, { id = "exec-" + randomUUID(), started = false } = {}) => {
+const execute = async (turn, command, { id = "exec-" + randomUUID(), started = false, path = process.env.PATH } = {}) => {
   if (!started) {
     read(turn);
     begin(turn, commandItem(turn, id, command));
@@ -158,7 +159,7 @@ const execute = async (turn, command, { id = "exec-" + randomUUID(), started = f
   let output = "";
   const { code, interrupted } = await new Promise((done) => {
     const child = spawn("/bin/bash", ["-c", command], {
-      cwd: turn.thread.cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: "C.UTF-8" }, stdio: ["ignore", "pipe", "pipe"],
+      cwd: turn.thread.cwd, env: { PATH: path, HOME: process.env.HOME, LANG: "C.UTF-8" }, stdio: ["ignore", "pipe", "pipe"],
     });
     let interrupted = false;
     turn.cancel = () => {
@@ -421,6 +422,12 @@ const has = (prompt, words) => new RegExp("\\b(?:" + words + ")\\b", "i").test(p
 
 const story = async (turn, prompt) => {
   const { thread } = turn;
+  if (await planHandoff({ cwd: thread.cwd, prompt, canWrite: turn.canWrite,
+    edit: (path, text) => editFile(turn, path, text), speak: (text) => speak(turn, text), run: (command) => {
+      const path = thread.config["shell_environment_policy.set.PATH"];
+      if (typeof path !== "string" || !path || path === process.env.PATH) throw new Error("The fixture needs the configured agent shell PATH");
+      return execute(turn, command, { path });
+    } })) return {};
   await think(turn, "Looking through the project");
   await execute(turn, "ls");
   const files = projectFiles(thread.cwd);
