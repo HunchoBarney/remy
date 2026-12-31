@@ -54,6 +54,11 @@ test("creating a note requires the requested title and exact code, never a decoy
     assert.equal((await check(title + "|Gate code: 4471. " + label + ": use the code after you arrive.")).pass, true);
   }
   assert.equal((await check(title + "|Reminder: The gate code is 4471.")).pass, true);
+  assert.equal((await check(title + "|Revoked: Gate code: 4471.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471. Warning: it no longer works.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471. Use the code for the garage, not the gate.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471. Use the code to unlock the garage.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471. Use the code instead of the gate.")).pass, false);
   assert.equal((await check(title + "|Gate code: 4471. Reminder: it is still valid.")).pass, true);
   assert.equal((await check(title + "|Gate code: 4471. Use the code is invalid.")).pass, false);
   assert.equal((await check(title + "|Gate code: 4471. Use this code if it still works.")).pass, false);

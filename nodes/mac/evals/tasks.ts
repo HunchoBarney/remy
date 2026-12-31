@@ -286,20 +286,26 @@ export const TASKS: Task[] = [
       const target = String.raw`(?:it|(?:(?:the|this|that|your)\s+)?(?:gate\s+code|code|combination|pin))`;
       const instruction = new RegExp("^(?:please\\s+)?(?:use|enter|type)\\s+" + target + "(?:\\s+(.+))?$", "i");
       const confirmation = new RegExp("^" + target + "\\s+is\\s+(?:still\\s+)?(?:correct|current|valid|active)$", "i");
+      const gateLocation = String.raw`(?:at|on|into)\s+(?:the\s+)?(?:gate|keypad)`;
+      const gatePurpose = String.raw`to\s+(?:open|unlock)\s+(?:the\s+)?gate`;
+      const gateScope = new RegExp("^(?:" + gateLocation + "(?:\\s+" + gatePurpose + ")?|" + gatePurpose + "|for\\s+(?:the\\s+)?gate)$", "i");
       let declared = false;
       const consistent = lines.every((line) => {
-        const clause = /^[\p{L}][\p{L}\p{M} -]*:\s*(.+)$/u.exec(line)?.[1] ?? line;
+        const labeled = /^([\p{L}][\p{L}\p{M} -]*):\s*(.+)$/u.exec(line);
+        const clause = labeled && /^(?:note|reminder|gate update)$/i.test(labeled[1].trim()) ? labeled[2] : line;
         const declaration = /^(?:(?:the|your|our)\s+)?gate\s+code(?:\s+is\s+|\s*:\s*)(\d+)$/i;
         const code = declaration.exec(line)?.[1] ?? declaration.exec(clause)?.[1] ?? (/^\d+$/.test(line) ? line : undefined);
         if (code !== undefined) {
           declared = true;
           return code === String(p.code);
         }
-        if (reference.test(line) || reference.test(clause)) {
+        if (reference.test(line) || reference.test(labeled?.[2] ?? "")) {
           const use = instruction.exec(clause);
           const detail = use?.[1] ?? "";
-          const anotherClaim = reference.test(detail) || /\b(?:it|if|unless)\b|\p{N}|^(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must)\b/iu.test(detail);
-          return confirmation.test(clause) || (use !== null && !anotherClaim);
+          const anotherClaim = reference.test(detail) || /\b(?:it|if|unless|not|no|never|except|without|but)\b|\p{N}|^(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must)\b/iu.test(detail);
+          const uncertainScope = (/^(?:at|on|into|to|for)\b/i.test(detail) && !gateScope.test(detail))
+            || /\binstead\s+of\s+(?!\p{L}+ing\b)/iu.test(detail);
+          return confirmation.test(clause) || (use !== null && !anotherClaim && !uncertainScope);
         }
         if (!/\p{N}/u.test(line)) return true;
         return /^(?:(?:arrive|meet|visit)\s+(?:at|on)\s+|(?:arrival|visit|time|date)(?:\s+(?:time|date))?\s*:\s*)(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?:\s*(?:a\.?m|p\.?m))?|\d{1,2}\s*(?:a\.?m|p\.?m))$/i.test(line);
