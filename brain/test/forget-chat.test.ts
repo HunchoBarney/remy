@@ -142,3 +142,16 @@ test("a partial failure is not success, and a separate long-term store remains p
   assert.equal(retried.forgotten, 1);
   assert.equal(retried.pending, true);
 });
+
+test("Forget one matches a whole normalized field, never a substring in another chat message", async (t) => {
+  const it = lab(t, () => say("OK"));
+  const ws = await it.open([]);
+  const fact = await it.home.facts.remember("кот", "note");
+  const chat = it.home.transcript;
+  chat.add({ who: "you", text: "  кот  " });
+  chat.add({ who: "remy", text: "кот", markdown: "**кот**" });
+  chat.add({ who: "you", text: "Купи скотч." });
+  chat.add({ who: "remy", text: "Это кот." });
+  assert.equal((await request(it, ws, { type: "memory.forget", ids: [`fact-${fact.id}`] })).forgotten, 1);
+  assert.deepEqual(chat.page().turns.map(({ text }: { text: string }) => text), ["Купи скотч.", "Это кот."]);
+});

@@ -487,3 +487,20 @@ test("forgetting one fact never forgets by meaning, so what Supermemory learned 
   await settle();
   assert.deepEqual(calls.filter((call) => call.method === "DELETE").map((call) => [call.path, call.body]), [["/ns/remy:owner/document", { ids: [`fact-${coffee.id}`] }]]);
 });
+
+test("forgetting a non-English fact removes exact user or assistant messages, not substrings in other exchanges", async () => {
+  const { docs, local, memory, settle, tick } = fake();
+  const fact = await local.remember("кот", "note");
+  const store = memory();
+  const exchanges = ["user: кот\nassistant: OK", "user: What?\nassistant: кот", "user: Купи скотч.\nassistant: OK", "user: Это кот.\nassistant: OK"];
+  const ids = exchanges.map((text) => {
+    tick(1);
+    return store.learn(text, "UTC")!;
+  });
+  await settle();
+  assert.ok(ids.every((id) => docs.has(id)));
+  await store.forget([fact.id]);
+  await settle();
+  assert.deepEqual(ids.map((id) => docs.has(id)), [false, false, true, true]);
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_exchanges ORDER BY at").toArray().map((row) => row.id), ids.slice(2));
+});

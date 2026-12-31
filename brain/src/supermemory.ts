@@ -167,7 +167,11 @@ export class SupermemoryMemory implements Memory {
   private dropExchanges(forgotten: string[], facts: number[] = []): void {
     if (!forgotten.length && !facts.length) return;
     const ids = this.local.sql.exec("SELECT id, text, facts FROM supermemory_exchanges").toArray()
-      .filter((row) => mentionsForgotten(String(row.text), forgotten) || facts.some((fact) => String(row.facts).includes(`,${fact},`)))
+      .filter((row) => {
+        const text = String(row.text);
+        const messages = text.split(/\n(?=(?:user|assistant): )/).map((line) => line.replace(/^(?:user|assistant): /, ""));
+        return mentionsForgotten(text, forgotten, messages) || facts.some((fact) => String(row.facts).includes(`,${fact},`));
+      })
       .map((row) => String(row.id));
     if (ids.length) this.local.sql.exec("DELETE FROM supermemory_listed");
     for (const id of ids) this.local.sql.exec("DELETE FROM supermemory_exchanges WHERE id = ?", id);
