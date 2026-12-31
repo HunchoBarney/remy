@@ -149,39 +149,92 @@ describe("adding to a task", { timeout: 900_000, concurrency: 2 }, () => {
     await helper.exited;
   };
 
-  for (const taken of [false, true]) {
-    test(`a local opening with no durable provider turn stays held when the fake ${taken ? "read it" : "never got it"}`, async () => {
-      const run = scratch();
-      let helper = await start(run);
-      const marker = join(run.root, "codex.ndjson.hold-replies");
-      if (taken) writeFileSync(marker, "");
-      const release = taken ? () => unlinkSync(marker) : holdNewThreads(run);
-      const startAgain = () => helper.task("Begin.", { commandId: "opening" });
-      const original = await startAgain();
-      const { threadId, turnId } = original;
-      const reads = () => codexFrames(run).filter(({ direction, frame }) => ["out", "withheld"].includes(direction) && frame.method === "item/completed" && frame.params.item.type === "userMessage").length;
-      await until(() => taken ? reads() === 1 : codexFrames(run).some(({ direction }) => direction === "waiting"), "the interruption boundary");
-      const behind = await helper.say(threadId, "Later.", "queue");
-      const repeat = () => helper.ok("turn.message", { threadId, text: "And this.", delivery: "steer", commandId: "unread" });
-      const id = helper.nextId++;
-      helper.send({ id, method: "turn.message", params: { threadId, text: "And this.", delivery: "steer", commandId: "unread" } });
-      const saved = () => JSON.parse(readFileSync(join(run.base, "harness", "state.json"), "utf8"));
-      await until(() => saved().tasks[threadId].sent?.some(({ commandId }) => commandId === "unread"), "the steer to be noted");
-      assert.equal(helper.lines.find(line => line.id === id), undefined);
-      assert.equal(saved().commands.unread, undefined);
-      assert.equal(providerStarted(run, threadId), false);
-      const unchanged = () => {
-        assert.deepEqual(inputs(run), taken ? ["Begin."] : []);
-        assert.equal(reads(), Number(taken));
-        assert.equal(received(run, "turn/steer").length, 0);
-      };
-      unchanged();
-      assert.deepEqual(saved().tasks[threadId].sent.map(one => one.text), ["Begin.", "And this."]);
-      assert.deepEqual(saved().tasks[threadId].queue.map(one => one.text), ["Later."]);
-      await crash(helper);
-      release();
+  const interruptOpening = async (taken) => {
+    const run = scratch();
+    const helper = await start(run);
+    const marker = join(run.root, "codex.ndjson.hold-replies");
+    if (taken) writeFileSync(marker, "");
+    const release = taken ? () => unlinkSync(marker) : holdNewThreads(run);
+    const original = await helper.task("Begin.", { commandId: "opening" });
+    const { threadId } = original;
+    const reads = () => codexFrames(run).filter(({ direction, frame }) => ["out", "withheld"].includes(direction) && frame.method === "item/completed" && frame.params.item.type === "userMessage").length;
+    await until(() => taken ? reads() === 1 : codexFrames(run).some(({ direction }) => direction === "waiting"), "the interruption boundary");
+    const behind = await helper.say(threadId, "Later.", "queue");
+    const id = helper.nextId++;
+    helper.send({ id, method: "turn.message", params: { threadId, text: "And this.", delivery: "steer", commandId: "unread" } });
+    const saved = () => JSON.parse(readFileSync(join(run.base, "harness", "state.json"), "utf8"));
+    await until(() => saved().tasks[threadId].sent?.some(({ commandId }) => commandId === "unread"), "the steer to be noted");
+    assert.equal(helper.lines.find(line => line.id === id), undefined);
+    assert.equal(saved().commands.unread, undefined);
+    assert.equal(providerStarted(run, threadId), false);
+    const unchanged = () => {
+      assert.deepEqual(inputs(run), taken ? ["Begin."] : []);
+      assert.equal(reads(), Number(taken));
+      assert.equal(received(run, "turn/steer").length, 0);
+    };
+    unchanged();
+    assert.deepEqual(saved().tasks[threadId].sent.map(one => one.text), ["Begin.", "And this."]);
+    assert.deepEqual(saved().tasks[threadId].queue.map(one => one.text), ["Later."]);
+    await crash(helper);
+    release();
+    return { run, original, behind, saved, reads, unchanged };
+  };
 
-      helper = await start(run);
+  for (const taken of [false, true]) {
+    for (const stop of ["turn.revoke", "thread.stop"]) {
+      test(`${stop} before listing preserves an uncertain opening the fake ${taken ? "read" : "never got"}`, async () => {
+        const { run, original, behind, saved, reads, unchanged } = await interruptOpening(taken);
+        const { threadId } = original;
+        let helper = await start(run);
+        const revoke = stop === "turn.revoke";
+        const params = revoke ? { commandIds: ["unread"] } : { threadId };
+        assert.equal((await helper.ok(stop, params, 60_000)).stopped, true);
+        unchanged();
+        const history = async () => (await helper.ok("thread.read", { threadId })).items.filter(one => one.kind === "user");
+        const verify = async () => {
+          const task = await helper.thread(threadId);
+          assert.equal(task.status, "stopped");
+          assert.equal(task.turnId, undefined);
+          assert.deepEqual(task.queue, revoke ? [{ turnId: behind.turnId, text: "Later.", uncertain: true }] : undefined);
+          assert.equal(saved().tasks[threadId].sent, undefined);
+          assert.deepEqual(saved().tasks[threadId].queue, []);
+          assert.deepEqual(await helper.task("Begin.", { commandId: "opening" }), original);
+          const repeat = () => helper.ok("turn.message", { threadId, text: "And this.", delivery: "steer", commandId: "unread" });
+          if (revoke) {
+            await assert.rejects(repeat(), /revoked/);
+            for (const delivery of ["steer", "queue"]) await assert.rejects(helper.say(threadId, "Go on.", delivery), /heldQueue/);
+          } else assert.deepEqual(await repeat(), original);
+          const users = await history();
+          assert.deepEqual(users.map(one => one.text), ["Begin."]);
+          unchanged();
+          return users[0];
+        };
+        const opening = await verify();
+        await crash(helper);
+        helper = await start(run);
+        assert.deepEqual(await verify(), opening);
+        if (revoke) assert.deepEqual(await helper.ok("turn.unqueue", { turnId: behind.turnId }), { removed: true });
+        unchanged();
+        const send = () => helper.ok("turn.message", { threadId, text: "Only this.", delivery: "steer", commandId: "new" });
+        const [one, two] = await Promise.all([send(), send()]);
+        assert.deepEqual(one, two);
+        assert.equal(await helper.ended(one.turnId), "completed");
+        assert.deepEqual(inputs(run), [...(taken ? ["Begin."] : []), "Only this."]);
+        assert.equal(reads(), Number(taken) + 1);
+        assert.equal(received(run, "turn/steer").length, 0);
+        const users = await history();
+        assert.deepEqual(users.map(one => one.text), ["Begin.", "Only this."]);
+        assert.deepEqual(users[0], opening);
+        assert.equal((await helper.thread(threadId)).queue, undefined);
+      });
+    }
+
+    test(`a local opening with no durable provider turn stays held when the fake ${taken ? "read it" : "never got it"}`, async () => {
+      const { run, original, behind, saved, reads, unchanged } = await interruptOpening(taken);
+      const { threadId, turnId } = original;
+      let helper = await start(run);
+      const startAgain = () => helper.task("Begin.", { commandId: "opening" });
+      const repeat = () => helper.ok("turn.message", { threadId, text: "And this.", delivery: "steer", commandId: "unread" });
       const listed = await helper.thread(threadId);
       const { queue } = listed;
       assert.equal(listed.status, "stopped");
