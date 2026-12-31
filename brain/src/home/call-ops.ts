@@ -76,7 +76,7 @@ export async function phoneCall(host: CallHost, callRecord: () => CallRecord | u
     host.core();
     const moved = callRecord()?.moved(call, lines, expired);
     if (expired && !moved) return;
-  } else if (expired) return;
+  }
   if (call.kind !== "you" && (lines || (call.state === "cancelled" && call.summary))) didCall(lines ? rows.called(call) : rows.notCalled(call.id, call.who), call.id);
   if (expired || !lines || !call.summary || (call.kind === "you" && !call.answered_at)) return;
   const minutes = Math.max(1, Math.round((call.seconds ?? 0) / 60));
