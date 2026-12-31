@@ -12,7 +12,7 @@ import { Plans } from "./plans.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, isCallThread, isOpen, neverBegan, NEXT, recordingCall, REMY_AGENT } from "./states.ts";
 import { botProblem, requireRoute, retryFolder, retryPolicy, routeProblem, subscriptionWork } from "./subscription.ts";
 import { dropFolders, expectCoder, expectRepo, folderOn, moveFolders, noCoder, PERSONAL, placeFolder, projectPrefix } from "./project-settings.ts";
-import { pairChanged, planPlace, unavailable } from "./plan-checkout.ts";
+import { checkoutChanged, pairChanged, planPlace, unavailable } from "./plan-checkout.ts";
 
 export * from "./states.ts";
 export { firstLine };
@@ -377,13 +377,8 @@ export class Work {
   outdated(run: Run, start: Extract<RunnerCommand, { op: "start" }>): boolean {
     const agent = this.store.need("agent", run.agent);
     const thread = this.store.need("thread", run.thread);
-    if (this.billing && !start.workspace && run.runner !== BRAIN_RUNNER) {
-      const project = thread.project ? this.store.get("project", thread.project) : undefined;
-      if (!start.folder || !this.store.need("runner", run.runner!).folders?.some(({ folder }) => folder === start.folder) ||
-          (thread.pin ? !start.pinned || start.folder !== thread.pin.folder || start.base !== thread.pin.head || JSON.stringify(start.pair) !== JSON.stringify(thread.pin.pair) ||
-            JSON.stringify(start.partial) !== JSON.stringify(thread.pin.partial) : start.folder !== folderOn(this.store, run.runner!, project, run.repo))) return true;
-    }
-    return start.agent.instructions !== agent.instructions || (start.access === "write" && !this.mayWrite(this.store.need("thread", run.thread), agent));
+    if (this.billing && checkoutChanged(this.store, thread, run, start)) return true;
+    return start.agent.instructions !== agent.instructions || (start.access === "write" && !this.mayWrite(thread, agent));
   }
 
   /** Stops a run whose start wasn't answered. Once its device says it has stopped, the same work is queued as a new run, so whether it may start is decided anew. If it did all of it before that, that's it. */

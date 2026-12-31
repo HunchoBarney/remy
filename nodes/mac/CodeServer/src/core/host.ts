@@ -1,7 +1,7 @@
 import type { FolderSpec } from "../../../../../runner/src/protocol.ts";
 import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer, Question } from "../harness/publish.ts";
-import type { Queued } from "../harness/state.ts";
+import type { Queued, Task } from "../harness/state.ts";
 import type { TurnMode, TurnOutcome } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
 import type { Pull } from "./journal.ts";
@@ -41,6 +41,14 @@ export interface Standing {
   readonly carries?: string | undefined;
   readonly firstPinnedTurn?: string;
   readonly unresolvedPin?: true;
+}
+
+export function pinStatus(task: Task): Pick<Standing, "firstPinnedTurn" | "unresolvedPin"> {
+  if (!task.pinned) return {};
+  return {
+    firstPinnedTurn: task.firstTurnId,
+    ...(task.sent?.some((one) => one.checkPin && !one.over && one.turnId === task.turnId) && { unresolvedPin: true as const }),
+  };
 }
 
 export function matchesRecovery(turnId: string, key: string): boolean {

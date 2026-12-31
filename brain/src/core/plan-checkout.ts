@@ -1,5 +1,6 @@
-import type { FolderCheckout, Plan, PlanInput, PlanPiece, Run, Thread } from "../core-contract.ts";
+import type { FolderCheckout, Plan, PlanInput, PlanPiece, Run, RunnerCommand, Thread } from "../core-contract.ts";
 import { lastEnd } from "./last-end.ts";
+import { folderOn } from "./project-settings.ts";
 import { ACTIVE, BRAIN_RUNNER } from "./states.ts";
 import type { CoreStore } from "./store.ts";
 
@@ -72,6 +73,16 @@ export function planInput(store: CoreStore, plan: Plan, piece: PlanPiece, manual
   if (failure) return { ...place, head: a.head, partial: { run: a.run, failed: failure } };
   if (!b || a.run === b.run) return different;
   return { ...place, pair: [a, b] };
+}
+
+export function checkoutChanged(store: CoreStore, thread: Thread, run: Run, start: Extract<RunnerCommand, { op: "start" }>): boolean {
+  if (start.workspace || run.runner === BRAIN_RUNNER) return false;
+  const project = thread.project ? store.get("project", thread.project) : undefined;
+  if (!start.folder || !store.need("runner", run.runner!).folders?.some(({ folder }) => folder === start.folder)) return true;
+  const pin = thread.pin;
+  if (!pin) return start.folder !== folderOn(store, run.runner!, project, run.repo);
+  return !start.pinned || start.folder !== pin.folder || start.base !== pin.head ||
+    JSON.stringify(start.pair) !== JSON.stringify(pin.pair) || JSON.stringify(start.partial) !== JSON.stringify(pin.partial);
 }
 
 export function pairChanged(store: CoreStore, thread: Thread, run: Run): string | undefined {

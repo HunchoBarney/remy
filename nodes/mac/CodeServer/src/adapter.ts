@@ -3,7 +3,7 @@ import { CommandId, MessageId, ThreadId, type OrchestrationV2ThreadProjection } 
 import { join } from "node:path";
 import type { Options } from "./args.ts";
 import type { Pull } from "./core/journal.ts";
-import type { Host } from "./core/host.ts";
+import { pinStatus, type Host } from "./core/host.ts";
 import { CoreRuns, taskName } from "./core/runs.ts";
 import { readStep } from "./core/reading.ts";
 import type { Diagnostics } from "./diagnostics.ts";
@@ -344,8 +344,7 @@ export class Adapter extends TurnEngine {
         const { threadId, branch, base, outcome, sent, carries } = task;
         return {
           ...{ threadId, branch, base, outcome, carries },
-          ...(task.pinned && { firstPinnedTurn: task.firstTurnId }),
-          ...(task.pinned && sent?.some((one) => one.checkPin && !one.over && one.turnId === task.turnId) && { unresolvedPin: true as const }),
+          ...pinStatus(task),
           active: this.activeByThread.has(threadId),
           queued: !this.plan.needsSignOut && !this.plan.needsSignIn && nextQueued(task) !== undefined,
           paused: task.turnId === undefined && !!task.queue?.length,
