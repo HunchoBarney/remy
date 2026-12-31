@@ -1,4 +1,4 @@
-import type { CoreOutbound, CoreQuery, HostedRunUsage } from "../../../../../brain/src/core-contract"
+import type { CoreChange, CoreOutbound, CoreQuery, HostedRunUsage } from "../../../../../brain/src/core-contract"
 import { hostedReplyRun, personalHostedChat } from "../../../../../brain/src/core/hosted-usage"
 import type { Copy } from "./copy"
 
@@ -18,13 +18,41 @@ export class HostedUsageHistory {
 
   get(log: string) { return this.held.get(log) }
   forget(log: string) {
+    this.held.get(log)?.clear()
     this.held.delete(log)
     this.checking.delete(log)
   }
 
   clear() {
+    for (const saved of this.held.values()) saved.clear()
     this.held.clear()
     this.checking.clear()
+  }
+
+  evict(copy: Copy, changes: CoreChange[]) {
+    const logs = new Set<string>(), runs = new Set<string>()
+    for (const change of changes) {
+      if (!("gone" in change)) continue
+      const { gone, revision } = change
+      if (change.kind === "thread" && (copy.get("thread", gone)?.revision ?? -1) < revision) {
+        this.forget(gone)
+        logs.add(gone)
+      }
+      if (change.kind === "run") {
+        const run = copy.get("run", gone)
+        if (run && run.revision >= revision) continue
+        if (run) logs.add(run.thread)
+        runs.add(gone)
+      }
+    }
+    if (runs.size) for (const [log, saved] of this.held) {
+      for (const run of saved.keys()) if (runs.has(run)) {
+        saved.delete(run)
+        logs.add(log)
+      }
+      if (!saved.size) this.held.delete(log)
+    }
+    return logs
   }
 
   keep(log: string, copy: Copy, reply: Reply, requested?: ReadonlyMap<number, string>) {

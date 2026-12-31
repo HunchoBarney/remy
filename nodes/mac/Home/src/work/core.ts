@@ -169,6 +169,9 @@ export class CoreSource implements WorkSource {
       this.outbox = undefined
       this.cache.cancel()
       this.carrier.forget()
+      this.hostedUsage.clear()
+      this.talks.clear()
+      this.said.clear()
       this.replies = new LateReplies()
       this.drop(() => true, OFFLINE)
       this.ready = this.synced = false
@@ -394,6 +397,8 @@ export class CoreSource implements WorkSource {
 
   private forget(log: string) {
     this.hostedUsage.forget(log)
+    this.talks.delete(log)
+    this.said.delete(log)
     this.copy.leave(log)
     this.steps.delete(log)
     this.kept.delete(log)
@@ -401,14 +406,13 @@ export class CoreSource implements WorkSource {
 
   earlier = (log: string) => {
     const { copy, starting } = this
-    const held = copy.logs.get(log)
-    if (!held?.more) return undefined
+    const held = copy.logs.get(log), first = held?.events[0]
+    if (!held?.more || !first) return undefined
     return async () => {
       if (copy !== this.copy) return
-      if (!log.startsWith("thr_")) return this.loadIssue(log, Math.max(1, held.events[0].seq - 50))
-      const before = held.events[0].seq
-      const reply = await this.get({ op: "events", log, before })
-      if (copy !== this.copy || starting !== this.starting || copy.logs.get(log)?.events[0]?.seq !== before) return
+      if (!log.startsWith("thr_")) return this.loadIssue(log, Math.max(1, first.seq - 50))
+      const reply = await this.get({ op: "events", log, before: first.seq })
+      if (copy !== this.copy || starting !== this.starting || copy.logs.get(log)?.events[0] !== first) return
       copy.prepend(log, reply.events ?? [], reply.more ?? false)
       this.hostedUsage.keep(log, copy, reply)
       this.cache.touchLog(log, copy.logs.get(log))
@@ -778,7 +782,9 @@ export class CoreSource implements WorkSource {
     if (fresh) {
       this.copy.clear()
       this.hostedUsage.clear()
+      this.said.clear()
     }
+    for (const log of this.hostedUsage.evict(this.copy, changes)) this.said.delete(log)
     this.copy.apply(changes)
     for (const [log, issue] of previous) {
       const next = this.copy.get("issue", log)

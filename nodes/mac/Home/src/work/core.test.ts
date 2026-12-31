@@ -199,6 +199,8 @@ it("loads a saved hosted receipt beyond the newest 50 runs with its own Earlier 
     return start
   }
   expect(replies()?.[2]).toMatchObject({ text: "Answer 2", hostedUsage: { input: 802 } })
+  const previous = h.source["hostedUsage"].get(id)
+  expect(previous?.has(runs[0])).toBe(true)
   const start = await reset(() => {
     complete(id, 51)
     h.core.change(() => {
@@ -208,6 +210,8 @@ it("loads a saved hosted receipt beyond the newest 50 runs with its own Earlier 
     })
   })
   await vi.waitFor(() => expect(replies()?.[0]).toMatchObject({ text: "Answer 0", hostedUsage: { input: 1200, output: 92 } }))
+  expect(previous?.size).toBe(0)
+  expect(h.source["hostedUsage"].get(id)).not.toBe(previous)
   expect(replies()?.[1].hostedUsage).toBeUndefined()
   expect(replies()?.[2]).toMatchObject({ text: "Answer 2" })
   expect(replies()?.[2].hostedUsage).toBeUndefined()
@@ -238,6 +242,69 @@ it("loads a saved hosted receipt beyond the newest 50 runs with its own Earlier 
   expect(replies()?.[1].hostedUsage).toBeUndefined()
   expect(replies()?.[2].hostedUsage).toBeUndefined()
   expect(replies()?.at(-1)).toMatchObject({ text: "Answer 51", hostedUsage: { input: 851 } })
+})
+
+it("evicts loaded hosted receipts for confirmed run and chat deletions, not unrelated receipts", async () => {
+  const h = await open()
+  const seed = (title: string) => h.core.change((work) => {
+    const thread = work.createThread({ title }).id
+    const runs = Array.from({ length: 52 }, (_, n) => {
+      const run = work.startRun(thread, { text: "Check the list" })
+      h.core.store.set("run", run, { sent: true, usage: { input: 800 + n, output: 70 } })
+      work.moveRun(run.id, "running")
+      work.say(thread, "Answer " + n, "agent", run)
+      work.moveRun(run.id, "done")
+      return run.id
+    })
+    return { thread, runs }
+  }).value
+  const a = seed("Weekend ideas"), b = seed("Other chat")
+  const receipts = h.source["hostedUsage"]
+  let delayed: CoreOutbound | undefined, pending: Promise<void> | undefined
+  h.holdAnswer((sent, reply) => {
+    if (delayed || sent.type !== "core.get" || sent.query.op !== "events" || sent.query.log !== a.thread ||
+        reply.type !== "core" || !reply.hosted_usage?.some(([run]) => run === a.runs[0])) return false
+    delayed = reply
+    return true
+  })
+  await h.connect()
+  h.source.open(a.thread)
+  h.source.open(b.thread)
+  for (const { thread } of [a, b]) {
+    await vi.waitFor(() => expect(h.source.earlier(thread)).toBeDefined())
+    while (h.source.earlier(thread)) {
+      const earlier = h.source.earlier(thread)!
+      const announced = earlier()
+      await earlier()
+      if (delayed && !pending && thread === a.thread) pending = announced
+      else await announced
+    }
+  }
+  expect(delayed).toBeDefined()
+  const saved = receipts.get(a.thread)
+  expect(saved?.get(a.runs[0])).toMatchObject({ input: 800 })
+  expect(saved?.get(a.runs[1])).toMatchObject({ input: 801 })
+  const other = receipts.get(b.thread)
+  expect(other?.get(b.runs[0])).toMatchObject({ input: 800 })
+  expect(h.source.entries(a.thread)?.some((entry) => entry.kind === "say" && entry.hostedUsage)).toBe(true)
+
+  h.core.change(() => h.core.store.remove("run", a.runs[0]))
+  await vi.waitFor(() => expect(saved?.has(a.runs[0])).toBe(false))
+  expect(saved?.get(a.runs[1])).toMatchObject({ input: 801 })
+  expect(receipts.get(b.thread)).toBe(other)
+  expect(h.source["said"].has(a.thread)).toBe(false)
+
+  h.elsewhere({ op: "thread.delete", thread: a.thread })
+  await vi.waitFor(() => expect(receipts.get(a.thread)).toBeUndefined())
+  expect(saved?.size).toBe(0)
+  h.push(delayed)
+  await pending
+  expect(receipts.get(a.thread)).toBeUndefined()
+  expect(other?.get(b.runs[0])).toMatchObject({ input: 800 })
+  expect(receipts.get(b.thread)).toBe(other)
+  h.source["forget"](b.thread)
+  expect(receipts.get(b.thread)).toBeUndefined()
+  expect(other?.size).toBe(0)
 })
 
 it("asks a brain without the core for nothing, and says so when a press can't be sent", async () => {
