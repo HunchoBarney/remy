@@ -220,7 +220,7 @@ function applyTasksFrame(host: ClientHost, message: Extract<Inbound, { type: "ta
     tasks: { lists: parts.flatMap((p) => p.lists), tasks },
     ...retired,
     loaded: { ...s.loaded, tasks: s.loaded.tasks || confirmed },
-    ...(confirmed && target === "tasks-add" ? { sent: { ...s.sent, "tasks-add": Date.now() } } : {}),
+    ...(confirmed && target === "tasks-add" ? { sent: { ...(retired?.sent ?? s.sent), "tasks-add": Date.now() } } : {}),
   })
   if (confirmed && message.id) host.settleLateAdd(message.id)
 }

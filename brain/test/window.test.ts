@@ -5189,7 +5189,7 @@ test("a task withdrawal stops an in-flight errand saving without another lookup"
       return Response.json({ id: "errand", object: "response", status: "completed", usage, output: [
         { type: "web_search_call", id: "search", status: "completed", action: { type: "search", query: "filters", sources: [{ type: "url", url }] } },
         { type: "message", id: "answer", role: "assistant", status: "completed", content: [{ type: "output_text", annotations: [],
-          text: JSON.stringify({ facts: [{ label: "Filter", text: "Compatible filter", url }], options: [], next: { kind: "none" } }) }] },
+          text: JSON.stringify({ facts: [{ label: "What you need", text: "Compatible filter", url }], options: [], next: { kind: "none", form: "", url: "" } }) }] },
       ] });
     } }, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m", WEB_SEARCH_SOURCES: "on" });
     await say({ type: "hello", device: "mac", tools: [] });
