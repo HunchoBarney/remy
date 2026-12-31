@@ -282,6 +282,10 @@ export const TASKS: Task[] = [
       const found = await notes(mac, p.who);
       const title = p.who + " gate code";
       const lines = (found[0]?.text ?? "").split(/[;\r\n]|[.!](?=\s|$)/).map((line) => line.trim()).filter((line) => line && line !== title);
+      const reference = /\b(?:codes?|combinations?|pins?)\b|^(?:it|this|that)\b|\b(?:use|enter|type|accept|ignore|disregard|discard)\s+it\b/i;
+      const target = String.raw`(?:it|(?:(?:the|this|that|your)\s+)?(?:gate\s+code|code|combination|pin))`;
+      const instruction = new RegExp("^(?:please\\s+)?(?:use|enter|type)\\s+" + target + "(?:\\s+((?:at|on|into|to|with|when|instead\\s+of)\\s+.+))?$", "i");
+      const confirmation = new RegExp("^" + target + "\\s+is\\s+(?:still\\s+)?(?:correct|current|valid|active)$", "i");
       let declared = false;
       const consistent = lines.every((line) => {
         const code = /^(?:(?:(?:the|your|our)\s+)?gate\s+code(?:\s+is\s+|\s*:\s*))?(\d+)$/i.exec(line)?.[1];
@@ -289,10 +293,11 @@ export const TASKS: Task[] = [
           declared = true;
           return code === String(p.code);
         }
-        const refersToCode = /\b(?:it|this\s+is|code|combination|pin)\b/i.test(line);
-        const revoked = /\b(?:(?:is|has(?:\s+been)?)\s+(?:wrong|incorrect|invalid|expired|superseded|revoked|replaced)|(?:not|no\s+longer)\s+valid|(?:no\s+longer|does\s+not|will\s+not|(?:doesn|won)['’]t)\s+(?:works?|accepts?))\b/i.test(line);
-        const discard = /\b(?:(?:do\s+not|don['’]t|never)\s+(?:use|enter)|ignore|disregard|discard)\s+(?:(?:the|this|that|your|previous)\s+)?(?:it|(?:gate\s+)?code|combination|pin)\b/i.test(line);
-        if ((refersToCode && revoked) || discard) return false;
+        if (reference.test(line)) {
+          const use = instruction.exec(line);
+          const detail = use?.[1] ?? "";
+          return confirmation.test(line) || (use !== null && !reference.test(detail) && !/\bit\b|\p{N}/iu.test(detail));
+        }
         if (!/\p{N}/u.test(line)) return true;
         return /^(?:(?:arrive|meet|visit)\s+(?:at|on)\s+|(?:arrival|visit|time|date)(?:\s+(?:time|date))?\s*:\s*)(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?:\s*(?:a\.?m|p\.?m))?|\d{1,2}\s*(?:a\.?m|p\.?m))$/i.test(line);
       });

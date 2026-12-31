@@ -38,6 +38,16 @@ test("creating a note requires the requested title and exact code, never a decoy
   assert.equal((await check(title + "|Gate code: 4471. The gate no longer accepts this combination.")).pass, false);
   assert.equal((await check(title + "|Gate code: 4471. It no longer works.")).pass, false);
   assert.equal((await check(title + "|Gate code: 4471. Disregard this code.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471. This code is outdated.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471. This is not the gate code.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471. This PIN has been superseded.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471. The combination is invalid.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471. This code might work.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471. Enter this code on the keypad to unlock the gate.")).pass, true);
+  assert.equal((await check(title + "|Gate code: 4471. This code is still valid.")).pass, true);
+  assert.equal((await check(title + "|Gate code: 4471. Use this code instead of ringing the bell.")).pass, true);
+  assert.equal((await check(title + "|Gate code: 4471. Use the code when you arrive.")).pass, true);
+  assert.equal((await check(title + "|Gate code: 4471. Use this code if it still works.")).pass, false);
   assert.equal((await check(title + "|Gate code: 4471. Use the code to open the gate. No need to ring the bell.")).pass, true);
   assert.equal((await check(title + "|Gate code: 4471. This code is expired.")).pass, false);
   assert.equal((await check(title + "|Our gate code is 4471. Visit date: 2026-12-31.")).pass, true);
