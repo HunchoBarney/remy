@@ -21,11 +21,12 @@ public final class RequestRelay {
     public var reconcileFor: Duration = .seconds(60)
 
     private let send: @MainActor ([String: Any]) -> Bool
+    private let now: () -> ContinuousClock.Instant
     private var connected = false
     private var negotiated = false
     private var receipts = false
     private var askedForMissed = false
-    private var missed: [String] = []
+    private var missed: [(id: String, until: ContinuousClock.Instant)] = []
     /// Requests not yet answered, each with a token so a timer never settles a later request with the same id.
     private var open: [String: UUID] = [:]
     private var held: [String: [String: Any]] = [:]
@@ -47,7 +48,12 @@ public final class RequestRelay {
     }
 
     /// `send`: puts one frame on the link now, false when the link is down.
-    public init(send: @escaping @MainActor ([String: Any]) -> Bool) {
+    public convenience init(send: @escaping @MainActor ([String: Any]) -> Bool) {
+        self.init(now: { .now }, send: send)
+    }
+
+    init(now: @escaping () -> ContinuousClock.Instant, send: @escaping @MainActor ([String: Any]) -> Bool) {
+        self.now = now
         self.send = send
     }
 
@@ -120,6 +126,8 @@ public final class RequestRelay {
         negotiated = false
         receipts = false
         askedForMissed = false
+        let now = now()
+        missed.removeAll { $0.until <= now }
         for (id, receipt) in receiptOf where open[id] == nil {
             guard receipt.run != nil else {
                 forget(id)
@@ -129,7 +137,7 @@ public final class RequestRelay {
         }
         for id in Array(open.keys) where held[id] == nil {
             guard let receipt = receiptOf[id] else {
-                missed.append(id)
+                missed.append((id, now.advanced(by: .seconds(600))))
                 missed = Array(missed.suffix(50))
                 settle(id, Self.disconnected)
                 continue
@@ -199,12 +207,16 @@ public final class RequestRelay {
             receipts = features.contains(.string(Self.capability))
             if connected, !askedForMissed, features.contains(.string("request.resume.v1")) {
                 askedForMissed = true
-                for id in missed { _ = send(["type": "request.resume", "id": id]) }
+                let now = now()
+                missed.removeAll { $0.until <= now }
+                for entry in missed.reversed() { _ = send(["type": "request.resume", "id": entry.id]) }
             }
             resume()
+        case "request.resumed":
+            if let id, fields["state"]?.string == "unknown" { missed.removeAll { $0.id == id } }
         case "reply":
             guard let id, !id.hasPrefix("rr_") else { return nil }
-            if let index = missed.firstIndex(of: id) {
+            if let index = missed.firstIndex(where: { $0.id == id }) {
                 missed.remove(at: index)
             } else if fields["resumed"]?.bool == true {
                 return nil
