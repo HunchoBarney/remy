@@ -31,10 +31,10 @@ const given = (words) => rig.mac.code.codexFrames().filter(({ direction, frame }
 const main = () => me.page.getByRole("main")
 const start = async (words) => {
   await me.go("Create")
-  await main().getByRole("button", { name: "A team" }).click()
-  await me.page.getByRole("option", { name: "Remy" }).click()
-  await main().getByRole("textbox").first().fill(words)
-  await me.page.keyboard.press("Enter")
+  const box = main().getByRole("textbox", { name: "Ask Remy", exact: true })
+  await box.fill(words)
+  await main().getByRole("button", { name: "Send", exact: true }).and(me.page.locator(":enabled")).waitFor()
+  await box.press("Enter")
   return until("“" + words + "” being kept", async () => (await get({ op: "list", kind: "thread" })).changes.find(({ object }) => object.title === words)?.object.id)
 }
 const onThisMac = async () => { await me.go("Create"); await me.page.getByRole("button", { name: "On this Mac" }).click() }
