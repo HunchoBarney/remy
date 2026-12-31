@@ -8387,29 +8387,50 @@ test("KAR-512: a Stop sent right behind a pipelined request stops its run before
 });
 
 test("KAR-512: a pipelined run starts only after a Stop behind it clears its slow admission", async (t) => {
-  const { connect, frame, drain, hooks, models, sql } = fixture(t);
+  const { connect, frame, drain, hooks, models, sql, access } = fixture(t);
   const ws = await connect("pipelined-mac", { kind: "mac", capabilities: [PIPELINE] });
   const request = crypto.randomUUID();
   const key = hooks.key;
-  const admitting = Promise.withResolvers<void>();
+  const stopChecking = Promise.withResolvers<void>();
+  const releaseStop = Promise.withResolvers<void>();
   let keys = 0;
   hooks.key = async (hash) => {
-    if (keys++ > 0) await admitting.promise;
+    if (keys++ > 0) {
+      stopChecking.resolve();
+      await releaseStop.promise;
+    }
     return key(hash);
   };
+  const answer = t.mock.method(access(), "answer");
+  const receipts = () => ws.sent.filter((f) => f.type === "request.receipt");
+  const row = () => sql.exec("SELECT dispatched, outcome, stop_requested FROM request_receipts WHERE id = ?", request).toArray().map((row) => ({ ...row }));
   const sent = frame(ws, "request", { id: request, text: "open Notes", via: "voice", reserve: true });
   const stopped = frame(ws, "request.stop", { request });
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.deepEqual(ws.sent.filter((f) => f.type === "request.receipt").map((f) => f.state), ["accepted"]);
-  assert.equal(models(), 0);
-  admitting.resolve();
-  await Promise.all([sent, stopped]);
-  await drain();
-  const receipts = ws.sent.filter((f) => f.type === "request.receipt" && f.request === request);
-  assert.deepEqual(receipts.map((f) => [f.state, f.outcome]), [["accepted", undefined], ["completed", "stopped"]]);
+  const handled = Promise.all([sent, stopped]);
+  let run: string;
+  try {
+    await Promise.race([
+      stopChecking.promise,
+      handled.then(() => assert.fail("Stop finished without reaching its held key lookup")),
+    ]);
+    run = receipt(ws)?.run;
+    assert.equal(typeof run, "string");
+    assert.deepEqual(receipts(), [{ type: "request.receipt", request, run, state: "accepted" }]);
+    assert.equal(answer.mock.callCount(), 0, "answer began before Stop cleared admission");
+    assert.equal(models(), 0);
+    assert.deepEqual(row(), [{ dispatched: 0, outcome: null, stop_requested: 0 }]);
+  } finally {
+    releaseStop.resolve();
+    await handled;
+    await drain();
+  }
+  assert.deepEqual(receipts(), [
+    { type: "request.receipt", request, run, state: "accepted" },
+    { type: "request.receipt", request, run, state: "completed", outcome: "stopped", reply_available: false, result_acknowledged: false, stop_requested: true },
+  ]);
   assert.equal(models(), 0);
   assert.equal(ws.last("call"), undefined);
-  assert.deepEqual(sql.exec("SELECT dispatched, outcome FROM request_receipts WHERE id = ?", request).toArray().map((row) => ({ ...row })), [{ dispatched: 0, outcome: "stopped" }]);
+  assert.deepEqual(row(), [{ dispatched: 0, outcome: "stopped", stop_requested: 1 }]);
 });
 
 test("KAR-512: a resent pipelined request the brain already ran gets its receipt, never the rate limit", async (t) => {
