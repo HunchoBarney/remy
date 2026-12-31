@@ -32,9 +32,10 @@ const reports = z.discriminatedUnion("type", [
     questions: z.array(z.object({ id: key, text: line, options: z.array(line).min(1).max(20).optional(), several: on.optional(), open: on.optional() })).min(1).max(10).optional(),
   }),
   z.object({ type: z.literal("request.closed"), key }),
+  z.object({ type: z.literal("verification"), text: line }),
   z.object({
     type: z.literal("result"), key, result: z.object({
-      kind: z.enum(["draft", "diff", "pull_request", "file", "call", "note"]), title: line, summary: z.string().max(8000).optional(), full: on.optional(),
+      kind: z.enum(["draft", "diff", "pull_request", "file", "call", "note"]), title: line, summary: z.string().max(8000).optional(), full: on.optional(), unavailable: on.optional(),
       url: z.url({ protocol: /^https$/ }).max(2000).optional(), stats: z.object({ files: count, added: count, removed: count }).optional(),
       pull_request: z.object({
         state: z.enum(["draft", "open", "merged", "closed"]).optional(), checks: z.enum(["pending", "passing", "failing"]).optional(), head: z.string().regex(/^[0-9a-f]{7,64}$/).optional(),
@@ -399,7 +400,7 @@ export class Runners {
   private apply(work: Work, run: Run, report: RunnerReport): void {
     const { store } = this.hub;
     /** What a finished run may still say: how its pull request is doing, and what it used. */
-    if (!isActive(run) && !["result", "workspace", "usage"].includes(report.type)) return;
+    if (!isActive(run) && !["result", "workspace", "usage", "verification"].includes(report.type)) return;
     switch (report.type) {
       case "state":
         if (run.state === "queued" && report.state !== "stopped" && !(report.state === "failed" && report.held)) work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
@@ -437,13 +438,16 @@ export class Runners {
         return void work.ask({ ...request, id, run: run.id });
       }
       case "request.closed": return work.withdraw(`${run.id}:${report.key}`);
+      case "verification":
+        if (!run.merge && run.runner && store.get("runner", run.runner)?.kind === "mac") store.set("run", run, { verification: report.text });
+        return;
       case "result": {
         const id = `${run.id}:${report.key}`;
         const { url, title, pull_request } = report.result;
         const own = store.get("result", id);
         // What a merge says is about a pull request the thread has already.
         const known = own ? [own] : run.merge ? store.all("result", { thread: run.thread }).filter((result) => result.kind === "pull_request" && result.url === url) : [];
-        for (const result of known) store.set("result", result, { ...report.result, pull_request: pull_request && { ...result.pull_request, ...pull_request } });
+        for (const result of known) store.set("result", result, { ...report.result, ...(report.result.kind === "diff" && { stats: report.result.stats, unavailable: report.result.unavailable }), pull_request: pull_request && { ...result.pull_request, ...pull_request } });
         if (!known.length) {
           store.add("result", { ...report.result, id, run: run.id, thread: run.thread });
           store.append(run.thread, { type: "result", result: id }, run.id);

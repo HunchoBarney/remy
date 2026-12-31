@@ -5,6 +5,7 @@ import type { Queued, Task } from "../harness/state.ts";
 import type { TurnMode, TurnOutcome } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
 import type { Pull } from "./journal.ts";
+import type { ReviewCheck } from "./reviewEvidence.ts";
 
 /** What a task has changed by now. */
 export interface Changes {
@@ -15,6 +16,7 @@ export interface Changes {
   readonly mark: string;
   /** How his last tests of exactly this went, or that there were none. */
   readonly tests: string;
+  readonly check?: ReviewCheck;
 }
 
 /** Where a run's task stands. */

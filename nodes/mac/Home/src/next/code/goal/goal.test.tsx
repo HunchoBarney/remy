@@ -290,6 +290,25 @@ it("names each bot where it has one task, before and after they end, and that ta
   expect(line.querySelector("li")!.textContent).toBe("Patch · Task t0")
 })
 
+it("shows a failed test independently of the finished Create task in list and board", async () => {
+  const revision = "1".repeat(40)
+  const tester = task("tester", { state: "done", run: undefined, verification: `Tests failed (exit 7) on ${revision}.` })
+  const plan = planOf([tester])
+  plan.pieces[0].state = "done"
+  const { el, press, now } = await open([tester], { plans: [plan] })
+  const row = () => el.querySelector<HTMLElement>('aside [data-row="tester"]')!
+  await press("Tasks1")
+  expect(row().textContent).toContain(tester.verification)
+  await press("Board")
+  expect(row().textContent).toContain(tester.verification)
+  expect(row().closest("section")?.getAttribute("aria-label")).toBe("Done")
+  await now({ threads: [{ ...tester, verification: "Checkout changed after testing. Tests not verified." }] })
+  expect(row().textContent).toContain("Checkout changed after testing")
+  expect(row().textContent).not.toContain("exit 7")
+  await now({ threads: [{ ...tester, verification: "No test command configured." }] })
+  expect(row().textContent).toContain("No test command configured.")
+})
+
 it("keeps every name, and the keyboard on its row, when he goes back to a task that ended while its bot does the next", async () => {
   const a = task("a", { state: "done", run: undefined, started_at: 10, at: 20 }), b = task("b", { started_at: 200_000 }), c = task("c", { agent: "scout", started_at: 11 })
   const plan = planOf([a, b, c])

@@ -8,6 +8,17 @@ const original: Run = { id: "first", thread: task.id, agent: task.agent, title: 
 const followUp: Run = { ...original, id: "second", root: "second", parent: undefined, depth: 0, created_at: 3, updated_at: 4, usage: undefined }
 const project = (...runs: Run[]) => thread(task, runs, [], new Map(), { get: () => undefined }, false, true)
 
+it("shows only the latest started Mac attempt’s test evidence for the workspace", () => {
+  const first = { ...original, runner: "dev_mac", started_at: 1, verification: "Configured test passed (exit 0) on " + "1".repeat(40) + "." }
+  const next = { ...followUp, runner: first.runner }
+  const onMac = { ...task, workspace: { id: first.id, runner: first.runner } }
+  const show = (...runs: Run[]) => thread(onMac, runs, [], new Map(), { get: (kind, id) => (kind === "run" ? runs.find((r) => r.id === id) : undefined) as never }, false, true)
+  expect(show(first, { ...next, state: "queued" }).verification).toBe(first.verification)
+  expect(show(first, { ...next, started_at: 3 }).verification).toBe("Earlier test result superseded.")
+  const failed = "Tests failed (exit 7) on " + "1".repeat(40) + "."
+  expect(show(first, { ...next, started_at: 3, verification: failed }).verification).toBe(failed)
+})
+
 it("uses recorded start and end times of scheduled runs, not thread activity or requests", () => {
   const finished: Run = { ...followUp, scheduled: true, started_at: 4, ended_at: 12 }
   const failed: Run = { ...finished, id: "later-end", state: "failed", started_at: 2, ended_at: 14 }

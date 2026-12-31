@@ -126,6 +126,7 @@ export interface Run extends Row {
   repo?: string;
   planPlace?: { folder: string; workspace: string };
   checkout?: FolderCheckout;
+  verification?: string;
   pin_refused?: true;
   reportedFailure?: true;
   /** The run that started it, the top of that tree, and how deep it is (0 for one a person started). */
@@ -246,6 +247,7 @@ export interface Result extends Row {
   /** Its runner has all of it, which `core.fetch` reads. */
   full?: true;
   stats?: { files: number; added: number; removed: number };
+  unavailable?: true;
   pull_request?: PullRequest;
   shortlist?: Shortlist;
   shortlist_photos?: ShortlistPhoto[];
@@ -647,7 +649,8 @@ export type RunnerReport =
   | { type: "request"; key: string; kind: "approval" | "question"; title: string; details?: Request["details"]; yes?: string; questions?: Question[]; expires_at?: number }
   /** Nobody can answer that any more: the runner restarted, or the step went away. A new try asks under a new key. */
   | { type: "request.closed"; key: string }
-  | { type: "result"; key: string; result: Pick<Result, "kind" | "title"> & Partial<Pick<Result, "summary" | "url" | "stats" | "pull_request" | "full">> }
+  | { type: "verification"; text: string }
+  | { type: "result"; key: string; result: Pick<Result, "kind" | "title"> & Partial<Pick<Result, "summary" | "url" | "stats" | "pull_request" | "full" | "unavailable">> }
   | { type: "workspace"; id: string; repo?: string; branch?: string; base?: string }
   | { type: "usage"; usage: Usage };
 

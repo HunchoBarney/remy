@@ -78,7 +78,7 @@ export const panes: { pane: Pane; label: string }[] = [{ pane: "changes", label:
 export const hasPane = (thread: Thread, here: Here | undefined, pane: Pane) => Boolean(here) || pane === "changes" || pane === "terminal" || (pane === "pull" && Boolean(thread.pull))
 /** This Mac's working copy or what the computer it runs on last sent. `asked`: what waits for his yes already shows beside it. */
 export const PaneBody = ({ thread, here, pane, asked }: { thread: Thread; here?: Here; pane: Pane; asked?: boolean }) =>
-  here ? <ViewBoundary key={pane}><HerePane here={here} pane={pane} commands={<Commands thread={thread} />} /></ViewBoundary> : pane === "pull" ? thread.pull && <PullView thread={thread} pull={thread.pull} asked={asked} /> : pane === "terminal" ? <Commands key={thread.id} thread={thread} /> : <Sent key={[thread.id, thread.diff?.workspace].join()} thread={thread} />
+  here && !(pane === "changes" && thread.diff?.unavailable) ? <ViewBoundary key={pane}><HerePane here={here} pane={pane} commands={<Commands thread={thread} />} /></ViewBoundary> : pane === "pull" ? thread.pull && <PullView thread={thread} pull={thread.pull} asked={asked} /> : pane === "terminal" ? <Commands key={thread.id} thread={thread} /> : <Sent key={[thread.id, thread.diff?.workspace, thread.diff?.unavailable].join()} thread={thread} />
 export function WorkPane({ thread, here, pane: asked, show, close }: { thread: Thread; here?: Here; pane: Pane; show: (pane: Pane) => void; close: () => void }) {
   const has = (pane: Pane) => hasPane(thread, here, pane)
   const pane = has(asked) ? asked : "changes"
@@ -111,6 +111,7 @@ function Sent({ thread }: { thread: Thread }) {
     source.workspace(thread.id).then((w) => current && setSpace({ ...w, title }), () => current && setSpace({ error: true }))
     return () => { current = false }
   }, [source, thread.id, stamp, title, again])
+  if (thread.diff?.unavailable) return <p role="status" className="text-body text-muted-foreground">{thread.diff.title}. <Button size="xs" variant="ghost" onClick={() => setAgain((n) => n + 1)}>Retry</Button></p>
   return !space ? <div className="space-y-2"><Skeleton className="h-4 w-40" /><Skeleton className="h-24" /></div>
     : "error" in space ? <p className="text-body text-muted-foreground">Couldn’t reach {thread.runner ?? "the computer it runs on"}. <Button size="xs" variant="ghost" onClick={() => { setSpace(undefined); setAgain((n) => n + 1) }}>Retry</Button></p>
     : <>{space.title && <p className="mb-2 text-small text-muted-foreground">{space.title}</p>}{space.patch ? <Suspense fallback={<Skeleton className="h-24" />}><Changes patch={space.patch} /></Suspense> : <p className="text-body text-muted-foreground">{thread.diff && !thread.diff.full ? "Patch unavailable" : "No changes yet"}</p>}</>

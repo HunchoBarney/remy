@@ -129,6 +129,8 @@ export interface Check {
   readonly threadId: string;
   /** Which changes it ran on. */
   readonly mark?: string;
+  readonly at?: number;
+  readonly revision?: string;
   /** How it ended, as it was told. */
   readonly ended?: Record<string, unknown>;
 }

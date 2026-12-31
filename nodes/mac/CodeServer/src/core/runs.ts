@@ -11,6 +11,7 @@ import { StaleJournal } from "./journalWrite.ts";
 import { readAll, readOne } from "./printed.ts";
 import { ATTEMPTS, Run, messageOf, type Found } from "./run.ts";
 import { RunLink } from "./runLink.ts";
+import { tellReview } from "./reviewEvidence.ts";
 import { CLOSED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, failedOf } from "./words.ts";
 
 /** How often what waits may fail to begin. */
@@ -58,7 +59,7 @@ export class CoreRuns {
       perform: (command) => this.perform(command),
       ready: () => {
         // An earlier helper may have gone right after their end.
-        if (!this.ready) for (const run of this.runs.values()) if (run.journal.ended) void (run.journal.saved.stale ? this.recount(run) : this.settle(run));
+        if (!this.ready) for (const run of this.runs.values()) if (run.journal.ended) void (run.journal.saved.stale || this.runs.get(run.work)?.journal.saved.spec?.pinned ? this.recount(run) : this.settle(run));
         this.ready = true;
       },
     });
@@ -836,16 +837,11 @@ export class CoreRuns {
   }
 
   /** Tells the Brain what is news of that. What it used is told once, at its end. */
-  private tell(run: Run, { changes, used, unread }: Found, last: boolean) {
+  private tell(run: Run, found: Found, last: boolean) {
     const { journal } = run;
     const told = [...this.runs.values()].findLast((other) => other.work === run.work && other.journal.saved.mark !== undefined)?.journal.saved;
-    if (unread && last && !journal.told.has("unread")) journal.add("step", { id: "unread", title: "Remy couldn't read what this changed" });
-    if (changes && (changes.mark !== (told?.mark ?? "") || changes.tests !== (told?.tests ?? ""))) {
-      const { files, additions: added, deletions: removed, mark, tests } = changes;
-      journal.add("commit", { files, added, removed, tests });
-      journal.save({ mark, tests });
-    }
-    if (used && last) journal.add("usage", { ...used, session: run.threadId });
+    tellReview(journal, told, found, last, this.runs.get(run.work)?.journal.saved.spec?.pinned === true);
+    if (found.used && last) journal.add("usage", { ...found.used, session: run.threadId });
     this.link.report(run);
   }
 

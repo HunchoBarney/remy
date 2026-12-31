@@ -86,7 +86,7 @@ export interface Folder { folder: string; name: string; repo?: string; branch?: 
 /** One part of a question. With `options` he picks one, `several` lets him pick more, and `open` lets him write his own. Without, he writes. */
 export interface QuestionPart { text: string; options?: string[]; several?: boolean; open?: boolean }
 
-export type EventKind = "state" | "waiting" | "text" | "step" | "request" | "answered" | "check" | "commit" | "push" | "pull" | "usage";
+export type EventKind = "state" | "waiting" | "text" | "step" | "request" | "answered" | "check" | "commit" | "verification" | "push" | "pull" | "usage";
 
 /**
  * One entry of a run's append-only log. `seq` counts from 1 with no gaps. Events are summaries: diffs, file

@@ -113,7 +113,7 @@ function pull(result: Result, all = [result]): Pull {
 const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | undefined>((best, row) => (best && best.updated_at >= row.updated_at ? best : row), undefined)
 
 /** Whether a diff is of where its thread works now, whose id is that of the run it began with. Undefined until the runs that tell are here. */
-export function isHere({ workspace, runner }: CoreThread, { run: id }: Result, from: Lookup): boolean | undefined {
+export function isHere({ workspace, runner }: CoreThread, { run: id }: Pick<Result, "run">, from: Lookup): boolean | undefined {
   const run = from.get("run", id), began = from.get("run", workspace?.id), where = workspace?.runner ?? runner
   if (run && where && run.runner !== where) return false
   if (!workspace) return run && true
@@ -199,7 +199,10 @@ export function thread(t: CoreThread, every: Run[], results: Result[], live: Rea
   const held = !takes ? [] : runs.filter((r) => r.state === "queued" && !r.sent && !r.stopping && !r.parent && !r.scheduled).sort((a, b) => a.created_at - b.created_at)
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
   const made = newest(results.filter((r) => r.kind === "pull_request"))
-  const diff = changesOf(t, results, from)
+  const change = changesOf(t, results, from), diff = change?.stats?.files === 0 ? undefined : change
+  const local = runs.filter((r) => (r.started_at !== undefined || r.verification !== undefined) && r.runner === t.workspace?.runner && isHere(t, { run: r.id }, from))
+  const latestLocal = latest(local)
+  const verification = latestLocal?.verification ?? (local.some((r) => r.verification) ? "Earlier test result superseded." : undefined)
   const agent = from.get("agent", t.agent)
   const model = t.model ?? agent?.model, effort = t.effort ?? agent?.effort
   const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? run.merge ? "Checking the pull request" : live.get(run.id)?.step : run.reason
@@ -207,7 +210,8 @@ export function thread(t: CoreThread, every: Run[], results: Result[], live: Rea
     ...((model || effort) && { retryPolicy: { model, effort } }),
     id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: waits ? "needs_you" : t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going && !waits ? run.started_at ?? run.created_at : undefined,
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made, results), merge: mergeOf(t, made, all, last, from), added: diff?.stats?.added, removed: diff?.stats?.removed,
-    diff: diff && { revision: diff.revision, full: !!diff.full, title: diff.title, workspace: t.workspace?.id },
+    diff: diff && { revision: diff.revision, full: !!diff.full, title: diff.title, workspace: t.workspace?.id, ...(diff.unavailable && { unavailable: true }) },
+    ...(verification && { verification }),
     detached: !!t.parent && !!whose && (!whose.parent || (from.get("run", whose.parent)?.thread ?? t.parent) !== t.parent),
     ...(takes && { run: takes.id }), stopping: run?.stopping, ...(run?.cut && { cut: latest(every.filter((r) => !r.merge))!.id }), ...(run?.lost && { lost: true }),
     spent: whole ? spent(every.filter((r) => !r.merge), attempts) : undefined, attempts,

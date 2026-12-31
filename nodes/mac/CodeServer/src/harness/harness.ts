@@ -392,7 +392,11 @@ export class Harness {
     const task = this.state.task(threadId);
     if (!task || !isWorktree(task)) return undefined;
     const changes = await changesMark(this.git, task);
-    return { ...changes, tests: this.tested(threadId, changes.mark) };
+    const latest = task.pinned ? this.state.checks.findLast((check) => check.threadId === threadId) : undefined;
+    const revision = latest?.revision;
+    const current = !!revision && changes.mark === "" && (await taskCheckout(this.git, task).catch(() => undefined))?.head === revision;
+    const check = latest && { at: latest.at, revision, current, outcome: latest.ended?.outcome, exit: latest.ended?.exitCode };
+    return { ...changes, tests: this.tested(threadId, changes.mark), ...(check && { check }) };
   }
 
   /** How his last tests went of what a task has changed by now, which `mark` is of. */
@@ -478,17 +482,22 @@ export class Harness {
     if (this.checks.on(task.threadId)) return fail("busy", "This task's tests are already running.", { reason: "testing", detail: "This task's tests are already running." });
     const { test } = this.state.setup(task.projectId);
     const plan = async () => (test === undefined ? undefined : planTests(task.path, test, scope, scope === "all" ? [] : await changedFiles(this.git, task)));
+    const at = Date.now();
+    const checkout = async () => task.pinned ? (await taskCheckout(this.git, task).catch(() => undefined))?.head : undefined;
     const runId = this.checks.start(task.threadId, plan(), async (line, signal, output) => {
       const run = () => this.run(line, task, signal, { timeoutMs: TEST_MS, output });
       if (!this.tells(task.threadId)) return run();
-      const look = () => wholeDiff(this.git, task, undefined, signal).then(markOf, () => "");
+      const look = () => wholeDiff(this.git, task, undefined, signal).then(markOf, () => undefined);
       const mark = await look();
+      const head = await checkout();
       const ran = await run();
       // Tests that saw files change count for none of them.
-      this.state.saveCheck({ runId, threadId: task.threadId, mark: mark === (await look()) ? mark : "" });
+      const matched = mark !== undefined && mark === (await look());
+      const revision = mark === "" && matched && head === task.baseCommit && head === await checkout() ? head : undefined;
+      this.state.saveCheck({ runId, threadId: task.threadId, mark: matched ? mark : "", ...(task.pinned && { at, ...(revision && { revision }) }) });
       return ran;
     });
-    this.state.saveCheck({ runId, threadId: task.threadId });
+    this.state.saveCheck({ runId, threadId: task.threadId, ...(task.pinned && { at }) });
     return { runId };
   }
 

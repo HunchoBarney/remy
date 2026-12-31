@@ -36,6 +36,23 @@ it("keeps what it shows until newer changes are here, but not once the task work
   await act(async () => root.unmount())
 })
 
+it("does not keep a previous test claim when the changes become unavailable", async () => {
+  const source = new MockWork("live"), store = new WorkStore(source), task = source.read().threads[0]
+  const waiting: ((w: Workspace) => void)[] = []
+  source.workspace = () => new Promise((resolve) => waiting.push(resolve))
+  const el = document.body.appendChild(document.createElement("div")), root = createRoot(el)
+  const show = (diff: Thread["diff"]) => act(async () => root.render(<WorkProvider store={store}><WorkPane thread={{ ...task, diff }} pane="changes" show={() => {}} close={() => {}} /></WorkProvider>))
+  await show({ revision: 1, full: true, title: "Tests passed", workspace: "a" })
+  await act(async () => waiting[0]!({}))
+  expect(el.textContent).toContain("Tests passed")
+  await show({ revision: 2, full: true, title: "Changes unavailable", workspace: "a", unavailable: true })
+  expect(el.textContent).toContain("Changes unavailable")
+  expect(el.textContent).not.toContain("Tests passed")
+  await act(async () => el.querySelector<HTMLButtonElement>("[role=status] button")!.click())
+  expect(waiting).toHaveLength(3)
+  await act(async () => { root.unmount(); source.dispose() })
+})
+
 it("reads Terminal again when the task does something more", async () => {
   const source = new MockWork("live"), store = new WorkStore(source), task = source.read().threads[0]
   let lines = source.entries(task.id), ran = ["git status"], tell = () => {}

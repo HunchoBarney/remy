@@ -291,9 +291,10 @@ describe("runs of the Brain's core", { skip, timeout: 900_000, concurrency: 2 },
     const check = async ({ path, threadId }, expected) => {
       const revision = head(path);
       assert.equal(readFileSync(join(path, "verify.cjs"), "utf8"), assertion);
-      const { runId } = await helper.ok("checks.run", { threadId, scope: "all" });
-      const { params } = await helper.event("checks.finished", (one) => one.runId === runId, 60_000);
-      const output = helper.events("checks.output").filter((one) => one.params.runId === runId).map((one) => one.params.text).join("");
+      const { helper: current } = mac;
+      const { runId } = await current.ok("checks.run", { threadId, scope: "all" });
+      const { params } = await current.event("checks.finished", (one) => one.runId === runId, 60_000);
+      const output = current.events("checks.output").filter((one) => one.params.runId === runId).map((one) => one.params.text).join("");
       assert.equal(params.command, command);
       assert.equal(head(path), revision);
       const [sandbox, stdout] = output.split("\n");
@@ -383,11 +384,47 @@ describe("runs of the Brain's core", { skip, timeout: 900_000, concurrency: 2 },
     assert.deepEqual(parents, sources);
     assert.ok(mac.begun()[2].includes("The combined starting commit is " + head(c.path)));
     evidence.C = await check(c, "11");
+    const restart = async () => { await mac.kill(); await mac.start(); await core.online(); };
+    const run = mac.first(tester().thread), verification = () => core.get("run", run).verification;
+    const configuredFailure = command + " && exit 7";
+    await mac.tests(configuredFailure);
+    const refused = await helper.ok("checks.run", { threadId: c.threadId, scope: "all" });
+    const { params: failed } = await helper.event("checks.finished", (one) => one.runId === refused.runId, 60_000);
+    const output = helper.events("checks.output").filter((one) => one.params.runId === refused.runId).map((one) => one.params.text).join("");
+    assert.match(output, /^11$/m, "the failure command actually ran on both changes");
+    assert.deepEqual([failed.command, failed.outcome, failed.exitCode], [configuredFailure, "failed", 7]);
     await finish(tester());
     assert.equal(plan().state, "done");
     assert.deepEqual([head(repo), head(left.path), head(right.path), head(c.path)], [base, ...moved, evidence.C.revision]);
+    const failure = `Tests failed (exit 7) on ${evidence.C.revision}.`;
+    assert.equal(verification(), failure, "normal completion did not turn exit 7 into a pass");
+    assert.deepEqual(mac.changes(tester().thread), [], "checking without edits is not a diff");
+    await restart();
+    assert.equal(verification(), failure);
+    assert.equal(core.get("run", run).state, "done");
     assert.equal(mac.begun().length, 3);
-    t.diagnostic(JSON.stringify({ scenario, command, evidence, moved, parents, tree: git(c.path, "rev-parse", "HEAD^{tree}") }));
+
+    await mac.tests(command);
+    await check(c, "11");
+    const passed = `Configured test passed (exit 0) on ${evidence.C.revision}.`;
+    await core.wait("only a successful check replaces the failure", () => verification() === passed);
+    write(c.path, "a", "0");
+    await restart();
+    await core.wait("the review copy no longer matches the successful check", () => verification() === "Checkout changed after testing. Tests not verified.");
+    const rejected = await check(c, "01");
+    assert.equal(rejected.revision, evidence.C.revision, "a matching HEAD does not make a dirty review copy equivalent");
+    await core.wait("the failed command replaces the pass", () => verification() === "Tests failed (exit 1); tested revision unavailable.");
+    assert.equal(tester().state, "done", "the already-finished turn did not fail retroactively");
+    write(c.path, "a", "1");
+    await check(c, "11");
+    await core.wait("a fresh test restores evidence", () => verification() === passed);
+
+    await mac.tests();
+    const { runId } = await mac.helper.ok("checks.run", { threadId: c.threadId, scope: "all" });
+    assert.equal((await mac.helper.event("checks.finished", (one) => one.runId === runId, 60_000)).params.outcome, "noCommand");
+    await core.wait("the newest attempt has no test", () => verification() === "No test command configured.");
+    assert.equal(mac.begun().length, 3, "checking and recovering did not run the agent again");
+    t.diagnostic(JSON.stringify({ scenario, command, evidence, configuredFailure: { command: failed.command, exit: failed.exitCode }, rejected, moved, parents, tree: git(c.path, "rev-parse", "HEAD^{tree}") }));
   });
 
   test("a managed Mac must offer the matching folder before CoreWire can start the first turn", async () => {
@@ -1327,6 +1364,27 @@ describe("runs of the Brain's core", { skip, timeout: 900_000, concurrency: 2 },
     const nothing = mac.thread(SIMPLE);
     await core.ended(mac.first(nothing));
     assert.deepEqual(mac.changes(nothing), []);
+  });
+
+  test("an unread initial diff is unavailable and can be read again without rerunning the edit", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const block = join(mac.root, "fail-diff");
+    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(mac.home, ".local", "bin", "git"), `#!/bin/sh\ncase "$*" in *--intent-to-add*) [ ! -e "${block}" ] || exit 73;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    writeFileSync(block, "");
+    const thread = await mac.makes();
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    const [result] = mac.changes(thread);
+    assert.deepEqual([result?.title, result?.unavailable, result?.stats], ["Changes unavailable", true, undefined]);
+    assert.ok((await core.fetch(result.id)).error);
+    const attempts = mac.begun().length;
+    rmSync(block);
+    const patch = await core.fetch(result.id);
+    assert.match(patch.text, /^diff --git a\/\.codex-probe-write-action\.txt/);
+    const recovered = await core.wait("changes recovered", () => mac.changes(thread).find((one) => one.id === result.id && !one.unavailable));
+    assert.deepEqual([recovered.title, recovered.stats.files, mac.begun().length], ["1 file changed · Not tested", 1, attempts]);
+    assert.deepEqual(mac.helper.events("checks.finished"), []);
   });
 
   test("a run starts no tests, and says how his own went of exactly what it changed", async () => {

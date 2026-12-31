@@ -85,6 +85,7 @@ function Tasks({ goal, route }: { goal: Goal; route: Route }) {
   }) : workers(goal).map((thread) => ({ thread, piece: { id: thread.id, title: thread.title, text: "", agent: thread.agent, runner: "", after: [] }, asks: waits(thread), state: thread.state === "done" || !thread.state ? "done" : column(thread) }))
   const failed = ({ piece, thread, state }: Task) => state === "todo" && (piece.state === "failed" || thread?.state === "failed")
   const held = ({ piece, thread, state }: Task) => piece.state === "waiting" ? "After " + tasks.filter((t) => piece.after.includes(t.piece.id) && t.piece.state !== "done").map((t) => t.piece.title).join(" and ")
+    : state === "done" ? thread?.verification ?? (thread?.diff?.unavailable ? thread.diff.title : undefined)
     : state !== "todo" ? undefined : piece.reason ?? (thread?.state === "failed" ? "Couldn’t finish" : thread?.state === "stopped" ? "Stopped" : undefined)
   const who = ({ piece }: Task) => agentOf(work, piece.agent)?.name
   const pull = ({ thread }: Task) => thread?.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={thread.pull} className="size-3" />{thread.pull.number}</span>
@@ -99,7 +100,7 @@ function Tasks({ goal, route }: { goal: Goal; route: Route }) {
           <h3 className="flex h-7 items-center gap-1.5 px-2 text-small font-medium whitespace-nowrap text-foreground/70">{g.label}<span className="font-normal text-foreground/50 tabular">{g.items.length}</span></h3>
           {g.items.map((t) => (
             <div key={t.piece.id} data-row={t.piece.id}>
-              <button onClick={open(t)} disabled={!t.thread} className="block w-full px-2 py-2 text-left text-small outline-none enabled:hover:bg-foreground/[0.055] focus-visible:bg-foreground/[0.07]"><span className="line-clamp-2 text-pretty" title={t.piece.title}>{t.piece.title}</span><span className={cn("mt-1 flex items-center gap-1.5 text-muted-foreground", t.asks && "text-foreground")}><TaskMark state={t.state} asks={t.asks} failed={failed(t)} /><span className="min-w-0 flex-1 truncate">{who(t)}</span>{pull(t)}</span></button>
+              <button onClick={open(t)} disabled={!t.thread} className="block w-full px-2 py-2 text-left text-small outline-none enabled:hover:bg-foreground/[0.055] focus-visible:bg-foreground/[0.07]"><span className="line-clamp-2 text-pretty" title={t.piece.title}>{t.piece.title}</span><span className={cn("mt-1 flex items-center gap-1.5 text-muted-foreground", t.asks && "text-foreground")}><TaskMark state={t.state} asks={t.asks} failed={failed(t)} /><span className="min-w-0 flex-1 truncate">{who(t)}</span>{pull(t)}</span>{t.state === "done" && held(t) && <span className="mt-1 block line-clamp-2 text-muted-foreground" title={held(t)}>{held(t)}</span>}</button>
               {anyway(t) && <div className="px-2 pb-2">{anyway(t)}</div>}
             </div>
           ))}
@@ -154,6 +155,7 @@ function Agent({ goal, thread, tab: asked, route }: { goal: Goal; thread: Thread
     <>
       <div className="flex h-9 shrink-0 items-center pr-3 pl-2"><Tabs label="Details" on={tab} pick={(next) => route.go(agentPlace(goal, thread, next))} tabs={[...(rows.length ? [{ tab: "live" as Tab, label: "Helpers", count: rows.length }] : []), ...panes.filter((p) => hasPane(thread, here, p.pane)).map((p) => ({ tab: p.pane as Tab, label: p.label }))]} /></div>
       {facts.length > 0 && <p className="flex min-w-0 shrink-0 gap-1.5 px-4 pt-1 text-small text-foreground/60 tabular">{facts.map((fact, i) => <span key={i} className="contents">{i > 0 && <span>·</span>}{fact}</span>)}</p>}
+      {thread.verification && <p role="status" className="shrink-0 px-4 pt-1 text-small wrap-anywhere text-muted-foreground">{thread.verification}</p>}
       <div role="tabpanel" className={cn("min-h-0 flex-1 overflow-auto text-body", tab !== "live" && "px-4 py-3")}>{tab === "live" ? <Agents rows={rows} open={open} /> : <PaneBody thread={thread} here={here} pane={tab} asked />}</div>
     </>
   )
