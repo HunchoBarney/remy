@@ -36,7 +36,7 @@ const daysIn = (text: string) => text === "weekdays" ? weekdays : text === "week
 export function readSchedule(text: string): Schedule | undefined {
   const start = text.search(repeat)
   const before = text.slice(0, start)
-  if (start < 0 || dateWords.test(text) || clock.test(before) || /\b(?:not|never|don['’]t|doesn['’]t|can['’]t|cannot|avoid|without|except|unless|skip|only)\b/i.test(before)) return
+  if (start < 0 || dateWords.test(text) || clock.test(before) || /\b(?:not|never|don['’]t|doesn['’]t|can['’]t|cannot|avoid|without|except|unless|skip|only|or|either|maybe|perhaps|if|whenever|until)\b/i.test(before)) return
   const timing = text.slice(start).toLowerCase().trim().replace(/[.!]+$/, "").replace(/,\s*(?:called|named)\s+[\p{L}\p{N}-]+$/u, "").replace(/,\s*(?=except\b|excluding\b)/g, " ")
   const at = clock.exec(timing)
   const hour = at ? Number(at[1]) : 0
