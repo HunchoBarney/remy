@@ -395,7 +395,10 @@ export class Harness {
     const latest = task.pinned ? this.state.checks.findLast((check) => check.threadId === threadId) : undefined;
     const revision = latest?.revision;
     const current = !!revision && changes.mark === "" && (await taskCheckout(this.git, task).catch(() => undefined))?.head === revision;
-    const check = latest && { at: latest.at, revision, current, outcome: latest.ended?.outcome, exit: latest.ended?.exitCode };
+    const check = latest && {
+      ...(latest.at !== undefined && { at: latest.at }), ...(revision && { revision }),
+      current, outcome: latest.ended?.outcome, exit: latest.ended?.exitCode,
+    };
     return { ...changes, tests: this.tested(threadId, changes.mark), ...(check && { check }) };
   }
 

@@ -29,7 +29,7 @@ export function verificationOf(started: number, check?: ReviewCheck): string {
 
 export function tellReview(journal: Journal, told: Journal["saved"] | undefined, { changes, unread }: Found, last: boolean, pinned: boolean) {
   const unavailable = unread || (!changes && told?.mark !== undefined);
-  const tests = pinned ? "" : changes?.tests;
+  const tests = pinned ? "" : (changes?.tests ?? "");
   if (unavailable && last && !journal.told.has("unread")) journal.add("step", { id: "unread", title: "Remy couldn't read what this changed", ok: false });
   if (unavailable && told?.mark !== null) {
     journal.add("commit", { unavailable: true });
