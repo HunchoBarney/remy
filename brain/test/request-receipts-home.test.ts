@@ -8107,6 +8107,58 @@ for (const mode of ["add", "list", "native", "read first", "read between"]) for 
   });
 }
 
+for (const readFirst of [false, true]) for (const result of ["success", "failed", "unknown", "recovered"]) {
+  test(`a read ${readFirst ? "before" : "after"} checkoffs keeps the current answer: ${result}`, async (t) => {
+    const f = fixture(t);
+    const ws = await f.connect("mac", { kind: "mac" });
+    const question = "Which group: First or Second?";
+    const read = { name: "messages", args: { action: "read", group: true, chat: "Fixture" } };
+    const check = (ids: string[]) => ({ name: "reminders", args: { action: "complete", ids } });
+    const checks = [check(["a", "b"]), ...(result === "recovered" ? [check(["b"])] : [])];
+    const requests = readFirst ? [read, ...checks] : [...checks, read];
+    f.hooks.model = async () => {
+      const n = f.models();
+      const next = requests[n - 1];
+      return modelReply(next ? [{
+        type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: next.name, status: "completed",
+        arguments: JSON.stringify(next.args),
+      }] : [{ type: "message", id: "answer", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: readFirst ? "All done." : question, annotations: [] }] }], n);
+    };
+    const emit = ws.send.bind(ws);
+    const calls: string[] = [];
+    ws.send = (raw) => {
+      emit(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const failed = call.args.id === "b" && result !== "success" && !calls.includes("b");
+      calls.push(call.args.id ?? call.tool);
+      const outcome = call.tool === "messages_read" ? readFirst ? { ok: true, text: "No recent messages." } : { ok: false, error: question }
+        : failed ? { ok: false, unsure: result === "unknown", error: "Unavailable." } : { ok: true, text: "Completed." };
+      void f.frame(ws, "result", { id: call.id, ...outcome });
+    };
+    const request = await spoken(f, ws, "Check off two reminders and read the group in the background");
+    const ids = result === "recovered" ? ["a", "b", "b"] : ["a", "b"];
+    assert.deepEqual(calls, readFirst ? ["messages_read", ...ids] : [...ids, "messages_read"]);
+    const warning = "1 of 2 reminders confirmed complete. 1 unconfirmed. Check Reminders before trying again.";
+    const answer = result === "unknown" ? warning + (readFirst ? "" : " " + question)
+      : !readFirst ? question : result === "failed" ? "Completed 1 of 2 reminders. 1 failed."
+      : result === "recovered" ? "Completed 2 of 2 reminders." : "All done.";
+    const success = result === "success" || result === "recovered";
+    assert.equal(ws.last("reply")!.text, answer);
+    assert.equal(ws.last("turn")!.turn.text, answer);
+    assert.equal(ws.last("reply")!.state, success ? "done" : "error");
+    const run = receipt(ws).run;
+    await f.frame(ws, "request.status", { request });
+    if (result === "unknown") assert.equal(receipt(ws).state, "unknown");
+    else assert.equal(receipt(ws).outcome, success ? "done" : "error");
+    const row = f.access().turns.get(run);
+    assert.deepEqual([row.outcome, row.reason], success ? ["ok", undefined] : ["failed", result === "unknown" ? "unconfirmed" : "tool_failed"]);
+    const activity = f.sql.exec("SELECT data FROM did WHERE id = ?", `run:${run}`).toArray();
+    assert.equal(JSON.parse(String(activity[0]?.data)).state, success ? "done" : result === "unknown" ? "unconfirmed" : "failed");
+  });
+}
+
 test("a partial checkoff does not orphan the next recipient question or bypass consent", async (t) => {
   const f = fixture(t, true, true);
   const ws = await f.connect("recipient", { kind: "mac", capabilities: [CLARIFICATION, "consent.tiers.v1"], tools: RECIPIENT_TOOLS });

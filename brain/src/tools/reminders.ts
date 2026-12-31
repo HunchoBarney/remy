@@ -13,7 +13,7 @@ function directCompletion(report: string) {
 export class ReminderResults {
   readonly items = new Map<string, "done" | "failed" | "unknown" | "skipped">();
   hadCheckoffFailure = false;
-  finalAction?: "complete" | "other";
+  replyOwner?: "complete" | "otherReminder" | "followup";
   unknown = false;
   readonly otherActions = new Map<string, Turn["steps"][number]>();
 
@@ -50,7 +50,7 @@ export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly st
     const result = before === undefined ? undefined : turn?.steps[before];
     if (result?.tool === tool) {
       results.otherActions.set(keyOf({ tool, asked: { ...args, final: undefined } }), result);
-      if (result.ok && args.final === true && !turn?.openItem) results.finalAction = "other";
+      if (result.ok && args.final === true && !turn?.openItem) results.replyOwner = "otherReminder";
     }
     return report;
   };
@@ -121,7 +121,7 @@ export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly st
             }
             if (single) {
               if (turn && args.final === true && ok && !turn.openItem) {
-                results.finalAction = "complete";
+                results.replyOwner = "complete";
                 if (results.hadFailure) turn.finalText = results.failureReply();
               }
               return report;

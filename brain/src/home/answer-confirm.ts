@@ -231,8 +231,10 @@ export async function finishAnswer(
   else if (unconfirmed && (!stopped || approvalFor || run.approval?.withdrawn)) {
     state = "error";
     failure ??= "unconfirmed";
+    const question = turn.asksForget || turn.asksForgetAll ? turn.finalText
+      : turn.reminderResults?.replyOwner === "followup" && reply.trimEnd().endsWith("?") ? reply : undefined;
     reply = turn.unconfirmed ?? "I didn't confirm whether a step went through. Check what already happened before trying again.";
-    if (turn.reminderResults?.unknown && turn.finalText && !stopped && (turn.asksForget || turn.asksForgetAll)) reply += ` ${turn.finalText}`;
+    if (turn.reminderResults?.unknown && question && !stopped) reply += ` ${question}`;
   } else if (stopped && run.afterSend) reply = run.afterSend;
   else if (stopped && run.approval?.withdrawn && run.approval.confirmed) reply = run.approval.confirmed;
   else if (stopped && (approvalFor || run.approval?.withdrawn) && asked) {
@@ -275,10 +277,10 @@ export async function finishAnswer(
       failure = "tool_failed";
     }
     if (!turn.recipient && !turn.asksForget && !turn.asksForgetAll) {
-      if (failed && results.finalAction === "other") reply += ` ${results.failureReply()}`;
-      else if ((turn.finalText === undefined || results.finalAction === "complete") && (failed || !results.otherActions.size)) {
-        reply = results.failureReply();
-      }
+      const followup = results.replyOwner === "followup";
+      const needsSummary = failed ? !followup || !reply.trimEnd().endsWith("?") : !followup && !results.otherActions.size;
+      if (failed && results.replyOwner === "otherReminder") reply += ` ${results.failureReply()}`;
+      else if (results.replyOwner === "complete" || (turn.finalText === undefined && needsSummary)) reply = results.failureReply();
     }
   }
   return finalizeAnswer(host, args, pre, prep, exec, {

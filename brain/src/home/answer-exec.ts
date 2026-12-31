@@ -591,7 +591,12 @@ function createAgentRunner(
     const check = windowCheck(clientFor("judge"), host.homeEnv.MODEL, turn, goal(context, request));
     const attempt = (a: Agent, askedItems: AgentInputItem[]) => checkedRun(turn, async (inp) => {
       const result = await runner.run(a, inp, { signal: turn.abort.signal, maxTurns: 40 });
-      turn.sources = sourcesOf(result.history.slice(askedItems.length), Date.now());
+      const history = result.history.slice(askedItems.length);
+      turn.sources = sourcesOf(history, Date.now());
+      const lastTool = history.findLast((item) => item.type === "function_call");
+      if (turn.reminderResults && lastTool && turn.finalText === undefined) {
+        turn.reminderResults.replyOwner = lastTool.name === "reminders" ? undefined : "followup";
+      }
       return result;
     }, askedItems, check);
     let answer: string | undefined;
