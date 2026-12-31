@@ -17,20 +17,35 @@ struct TVPairingTests {
         return false
     }
 
-    @Test func theOnlyTVIsPickedAndEachStepAdvancesOnItsOwn() async {
+    private var immediateScanClock: TVPairing.ScanClock {
+        let instant = ContinuousClock.now - .seconds(20)
+        return .init(now: { instant }, sleepUntil: { _ in throw CancellationError() })
+    }
+
+    @Test func theOnlyTVIsPickedAndEachStepAdvancesOnItsOwn() async throws {
         let probes = OSAllocatedUnfairLock(initialState: 0)
         let tv = living
+        let (allowed, allow) = AsyncStream<Void>.makeStream()
+        defer { allow.finish() }
         let pairing = TVPairing(find: { found in found(tv); return [tv] },
                                 probe: { _ in probes.withLock { $0 += 1; return $0 <= 2 ? .refused : nil } },
-                                pair: { _, prompted, _ in prompted(); try await Task.sleep(for: .milliseconds(50)) },
-                                every: .milliseconds(10))
+                                pair: { _, prompted, _ in
+                                    prompted()
+                                    for await _ in allowed { break }
+                                },
+                                every: .milliseconds(10), scanClock: immediateScanClock)
         var seen: [TVPairing.State] = []
-        pairing.onChange = { seen.append($0) }
+        pairing.onChange = { state in
+            seen.append(state)
+            if state == .waitingForAllow(tv) { allow.yield(()) }
+        }
         pairing.start()
         #expect(await until(pairing) { $0 == .connected(tv) })
         #expect(seen.first == .searching([]))
-        #expect(seen.contains(.found([tv])) && seen.contains(.needsDebugging(tv)) && seen.contains(.waitingForAllow(tv)))
-        #expect(seen.firstIndex(of: .needsDebugging(tv))! < seen.firstIndex(of: .waitingForAllow(tv))!)
+        #expect(seen.contains(.found([tv])))
+        let debugging = try #require(seen.firstIndex(of: .needsDebugging(tv)))
+        let prompt = try #require(seen.firstIndex(of: .waitingForAllow(tv)))
+        #expect(debugging < prompt)
     }
 
     @Test func aRokuWaitsWhileControlIsLimitedThenConnectsWithoutAPrompt() async {
@@ -40,7 +55,7 @@ struct TVPairingTests {
                                 probe: { _ in Issue.record("a Roku has no adb port"); return nil },
                                 pair: { _, _, _ in Issue.record("a Roku doesn't pair over adb") },
                                 pairRoku: { _ in if tries.withLock({ $0 += 1; return $0 <= 2 }) { throw TVError.rokuLimited } },
-                                every: .milliseconds(10))
+                                every: .milliseconds(10), scanClock: immediateScanClock)
         var seen: [TVPairing.State] = []
         pairing.onChange = { seen.append($0) }
         pairing.start()
@@ -66,7 +81,9 @@ struct TVPairingTests {
     @Test func severalTVsWaitForAPickAndNoneSaysSo() async {
         let (a, b) = (living, bedroom)
         let paired = OSAllocatedUnfairLock(initialState: [String]())
-        let pairing = TVPairing(find: { _ in [b, a] }, probe: { _ in nil }, pair: { tv, _, _ in paired.withLock { $0.append(tv.host) } }, every: .milliseconds(10))
+        let pairing = TVPairing(find: { _ in [b, a] }, probe: { _ in nil },
+                                pair: { tv, _, _ in paired.withLock { $0.append(tv.host) } },
+                                every: .milliseconds(10), scanClock: immediateScanClock)
         pairing.start()
         #expect(await until(pairing) { $0 == .found([b, a]) })
         try? await Task.sleep(for: .milliseconds(50))
@@ -75,7 +92,7 @@ struct TVPairingTests {
         #expect(await until(pairing) { $0 == .connected(b) })
         #expect(paired.withLock { $0 } == ["192.168.1.154"])
 
-        let none = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in })
+        let none = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in }, scanClock: immediateScanClock)
         none.start()
         #expect(await until(none) { $0 == .notFound })
     }
@@ -243,7 +260,7 @@ struct TVPairingTests {
         let pairing = TVPairing(find: { _ in [tv] }, pairGoogle: { _, code in
             let entered = await code()
             #expect(entered == "A1B2C3")
-        })
+        }, scanClock: immediateScanClock)
         _ = await pairing.handle("tv.scan", ["id": "search"], defaults: defaults)
         #expect(await until(pairing) { $0 == .needsCode(tv, length: 6) })
         #expect(pairing.homeEvent(pairing.state)?["id"] as? String == "search")
@@ -265,7 +282,7 @@ struct TVPairingTests {
             if alreadyFailed { throw TVError.lost }
             let entered = await code()
             calls.withLock { $0.append(entered ?? "cancelled") }
-        })
+        }, scanClock: immediateScanClock)
         defer { pairing.cancel() }
         _ = await pairing.handle("tv.scan", ["id": "search"], defaults: defaults)
         let active: TVPairing.State = alreadyFailed ? .failed(tv, TVError.lost.localizedDescription) : .needsCode(tv, length: 6)
@@ -486,7 +503,9 @@ struct TVPairingTests {
         defaults.set(true, forKey: "tv.enabled")
         let tv = living
         let paired = OSAllocatedUnfairLock(initialState: [TVFound]())
-        let pairing = TVPairing(find: { _ in [tv] }, probe: { _ in nil }, pair: { tv, _, _ in paired.withLock { $0.append(tv) }; throw TVError.allowPrompt })
+        let pairing = TVPairing(find: { _ in [tv] }, probe: { _ in nil },
+                                pair: { tv, _, _ in paired.withLock { $0.append(tv) }; throw TVError.allowPrompt },
+                                scanClock: immediateScanClock)
         var heard: [TVPairing.State] = []
         pairing.onChange = { heard.append($0) }
         let failed = TVPairing.State.failed(tv, TVError.allowPrompt.errorDescription!)
