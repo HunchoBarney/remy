@@ -108,7 +108,7 @@ async function handleTaskErrand(
     const { install, macPlace, ipPlace, locationTimeZone } = attached(ws);
     const pending: ErrandLookup = {
       input, superseded: false,
-      result: (async () => {
+      result: Promise.resolve().then(async () => {
         const key = await errandKey(task.id, input);
         const kept = await host.errandFor(key);
         if (pending.superseded || host.wiped) return;
@@ -126,7 +126,7 @@ async function handleTaskErrand(
         }
         await host.homeCtx.storage.put("errands", { ...saved, [key]: value });
         return value;
-      })().finally(() => {
+      }).finally(() => {
         if (host.errandsLooking.get(task.id) === pending) host.errandsLooking.delete(task.id);
       }),
     };
