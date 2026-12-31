@@ -268,6 +268,126 @@ const firstTurn = (mac, task) => {
 };
 
 describe("runs of the Brain's core", { skip, timeout: 900_000, concurrency: 2 }, () => {
+  for (const scenario of ["combine", "overlap", "correction"]) test("manual plan on a managed Mac: " + scenario, async (t) => {
+    const mac = await managedMac();
+    const { core, helper, repo } = mac;
+    symlinkSync(process.execPath, join(mac.home, ".local", "bin", "node"));
+    const command = "node verify.cjs";
+    await mac.tests(command);
+    const assertion = [
+      'const read = name => require("node:fs").readFileSync("src/" + name + ".txt", "utf8");',
+      'const pair = read("a") + read("b");',
+      'console.log(pair);',
+      'require("node:assert/strict").equal(pair, "11", "requires both fixes");',
+    ].join("\n");
+    const write = (path, key, value) => writeFileSync(join(path, "src", key + ".txt"), value);
+    const head = (path) => git(path, "rev-parse", "HEAD");
+    write(repo, "a", "0");
+    write(repo, "b", "0");
+    writeFileSync(join(repo, "verify.cjs"), assertion);
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "Require both fixes");
+    const base = head(repo);
+    const check = async ({ path, threadId }, expected) => {
+      const revision = head(path);
+      assert.equal(readFileSync(join(path, "verify.cjs"), "utf8"), assertion);
+      const { runId } = await helper.ok("checks.run", { threadId, scope: "all" });
+      const { params } = await helper.event("checks.finished", (one) => one.runId === runId, 60_000);
+      const output = helper.events("checks.output").filter((one) => one.params.runId === runId).map((one) => one.params.text).join("");
+      assert.equal(params.command, command);
+      assert.equal(head(path), revision);
+      assert.equal(output.split("\n")[0], expected, output);
+      if (expected !== "11") assert.match(output, /AssertionError.*requires both fixes/);
+      assert.deepEqual([params.outcome, params.exitCode], expected === "11" ? ["passed", 0] : ["failed", 1]);
+      return { revision, stdout: expected, exit: params.exitCode };
+    };
+    const pieces = ["Build left", "Build right", "Check both"].map((title, i) => ({
+      id: "h0000000" + i, title, agent: "remy", runner: "dev_test", text: LONG + " " + (i === 2 ? command : title), after: [],
+    }));
+    const id = core.change({ op: "plan.manual", project: mac.project, goal: "Test both edits", pieces: pieces.slice(0, 1) }).made;
+    const plan = () => core.get("plan", id);
+    pieces[2].after = pieces.slice(0, 2).map(({ id }) => id);
+    core.change({ op: "plan.update", plan: id, expect: plan().revision, pieces });
+    assert.deepEqual([core.all("run").length, mac.given().length, plan().thread], [0, 0, undefined]);
+    core.change({ op: "plan.start", plan: id, expect: plan().revision });
+    const [a, b] = plan().pieces;
+    const tester = () => plan().pieces[2];
+    const working = async ({ thread }) => {
+      await mac.running(thread);
+      const task = (await mac.tasks()).find((one) => one.core === thread);
+      await core.wait("turn in its own worktree", () => codexFrames(mac).some(({ direction, frame }) =>
+        direction === "in" && frame.method === "turn/start" && frame.params.cwd === task.path));
+      return task;
+    };
+    const finish = async ({ thread }) => {
+      const run = core.runs(thread).at(-1).id;
+      mac.send(thread, "[read] [last] Finish this part.");
+      assert.equal((await core.ended(run)).state, "done");
+    };
+    const left = await working(a), right = await working(b);
+    assert.equal(tester().state, "waiting");
+    assert.deepEqual([head(left.path), head(right.path)], [base, base]);
+    const evidence = { base: await check(left, "00") };
+    write(left.path, "a", "1");
+    git(left.path, "commit", "-qam", "Fix left");
+    evidence.A = await check(left, "10");
+    await finish(a);
+    assert.equal(tester().state, "waiting");
+    if (scenario === "correction") {
+      mac.send(a.thread, LONG + " Correct the earlier work.");
+      await mac.running(a.thread);
+      await core.wait("the correction reached the builder", () => mac.begun().length === 3);
+      write(left.path, "a", "2");
+      git(left.path, "commit", "-qam", "Correct left");
+      await finish(a);
+      assert.notEqual(head(left.path), evidence.A.revision);
+      assert.equal(plan().pieces[0].finished, mac.first(a.thread));
+      assert.equal(tester().state, "waiting");
+    }
+    const overlap = scenario === "overlap";
+    write(right.path, overlap ? "a" : "b", overlap ? "2" : "1");
+    git(right.path, "commit", "-qam", "Fix right");
+    evidence.B = await check(right, overlap ? "20" : "01");
+    const moved = [];
+    mac.swift.lose = ({ command }) => {
+      if (command?.op === "start" && command.title === pieces[2].title && !moved.length) {
+        for (const { path } of [left, right]) {
+          write(path, "a", "later");
+          git(path, "commit", "-qam", "Later work");
+          moved.push(head(path));
+        }
+      }
+      return false;
+    };
+    await finish(b);
+    if (scenario !== "combine") {
+      await core.wait("the tester blocked", () => tester().state === "blocked");
+      assert.match(tester().reason, overlap ? /same file/ : /earlier tasks changed/);
+      assert.equal(mac.begun().length, overlap ? 2 : 3);
+      assert.equal((await mac.tasks()).length, 2);
+      assert.equal(helper.events("checks.finished").length, 3);
+      t.diagnostic(JSON.stringify({ scenario, reason: tester().reason, command, evidence }));
+      return;
+    }
+    const c = await working(tester());
+    const sources = [evidence.A.revision, evidence.B.revision];
+    assert.equal(moved.length, 2);
+    assert.deepEqual([head(left.path), head(right.path)], moved);
+    assert.ok(moved.every((revision) => !sources.includes(revision)));
+    const order = firstOrder(mac, tester().thread);
+    assert.deepEqual(order.pair, sources.map((head, i) => ({ head, run: plan().pieces[i].finished })));
+    assert.equal(new Set([repo, left.path, right.path, c.path]).size, 4);
+    const parents = git(c.path, "show", "-s", "--format=%P").split(" ");
+    assert.deepEqual(parents, sources);
+    assert.ok(mac.begun()[2].includes("The combined starting commit is " + head(c.path)));
+    evidence.C = await check(c, "11");
+    await finish(tester());
+    assert.equal(plan().state, "done");
+    assert.deepEqual([head(repo), head(left.path), head(right.path), head(c.path)], [base, ...moved, evidence.C.revision]);
+    assert.equal(mac.begun().length, 3);
+    t.diagnostic(JSON.stringify({ scenario, command, evidence, moved, parents, tree: git(c.path, "rev-parse", "HEAD^{tree}") }));
+  });
+
   test("a managed Mac must offer the matching folder before CoreWire can start the first turn", async () => {
     const mac = await managedMac();
     const { core } = mac;

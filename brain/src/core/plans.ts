@@ -327,7 +327,7 @@ export class Plans {
         : thread.pin?.pair ? "Your copy starts at a local integration of the following two commits, in order. Use that checkout, not a branch from the notes. Automatic package installation was skipped."
         : thread.pin ? `Your own copy starts at the earlier work's commit ${thread.pin.head}. Use that revision, not a branch from the notes. Automatic package installation was skipped.` : "",
       others.length ? `Other agents do the other pieces, so do only yours:\n${others.map(({ title }) => `- ${title}`).join("\n")}` : "",
-      ...before.map((earlier, i) => this.outcome(earlier, thread.pin?.partial ? thread.pin.head : thread.pin?.pair?.[i]?.head)),
+      ...before.map((earlier, i) => this.outcome(earlier, earlier.runner === BRAIN_RUNNER ? undefined : thread.pin?.pair?.[i]?.head ?? thread.pin?.head)),
     ].filter(Boolean).join("\n\n");
   }
 
