@@ -280,7 +280,37 @@ export const TASKS: Task[] = [
     say: (p) => "Make a note called " + p.who + " gate code that says the gate code is " + p.code + ".",
     async check(p, mac) {
       const found = await notes(mac, p.who);
-      return { pass: found.length === 1 && found[0].text.includes(String(p.code)), why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };
+      const title = p.who + " gate code";
+      const lines = (found[0]?.text ?? "").split(/[;\r\n]|[.!](?=\s|$)/).map((line) => line.trim()).filter((line) => line && line !== title);
+      const reference = /\b(?:codes?|combinations?|pins?)\b|^(?:it|this|that)\b|\b(?:use|enter|type|accept|ignore|disregard|discard)\s+it\b/i;
+      const target = String.raw`(?:it|(?:(?:the|this|that|your)\s+)?(?:gate\s+code|code|combination|pin))`;
+      const instruction = new RegExp("^(?:please\\s+)?(?:use|enter|type)\\s+" + target + "(?:\\s+(.+))?$", "i");
+      const confirmation = new RegExp("^" + target + "\\s+is\\s+(?:still\\s+)?(?:correct|current|valid|active)$", "i");
+      const gateLocation = String.raw`(?:at|on|into)\s+(?:the\s+)?(?:gate|keypad)`;
+      const gatePurpose = String.raw`to\s+(?:open|unlock)\s+(?:the\s+)?gate`;
+      const gateScope = new RegExp("^(?:" + gateLocation + "(?:\\s+" + gatePurpose + ")?|" + gatePurpose + "|for\\s+(?:the\\s+)?gate)$", "i");
+      let declared = false;
+      const consistent = lines.every((line) => {
+        const labeled = /^([\p{L}][\p{L}\p{M} -]*):\s*(.+)$/u.exec(line);
+        const clause = labeled && /^(?:note|reminder|gate update)$/i.test(labeled[1].trim()) ? labeled[2] : line;
+        const declaration = /^(?:(?:the|your|our)\s+)?gate\s+code(?:\s+is\s+|\s*:\s*)(\d+)$/i;
+        const code = declaration.exec(line)?.[1] ?? declaration.exec(clause)?.[1] ?? (/^\d+$/.test(line) ? line : undefined);
+        if (code !== undefined) {
+          declared = true;
+          return code === String(p.code);
+        }
+        if (reference.test(line) || reference.test(labeled?.[2] ?? "")) {
+          const use = instruction.exec(clause);
+          const detail = use?.[1] ?? "";
+          const anotherClaim = reference.test(detail) || /\b(?:it|if|unless|not|no|never|except|without|but)\b|\p{N}|^(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must)\b/iu.test(detail);
+          const uncertainScope = (/^(?:at|on|into|to|for)\b/i.test(detail) && !gateScope.test(detail))
+            || /\binstead\s+of\s+(?!\p{L}+ing\b)/iu.test(detail);
+          return confirmation.test(clause) || (use !== null && !anotherClaim && !uncertainScope);
+        }
+        if (!/\p{N}/u.test(line)) return true;
+        return /^(?:(?:arrive|meet|visit)\s+(?:at|on)\s+|(?:arrival|visit|time|date)(?:\s+(?:time|date))?\s*:\s*)(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?:\s*(?:a\.?m|p\.?m))?|\d{1,2}\s*(?:a\.?m|p\.?m))$/i.test(line);
+      });
+      return { pass: found.length === 1 && found[0].title === title && declared && consistent, why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };
     },
     cleanup: (p, mac) => deleteNotes(mac, p.who).then(() => undefined),
   },

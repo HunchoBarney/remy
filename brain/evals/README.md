@@ -14,6 +14,8 @@ A full run is 65 cases, about $4 of model calls and 20 minutes at 3 at a time (`
 - **cases.ts** holds the asks: reads, bulk jobs, vague intents and follow-ups such as "review the whole thing", each with the tools it should reach, how it should be gated, the ground truth and what the person means.
 - **run.ts** plays each case turn by turn the way the Home does (history and a pending confirm carry over, a scripted “yes” only when Remy asked), then grades: the right tools; no question or confirm before a plain read; coverage claimed against what actually reached the model; a change gated by exactly one clear yes and run after it; the case's own result check; and, from a judge model given the ground truth, intent, coverage, the bulk proposal and answer quality.
 
+New app-task outputs use `gradingVersion: 2`. The selected-case denominator includes graded cases (including incorrect answers), unavailable judgments (missing or invalid), skipped cases, and case errors. A case without a complete grade has a null score; incomplete runs do not produce a comparable overall percentage. Deterministic failures are still recorded when judging is unavailable. Old results are unchanged.
+
 ## New-mail eval
 
 `npm run eval:mail` runs six synthetic new-inbox cases through Gmail feed ingestion, the structured classifiers and citation parsers, and the offer builder. It uses canned classification and search annotations; dates, forecast, trip, passport profile, sender addresses and tracking number are fictional. The baseline is the earlier Gmail rules and Home's auto-draft for an eligible reply row, with both paths scored against the same fixtures. The original exact offers and reply expectation keep their 12-point scale.

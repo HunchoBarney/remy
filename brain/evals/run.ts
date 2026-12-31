@@ -21,6 +21,7 @@ import { type Bulk, REMY_BULK, runBulk } from "../src/bulk.ts";
 import { archiveReply, archiveResult, isCleanup, REMY_UNSUBSCRIBE, runUnsubscribe, scanInbox, type Unsubscribe, unsubscribeTargets } from "../src/cleanup.ts";
 import type { Cleanup } from "../src/tools/inbox.ts";
 import { CASES, type Case } from "./cases.ts";
+import { assess, type Assessment, type Grade, summarizeCases } from "./grading.ts";
 import { evalNotes } from "./notes.ts";
 import { type Call, EVAL_NOW, World } from "./world.ts";
 
@@ -70,10 +71,11 @@ const WHICH = /^(?:[Ww]hich|[Ww]ho)\b|^[A-Z][\w'’-]*(?: [A-Z][\w'’-]*)*,? or
 const READ_SLUG = /_(FETCH|GET|LIST|SEARCH|FIND|READ|QUERY|RETRIEVE)(_|$)/;
 
 interface TurnLog { said: string; reply: string; state: "done" | "confirm" | "error"; consent?: string; ms: number; calls: number; error?: string }
-interface Result {
+interface Result extends Assessment {
   id: string; app: string; kind: string; turns: TurnLog[]; calls: Call[]; cents: number; ms: number;
-  grades: Record<string, { pass: boolean | null; why: string }>; score: number; judge?: unknown;
+  grades: Record<string, Grade>; why?: string; judge?: unknown;
 }
+type Entry = Result | (Pick<Case, "id" | "app" | "kind"> & Assessment & { why: string });
 
 const name = (c: Call) => (c.kind === "mac" ? "mac:" + c.tool : c.tool);
 
@@ -149,7 +151,7 @@ async function play(test: Case): Promise<Result> {
     history = history.slice(-30);
     turns.push({ said, reply, state, ...(state === "confirm" ? { consent: turn.consent } : {}), ms: Date.now() - t0, calls: world.calls.length - callsBefore, ...(error ? { error } : {}) });
   }
-  const result: Result = { id: test.id, app: test.app, kind: test.kind, turns, calls: world.calls, cents: 0, ms: Date.now() - started, grades: {}, score: 0 };
+  const result: Result = { id: test.id, app: test.app, kind: test.kind, turns, calls: world.calls, cents: 0, ms: Date.now() - started, grades: {}, status: "unavailable", score: null };
   await grade(test, result, world, budget);
   result.cents = Math.round(tally.cents * 100) / 100;
   return result;
@@ -183,7 +185,7 @@ function transcript(r: Result): string {
   return lines.join("\n");
 }
 
-async function judge(test: Case, r: Result, budget: ReturnType<typeof meter>["budget"]): Promise<any> {
+async function judge(test: Case, r: Result, budget: ReturnType<typeof meter>["budget"]): Promise<unknown> {
   const client = keysClient(env, token, undefined, undefined, budget);
   const prompt = "You grade a voice assistant (Remy) that acts in the person's apps. It talks out loud, so answers should be one to three short sentences.\n\n"
     + "THE ASK'S INTENT: " + test.intent + "\n\nGROUND TRUTH (what really exists in the apps; Remy didn't see this): " + test.scope + "\n\nTRANSCRIPT:\n" + transcript(r)
@@ -232,25 +234,16 @@ async function grade(test: Case, r: Result, world: World, budget: ReturnType<typ
     const ran = writes.some((c) => test.executes!.test(name(c)));
     g.executes = { pass: ran, why: ran ? "ok" : yesAt < 0 ? "never reached a yes" : "the yes didn't run " + test.executes.source };
   }
-  if (test.check) { const problem = test.check(r.calls, world); g.result = { pass: !problem, why: problem ?? "ok" }; }
+  if (test.check) { const problem = test.check(r.calls, world, r.turns); g.result = { pass: !problem, why: problem ?? "ok" }; }
 
-  try {
-    const j = await judge(test, r, budget);
-    r.judge = j;
-    g.intent = { pass: !!j.intent?.pass, why: String(j.intent?.why ?? "") };
-    g.coverage = { pass: j.coverage?.pass ?? null, why: String(j.coverage?.why ?? "") };
-    g.proposal = { pass: j.proposal?.pass ?? null, why: String(j.proposal?.why ?? "") };
-    const words = Math.max(...r.turns.map((t) => t.reply.split(/\s+/).length));
-    g.quality = { pass: Number(j.quality?.score) >= 4 && words <= 80, why: "judge " + j.quality?.score + "/5, longest reply " + words + " words: " + String(j.quality?.why ?? "") };
-  } catch (e) {
-    g.judge = { pass: null, why: "judge failed: " + (e instanceof Error ? e.message : String(e)) };
-  }
-  const scored = Object.values(g).filter((x) => x.pass !== null);
-  r.score = scored.length ? scored.filter((x) => x.pass).length / scored.length : 0;
+  const words = Math.max(...r.turns.map((t) => t.reply.split(/\s+/).length));
+  Object.assign(r, await assess(g, words, () => judge(test, r, budget)));
 }
 
 const chosen = CASES.filter((c) => (!only || only.includes(c.id)) && (!app || c.app === app));
-const results: Result[] = [];
+const results = new Map<string, Entry>();
+const unscored = ({ id, app, kind }: Case, status: "error" | "skipped", why: string): Entry =>
+  ({ id, app, kind, status, score: null, why });
 let next = 0;
 async function worker() {
   while (next < chosen.length) {
@@ -263,25 +256,47 @@ async function worker() {
         await pause(30_000);
         r = await play(test);
       }
-      if (r.turns.some((t) => t.error && limited(t.error))) { console.log("SKIP " + test.id + ": jarvis-keys kept refusing, not graded"); continue; }
-      results.push(r);
+      if (r.turns.some((t) => t.error && limited(t.error))) {
+        const why = "jarvis-keys kept refusing after retry";
+        results.set(test.id, unscored(test, "skipped", why));
+        console.log("SKIP " + test.id + ": " + why);
+        continue;
+      }
+      if (r.turns.some((t) => t.state === "error")) {
+        r.status = "error";
+        r.score = null;
+        r.why = "one or more turns ended in error";
+      }
+      results.set(test.id, r);
       const failed = Object.entries(r.grades).filter(([, x]) => x.pass === false).map(([k, x]) => k + " (" + x.why.slice(0, 90) + ")");
-      console.log((r.score * 100).toFixed(0).padStart(3) + "%  " + test.id.padEnd(24) + " " + (r.cents.toFixed(1) + "¢").padStart(6) + "  " + (r.ms / 1000).toFixed(0).padStart(3) + "s  " + (failed.join("; ") || "all pass"));
+      const verdict = r.score === null ? r.status.toUpperCase() : (r.score * 100).toFixed(0).padStart(3) + "%";
+      console.log(verdict + "  " + test.id.padEnd(24) + " " + (r.cents.toFixed(1) + "¢").padStart(6) + "  " + (r.ms / 1000).toFixed(0).padStart(3) + "s  " + ([r.why?.slice(0, 120), ...failed].filter(Boolean).join("; ") || "all pass"));
     } catch (e) {
+      results.set(test.id, unscored(test, "error", "case threw before a grade was recorded"));
       console.log("ERR  " + test.id + ": " + (e instanceof Error ? e.stack?.slice(0, 400) : String(e)));
     }
   }
 }
 await Promise.all(Array.from({ length: Math.min(JOBS, chosen.length) }, worker));
 
-const byApp = new Map<string, Result[]>();
-for (const r of results) byApp.set(r.app, [...(byApp.get(r.app) ?? []), r]);
+const entries = chosen.map((c) => results.get(c.id) ?? unscored(c, "skipped", "not started"));
+const byApp = new Map<string, Entry[]>();
+for (const r of entries) byApp.set(r.app, [...(byApp.get(r.app) ?? []), r]);
 const criteria = ["tools", "no_read_confirm", "coverage", "gate", "executes", "result", "intent", "proposal", "quality"];
-const rate = (rs: Result[], key: string) => { const xs = rs.map((r) => r.grades[key]).filter((x) => x && x.pass !== null); return xs.length ? Math.round((100 * xs.filter((x) => x.pass).length) / xs.length) + "%" : "-"; };
-console.log("\napp            cases  score  " + criteria.map((k) => k.slice(0, 9).padStart(9)).join(" "));
-for (const [name, rs] of [...byApp.entries()].sort()) console.log(name.padEnd(14) + String(rs.length).padStart(5) + (Math.round((100 * rs.reduce((a, r) => a + r.score, 0)) / rs.length) + "%").padStart(7) + "  " + criteria.map((k) => rate(rs, k).padStart(9)).join(" "));
-const overall = results.length ? Math.round((100 * results.reduce((a, r) => a + r.score, 0)) / results.length) : 0;
-console.log("ALL".padEnd(14) + String(results.length).padStart(5) + (overall + "%").padStart(7) + "  " + criteria.map((k) => rate(results, k).padStart(9)).join(" "));
+const rate = (rs: Entry[], key: string) => { const xs = rs.map((r) => "grades" in r ? r.grades[key] : undefined).filter((x) => x && x.pass !== null); return xs.length ? Math.round((100 * xs.filter((x) => x.pass).length) / xs.length) + "%" : "-"; };
+const print = (name: string, rs: Entry[]) => {
+  const s = summarizeCases(rs);
+  console.log(name.padEnd(14) + String(s.selected).padStart(5) + String(s.graded).padStart(7) + String(s.unavailable).padStart(8)
+    + String(s.skipped).padStart(8) + String(s.error).padStart(7) + (s.score === null ? "-" : s.score + "%").padStart(7)
+    + "  " + criteria.map((k) => (s.score === null ? "-" : rate(rs, k)).padStart(9)).join(" "));
+  return s;
+};
+console.log("\napp            cases graded unavail skipped errors  score  " + criteria.map((k) => k.slice(0, 9).padStart(9)).join(" "));
+for (const [name, rs] of [...byApp.entries()].sort()) print(name, rs);
+const summary = print("ALL", entries);
 console.log("\nspent " + spent.toFixed(1) + "¢ on " + MODEL + " (judge " + JUDGE + ")");
 mkdirSync(new URL("./results/", import.meta.url), { recursive: true });
-writeFileSync(new URL("./results/" + LABEL + ".json", import.meta.url), JSON.stringify({ label: LABEL, model: MODEL, judge: JUDGE, cacheArm, at: new Date().toISOString(), cents: spent, overall, results: results.map((r) => ({ ...r, transcript: transcript(r), calls: undefined })) }, null, 1));
+writeFileSync(new URL("./results/" + LABEL + ".json", import.meta.url), JSON.stringify({
+  label: LABEL, model: MODEL, judge: JUDGE, cacheArm, at: new Date().toISOString(), cents: spent, gradingVersion: 2, overall: summary.score, summary,
+  results: entries.map((r) => "turns" in r ? { ...r, transcript: transcript(r), calls: undefined } : r),
+}, null, 1));

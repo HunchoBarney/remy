@@ -39,6 +39,12 @@ node --test evals/metrics.test.ts           # the unit tests
   the UTC day. The eval account's home is a tester home, which the brain refuses past BETA_HOME_DAILY_CENTS (200) a day;
   the run stops when Remy says the limit was reached and scores nothing after it.
 
+The Notes `note-create` check expects exactly one matching record with the exact requested title and a standalone
+digit code or explicit gate-code declaration. `Note:`, `Reminder:`, and `Gate update:` are neutral labels; other
+labels do not turn their contents into a declaration. Ancillary text can explain how or when to use the code, but
+an ambiguous code assertion, competing number, revocation, negation, or conflicting destination fails the check.
+This is a conservative fixture check, not general prose grading or installed Notes evidence.
+
 ## Coverage on the typed path: typing in every app, and everything a trackpad does
 
 typed.ts runs the hands-free coverage tasks in coverage.ts (KAR-423, KAR-434) against the installed, signed Remy, with
