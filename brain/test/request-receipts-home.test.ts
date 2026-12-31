@@ -280,7 +280,8 @@ for (const route of ["all", "missing", "single", "batch", "unrelated", "still mi
   assert.match(report!, missing ? /^Completed 2 of 3 reminders\. 1 failed/ : /^Completed 3 of 3 reminders\./);
   const reply = ws.last("reply")!;
   const success = !missing || recovered;
-  if (uncertain) assert.match(reply.text, /couldn't confirm/);
+  if (uncertain) assert.equal(reply.text, "2 of 3 reminders confirmed complete. 1 unconfirmed. Check Reminders before trying again.");
+  else if (route === "unrelated") assert.equal(reply.text, "Completed 3 of 4 reminders. 1 failed.");
   else assert.equal(reply.text, recovered ? "Completed 3 of 3 reminders." : missing ? "Completed 2 of 3 reminders. 1 failed." : "All done.");
   assert.equal(reply.state, success ? "done" : "error");
   await frame(ws, "request.status", { request });
@@ -295,6 +296,56 @@ for (const route of ["all", "missing", "single", "batch", "unrelated", "still mi
     assert.deepEqual(items.map(({ data }) => JSON.parse(String(data)).state), ["done", "done", "done"]);
   }
 });
+
+for (const list of [false, true]) for (const first of [false, true]) for (const unsure of [false, true]) {
+  test(`a recovered reminder subset does not mask another item (list: ${list}, first: ${first}, unsure: ${unsure})`, async (t) => {
+    const { connect, frame, drain, hooks, models, access, sql } = fixture(t);
+    const ws = await connect("mac", { kind: "mac" });
+    const fourth = list ? { ids: ["d"] } : { id: "d" };
+    const group = [{ ids: ["a", "b", "c"] }, { ids: ["b"] }];
+    const requests = first ? [fourth, ...group] : [...group, fourth];
+    hooks.model = async () => {
+      const n = models();
+      return modelReply(n <= requests.length ? [{
+        type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: "reminders", status: "completed",
+        arguments: JSON.stringify({ action: "complete", ...requests[n - 1] }),
+      }] : [{
+        type: "message", id: "answer", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: "All done.", annotations: [] }],
+      }], n);
+    };
+    const send = ws.send.bind(ws);
+    const ids: string[] = [];
+    ws.send = (value) => {
+      send(value);
+      const call = JSON.parse(value);
+      if (call.type !== "call") return;
+      const id = call.args.id;
+      const result = id === "d" ? { ok: false, unsure, error: "No confirmation." }
+        : id === "b" && !ids.includes(id) ? { ok: false, error: "Missing reminder." } : { ok: true, text: "Completed." };
+      ids.push(id);
+      void frame(ws, "result", { id: call.id, ...result });
+    };
+    const request = crypto.randomUUID();
+    await frame(ws, "request.reserve", { request });
+    await frame(ws, "request", { id: request, text: "Check off four reminders in the background", via: "voice", final: true, quiet: true });
+    const run = receipt(ws).run;
+    await drain();
+    assert.deepEqual(ids, first ? unsure ? ["d"] : ["d", "a", "b", "c", "b"] : ["a", "b", "c", "b", "d"]);
+    const reply = ws.last("reply")!;
+    assert.equal(reply.state, "error");
+    assert.equal(reply.text, !unsure ? "Completed 3 of 4 reminders. 1 failed." : first
+      ? "0 of 4 reminders confirmed complete. 1 unconfirmed, 3 not attempted. Check Reminders before trying again."
+      : "3 of 4 reminders confirmed complete. 1 unconfirmed. Check Reminders before trying again.");
+    await frame(ws, "request.status", { request });
+    if (unsure) assert.equal(receipt(ws).state, "unknown");
+    else assert.equal(receipt(ws).outcome, "error");
+    const row = access().turns.get(run);
+    assert.deepEqual([row.outcome, row.reason], ["failed", unsure ? "unconfirmed" : "tool_failed"]);
+    const activity = sql.exec("SELECT data FROM did WHERE id = ?", `run:${run}`).toArray();
+    assert.equal(JSON.parse(String(activity[0]?.data)).state, unsure ? "unconfirmed" : "failed");
+  });
+}
 
 const appsCall = (args: Record<string, unknown>, index = 1) => modelReply([{
   type: "function_call", id: `tool-${index}`, call_id: `call-${index}`, name: "apps", status: "completed", arguments: JSON.stringify(args),

@@ -17,7 +17,7 @@ import { ERRAND_GUIDE, WEB_SEARCH_GUIDE, webSearch } from "./tools/web-search.ts
 import { calendarTool } from "./tools/calendar.ts";
 import { mailTool } from "./tools/mail.ts";
 import { messagesTool } from "./tools/messages.ts";
-import { remindersTool } from "./tools/reminders.ts";
+import { type ReminderResults, remindersTool } from "./tools/reminders.ts";
 import { shortcutTool } from "./tools/shortcuts.ts";
 import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
 import { type Plans, planReads, planTools } from "./tools/plans.ts";
@@ -192,7 +192,7 @@ export class Turn {
   /** Lists the apps tool read in full, for a bulk change to name by number; `before` is how many numbers were used up earlier. */
   scans: { before: number; found: { tool: string; app: App; items: unknown[]; idField: string }[] } = { before: 0, found: [] };
   unconfirmed?: string;
-  reminderBatch?: Map<string, boolean>;
+  reminderResults?: ReminderResults;
   /** Where a step was already under way when the run was stopped ("in TextEdit"): a device can't call back a step it has started, and cua-driver 0.38 can't cancel a run_steps batch partway. */
   midStep?: string;
   releasedMac?: { action: AppAction; result: NodeResult };
@@ -403,8 +403,6 @@ export class Turn {
       this.abort.abort();
       throw new Error("needs consent");
     }
-    if (tool === "complete_reminder" && typeof args.id === "string" && result.ok && !result.unsure && !this.uncertain
-      && this.reminderBatch?.has(args.id)) this.reminderBatch.set(args.id, true);
     this.stepped?.(tool, args, result);
     if (tool === "messages_send" && !result.ok && !result.unsure && /^Which one: .+\?$/s.test(result.error ?? "")) {
       this.recipient = { args, question: result.error!, ...(final ? { final } : {}) };
@@ -791,7 +789,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
     webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
     ...(mac ? [shortcutTool(direct)] : []),
-    ...(reaches.has("Calendar") ? [calendarTool(direct, turn, appApps)] : []), ...(reaches.has("Reminders") ? [remindersTool(direct, turn, appApps)] : []),
+    ...(reaches.has("Calendar") ? [calendarTool(direct, turn, appApps)] : []), ...(reaches.has("Reminders") ? [remindersTool(calls, turn, appApps)] : []),
     ...(plans ? [...planTools(plans, turn, mac || appApps?.includes("new_event") ? direct : undefined), ...(mac ? [] : planReads(plans, turn))] : []),
     ...(reaches.has("Mail") ? [mailTool(direct, turn, appApps)] : []), ...(reaches.has("Messages") ? [messagesTool(direct, appApps)] : []),
     ...(apps ? [appsTool(apps, turn, appOnly ? undefined : direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
