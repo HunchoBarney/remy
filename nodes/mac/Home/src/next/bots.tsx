@@ -429,17 +429,18 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
   const [busy, setBusy] = useState(false)
   const draft = text.trim().length > 3 ? draftBot(text, work, edits.kind) : undefined
   const { access: allowed = {}, added: own, schedule: chosenSchedule, ...changes } = edits
-  const unclear = on && !!draft && !draft.schedule && chosenSchedule === undefined && mentionsSchedule(text)
-  const times = [...new Map([...(draft?.schedule ? [draft.schedule] : []), ...usual].map((s) => [scheduleWords(s), s])).values()]
+  const suggested = on ? draft?.schedule : undefined
+  const chooseTime = on && !!draft && chosenSchedule === undefined && (!!suggested || mentionsSchedule(text))
+  const times = [...new Map([...(suggested ? [suggested] : []), ...usual].map((s) => [scheduleWords(s), s])).values()]
   const guessed = changes.connections ?? draft?.connections ?? {}
   const added = own ?? Object.keys(allowed).filter((id) => !(id in guessed))
   const access = Object.entries({ ...guessed, ...Object.fromEntries(Object.entries(allowed).filter(([id]) => id in guessed || added.includes(id))) })
-  const bot = draft && { ...draft, ...changes, ...(draft.kind !== "code" && { project: undefined }), schedule: !on || chosenSchedule === null ? undefined : chosenSchedule ?? draft.schedule, connections: Object.fromEntries(access.filter((c): c is [string, Access] => c[1] !== null && work.connections.some(({ id }) => id === c[0]))) }
+  const bot = draft && { ...draft, ...changes, ...(draft.kind !== "code" && { project: undefined }), schedule: on ? chosenSchedule ?? undefined : undefined, connections: Object.fromEntries(access.filter((c): c is [string, Access] => c[1] !== null && work.connections.some(({ id }) => id === c[0]))) }
   const place = useAreaPlace(route, "bots")
   const close = () => route.go({ area: "bots", id: place.id })
   const blocked = work.subscription && bot && (bot.kind !== "code" || !botMac(work, bot.project))
   const create = async () => {
-    if (!bot || !bot.name.trim() || busy || blocked || unclear) return
+    if (!bot || !bot.name.trim() || busy || blocked || chooseTime) return
     setBusy(true)
     const press = key ?? crypto.randomUUID()
     setTyped({ text, edits, key: press })
@@ -457,7 +458,7 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
     }) })
   }
   return (
-    <DetailCard open={open} onOpenChange={(o) => !o && close()} container={container} layoutId="new-bot" title="New bot" footer={bot && <Button variant="primary" className="ml-auto rounded-full px-4" disabled={busy || !bot.name.trim() || blocked || unclear} onClick={() => void create()}>Create {bot.name}</Button>}>
+    <DetailCard open={open} onOpenChange={(o) => !o && close()} container={container} layoutId="new-bot" title="New bot" footer={bot && <Button variant="primary" className="ml-auto rounded-full px-4" disabled={busy || !bot.name.trim() || blocked || chooseTime} onClick={() => void create()}>Create {bot.name}</Button>}>
       {work.subscription && <p role="status" className="mb-3 text-small text-muted-foreground">Choose a coding bot and a project open on your Mac. Open the project folder in Create first. Server bots aren’t supported.</p>}
       <textarea autoFocus aria-label="What should it do?" placeholder="What should it do?" rows={2} value={text} readOnly={busy} onChange={(e) => write(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void create() } }} className="field-sizing-content min-h-16 w-full resize-none rounded-card border bg-card px-3.5 py-2.5 text-lead leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
       {!bot ? <div className="mt-3 flex flex-col items-start gap-1">{examples.map(([job, when]) => job + (on ? when : "")).map((e) => <Button key={e} size="sm" variant="ghost" className="max-w-full rounded-full font-normal text-muted-foreground" onClick={() => write(e)}><span className="truncate">{e}</span></Button>)}</div> : (
@@ -468,11 +469,11 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
             <div className="flex flex-wrap gap-1.5 text-small">
               <Pick label="What it does" value={bot.kind} choices={kindChoices} onPick={become}><Button size="xs" variant="pill" className="rounded-full">{bot.kind !== "lead" && kindIcons[bot.kind]} {roleOf(bot.kind)}</Button></Pick>
               {bot.kind === "code" && <Pick label="Project" value={bot.project} choices={work.projects.map((p) => ({ value: p.id, label: p.name }))} onPick={(project) => change({ project })}><Button size="xs" variant="pill" className="rounded-full"><Folder /> {work.projects.find((p) => p.id === bot.project)?.name ?? "Project"}</Button></Pick>}
-              {on ? <Pick label="Starts" value={bot.schedule ? scheduleWords(bot.schedule) : unclear ? undefined : ""} choices={[{ value: "", label: "When you ask" }, ...times.map((s) => ({ value: scheduleWords(s), label: scheduleWords(s) }))]} onPick={(words) => change({ schedule: times.find((s) => scheduleWords(s) === words) ?? null })}><Button size="xs" variant="pill" className="rounded-full"><CalendarClock /> {bot.schedule ? scheduleWords(bot.schedule) : unclear ? "Choose when it runs" : "When you ask"}</Button></Pick> : (draft?.schedule || mentionsSchedule(text)) && <span className="flex h-6 items-center text-muted-foreground">Bot schedules are off</span>}
+              {on ? <Pick label="Starts" value={bot.schedule ? scheduleWords(bot.schedule) : chooseTime ? undefined : ""} choices={[{ value: "", label: "When you ask" }, ...times.map((s) => ({ value: scheduleWords(s), label: scheduleWords(s) }))]} onPick={(words) => change({ schedule: times.find((s) => scheduleWords(s) === words) ?? null })}><Button size="xs" variant="pill" className="rounded-full"><CalendarClock /> {bot.schedule ? scheduleWords(bot.schedule) : chooseTime ? suggested ? "Review: " + scheduleWords(suggested) : "Choose when it runs" : "When you ask"}</Button></Pick> : (draft?.schedule || mentionsSchedule(text)) && <span className="flex h-6 items-center text-muted-foreground">Bot schedules are off</span>}
               {Object.entries(bot.connections).map(([id, access]) => { const c = work.connections.find((x) => x.id === id)!; return <span key={id} className="btn-pill flex h-6 items-center gap-1.5 rounded-full pr-1 pl-2"><AppMark slug={c.slug} className="size-3.5" /> {c.account}<button className="text-muted-foreground outline-none hover:text-foreground" onClick={() => allow(id, access === "act" ? "read" : "act")}>· {access === "act" ? "Read and act" : "Read only"}</button><button aria-label={"Remove " + c.account} className="grid size-4 place-items-center rounded-full outline-none hover:bg-muted" onClick={() => allow(id, null)}><X className="size-3" /></button></span> })}
               <Pick label="Let it use" choices={work.connections.filter((c) => !bot.connections[c.id]).map((c) => ({ value: c.id, label: c.app, icon: <AppMark slug={c.slug} />, hint: c.account }))} onPick={(id) => change({ access: { ...allowed, [id]: "read" }, added: [...added.filter((a) => a !== id), id] })}><Button size="xs" variant="ghost" className={cn("rounded-full text-muted-foreground")}><Plus /> Account</Button></Pick>
             </div>
-            {unclear && <p className="text-small text-muted-foreground">No repeating schedule was set. Choose a schedule or “When you ask”.</p>}
+            {chooseTime && <p className="text-small text-muted-foreground">{suggested ? "Confirm a schedule to start at the next matching time, or choose “When you ask”." : "No repeating schedule was set. Choose “When you ask” or a schedule that starts at the next matching time."}</p>}
             {bot.kind === "mail" && loaded.apps && !work.loading && !work.connections.some((c) => isMail(c) && c.status === "connected" && bot.connections[c.id]) && <NoMail name={bot.name} />}
           </div>
         </div>

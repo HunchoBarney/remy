@@ -141,7 +141,14 @@ test("reviews excluded days and does not turn one-off instructions into a repeat
   const wording = "Run notes-api repo tests every day except Sunday at 9 AM"
   const days = "Mon, Tue, Wed, Thu, Fri and Sat"
   await instructions.fill(wording)
-  await draft.getByRole("button", { name: days + " at 9 AM", exact: true }).waitFor()
+  await draft.getByRole("button", { name: "Review: " + days + " at 9 AM", exact: true }).waitFor()
+  assert.equal(await create.isDisabled(), true)
+  await instructions.fill("Starting in 2 days, run notes-api repo tests every day at 9 AM")
+  await draft.getByRole("button", { name: "Choose when it runs" }).waitFor()
+  assert.equal(await create.isDisabled(), true)
+  await instructions.fill("Summarize last week’s notes-api test failures every Monday at 9 AM")
+  await draft.getByRole("button", { name: "Review: Mondays at 9 AM", exact: true }).waitFor()
+  assert.equal(await create.isDisabled(), true)
   await instructions.fill("Sundays off: run notes-api repo tests every day at 9 AM")
   await draft.getByRole("button", { name: "Choose when it runs" }).waitFor()
   assert.equal(await create.isDisabled(), true)

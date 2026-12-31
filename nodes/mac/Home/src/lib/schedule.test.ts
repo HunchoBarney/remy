@@ -34,6 +34,7 @@ it("keeps exclusions out of a recurring bot schedule", () => {
   expect(readSchedule("Run repo tests every day except Sunday at 9 AM")).toMatchObject({ minute: 540, days: [1, 2, 3, 4, 5, 6] })
   expect(readSchedule("Run tests every day at 9 AM, except Saturdays and Sundays")).toMatchObject({ minute: 540, days: [1, 2, 3, 4, 5] })
   expect(readSchedule("Check the build weekdays except Friday at 12:15pm")).toMatchObject({ minute: 735, days: [1, 2, 3, 4] })
+  expect(readSchedule("Summarize last week’s test failures every Monday at 9 AM")).toMatchObject({ minute: 540, days: [1] })
   expect(nextAt({ ...readSchedule("Run tests daily except Sunday at 9 AM")!, time_zone }, at("2026-10-31T16:00:00Z"))).toBe(at("2026-11-02T17:00:00Z"))
 })
 
@@ -51,6 +52,8 @@ it.each([
   "Run tests on Monday instead of every day at 9 AM",
   "Run repo tests on Mondays rather than every day at 9 AM",
   "Sundays off: run repo tests every day at 9 AM",
+  "Starting in 2 days, run repo tests every day at 9 AM",
+  "Two weeks from now, run repo tests every day at 9 AM",
   "At noon, run repo tests every day at 9 AM",
   "January 12: run repo tests every day at 9 AM",
   "Fri at 9, run repo tests every day at 9 AM",

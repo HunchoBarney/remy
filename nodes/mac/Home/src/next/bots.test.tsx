@@ -307,6 +307,12 @@ it("offers a time for a bot only while schedules are on", async () => {
   await on.ask("Watch flight prices every morning, called Scoutly")
   expect(on.dialog().textContent).not.toContain("Bot schedules are off")
   const made = vi.spyOn(on.source, "run")
+  expect(on.button("Create Scoutly")?.disabled).toBe(true)
+  await on.enter(on.dialog().querySelector("textarea")!)
+  expect(made).not.toHaveBeenCalled()
+  await on.press("Review: Every day at 8 AM")
+  const time = [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((option) => option.textContent === "Every day at 8 AM")!
+  await act(async () => { time.dispatchEvent(new MouseEvent("click", { bubbles: true })) })
   await on.press("Create Scoutly")
   expect((made.mock.calls[0][0] as { agent: { schedule?: object } }).agent.schedule).toMatchObject({ minute: 480 })
   await act(async () => on.route.go({ area: "bots", id: "juno" }))

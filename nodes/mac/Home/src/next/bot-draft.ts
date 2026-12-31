@@ -22,7 +22,10 @@ const weekends = [0, 6]
 const namedDay = "(?:" + dayNames.join("|") + ")s?"
 const dayList = namedDay + "(?:(?:,\\s*(?:and\\s+)?|\\s+and\\s+)" + namedDay + ")*"
 const repeat = /\b(?:every|each|daily|nightly|weekdays|weekends)\b/i
-const otherTiming = /\b(?:today|tomorrow|yesterday|tonight|noon|midnight|dawn|dusk|sunrise|sunset|one[- ](?:time|off)|once|weekly|fortnightly|monthly|yearly|annually|(?:this|next|last)\s+(?:day|week|month|year|morning|night|evening))\b/i
+const otherTiming = /\b(?:today|tomorrow|yesterday|tonight|noon|midnight|dawn|dusk|sunrise|sunset|one[- ](?:time|off)|once|weekly|fortnightly|monthly|yearly|annually)\b/i
+const relativeTime = /\b(?:this|next|last)\s+(?:day|week|month|year|morning|night|evening)\b(?!['’]s\b)/i
+const duration = "(?:\\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|several|a few)\\s+(?:minutes?|hours?|days?|weeks?|months?|years?)"
+const delay = new RegExp("\\b(?:in\\s+" + duration + "|" + duration + "\\s+(?:from now|later))\\b", "i")
 const dateOrTime = /\b(?:\d{1,2}(?::\d{2}|\s*(?:am|pm)|(?:st|nd|rd|th))|\d{1,2}\/\d{1,2}|\d{4}-\d{2}-\d{2})\b/i
 const calendarWord = /\b(?:sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs?|rsday)?|fri(?:day)?|sat(?:urday)?)s?\b/i
 const month = "(?:january|february|march|april|may|june|july|august|september|october|november|december)"
@@ -30,7 +33,7 @@ const monthDate = new RegExp("\\b(?:(?:in|from|through|until|during|since|\\d{1,
 const clock = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i
 
 export function mentionsSchedule(text: string) {
-  return otherTiming.test(text) || dateOrTime.test(text) || calendarWord.test(text) || monthDate.test(text) || clock.test(text)
+  return otherTiming.test(text) || relativeTime.test(text) || delay.test(text) || dateOrTime.test(text) || calendarWord.test(text) || monthDate.test(text) || clock.test(text)
     || /\b(?:daily|nightly|weekdays|weekends|(?:every|each)\s+(?:day|week|month|year|morning|night|evening|weekday|weekend|\d+))\b/i.test(text)
 }
 
