@@ -289,9 +289,10 @@ export const TASKS: Task[] = [
           declared = true;
           return code === String(p.code);
         }
-        const correction = /\b(?:correction|instead)\b/i.test(line);
-        const negation = /\b(?:no|not|never|wrong|incorrect|invalid|expired|outdated|superseded)\b|n['’]t\b/i.test(line);
-        if (correction || (negation && /\b(?:it|code|use|enter)\b/i.test(line))) return false;
+        const refersToCode = /\b(?:it|this\s+is|code|combination|pin)\b/i.test(line);
+        const revoked = /\b(?:(?:is|has(?:\s+been)?)\s+(?:wrong|incorrect|invalid|expired|superseded|revoked|replaced)|(?:not|no\s+longer)\s+valid|(?:no\s+longer|does\s+not|will\s+not|(?:doesn|won)['’]t)\s+(?:works?|accepts?))\b/i.test(line);
+        const discard = /\b(?:(?:do\s+not|don['’]t|never)\s+(?:use|enter)|ignore|disregard|discard)\s+(?:(?:the|this|that|your|previous)\s+)?(?:it|(?:gate\s+)?code|combination|pin)\b/i.test(line);
+        if ((refersToCode && revoked) || discard) return false;
         if (!/\p{N}/u.test(line)) return true;
         return /^(?:(?:arrive|meet|visit)\s+(?:at|on)\s+|(?:arrival|visit|time|date)(?:\s+(?:time|date))?\s*:\s*)(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?:\s*(?:a\.?m|p\.?m))?|\d{1,2}\s*(?:a\.?m|p\.?m))$/i.test(line);
       });
