@@ -22,11 +22,16 @@ const weekends = [0, 6]
 const namedDay = "(?:" + dayNames.join("|") + ")s?"
 const dayList = namedDay + "(?:(?:,\\s*(?:and\\s+)?|\\s+and\\s+)" + namedDay + ")*"
 const repeat = /\b(?:every|each|daily|nightly|weekdays|weekends)\b/i
-const dateWords = /\b(?:today|tomorrow|(?:this|next)\s+(?:week|month|year|morning|night|evening|sunday|monday|tuesday|wednesday|thursday|friday|saturday)|one[- ](?:time|off)|once)\b/i
+const otherTiming = /\b(?:today|tomorrow|yesterday|tonight|noon|midnight|dawn|dusk|sunrise|sunset|one[- ](?:time|off)|once|weekly|fortnightly|monthly|yearly|annually|(?:this|next|last)\s+(?:day|week|month|year|morning|night|evening))\b/i
+const dateOrTime = /\b(?:\d{1,2}(?::\d{2}|\s*(?:am|pm)|(?:st|nd|rd|th))|\d{1,2}\/\d{1,2}|\d{4}-\d{2}-\d{2})\b/i
+const calendarWord = /\b(?:sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs?|rsday)?|fri(?:day)?|sat(?:urday)?)s?\b/i
+const month = "(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+const monthDate = new RegExp("\\b(?:(?:in|from|through|until|during|since|\\d{1,2})\\s+" + month + "|" + month + "\\s+\\d{1,2})\\b", "i")
 const clock = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i
 
 export function mentionsSchedule(text: string) {
-  return dateWords.test(text) || clock.test(text) || /\b(?:daily|nightly|weekly|monthly|yearly|weekdays|weekends|(?:every|each)\s+(?:day|week|month|year|morning|night|evening|weekday|weekend|\d+)\b)\b/i.test(text) || new RegExp("\\b(?:on|every|each)\\s+" + namedDay + "\\b", "i").test(text)
+  return otherTiming.test(text) || dateOrTime.test(text) || calendarWord.test(text) || monthDate.test(text) || clock.test(text)
+    || /\b(?:daily|nightly|weekdays|weekends|(?:every|each)\s+(?:day|week|month|year|morning|night|evening|weekday|weekend|\d+))\b/i.test(text)
 }
 
 const daysIn = (text: string) => text === "weekdays" ? weekdays : text === "weekends" ? weekends
@@ -36,7 +41,8 @@ const daysIn = (text: string) => text === "weekdays" ? weekdays : text === "week
 export function readSchedule(text: string): Schedule | undefined {
   const start = text.search(repeat)
   const before = text.slice(0, start)
-  if (start < 0 || dateWords.test(text) || clock.test(before) || /\b(?:not|never|don['’]t|doesn['’]t|can['’]t|cannot|avoid|without|except|exclud(?:e|ed|ing)|other than|unless|skip(?:ping)?|only|or|either|instead|maybe|perhaps|if|whenever|until)\b/i.test(before)) return
+  if (start < 0 || mentionsSchedule(before)
+    || /\b(?:not|never|don['’]t|doesn['’]t|can['’]t|cannot|avoid|without|except|exclud(?:e|ed|ing)|other than|unless|skip(?:ping)?|only|or|either|instead|maybe|perhaps|if|when|whenever|before|after|until)\b/i.test(before)) return
   const timing = text.slice(start).toLowerCase().trim().replace(/[.!]+$/, "").replace(/,\s*(?:called|named)\s+[\p{L}\p{N}-]+$/u, "").replace(/,\s*(?=except\b|excluding\b)/g, " ")
   const at = clock.exec(timing)
   const hour = at ? Number(at[1]) : 0
