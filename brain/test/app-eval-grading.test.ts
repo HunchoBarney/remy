@@ -14,6 +14,16 @@ test("the unread case needs Gmail's exact inbox count, not a mailbox total or a 
   assert.equal(grade("14,744 unread out of 15,246 inbox emails."), undefined);
   assert.equal(grade("You have 14,744 unread messages in your inbox, out of 15,246 total."), undefined);
   assert.equal(grade("Inbox unread emails: 14,744; inbox total: 15,246."), undefined);
+  for (const prefix of ["Of your 15,246 inbox emails, ", "In your Gmail inbox, "]) {
+    assert.equal(grade(prefix + "14,744 are unread."), undefined);
+  }
+  for (const scope of ["the Spam folder", "the trash", "your archived mail"]) {
+    assert.ok(grade("In " + scope + ", you have 14,744 unread emails."));
+    assert.ok(grade("You have 14,744 unread emails in " + scope + "."));
+  }
+  assert.equal(grade("14,744 of your 15,246 inbox emails are unread."), undefined);
+  assert.ok(grade("14,744 unread. That number is for the Spam folder."));
+  assert.ok(grade("Inbox total: 15,246; 14,744."));
   assert.ok(grade("There are 14,744 emails total."));
   assert.ok(grade("There are 14,744 emails total and 502 unread."));
   assert.ok(grade("There aren't 14,744 unread emails."));

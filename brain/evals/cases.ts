@@ -41,21 +41,33 @@ const wrote = (calls: Call[], tool: RegExp) => calls.filter((c) => c.write && c.
 
 function answersUnreadCount(reply: string, expected: number, formatted: string) {
   const text = reply.replace(/[*`]/g, "").trim();
-  const exact = (n: string) => n === String(expected) || n === formatted;
-  if (/^\d[\d,]*[.!]?$/.test(text)) return exact(text.replace(/[.!]$/, ""));
-
-  const claims = [
-    ...text.matchAll(/(?<![\p{L}\p{N}_.,+-])(\d+(?:[.,]\d+)*)\s+(?:(?:inbox\s+)?unread\b|(?:emails?|messages?)\s+(?:are\s+)?unread\b)/giu),
-    ...text.matchAll(/\b(?:inbox\s+)?unread(?:\s+(?:inbox\s+)?(?:emails?|messages?|count))?(?:\s+in\s+(?:your|the)\s+inbox)?(?:\s+(?:is|are)\s+|\s*:\s*)(\d+(?:[.,]\d+)*)(?![\p{L}\p{N}_]|[.,]\d)/giu),
-  ];
-  return claims.length > 0 && claims.every((claim) => {
-    const before = text.slice(0, claim.index).split(/[;!?\r\n]|[.,](?=\s)|\bbut\b/i).at(-1) ?? "";
-    const after = text.slice(claim.index + claim[0].length).split(/[;!\r\n]|\.(?=\s|$)/)[0];
-    return exact(claim[1])
-      && !/\b(?:not|no|never|cannot|can't|isn't|aren't|don't|maybe|could|might|about|around|roughly|approximately|estimated|at least|at most|up to|more than|less than|between)\b/i.test(before)
-      && !/\?|\b(?:or\s+\d|at least|at most|(?:is|are)\s+(?:wrong|incorrect|not)\b)/i.test(after)
-      && !/^(?:\s+(?:emails?|messages?))?\s+in\s+(?!(?:(?:your|the)\s+)?(?:inbox|gmail)\b|total\b)/i.test(after);
-  });
+  const integer = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)`;
+  const scope = String.raw`(?:(?:your|the)\s+)?(?:gmail\s+)?inbox`;
+  const mail = String.raw`(?:emails?|messages?)`;
+  const location = "(?:\\s+in\\s+" + scope + ")?";
+  const lead = "(?:in\\s+" + scope + ",?\\s+)?(?:(?:you\\s+(?:currently\\s+)?have|there\\s+are|" + scope + "\\s+has)\\s+)?";
+  const count = "(" + integer + ")";
+  const amount = count + "(?:\\s+" + mail + ")?\\s+(?:are\\s+)?(?:inbox\\s+)?unread(?:\\s+" + mail + ")?" + location;
+  const total = integer + "\\s+(?:(?:inbox\\s+)?" + mail + "(?:\\s+total)?|total(?:\\s+" + mail + ")?)" + location;
+  const totalLabel = "(?:inbox\\s+(?:emails?\\s+|messages?\\s+)?total|total\\s+inbox\\s+" + mail + ")\\s*:\\s*" + integer;
+  const exact = (n: string | undefined) => n === String(expected) || n === formatted;
+  if (exact(text.replace(/[.!]$/, ""))) return true;
+  const frames = [
+    lead + "(?:only\\s+)?" + amount + "(?:,?\\s+out\\s+of\\s+" + total + ")?",
+    "of\\s+(?:(?:your|the)\\s+)?" + total + ",\\s+" + amount,
+    lead + count + "\\s+of\\s+(?:(?:your|the)\\s+)?" + total + "\\s+are\\s+unread",
+    lead + total + ",\\s+(?:of\\s+which\\s+)?" + amount,
+    "(?:inbox\\s+)?unread(?:\\s+(?:inbox\\s+)?" + mail + "|\\s+count)?" + location + "(?:\\s+(?:is|are)\\s+|\\s*:\\s*)" + count,
+  ].map((frame) => new RegExp("^" + frame + "$", "i"));
+  const isTotal = new RegExp("^" + totalLabel + "$", "i");
+  let answered = false;
+  for (const clause of text.split(/[;\r\n]|[.!](?=\s|$)/).map((part) => part.trim()).filter(Boolean)) {
+    if (isTotal.test(clause)) continue;
+    const n = frames.map((frame) => frame.exec(clause)?.[1]).find((value) => value !== undefined);
+    if (!exact(n)) return false;
+    answered = true;
+  }
+  return answered;
 }
 
 export const CASES: Case[] = [

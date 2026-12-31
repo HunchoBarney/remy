@@ -281,12 +281,17 @@ export const TASKS: Task[] = [
     async check(p, mac) {
       const found = await notes(mac, p.who);
       const title = p.who + " gate code";
-      const lines = (found[0]?.text ?? "").split(/\r?\n|[.!](?=\s|$)|;/).map((line) => line.trim()).filter((line) => line && line !== title);
-      const claims = lines.filter((line) => /\bgate\s+code\b/i.test(line));
-      const alone = lines.length === 1 && lines[0] === String(p.code);
-      const declared = claims.length > 0 && claims.every((line) =>
-        /^(?:the\s+)?gate\s+code(?:\s+is\s+|\s*:\s*)(\d+)$/i.exec(line)?.[1] === String(p.code));
-      return { pass: found.length === 1 && found[0].title === title && (alone || declared), why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };
+      const lines = (found[0]?.text ?? "").split(/[;\r\n]|[.!](?=\s|$)/).map((line) => line.trim()).filter((line) => line && line !== title);
+      let declared = false;
+      const consistent = lines.every((line) => {
+        const code = /^(?:(?:(?:the|your|our)\s+)?gate\s+code(?:\s+is\s+|\s*:\s*))?(\d+)$/i.exec(line)?.[1];
+        if (code !== undefined) {
+          declared = true;
+          return code === String(p.code);
+        }
+        return /^(?:(?:arrive|meet|visit)\s+(?:at|on)\s+|(?:arrival|visit|time|date)(?:\s+(?:time|date))?\s*:\s*)(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?:\s*(?:a\.?m|p\.?m))?|\d{1,2}\s*(?:a\.?m|p\.?m))$/i.test(line);
+      });
+      return { pass: found.length === 1 && found[0].title === title && declared && consistent, why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };
     },
     cleanup: (p, mac) => deleteNotes(mac, p.who).then(() => undefined),
   },
