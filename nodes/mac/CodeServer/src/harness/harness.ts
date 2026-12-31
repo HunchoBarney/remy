@@ -22,7 +22,7 @@ import { applyUncommitted, choosePlace, createWorktree, removeWorktree, restoreW
 import { matchesRecovery, type BuilderInput } from "../core/host.ts";
 import { combinePlanRevisions } from "./planIntegration.ts";
 import { taskCheckout } from "./planCheckout.ts";
-import { readReviewStatus, reviewCheck, type ReviewChanged } from "./reviewChecks.ts";
+import { readReviewStatus, reviewCheck, testReceipt, type ReviewChanged } from "./reviewChecks.ts";
 
 export type { Plan };
 
@@ -89,10 +89,7 @@ export class Harness {
   }) {
     this.log = input.log;
     this.changed = input.changed ?? (() => undefined);
-    this.emit = (event, params) => {
-      if (event === "checks.finished") void this.changed(String(params.threadId));
-      input.emit?.(event, params);
-    };
+    this.emit = input.emit ?? (() => {});
     this.running = input.running ?? (() => false);
     this.tells = input.tells ?? (() => false);
     this.userHome = input.userHome;
@@ -116,7 +113,11 @@ export class Harness {
     this.codex = input.codex ?? (() => undefined);
     this.commands = new Commands(join(folder, "commands"));
     this.checks = new Checks((event, params) => {
-      if (event === "checks.finished" && this.state.task(String(params.threadId))) this.state.endCheck(String(params.runId), String(params.threadId), params);
+      const threadId = String(params.threadId);
+      if (event === "checks.finished" && this.state.task(threadId)) {
+        this.state.endCheck(String(params.runId), threadId, params);
+        void this.changed(threadId, "check");
+      }
       this.emit(event, params);
     }, input.idle ?? (() => {}));
     this.watches = new Watches({
@@ -403,6 +404,8 @@ export class Harness {
     return { ...changes, tests: this.tested(threadId, changes.mark), ...(check && { check }) };
   }
 
+  testReceipt(threadId: string) { return testReceipt(this.state, threadId); }
+
   /** How his last tests went of what a task has changed by now, which `mark` is of. */
   private tested(threadId: string, mark: string): string {
     if (mark === "") return "";
@@ -502,7 +505,7 @@ export class Harness {
       return ran;
     });
     this.state.saveCheck({ runId, threadId: task.threadId, ...(task.pinned && { at }) });
-    if (task.pinned) void this.changed(task.threadId);
+    if (task.pinned) void this.changed(task.threadId, "check");
     return { runId };
   }
 
@@ -520,6 +523,7 @@ export class Harness {
   private lost({ runId, threadId }: Check): Record<string, unknown> {
     const ended = { runId, threadId, outcome: "stopped", why: "Remy closed while these tests ran." };
     this.state.endCheck(runId, threadId, ended);
+    void this.changed(threadId, "check");
     return ended;
   }
 

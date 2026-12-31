@@ -2,12 +2,13 @@ import type { Journal } from "./journal.ts";
 import type { Host } from "./host.ts";
 import { messageOf, type Found, type Run } from "./run.ts";
 
-export type ReviewRead = "local" | "unread" | "remote";
+export type ReviewRead = "local" | "unread" | "remote" | "check";
 export type ReviewChanged = (threadId: string, read?: ReviewRead) => Promise<ReviewObservation | undefined> | undefined;
 
 export interface ReviewObservation {
   readonly run: string;
   readonly seq: number;
+  readonly stamp: number;
   readonly text: string;
 }
 
@@ -31,15 +32,18 @@ export function countReview(host: Host, run: Run, threadId: string, last: boolea
   return (run.counting = mine);
 }
 
-export interface ReviewCheck {
+export interface TestReceipt {
   readonly at?: number;
   readonly revision?: string;
-  readonly current: boolean;
   readonly outcome: unknown;
   readonly exit: unknown;
 }
 
-export function verificationOf(started: number, check?: ReviewCheck): string {
+export interface ReviewCheck extends TestReceipt {
+  readonly current: boolean;
+}
+
+function resultOf(started: number, check?: TestReceipt): string {
   if (!check) return "No configured test result recorded.";
   if (check.at !== undefined && check.at < started) return "Earlier test result superseded.";
   if (check.outcome === undefined) return "Test result pending. Tests not verified.";
@@ -47,17 +51,32 @@ export function verificationOf(started: number, check?: ReviewCheck): string {
   if (check.outcome === "stopped") return "Tests stopped. No verified result.";
   const hasExit = typeof check.exit === "number" && Number.isSafeInteger(check.exit);
   const failed = check.outcome === "failed" && hasExit && check.exit !== 0;
-  if (check.revision && !check.current) {
-    return failed ? `Tests failed (exit ${check.exit}) on an earlier checkout.` : "Checkout changed after testing. Tests not verified.";
-  }
   if (failed) return `Tests failed (exit ${check.exit})${check.revision ? ` on ${check.revision}` : "; tested revision unavailable"}.`;
-  if (check.outcome === "passed" && check.exit === 0 && check.revision && check.current && check.at !== undefined) {
+  if (check.outcome === "passed" && check.exit === 0 && check.revision && check.at !== undefined) {
     return `Configured test passed (exit 0) on ${check.revision}.`;
   }
   return "Test revision or exit unavailable. Tests not verified.";
 }
 
-export function tellReview(journal: Journal, told: Journal["saved"] | undefined, { changes, unread }: Found, last: boolean, pinned: boolean): string | undefined {
+const unavailable = "Checkout evidence unavailable. Tests not verified.";
+
+export function recordTest(journal: Journal, receipt?: TestReceipt): void {
+  const verification = resultOf(journal.saved.at, receipt);
+  if (verification === journal.saved.verification) return;
+  journal.add("verification", { verification });
+  journal.save({ verification });
+}
+
+function observedTest(journal: Journal, { changes, unread }: Found): string {
+  if (unread || !changes) return unavailable;
+  const { check } = changes, result = resultOf(journal.saved.at, check);
+  if (!check?.revision || check.current) return result;
+  if (result.startsWith("Configured test passed ")) return "Checkout changed after testing. Tests not verified.";
+  return result.startsWith("Tests failed ") ? `Tests failed (exit ${check.exit}) on an earlier checkout.` : result;
+}
+
+export function tellReview(journal: Journal, told: Journal["saved"] | undefined, found: Found, last: boolean, pinned: boolean): string | undefined {
+  const { changes, unread } = found;
   const unavailable = unread || (!changes && told?.mark !== undefined);
   const tests = pinned ? "" : (changes?.tests ?? "");
   if (unavailable && last && !journal.told.has("unread")) journal.add("step", { id: "unread", title: "Remy couldn't read what this changed", ok: false });
@@ -69,12 +88,5 @@ export function tellReview(journal: Journal, told: Journal["saved"] | undefined,
     journal.add("commit", { files, added, removed, tests });
     journal.save({ mark, tests });
   }
-  if (pinned && (last || journal.ended)) {
-    const verification = unread || !changes ? "Checkout evidence unavailable. Tests not verified." : verificationOf(journal.saved.at, changes.check);
-    if (verification !== journal.saved.verification) {
-      journal.add("verification", { verification });
-      journal.save({ verification });
-    }
-    return verification;
-  }
+  if (pinned && (last || journal.ended)) return observedTest(journal, found);
 }

@@ -435,6 +435,7 @@ export class Adapter extends TurnEngine {
         return stopped === true;
       },
       changes: (threadId) => harness.changes(threadId),
+      testReceipt: (threadId) => harness.testReceipt(threadId),
       combine: (folder, inputs) => harness.combine(folder, inputs),
       checkout: (threadId) => harness.checkout(threadId),
       diff: (threadId) => harness.wholeDiff(threadId),

@@ -230,11 +230,12 @@ export class Core {
             ...as("file", plans.flatMap(({ id }) => this.work.files.sentTo(id))),
           ],
           more: Boolean(threads.cursor || issues.cursor),
+          reviews: this.runners.reviewViews(),
         };
       }
       case "sync": {
         const changes = store.since(query.revision);
-        return changes ? { changes } : { reset: true };
+        return changes ? { changes, reviews: this.runners.reviewViews() } : { reset: true };
       }
       case "list": {
         const { op: _, kind, ...filter } = query;
@@ -273,6 +274,10 @@ export class Core {
         return query.kind === "thread" ? { changes: found, ...store.events(query.id) } : { changes: found };
       }
     }
+  }
+
+  review(runner: string, review?: [run: string, text: string | null]): void {
+    for (const window of this.windows()) window.send({ type: "core.review", runner, ...(review && { review }) });
   }
 
   /** Whether he has this log open in a window, so he waits on what happens in it. */

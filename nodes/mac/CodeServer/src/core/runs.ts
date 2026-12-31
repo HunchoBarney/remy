@@ -11,7 +11,7 @@ import { StaleJournal } from "./journalWrite.ts";
 import { readAll, readOne } from "./printed.ts";
 import { ATTEMPTS, Run, messageOf, type Found } from "./run.ts";
 import { RunLink } from "./runLink.ts";
-import { countReview, tellReview, type ReviewRead } from "./reviewEvidence.ts";
+import { countReview, recordTest, tellReview, type ReviewRead } from "./reviewEvidence.ts";
 import { CLOSED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, failedOf } from "./words.ts";
 
 /** How often what waits may fail to begin. */
@@ -48,6 +48,7 @@ export class CoreRuns {
   private app: string | undefined;
   private readonly diffs = new Diffs(() => this.host.idle());
   private reading = 0;
+  private observed = 0;
 
   /** `shown` is where the engine looks for pictures. */
   constructor(input: { root: string; shown: string; host: Host; send: (text: string) => void }) {
@@ -60,7 +61,7 @@ export class CoreRuns {
       ready: (connected) => {
         // An earlier helper may have gone right after their end.
         if (!this.ready || connected) for (const run of this.runs.values()) if (run.journal.ended) {
-          if (this.runs.get(run.work)?.journal.saved.spec?.pinned) void this.recount(run, "local");
+          if (this.pinned(run)) void this.recount(run, "local");
           else if (!this.ready) run.journal.saved.stale ? void this.recount(run) : this.settle(run);
         }
         this.ready = true;
@@ -260,7 +261,7 @@ export class CoreRuns {
         return { text: JSON.stringify(review), truncated: false };
       }
       // What was told about them may be from before he changed something by hand, and has to be right once they show.
-      return await this.diffs.read(run.work, offset, async () => (await Promise.all([this.host.diff(at.threadId), this.changed(at.threadId)]))[0]);
+      return await this.diffs.read(run.work, offset, async () => (await Promise.all([this.host.diff(at.threadId), this.changed(at.threadId, "remote")]))[0]);
     } finally {
       this.reading--;
       this.host.idle();
@@ -830,15 +831,19 @@ export class CoreRuns {
 
   /** Tells the Brain what is news of that. What it used is told once, at its end. */
   private tell(run: Run, found: Found, last: boolean, read?: ReviewRead) {
-    const { journal } = run, previous = journal.saved.verification;
+    const { journal } = run, pinned = this.pinned(run);
     const told = [...this.runs.values()].findLast((other) => other.work === run.work && other.journal.saved.mark !== undefined)?.journal.saved;
-    const text = tellReview(journal, told, found, last, this.runs.get(run.work)?.journal.saved.spec?.pinned === true);
+    const text = tellReview(journal, told, found, last, pinned);
     if (found.used && last) journal.add("usage", { ...found.used, session: run.threadId });
+    if (last && pinned && read === undefined) recordTest(journal, this.host.testReceipt?.(this.look(run)?.threadId ?? ""));
     this.link.report(run);
-    if (read !== "remote" && (read === "local" || text !== previous) && text?.startsWith("Configured test passed "))
-      this.link.review(journal.runId);
-    if (text) return { run: journal.runId, seq: journal.seq, text };
+    if (!text) return;
+    const stamp = ++this.observed;
+    if (read !== "remote") this.link.review(journal.runId, stamp);
+    return { run: journal.runId, seq: journal.seq, stamp, text };
   }
+
+  private pinned(run: Run) { return this.runs.get(run.work)?.journal.saved.spec?.pinned === true; }
 
   /** The same for one that ended early. The Brain takes that after its end too, so a Stop doesn't wait for it. */
   private settle(run: Run) {
@@ -849,7 +854,11 @@ export class CoreRuns {
   async changed(threadId: string, review?: ReviewRead) {
     const run = [...this.runs.values()].findLast((one) => one.journal.saved.started && this.look(one)?.threadId === threadId);
     if (!run) return;
-    run.journal.save({ stale: true });
+    if (review === "check" && run.journal.ended && this.pinned(run)) {
+      recordTest(run.journal, this.host.testReceipt?.(threadId));
+      this.link.report(run);
+    }
+    if (!review || review === "check") run.journal.save({ stale: true });
     run.recheck = true;
     if (run.journal.saved.publish?.state === "asked") this.kick(run);
     if (this.ready) return this.recount(run, review);
