@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { CheckInput } from "./check-input.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 import { replace } from "./journal.ts";
 import { run, type Identity, pipe, type Ran, type RunOptions } from "./proc.ts";
@@ -110,15 +112,21 @@ export class Workspaces {
     return head === from ? undefined : head;
   }
 
-  async proofTree(spec: RunSpec, signal: AbortSignal, head?: string): Promise<string | undefined> {
+  async checkInput(spec: RunSpec, signal: AbortSignal): Promise<CheckInput | undefined> {
+    return this.checkFiles<CheckInput>(spec, signal);
+  }
+
+  async deliveredBytes(spec: RunSpec, signal: AbortSignal, head: string): Promise<string | undefined> {
+    return this.checkFiles<string>(spec, signal, head);
+  }
+
+  private async checkFiles<T>(spec: RunSpec, signal: AbortSignal, head?: string): Promise<T | undefined> {
     try {
-      const result = head === undefined
-        ? await this.inside(spec, ["write-tree"], signal, await this.staged(spec, signal))
-        : await this.inside(spec, ["rev-parse", "--verify", `${head}^{tree}`], signal);
-      return commit(result.out);
+      const ran = await run([process.execPath, fileURLToPath(new URL("./check-input.ts", import.meta.url)), ...(head ? [head] : [])],
+        { cwd: this.tree(spec), ...this.own(spec), signal });
+      if (ran.code === 0) return JSON.parse(ran.out) as T;
     } catch {
       signal.throwIfAborted();
-      return undefined;
     }
   }
 

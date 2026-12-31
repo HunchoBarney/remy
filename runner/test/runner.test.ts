@@ -27,6 +27,7 @@ test("a job is cloned, edited in its own worktree, checked, pushed and cleaned u
   assert.deepEqual(events.map((event) => event.seq), events.map((_, i) => i + 1));
   const checks = events.filter((event) => event.kind === "check");
   assert.equal(checks.length, 3);
+  assert.ok(events.some(({ kind, data }) => kind === "step" && data.title === "Checks ran on working files; delivered files are unverified."));
   const took = checks.map((check) => Number(check.data.ms));
   assert.ok(checks.at(-1)!.at - checks[0]!.at < took.reduce((a, b) => a + b) - Math.max(...took), "checks ran at the same time");
   assert.deepEqual({ ...events.find((event) => event.kind === "commit")!.data, commit: "" }, { branch: "remy/a", commit: "", files: 1, added: 1, removed: 1 });
@@ -218,10 +219,11 @@ test("a check that changes its own input does not verify the files it leaves", a
   await brain.command("run.start", spec("a", [fix, { write: "mutate.cjs", text: source }], {
     checks: [{ name: "mutate", command: `${node} mutate.cjs` }],
   }));
-  assert.deepEqual(await brain.ended("a"), { state: "failed", reason: "Checks are unverified for the final files." });
+  assert.equal((await brain.ended("a")).state, "done");
+  assert.ok(brain.of("a").some(({ kind, data }) => kind === "step" && data.title === "Check inputs differed; delivered files are unverified."));
   const check = brain.of("a").find(({ kind }) => kind === "check")!;
   assert.equal(check.data.code, 0);
-  assert.equal(check.data.ok, false);
+  assert.equal(check.data.ok, true);
   assert.equal(git(remote, "show", "remy/a:sum.js"), "exports.sum = (a, b) => a - b;");
 });
 
@@ -234,7 +236,8 @@ test("a change after a successful check does not verify a different staged tree"
   });
   start();
   await brain.command("run.start", spec("a", [fix], { checks: [suite] }));
-  assert.deepEqual(await brain.ended("a"), { state: "failed", reason: "Checks are unverified for the final files." });
+  assert.equal((await brain.ended("a")).state, "done");
+  assert.ok(brain.of("a").some(({ kind, data }) => kind === "step" && data.title === "Check inputs differed; delivered files are unverified."));
   assert.equal(brain.of("a").find(({ kind }) => kind === "check")!.data.code, 0);
   assert.equal(git(remote, "show", "remy/a:sum.js"), "exports.sum = (a, b) => a * b;");
 });
@@ -242,25 +245,69 @@ test("a change after a successful check does not verify a different staged tree"
 test("a zero exit is unverified when Git cannot capture the input", async (t) => {
   const { brain, remote, start } = await setUp(t);
   start();
-  await brain.command("run.start", spec("a", [fix, { write: ".git/remy-index-a.lock", text: "locked" }], { checks: [suite] }));
-  assert.deepEqual(await brain.ended("a"), { state: "failed", reason: "Checks are unverified for the final files." });
+  await brain.command("run.start", spec("a", [fix, { write: "unreadable\ufffd.txt", text: "name cannot be distinguished from a decoding error" }], { checks: [suite] }));
+  assert.equal((await brain.ended("a")).state, "done");
+  assert.ok(brain.of("a").some(({ kind, data }) => kind === "step" && data.title === "Check inputs could not be established; delivered files are unverified."));
   const check = brain.of("a").find(({ kind }) => kind === "check")!;
   assert.equal(check.data.code, 0);
-  assert.equal(check.data.ok, false);
+  assert.equal(check.data.ok, true);
   assert.equal(git(remote, "show", "remy/a:sum.js"), "exports.sum = (a, b) => a + b;");
 });
 
-test("a restart only reuses recorded results for the same tree", async (t) => {
-  for (const scenario of ["changed", "legacy", "unchanged"] as const) await t.test(scenario, async (t) => {
+test("a check that reads normalized bytes is not evidence for the delivered blob", async (t) => {
+  const { brain, remote, start } = await setUp(t);
+  start();
+  await brain.command("run.start", spec("a", [
+    { write: ".gitattributes", text: "line.txt text eol=lf\n" },
+    { write: "line.txt", text: "line\r\n" },
+    { write: "read.cjs", text: "require('node:assert/strict').equal(require('node:fs').readFileSync('line.txt', 'utf8'), 'line\\r\\n');" },
+  ], { checks: [{ name: "read", command: `${node} read.cjs` }] }));
+  assert.equal((await brain.ended("a")).state, "done");
+  assert.equal(brain.of("a").find(({ kind }) => kind === "check")!.data.code, 0);
+  assert.ok(brain.of("a").some(({ kind, data }) => kind === "step" && data.title === "Check inputs differed; delivered files are unverified."));
+  assert.equal(git(remote, "rev-parse", "remy/a:line.txt"), "a999a0c211215fd28e77d6a7c66ade6ec76ccbcb");
+});
+
+test("concurrent checks that temporarily replace an input do not verify the delivered files", async (t) => {
+  const { brain, remote, start } = await setUp(t);
+  start();
+  const write = [
+    "const fs = require('node:fs');",
+    "setTimeout(() => process.exit(9), 10000).unref();",
+    "fs.writeFileSync('fixture.txt', 'temporary');",
+    "fs.writeFileSync('.git/input-ready', '');",
+    "const timer = setInterval(() => { if (fs.existsSync('.git/input-read')) { fs.writeFileSync('fixture.txt', 'original'); clearInterval(timer); } }, 20);",
+  ].join("\n");
+  const read = [
+    "const fs = require('node:fs');",
+    "setTimeout(() => process.exit(9), 10000).unref();",
+    "const timer = setInterval(() => { if (fs.existsSync('.git/input-ready')) { require('node:assert/strict').equal(fs.readFileSync('fixture.txt', 'utf8'), 'temporary'); fs.writeFileSync('.git/input-read', ''); clearInterval(timer); } }, 20);",
+  ].join("\n");
+  await brain.command("run.start", spec("a", [
+    { write: "fixture.txt", text: "original" }, { write: "substitute.cjs", text: write }, { write: "reader.cjs", text: read },
+  ], { checks: [{ name: "write", command: `${node} substitute.cjs` }, { name: "read", command: `${node} reader.cjs` }] }));
+  assert.equal((await brain.ended("a")).state, "done");
+  const checks = brain.of("a").filter(({ kind }) => kind === "check");
+  assert.deepEqual(checks.map(({ data }) => data.code), [0, 0]);
+  assert.ok(brain.of("a").some(({ kind, data }) => kind === "step" && data.title === "Check inputs differed; delivered files are unverified."));
+  assert.equal(git(remote, "show", "remy/a:fixture.txt"), "original");
+});
+
+test("a restart only reuses recorded results for the same bytes", async (t) => {
+  for (const scenario of ["changed", "normalized", "legacy", "unchanged"] as const) await t.test(scenario, async (t) => {
     const { root, brain, remote, start } = await setUp(t);
     const runner = start();
     const hold = { name: "hold", command: `${node} hold.cjs` };
     const path = join(root, "runner", "work", "trees", "a");
-    await brain.command("run.start", spec("a", [fix, { write: "hold.cjs", text: "if (!require('fs').existsSync('.git/release')) setInterval(() => {}, 500);" }], { checks: [suite, hold] }));
+    await brain.command("run.start", spec("a", [fix,
+      { write: ".gitattributes", text: "line.txt text eol=lf\n" }, { write: "line.txt", text: "line\n" },
+      { write: "hold.cjs", text: "if (!require('fs').existsSync('.git/release')) setInterval(() => {}, 500);" },
+    ], { checks: [suite, hold] }));
     await brain.event("a", ({ kind, data }) => kind === "check" && data.name === "test" && data.ok === true);
     await runner.close();
 
     if (scenario === "changed") writeFileSync(join(path, "sum.js"), "exports.sum = (a, b) => a - b;\n");
+    if (scenario === "normalized") writeFileSync(join(path, "line.txt"), "line\r\n");
     if (scenario === "legacy") {
       const file = join(root, "runner", "runs", "a", "run.json");
       const saved = JSON.parse(readFileSync(file, "utf8"));
@@ -273,7 +320,7 @@ test("a restart only reuses recorded results for the same tree", async (t) => {
       ? { state: "failed", reason: "Failing: test." }
       : { state: "done", summary: "Did every step" });
     const codes = brain.of("a").filter(({ kind, data }) => kind === "check" && data.name === "test").map(({ data }) => data.code);
-    assert.deepEqual(codes, scenario === "changed" ? [0, 1] : scenario === "legacy" ? [0, 0] : [0]);
+    assert.deepEqual(codes, scenario === "changed" ? [0, 1] : scenario === "unchanged" ? [0] : [0, 0]);
     assert.equal(git(remote, "show", "remy/a:sum.js"), scenario === "changed" ? "exports.sum = (a, b) => a - b;" : "exports.sum = (a, b) => a + b;");
   });
 });

@@ -571,15 +571,23 @@ export class Runner {
       // From here on a restart carries on with what is left, and doesn't repeat what the Brain was told.
       journal.update({ summary });
       const checked = spec.checks?.length ? await this.verify(live, { cwd, env, signal, as }) : undefined;
-      const tree = spec.access === "write"
+      const delivered = spec.access === "write"
         ? await this.deliver(live, journal.saved.from!, summary, checked !== undefined)
-        : checked && await this.workspaces.proofTree(spec, signal);
+        : undefined;
       signal.throwIfAborted();
       if (checked) {
         const failing = checked.results.filter(({ code }) => code !== 0).map(({ name }) => name);
         const failed = failing.length ? `Failing: ${failing.join(", ")}.` : "";
-        const unverified = tree === undefined || tree !== checked.tree || checked.results.some(({ matched }) => !matched);
-        if (unverified) throw new Error(["Checks are unverified for the final files.", failed].filter(Boolean).join(" "));
+        if (spec.access === "write") {
+          const changed = checked.results.some(({ changed }) => changed) ||
+            (delivered !== undefined && checked.input !== undefined && delivered !== checked.input.bytes);
+          const missing = delivered === undefined || checked.input === undefined || checked.results.some(({ matched }) => !matched);
+          const title = changed ? "Check inputs differed; delivered files are unverified."
+            : missing ? "Check inputs could not be established; delivered files are unverified."
+            : "Checks ran on working files; delivered files are unverified.";
+          if (!journal.events.some(({ kind, data }) => kind === "step" && data.title === title))
+            this.emit(journal, "step", { title, ok: false });
+        }
         if (failed) throw new Error(failed);
       }
       return summary;
@@ -595,38 +603,40 @@ export class Runner {
   private async verify(live: Live, options: RunOptions & { signal: AbortSignal }) {
     const { journal } = live;
     const { spec } = journal.saved;
-    const tree = await this.workspaces.proofTree(spec, options.signal);
+    const input = await this.workspaces.checkInput(spec, options.signal);
     const saved = journal.saved.checked;
-    const steps = tree !== undefined && saved?.tree === tree && Array.isArray(saved.steps) ? saved.steps : [];
-    journal.update({ checked: tree === undefined ? undefined : { tree, steps } });
+    const steps = input && saved?.bytes === input.bytes && Array.isArray(saved.steps) ? saved.steps : [];
+    journal.update({ checked: input && { bytes: input.bytes, steps } });
 
-    let snapshot = Promise.resolve(tree);
-    let reusable = tree !== undefined;
+    let snapshot = Promise.resolve(input);
+    let reusable = input !== undefined;
     const results = await Promise.all(spec.checks!.map(async ({ name, command }) => {
       const last = journal.events.findLast(({ kind, data }) => kind === "check" && data.name === name);
       if (last && typeof last.data.of === "number" && steps.includes(last.data.of)) {
         const { code, ok } = last.data;
         if ((code === null || Number.isInteger(code)) && ok === (code === 0))
-          return { name, code, matched: true };
+          return { name, code, matched: true, changed: false };
       }
 
       const step = this.began(live, `Check: ${name}`, command);
       const ran = await run(command, { ...options, heard: step.printed });
-      const after = await (snapshot = snapshot.then(() => this.workspaces.proofTree(spec, options.signal)));
-      const matched = tree !== undefined && after === tree;
+      const after = await (snapshot = snapshot.then(() => this.workspaces.checkInput(spec, options.signal)));
+      const changed = input !== undefined && after !== undefined &&
+        (after.bytes !== input.bytes || after.stamps !== input.stamps);
+      const matched = input !== undefined && after !== undefined && !changed;
       if (!matched && reusable) {
         reusable = false;
         journal.update({ checked: undefined });
       }
       if (matched && reusable) {
         const steps = [...journal.saved.checked!.steps, step.seq];
-        journal.update({ checked: { tree, steps } });
+        journal.update({ checked: { bytes: input.bytes, steps } });
       }
       this.keepPrinted(live, step.seq);
-      this.emit(journal, "check", { name, of: step.seq, ok: matched && ran.code === 0, code: ran.code, ms: ran.ms });
-      return { name, code: ran.code, matched };
+      this.emit(journal, "check", { name, of: step.seq, ok: ran.code === 0, code: ran.code, ms: ran.ms });
+      return { name, code: ran.code, matched, changed };
     }));
-    return { tree, results };
+    return { input, results };
   }
 
   /** Says that a command began, and keeps what it prints here until it ends. */
@@ -681,14 +691,14 @@ export class Runner {
     const { journal, abort: { signal } } = live;
     const { spec } = journal.saved;
     const commit = await this.workspaces.commit(spec, from, summary, signal);
-    const tree = checked ? await this.workspaces.proofTree(spec, signal, commit ?? from) : undefined;
-    if (!commit) return tree;
+    const bytes = checked ? await this.workspaces.deliveredBytes(spec, signal, commit ?? from) : undefined;
+    if (!commit) return bytes;
     const told = (kind: EventKind) => journal.events.some((event) => event.kind === kind && event.data.commit === commit && event.data.ok !== false);
     if (!told("commit")) this.emit(journal, "commit", { branch: spec.branch, commit, ...(await this.workspaces.stat(spec, from, signal)) });
     journal.update({ commit });
     if (told("push")) {
       journal.update({ pushed: commit });
-      return tree;
+      return bytes;
     }
     try {
       await this.workspaces.push(spec, from, commit, signal);
@@ -699,7 +709,7 @@ export class Runner {
     }
     this.emit(journal, "push", { branch: spec.branch, commit, ok: true });
     journal.update({ pushed: commit });
-    return tree;
+    return bytes;
   }
 
   private ask(live: Live, question: { title: string; detail?: string }): Promise<boolean> {
