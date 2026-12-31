@@ -159,6 +159,7 @@ const storedToDos = async (title) => {
 test("a committed Add with no reply keeps its words and one task across notes", async () => {
   const task = "Check kiln hinges", words = task + " tomorrow 3 pm", other = "Bring gloves — 作業用"
   const note = saved()
+  await me.reopen()
   await me.go("Notes")
   await button(/^Workshop notes/).click()
   await startToDo()
@@ -206,6 +207,8 @@ test("a committed Add with no reply keeps its words and one task across notes", 
 
 test("reloading before a committed Add reply never resends it or guesses the outcome", async () => {
   const task = "Clean the test shelf"
+  await me.reopen()
+  await me.go("Notes")
   await button(/^Workshop notes/).click()
   await startToDo()
   const held = holdCreateReply(task)
