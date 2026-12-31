@@ -154,6 +154,7 @@ it("loads a saved hosted receipt beyond the newest 50 runs with its own Earlier 
   expect(recent).toHaveLength(50)
   expect(recent).not.toContain(runs[0])
 
+  await settle()
   await h.connect()
   h.source.open(id)
   const replies = () => h.source.entries(id)?.filter((entry) => entry.kind === "say")
@@ -267,6 +268,7 @@ it("evicts loaded hosted receipts for confirmed run and chat deletions, not unre
     delayed = reply
     return true
   })
+  await settle()
   await h.connect()
   h.source.open(a.thread)
   h.source.open(b.thread)
