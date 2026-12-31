@@ -42,7 +42,7 @@ export class CallSummaries {
   delivered(call: PhoneCall): boolean {
     const now = Date.now();
     this.prune(now);
-    return !Number.isSafeInteger(call.at) || call.at > now || deadline(call) <= now || !!this.sql.exec("SELECT 1 FROM call_summaries WHERE id = ? AND expires > ?", call.id, now).toArray().length;
+    return !Number.isSafeInteger(call.at) || call.at > now || !!this.sql.exec("SELECT 1 FROM call_summaries WHERE id = ? AND expires > ?", call.id, now).toArray().length;
   }
 
   claim(call: PhoneCall): boolean {
@@ -71,12 +71,14 @@ export async function phoneShow(host: CallHost, frames: Record<string, unknown>[
 /** A call for his thread. `lines` comes with a finished one: its write-up joins the chat, and Remy knows it from then on. */
 export async function phoneCall(host: CallHost, callRecord: () => CallRecord | undefined, didCall: DidCall, call: PhoneCall, lines?: PhoneSaid[]): Promise<void> {
   if (host.wiped || (lines && host.callSummaries.delivered(call))) return;
+  const expired = !!lines && deadline(call) <= Date.now();
   if (host.hasCore()) {
     host.core();
-    callRecord()?.moved(call, lines);
-  }
+    const moved = callRecord()?.moved(call, lines, expired);
+    if (expired && !moved) return;
+  } else if (expired) return;
   if (call.kind !== "you" && (lines || (call.state === "cancelled" && call.summary))) didCall(lines ? rows.called(call) : rows.notCalled(call.id, call.who), call.id);
-  if (!lines || !call.summary || (call.kind === "you" && !call.answered_at)) return;
+  if (expired || !lines || !call.summary || (call.kind === "you" && !call.answered_at)) return;
   const minutes = Math.max(1, Math.round((call.seconds ?? 0) / 60));
   const title = call.kind === "you" ? `Phone call, ${minutes} min` : `Called ${call.who}${call.answered_at ? `, ${minutes} min` : ""}`;
   const text = [`${title}. ${call.summary}`, ...(call.follow_ups ?? []).map((item) => `• ${item}`)].join("\n");

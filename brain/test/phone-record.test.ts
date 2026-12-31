@@ -391,7 +391,54 @@ test("a call the line's own word never came for is still in the thread that aske
   assert.equal(placed.length, 0);
 });
 
-for (const failure of ["history write", "acknowledgment"]) test(`the line retries a lost ${failure} without another dial, result or chat summary`, async (t) => {
+test("a late reply to the proposal cannot acknowledge its missed cancellation", async (t) => {
+  const { it, line, called, placed, runs, miss } = phone(t);
+  await it.open();
+  it.home.core();
+  const deliver = it.home.phoneCall.bind(it.home);
+  const held = Promise.withResolvers<void>();
+  it.home.phoneCall = async (call: { state: string }) => {
+    await deliver(call);
+    if (call.state === "asking") await held.promise;
+  };
+  const { thread } = await called();
+  miss(true);
+  await line.stopCalls();
+  await it.until(() => line.store.untold(Date.now()).length === 1);
+  held.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(line.store.untold(Date.now()).map((row) => row.state), ["cancelled"]);
+  miss(false);
+  await line.tick();
+  assert.equal(runs(thread.id)[0].state, "stopped");
+  assert.equal(line.store.untold(Date.now()).length, 0);
+  assert.equal(placed.length, 0);
+});
+
+test("a late first result closes active work without reviving Chat or a deleted thread", async (t) => {
+  const { it, line, called, placed, runs, talk, hook } = phone(t);
+  await it.open();
+  it.home.core();
+  const { call, thread } = await called();
+  await it.change({ op: "request.answer", request: open(it)[0].id, yes: true });
+  await it.until(() => placed.length === 1 && runs(thread.id)[0].state === "running");
+  talk(call.id);
+  line.store.save({ ...line.store.get(call.id)!, at: Date.now() - 24 * 60 * 60_000 - 1 });
+  await hook("status", call.id, { CallStatus: "completed", CallDuration: "60" });
+  assert.equal(runs(thread.id)[0].state, "done");
+  assert.equal(it.list("result").length, 1);
+  assert.equal(it.home.record.page().items[0].id, `call:${call.id}`);
+  const late = line.look(call.id)!;
+  assert.equal((await line.message({ type: "phone.call.delete", id: "d", call: call.id })).type, "phone");
+  await it.home.phoneCall(late.call, late.lines);
+  assert.equal(it.list("thread").some(({ id }) => id === thread.id), false);
+  assert.equal(it.home.transcript.page().turns.length, 0);
+  assert.equal((await it.home.history()).length, 0);
+  assert.deepEqual(it.home.homeCtx.storage.sql.exec("SELECT * FROM call_summaries").toArray(), []);
+  assert.equal(placed.length, 1);
+});
+
+for (const failure of ["history write", "timestamp write", "acknowledgment"]) test(`the line retries a lost ${failure} without another dial, result or chat summary`, async (t) => {
   const { it, line, called, hook, talk, placed, runs, restart } = phone(t);
   const ws = await it.open();
   it.home.core();
@@ -402,11 +449,16 @@ for (const failure of ["history write", "acknowledgment"]) test(`the line retrie
   const turns = () => it.home.transcript.page().turns;
   const frames = () => ws.sent.filter((frame) => frame.type === "turn");
   let interrupted = false;
-  if (failure === "history write") {
-    const kv = it.home.homeCtx.storage.kv, put = kv.put;
+  const { sql, kv } = it.home.homeCtx.storage;
+  if (failure !== "acknowledgment") {
+    sql.exec("CREATE TABLE test_history (key TEXT PRIMARY KEY, value TEXT)");
+    const put = kv.put;
     kv.put = (key: string, value: unknown) => {
-      if (key !== "history") return put(key, value);
-      interrupted = turns().length === 1;
+      if (key !== "history" && key !== "historyAt") return put(key, value);
+      sql.exec("INSERT OR REPLACE INTO test_history VALUES (?, ?)", key, JSON.stringify(value));
+      if (key !== (failure === "history write" ? "history" : "historyAt")) return;
+      const saved = sql.exec("SELECT value FROM test_history WHERE key = 'history'").toArray();
+      interrupted = turns().length === 1 && JSON.parse(saved[0].value).length === 1;
       throw new Error("history unavailable");
     };
   } else {
@@ -421,7 +473,11 @@ for (const failure of ["history write", "acknowledgment"]) test(`the line retrie
   }
   await hook("status", call.id, { CallStatus: "completed", CallDuration: "60" });
   assert.ok(interrupted);
-  const committed = failure === "history write" ? 0 : 1;
+  const committed = failure === "acknowledgment" ? 1 : 0;
+  if (!committed) {
+    assert.deepEqual(sql.exec("SELECT * FROM test_history").toArray(), []);
+    assert.deepEqual(sql.exec("SELECT * FROM call_summaries").toArray(), []);
+  }
   assert.deepEqual([turns().length, (await it.home.history()).length, frames().length], [committed, committed, committed]);
   assert.equal(it.list("result").length, 1);
   assert.equal(line.store.untold(Date.now()).length, 1);

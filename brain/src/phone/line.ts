@@ -604,12 +604,13 @@ export class Line extends CallSessions {
 
   /** Tells his home how a call stands. False when it couldn't, and then `tick` does it again. */
   private async record(row: Row, lines?: Said[]): Promise<boolean> {
-    const heard = await this.deps.home.call(shownCall(row), lines).then(() => true, (error) => {
+    const call = shownCall(row);
+    const heard = await this.deps.home.call(call, lines).then(() => true, (error) => {
       this.log("phone_record_failed", { error: error instanceof Error ? error.name : "error" });
       return false;
     });
     const current = this.store.get(row.id), untold = !heard || undefined;
-    if (current && (lines || !current.inner.told) && current.inner.untold !== untold) {
+    if (current?.state === call.state && (lines || !current.inner.told) && current.inner.untold !== untold) {
       this.update(row.id, (now) => { now.inner.untold = untold; }, true);
     }
     if (!heard) this.deps.alarm(this.now() + CHECK_MS);
