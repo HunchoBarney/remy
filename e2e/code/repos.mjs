@@ -50,7 +50,7 @@ const storage = {
   "src/util/time.ts": "export const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);\n",
 };
 const checks = {
-  "test/note.test.ts": 'import { expect, test } from "vitest";\nimport { parseNote } from "../src/model/note.js";\n\ntest("a note keeps its text", () => {\n  expect(parseNote({ text: " milk " }).text).toBe("milk");\n});\n\ntest("an empty note is refused", () => {\n  expect(() => parseNote({ text: "" })).toThrow();\n});\n',
+  "test/note.test.ts": 'import assert from "node:assert/strict";\nimport { test } from "vitest";\nimport { parseNote } from "../src/model/note.ts";\n\ntest("a note keeps its text", () => {\n  assert.equal(parseNote({ text: " milk " }).text, "milk");\n});\n\ntest("an empty note is refused", () => {\n  assert.throws(() => parseNote({ text: "" }));\n});\n',
   "test/store.test.ts": 'import { expect, test } from "vitest";\nimport { MemoryStore } from "../src/store/memory.js";\n\ntest("a store starts empty", async () => {\n  expect(await new MemoryStore().all()).toEqual([]);\n});\n',
   "test/config.test.ts": 'import { expect, test } from "vitest";\nimport { loadConfig } from "../src/config.js";\n\ntest("the port has a default", () => {\n  expect(loadConfig({}).port).toBe(4000);\n});\n',
   "test/helpers/server.ts": 'import { createServer } from "node:http";\nimport { route } from "../../src/router.js";\n\nexport const testServer = () => createServer(route).listen(0);\n',

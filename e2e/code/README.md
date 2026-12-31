@@ -53,6 +53,8 @@ It always lists the folder, reads a file (one the prompt names, if any) and answ
 | delegate | tries to start a helper agent with T3's own tools |
 | add, change, edit, fix, create, write, update... | really edits the named file (Edit mode only) |
 
+The empty-port request makes a real fixture edit; the Create journey runs the config from that task's worktree and rejects the original and a comment-only edit. For the harness's affected-tests journey, the installed Vitest stand-in runs the selected note fixture tests with Node and reports their real exit status. It refuses other commands rather than reporting that they passed.
+
 Every frame goes to `paths.codexLog`, one JSON object per line.
 
 ## Test

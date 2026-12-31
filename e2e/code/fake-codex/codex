@@ -300,8 +300,15 @@ const change = async (turn, prompt, files) => {
     return wanted;
   }
   const target = known ?? files.find((file) => /^src\/.*\.[jt]s$/.test(file)) ?? files.find((file) => file === "README.md") ?? "NOTES.md";
-  const before = readIn(turn.thread.cwd, target) ?? "";
+  let before = readIn(turn.thread.cwd, target) ?? "";
   const line = /\.(?:[cm]?[jt]sx?|swift|go|rs|java|c|css)$/.test(target) ? "// " + summary : /\.(?:py|sh|ya?ml|toml)$/.test(target) ? "# " + summary : summary;
+  if (target === "src/config.ts" && /\bempty port is refused\b/i.test(prompt)) {
+    const fixed = before.replace(/=> \(\{\n([^]*?)\n\}\);\n$/, (_match, fields) =>
+      '=> {\n  if (env.PORT?.trim() === "") throw new Error("PORT must not be empty");\n  return {\n' +
+      fields.replace(/^  /gm, "    ") + "\n  };\n};\n");
+    if (fixed === before) throw new Error("The rig's config fixture has changed");
+    before = fixed;
+  }
   await editFile(turn, target, before + (before === "" || before.endsWith("\n") ? "" : "\n") + line + "\n");
   return target;
 };
@@ -320,10 +327,14 @@ const installPackages = async (turn) => {
   mkdirSync(join(modules, ".bin"), { recursive: true });
   for (const [name, commands] of Object.entries(bins)) {
     mkdirSync(join(modules, name, "bin"), { recursive: true });
-    writeFileSync(join(modules, name, "package.json"), JSON.stringify({ name, version: "1.0.0", bin: Object.fromEntries(commands.map((bin) => [bin, "bin/" + bin])) }, null, 2) + "\n");
+    const runner = name === "vitest" ? { type: "module", exports: "./index.mjs" } : {};
+    writeFileSync(join(modules, name, "package.json"), JSON.stringify({ name, version: "1.0.0", bin: Object.fromEntries(commands.map((bin) => [bin, "bin/" + bin])), ...runner }, null, 2) + "\n");
+    if (name === "vitest") writeFileSync(join(modules, name, "index.mjs"), 'export { test } from "node:test";\n');
     for (const bin of commands) {
       const file = join(modules, name, "bin", bin);
-      writeFileSync(file, "#!/usr/bin/env node\nconsole.log('" + bin + " (stand-in) ' + process.argv.slice(2).join(' '));\n" + (bin === "vitest" ? "console.log('      Tests  3 passed (3)');\n" : ""));
+      writeFileSync(file, bin === "vitest"
+        ? readFileSync(new URL("./vitest.mjs", import.meta.url), "utf8")
+        : "#!/usr/bin/env node\nconsole.log('" + bin + " (stand-in) ' + process.argv.slice(2).join(' '));\n");
       chmodSync(file, 0o755);
       if (!existsSync(join(modules, ".bin", bin))) symlinkSync("../" + name + "/bin/" + bin, join(modules, ".bin", bin));
     }

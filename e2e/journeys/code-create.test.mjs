@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { stripTypeScriptTypes } from "node:module"
+import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
@@ -37,8 +40,16 @@ const start = async (words) => {
 const onThisMac = async () => { await me.go("Create"); await me.page.getByRole("button", { name: "On this Mac" }).click() }
 const listed = (words) => me.page.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: new RegExp("^" + words) })
 const task = () => me.page.getByRole("region", { name: "Coding task" })
-/** What changed in the tasks' own folders. */
-const changed = () => git(rig.panel.folder, "worktree", "list", "--porcelain").match(/^worktree .*/gm).slice(1).map((line) => git(line.slice(9), "diff")).join("\n")
+const worktrees = () => git(rig.panel.folder, "worktree", "list", "--porcelain").match(/^worktree .*/gm).map((line) => line.slice(9))
+const configSource = (folder) => readFileSync(join(folder, "src/config.ts"), "utf8")
+const load = async (source) => (await import("data:text/javascript," + encodeURIComponent(stripTypeScriptTypes(source)))).loadConfig
+const checkPort = (loadConfig) => {
+  assert.equal(loadConfig({}).port, 4000)
+  assert.equal(loadConfig({ PORT: "8080" }).port, 8080)
+  assert.equal(loadConfig({ PORT: "0" }).port, 0)
+  assert.throws(() => loadConfig({ PORT: "" }), /PORT must not be empty/, "an empty port was accepted")
+  assert.throws(() => loadConfig({ PORT: " \t" }), /PORT must not be empty/, "a blank port was accepted")
+}
 const goOffline = async () => { rig.mac.setOnline(false); await until("the Mac being offline", () => !rig.mac.features) }
 const goOnline = async () => { rig.mac.setOnline(true); await until("the Mac being online", () => rig.mac.features) }
 const codexStopped = () => until("Codex being stopped", () => { const turns = rig.mac.code.codexFrames().filter(({ direction, frame }) => direction === "out" && frame.method === "turn/completed"); return turns.at(-1)?.frame.params.turn.status === "interrupted" })
@@ -61,13 +72,28 @@ test("he opens a project on this Mac, and Create can use it", async () => {
 test("a task for an issue, begun in Create, changes files on this Mac and says there where it came from", async () => {
   const words = "Fix src/config.ts so an empty port is refused"
   const before_ = [git(rig.panel.folder, "status", "--short"), git(rig.panel.folder, "rev-parse", "HEAD")]
+  const original = configSource(rig.panel.folder)
+  const existing = worktrees()
   const project = (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.name === "notes-api").object.id
   const { made: issue } = await change({ op: "issue.create", issue: { title: "Empty port", project } })
   const mac = (await get({ op: "open" })).changes.find(({ kind, object }) => kind === "runner" && object.id !== "brain").object
   const { made } = await change({ op: "thread.create", issue, runner: mac.id, text: words })
   const done = await ended(made, "done")
   assert.match(done.said.join("\n"), /I changed `src\/config\.ts`[^]*is a small HTTP service that stores short notes/)
-  assert.match(changed(), /^\+\/\/ .*NOTES-1: Empty port/m)
+  const created = worktrees().filter((folder) => !existing.includes(folder))
+  assert.equal(created.length, 1, "the task should have its own checkout")
+  const [folder] = created
+  const diff = git(folder, "diff", "--", "src/config.ts")
+  const issueComment = diff.match(/^\+\/\/ .*NOTES-1: Empty port.*$/m)?.[0]
+  assert.ok(issueComment, "the issue context should reach the task's edit")
+  for (const [label, source] of [["original", original], ["comment only", original + issueComment.slice(1) + "\n"]]) {
+    const loadConfig = await load(source)
+    assert.throws(() => checkPort(loadConfig), {
+      code: "ERR_ASSERTION", message: "Missing expected exception: an empty port was accepted",
+    }, label)
+  }
+  checkPort(await load(configSource(folder)))
+  assert.equal(configSource(rig.panel.folder), original)
   assert.deepEqual([git(rig.panel.folder, "status", "--short"), git(rig.panel.folder, "rev-parse", "HEAD")], before_, "his own folder changed")
   await onThisMac()
   await listed("Empty port").click()

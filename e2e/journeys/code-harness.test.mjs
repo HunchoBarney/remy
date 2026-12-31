@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { after, before, beforeEach, describe, test } from "node:test"
 import { makeRepo } from "../code/index.mjs"
@@ -360,15 +360,38 @@ describe("Code with the harness: day to day", () => {
   })
 
   test("he saves a test command, and only what changed is tested", async () => {
-    await c.ask("Run npm install, then fix src/router.ts")
+    const worktrees = () => git(c.rig.panel.folder, "worktree", "list", "--porcelain").match(/^worktree .*/gm)
+    const existing = worktrees()
+    await c.ask("Run npm install, then edit src/model/note.ts")
+    const created = worktrees().filter((line) => !existing.includes(line))
+    assert.equal(created.length, 1)
+    const folder = created[0].slice(9)
+    assert.equal(git(folder, "diff", "--name-only"), "src/model/note.ts")
+    const source = join(folder, "src/model/note.ts")
+    const working = readFileSync(source, "utf8")
+    const broken = working.replace("text: text.trim()", "text")
+    assert.notEqual(broken, working)
     await c.show("Tests")
     await c.pane().getByRole("button", { name: "Set up tests" }).click()
     const dialog = c.me.page.getByRole("dialog")
     await dialog.getByLabel("Install").fill("")
     await dialog.getByLabel("Test").fill("npm test")
     await dialog.getByRole("button", { name: "Save commands" }).click()
-    await c.pane().getByRole("button", { name: "Test what changed" }).click()
-    await c.until("The result", async () => /Tests passed.*What changed.*Only the tests that import the file this task changed\./.test(await c.pane().innerText()))
+    const run = c.pane().getByRole("button", { name: "Test what changed" })
+    const output = c.pane().getByLabel("Test output")
+    try {
+      writeFileSync(source, broken)
+      await run.click()
+      await c.until("the affected test failing", async () =>
+        /Tests failed.*What changed/.test(await c.pane().innerText()) &&
+        /not ok \d+ - a note keeps its text/.test(await output.innerText()))
+    } finally {
+      writeFileSync(source, working)
+    }
+    await run.click()
+    await c.until("the affected tests passing", async () =>
+      /Tests passed.*What changed.*Only the tests that import the file this task changed\./.test(await c.pane().innerText()) &&
+      /^# pass 2$/m.test(await output.innerText()))
     await c.me.shot("harness-tests")
   })
 
