@@ -1,4 +1,5 @@
 import { type AppAction, appRead, ComposioApps, question } from "../apps.ts";
+import { senderFetch } from "../agent-mail-sender.ts";
 import { Refusal } from "../calendar.ts";
 import { type Feed, mailMessage } from "../feed.ts";
 import { sha256 } from "../homes.ts";
@@ -24,11 +25,13 @@ interface AppHost extends Pick<MailServices,
  * The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window.
  * Its calls are metered unless `metered` is false, which only a disconnect uses, so a capped home can still revoke an app.
  */
-export async function apps(host: AppHost, home: string | undefined, metered = true, canDispatch?: (read?: boolean) => boolean, send?: SendApproval): Promise<ComposioApps | undefined> {
+export async function apps(host: AppHost, home: string | undefined, metered = true, canDispatch?: (read?: boolean) => boolean, send?: SendApproval, verifyDispatch?: (signal?: AbortSignal) => Promise<boolean>): Promise<ComposioApps | undefined> {
   if (!host.homeEnv.COMPOSIO_API_KEY || !home) return undefined;
   let key = await host.homeCtx.storage.get<string>("appsKey");
   if (!key) await host.homeCtx.storage.put("appsKey", (key = crypto.randomUUID()));
   const callback = host.homeEnv.BRAIN_URL ? `${host.homeEnv.BRAIN_URL}/v1/apps/connected?home=${encodeURIComponent(home)}&key=${key}` : undefined;
+  const request = metered ? host.metered("composio", home, canDispatch, false, undefined, send) : undefined;
+  const scoped = request && verifyDispatch ? senderFetch(host.metered("composio", home, canDispatch, false, verifyDispatch), request) : request;
   const apps = new ComposioApps(host.homeEnv.COMPOSIO_API_KEY, home, {
     get: () => host.homeCtx.storage.get<string>("composioSessionAll"),
     put: (id) => (id ? host.homeCtx.storage.put("composioSessionAll", id) : host.homeCtx.storage.delete("composioSessionAll").then(() => {})),
@@ -41,7 +44,7 @@ export async function apps(host: AppHost, home: string | undefined, metered = tr
     working: (accounts) => host.recorded((record) => record.connected(accounts)),
     removed: ({ app, id }) => host.recorded((record) => record.forgetAccount(app, id)),
     drafted: (action, data) => draftedInChat(host.feed, action, data),
-  }, metered ? host.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
+  }, scoped, callback);
   const github = host.gitHub(home);
   return github ? withGitHub(apps, github, gitHubGuard(canDispatch, send)) : apps;
 }

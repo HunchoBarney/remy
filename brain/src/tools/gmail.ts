@@ -5,6 +5,7 @@ import { Refusal } from "../calendar.ts";
 import type { RequestMail } from "../core-contract.ts";
 import type { MailCompose, MailMessage } from "../mail-contract.ts";
 import { type MailDesk, mailFailure } from "../mail-desk.ts";
+import { confirmedSender, REVIEW_SENDER } from "../agent-mail-sender.ts";
 import { addresses, draftRecipients, gmailId, htmlText, mailPage, mailSender, mailWords } from "../mail-read.ts";
 import { composeOf, MissingDraftReceipt } from "../mail-send.ts";
 import { mailWritten } from "../mail-source.ts";
@@ -50,11 +51,19 @@ export async function sendApproved(desk: MailDesk, grants: "all" | MailGrant[], 
     return { ok: false, text: `Failed: ${mailFailure(error)}` };
   }
   if (signal?.aborted) return { ok: false, text: "Not done: he stopped it before the email went." };
-  const out = await desk.outbox.sendNow(mail);
+  let out;
+  if (mail.thread) out = await desk.outbox.sendNow(mail);
+  else {
+    const { primary, from } = given;
+    if (!mail.signed || typeof primary !== "string" || !primary || typeof from !== "string" || !from) {
+      return { ok: false, text: `Failed: ${REVIEW_SENDER}`, unsent: REVIEW_SENDER };
+    }
+    out = await desk.senders.send(desk.outbox, mail, primary, from, signal);
+  }
   if (out?.state === "sent") return { ok: true, text: `Sent to ${out.to.join(", ")}.` };
   if (out?.state !== "failed") return { ok: false, unsure: true, text: "Gmail didn't say whether it sent." };
   desk.outbox.clear(mail.key);
-  return { ok: false, text: `Failed: ${out.error}`, ...(mail.thread ? { unsent: out.error } : {}) };
+  return { ok: false, text: `Failed: ${out.error}`, ...(mail.thread || out.error === REVIEW_SENDER ? { unsent: out.error } : {}) };
 }
 
 /** What his card says of the conversation an email to `people` answers. A name stands beside its address, so one that looks like an address is left out. */
@@ -204,10 +213,11 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
   const full = () => new Refusal(`That's ${DRAFTS_MAX} drafts already. Stop and tell him.`);
   const question = async ({ box, mail, its }: Awaited<ReturnType<typeof written>>, draft: boolean): Promise<MailAsk> => {
     if (mail.text.length > ASK_CHARS) throw new Refusal(draft ? "That draft is too long for him to check." : "That's too long for him to check. Leave a draft instead.");
-    const { address, primary, signature } = await mailSender(box.read, signal, draft);
+    const { address, primary, signature } = draft || mail.thread ? await mailSender(box.read, signal, draft) : await confirmedSender(box.read, signal);
     if (!address || (draft && !primary)) throw new Refusal("Gmail didn't say which address that mailbox is.");
     signal?.throwIfAborted();
     const text = !draft && signature ? `${mail.text.trimEnd()}\n\n${signature}` : mail.text;
+    if (!draft && !mail.thread && text.length > ASK_CHARS) throw new Refusal("That's too long for him to check. Leave a draft instead.");
     const who = mail.to.length > 2 ? `${mail.to[0]} and ${mail.to.length - 1} others` : mail.to.join(" and ");
     const details = [...(primary && primary !== address ? [{ label: "Mailbox", value: primary }] : []), { label: "From", value: address }, { label: "To", value: mail.to.join(", ") }, ...(mail.cc ? [{ label: "Cc", value: mail.cc.join(", ") }] : []), { label: "Subject", value: mail.subject || "(none)" }, { label: "Message", value: text }];
     const about = mail.thread && its ? answersMail(box.key, mail.thread, its, [...mail.to, ...(mail.cc ?? [])]) : {};
@@ -218,7 +228,7 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
     return {
       title: `${mail.thread ? "Reply" : "Send an email"} to ${who}`, yes: "Send", details,
       mail: { edit: "Message", ...about }, words: "text",
-      action: { tool: MAIL_SEND, arguments: { ...mail, ...(mail.thread && its ? { seen: its.seen } : {}), text, signed: true } },
+      action: { tool: MAIL_SEND, arguments: { ...mail, ...(mail.thread && its ? { seen: its.seen } : { primary, from: address }), text, signed: true } },
     };
   };
 

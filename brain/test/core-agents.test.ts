@@ -1104,11 +1104,41 @@ test("words he sends for an email that no longer waits go nowhere", async (t) =>
   assert.deepEqual(sends(it), []);
 });
 
+const workSender = (tool: string, other: unknown) => tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" }
+  : tool === "GMAIL_LIST_SEND_AS" ? { sendAs: [{ sendAsEmail: "me@work.com", isDefault: true }] } : other;
+
+test("a new agent email rechecks From after restart and before each connector dispatch", async (t) => {
+  let address = "original@example.test";
+  const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("Checked.") : ask.all.includes("He has been asked") ? say("Waiting.")
+    : use("gmail", { action: "send", to: "alex@example.test", subject: "Plan", body: "Hello" }), { MAIL_VIEW: "on" });
+  it.onApp((tool) => {
+    if (tool === "GMAIL_SEND_EMAIL") {
+      address = "different@example.test";
+      return Promise.resolve(Response.json({}, { status: 404 }));
+    }
+    return answered(tool === "GMAIL_LIST_SEND_AS" ? { sendAs: [{ sendAsEmail: address, isDefault: true }] } : workSender(tool, {}));
+  });
+  await it.open();
+  const key = await connectionKey("gmail", "ca_work");
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Mailer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key, access: "write" }] } })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Email Alex" })).made;
+  const [request] = await it.asked();
+  assert.deepEqual(request.details.find((part) => part.label === "From"), { label: "From", value: address });
+  await it.until(() => it.said(thread).length === 1);
+  it.restart();
+  await it.open();
+  await it.change({ op: "request.answer", request: request.id, yes: true, text: "Updated" });
+  await it.ended(thread);
+  assert.deepEqual(sends(it).map(({ args, account }: any) => [args.body, account]), [["Updated", "ca_work"]]);
+  assert.match(it.object("request", request.id).unsent ?? "", /review the email again/);
+  assert.equal(press(it, { request: request.id, yes: true }).code, "conflict");
+});
+
 test("an email an agent sent after his yes, or left as a draft, is recorded as the agent's, even when the answer comes after a restart", async (t) => {
   const work = await connectionKey("gmail", "ca_work");
   const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("Sent.") : ask.all.includes("He has been asked") ? say("Waiting.")
     : [use("gmail", { action: "draft", to: "bo@b.c", subject: "Plan", body: "marzipan" }), use("gmail", { action: "send", to: "ana@b.c", subject: "Friday", body: "marzipan" })], { MAIL_VIEW: "on" });
-  it.onApp((tool) => Promise.resolve(Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" } : { id: "18b", threadId: "18t" }, successful: true } })));
+  it.onApp((tool) => Promise.resolve(Response.json({ result_type: "completed", data: { data: workSender(tool, { id: "18b", threadId: "18t" }), successful: true } })));
   const record = async () => {
     const ws = await it.open();
     await it.home.webSocketMessage(ws, JSON.stringify({ type: "did.get", id: "did" }));
@@ -1137,7 +1167,7 @@ test("an agent's email Gmail refused, or never answered for, says so under the a
   for (const [status, text, state] of [[400, "Couldn't send an email to ana@b.c", "failed"], [504, "Tried to send an email to ana@b.c, but couldn't confirm it", "unconfirmed"]] as const) {
     const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("OK.") : ask.all.includes("He has been asked") ? say("Waiting.") : use("gmail", { action: "send", to: "ana@b.c", subject: "Friday", body: "marzipan" }), { MAIL_VIEW: "on" });
     it.onApp((tool) => Promise.resolve(tool === "GMAIL_SEND_EMAIL" ? Response.json({ error: { message: "marzipan" } }, { status })
-      : Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" } : {}, successful: true } })));
+      : Response.json({ result_type: "completed", data: { data: workSender(tool, {}), successful: true } })));
     const ws = await it.open();
     const agent = (await it.change({ op: "agent.create", agent: { name: "Mailer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key: await connectionKey("gmail", "ca_work"), access: "write" }] } })).made;
     const thread = (await it.change({ op: "thread.create", agent, text: "Email Ana marzipan" })).made;
@@ -1154,7 +1184,7 @@ test("an agent's email Gmail refused, or never answered for, says so under the a
 
 /** Every way he is asked before something is done: the card is put up, `account` can be removed while it waits, and his yes comes after. */
 const APPROVALS: Record<string, { account: [string, string]; shows?: RegExp; ask(t: Parameters<typeof lab>[0]): Promise<{ it: ReturnType<typeof lab>; ws: any; yes(): Promise<unknown> }> }> = (() => {
-  const answered = (tool: string, data: unknown) => Promise.resolve(Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" } : data, successful: true } }));
+  const answered = (tool: string, data: unknown) => Promise.resolve(Response.json({ result_type: "completed", data: { data: workSender(tool, data), successful: true } }));
   const byAgent = (call: Item, setup: { tools: string[]; connections: object[] }) => async (t: Parameters<typeof lab>[0]) => {
     const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("Done.") : ask.all.includes("He has been asked") ? say("Waiting.") : call, { MAIL_VIEW: "on" });
     it.onApp((tool) => answered(tool, tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { messages: [{ messageId: "18a", threadId: "18t" }] } : { id: "18b", threadId: "18t" }));
@@ -1252,7 +1282,7 @@ test("an agent's email that was refused and then sent as it was is one row, and 
     const it = lab(t, (ask) => /He said yes/.test(last(ask.input)) || ask.all.includes("He has been asked") ? say("OK.") : next.shift()!, { MAIL_VIEW: "on" });
     let refuse = true;
     it.onApp((tool) => Promise.resolve(tool === "GMAIL_SEND_EMAIL" && refuse ? Response.json({ error: { message: "no" } }, { status: 400 })
-      : Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" } : { id: "18b", threadId: "18t" }, successful: true } })));
+      : Response.json({ result_type: "completed", data: { data: workSender(tool, { id: "18b", threadId: "18t" }), successful: true } })));
     await it.open();
     const agent = (await it.change({ op: "agent.create", agent: { name: "Mailer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key: work, access: "write" }] } })).made;
     const rows = () => it.home.record.page().items.filter((row: any) => row.app === "gmail").map((row: any) => [row.about, row.state]).sort();

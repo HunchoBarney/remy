@@ -178,8 +178,8 @@ export abstract class ConnectedHome extends DurableObject<Env> implements MailSe
   }
 
 
-  apps(home: string | undefined, metered = true, canDispatch?: (read?: boolean) => boolean, send?: SendApproval): Promise<ComposioApps | undefined> {
-    return appOps.apps(this, home, metered, canDispatch, send);
+  apps(home: string | undefined, metered = true, canDispatch?: (read?: boolean) => boolean, send?: SendApproval, verifyDispatch?: (signal?: AbortSignal) => Promise<boolean>): Promise<ComposioApps | undefined> {
+    return appOps.apps(this, home, metered, canDispatch, send, verifyDispatch);
   }
 
   /** The owner's GitHub App (src/github.ts), or undefined while its switch is off, so GitHub stays with Composio. */

@@ -9,6 +9,7 @@ import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { editLabel } from "./mail-labels.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
+import { AgentSenders, type Mailboxes } from "./agent-mail-sender.ts";
 import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, editingDraft, gmailId, inFlightDraft, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, sameDraft, sameReplyDraft, sentEvidence, sentWords, type Sorter, threadId, threadMessages, type UnsentDraft, unseenIn, unsentDraft, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, DraftSaves, fileOf, replyHistory, reviewSource, saveDraft, sentCopy, StandaloneSaves } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
@@ -48,15 +49,9 @@ export type MailRead = Extract<MailRequest, { type: (typeof MAIL_READS)[number] 
 export const mailLooks = (message: { type: string; check?: unknown }) => isMailRead(message) || (message.type === "mail.outbox" && message.check === undefined) || ["mail.outbox.item", "mail.help"].includes(message.type);
 const isMailRead = (message: { type: string }): message is MailRead => (MAIL_READS as readonly string[]).includes(message.type);
 
-interface Mailboxes {
-  activeAccount?(route: AccountRoute, signal: AbortSignal, verifyOwner: boolean): Promise<boolean>;
-  gmailLabelFields?(tool: string, signal: AbortSignal): Promise<string[]>;
-  activeAccounts(signal?: AbortSignal): Promise<AccountRoute[]>;
-  execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: AccountRoute): Promise<unknown>;
-  upload(tool: string, file: { app: string; name: string; mime: string; md5: string }): Promise<{ key: string; url: string; headers?: Record<string, string> }>;
-}
 export interface MailHost {
   apps(canDispatch?: () => boolean): Promise<Mailboxes | undefined>;
+  sendingAs?(canDispatch: () => boolean, verifyDispatch: (signal?: AbortSignal) => Promise<boolean>): Promise<Mailboxes | undefined>;
   storage: { get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<unknown> };
   sql: Sql;
   /** Shows every open Home what's in the outbox. */
@@ -125,6 +120,7 @@ export class MailDesk {
   private readonly standalone = new StandaloneSaves((mail, draft) => this.free(mail, draft));
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */
   private readonly retired = new Set<string>();
+  readonly senders = new AgentSenders();
   private readonly accepted = new WeakMap<MailCompose, { revision: number; id: string }>();
   /** Whom he has written to lately and when, by mailbox. Never stored. */
   private readonly sent = new Map<string, { at: number; read: Promise<MailSent | undefined> }>();
@@ -267,7 +263,7 @@ export class MailDesk {
   /** One write to a mailbox, never tried again here: whoever asked decides what an unclear answer means. */
   private writer(route: Route, agent = false, received?: (made: NonNullable<ReturnType<typeof draftMade>>) => void, before?: () => void, composing?: MailCompose, permit?: ReplyPermit): MailRun {
     return async (tool, args) => {
-      const apps = await this.host.apps(permit?.canDispatch);
+      const apps = tool === "GMAIL_SEND_EMAIL" && composing?.signed ? await this.senders.apps(this.host, route, composing, before) : await this.host.apps(permit?.canDispatch);
       if (!apps) throw new Refusal("Cloud apps aren't available");
       const update = composing && tool === "GMAIL_UPDATE_DRAFT" && typeof args.draft_id === "string" ? args.draft_id : undefined;
       const read = this.reader(route);
