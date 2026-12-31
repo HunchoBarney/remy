@@ -29,7 +29,11 @@ build: vendor
 
 # The Home window's React app (Home/), built to Home/dist for the app to bundle.
 home:
+ifdef RELEASE_COMMIT
+	cd Home && npm ci --no-audit --no-fund && npm run build
+else
 	cd Home && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run build
+endif
 
 # Code's helper (CodeServer/README.md): the vendored T3 Code server as one Node
 # executable, Remy's adapter beside it and its runtime node_modules. Cached on

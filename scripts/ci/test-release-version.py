@@ -125,6 +125,61 @@ class ReleaseVersionTests(unittest.TestCase):
         self.run_guard("release", "mac", error="mac-v0.1.4 already exists")
 
 
+    def test_mac_release_builds_home_from_the_current_lock(self):
+        shutil.copyfile(SCRIPT.parents[2] / "nodes/mac/Makefile", self.mac / "Makefile")
+        recipes = {}
+        for target in ("release", "home"):
+            plan = subprocess.run(
+                ["make", "-n", target, "RELEASE_COMMIT=", "VERSION=0.1.3", "BUILD=7"],
+                cwd=self.mac, capture_output=True, encoding="utf-8", check=True,
+            )
+            (recipe,) = [line for line in plan.stdout.splitlines() if line.startswith("cd Home && ")]
+            recipes[target] = recipe
+
+        fake_npm = """
+npm() {
+    case "$*" in
+        "ci --no-audit --no-fund")
+            echo ci
+            [ "$FAIL_INSTALL" = 0 ] || return 9
+            mkdir -p node_modules && cp package-lock.json node_modules/fixture
+            ;;
+        "run build")
+            echo build
+            mkdir -p dist && cp node_modules/fixture dist/asset
+            ;;
+        *) return 99 ;;
+    esac
+}
+"""
+        for target, installed, fail_install, calls, asset in (
+            ("release", "A", False, ["ci", "build"], "B"),
+            ("release", "B", False, ["ci", "build"], "B"),
+            ("release", None, False, ["ci", "build"], "B"),
+            ("release", "A", True, ["ci"], None),
+            ("home", "A", False, ["build"], "A"),
+            ("home", None, False, ["ci", "build"], "B"),
+        ):
+            with self.subTest(target=target, installed=installed, fail_install=fail_install):
+                with tempfile.TemporaryDirectory(dir=self.mac) as directory:
+                    work = Path(directory)
+                    home = work / "Home"
+                    home.mkdir()
+                    (home / "package-lock.json").write_text("B", encoding="ascii")
+                    if installed is not None:
+                        (home / "node_modules").mkdir()
+                        (home / "node_modules" / "fixture").write_text(installed, encoding="ascii")
+                    result = subprocess.run(
+                        ["sh", "-c", fake_npm + f"FAIL_INSTALL={int(fail_install)}\n" + recipes[target]],
+                        cwd=work, capture_output=True, encoding="utf-8",
+                    )
+                    self.assertEqual(result.returncode, 9 if fail_install else 0, result.stderr)
+                    output = home / "dist" / "asset"
+                    actual = output.read_text(encoding="ascii") if output.exists() else None
+                    self.assertEqual(actual, asset)
+                    self.assertEqual(result.stdout.splitlines(), calls)
+
+
     def publish_fixture(self, dated=True):
         self.set_version(self.mac, "0.1.4", build="8")
         if dated:
