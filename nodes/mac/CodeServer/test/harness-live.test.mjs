@@ -45,14 +45,18 @@ const underWay = async (run) => {
   await until(() => codexFrames(run).some(({ direction, frame }) => direction === "out" && frame.method === "turn/started"), "the turn to begin");
   await sleep(1_000);
 };
-const providerStarted = (run, threadId) => {
+const savedRow = (run, sql, threadId) => {
   const db = new DatabaseSync(join(run.base, "userdata", "statev2.sqlite"), { readOnly: true });
   try {
-    return !!db.prepare("SELECT 1 FROM orchestration_v2_projection_provider_turns WHERE thread_id = ? AND run_attempt_id IS NOT NULL").get(threadId);
+    return db.prepare(sql).get(threadId);
   } finally {
     db.close();
   }
 };
+const providerStarted = (run, threadId) =>
+  !!savedRow(run, "SELECT 1 FROM orchestration_v2_projection_provider_turns WHERE thread_id = ? AND run_attempt_id IS NOT NULL", threadId);
+const openingItem = (run, threadId) =>
+  savedRow(run, "SELECT turn_item_id AS id FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND type = 'user_message' ORDER BY ordinal LIMIT 1", threadId).id;
 const holdNewThreads = (run) => {
   const marker = join(run.root, "codex.ndjson.hold-threads");
   writeFileSync(marker, "");
@@ -175,15 +179,16 @@ describe("adding to a task", { timeout: 900_000, concurrency: 2 }, () => {
     unchanged();
     assert.deepEqual(saved().tasks[threadId].sent.map(one => one.text), ["Begin.", "And this."]);
     assert.deepEqual(saved().tasks[threadId].queue.map(one => one.text), ["Later."]);
+    const itemId = openingItem(run, threadId);
     await crash(helper);
     release();
-    return { run, original, behind, saved, reads, unchanged };
+    return { run, original, behind, saved, reads, unchanged, itemId };
   };
 
   for (const taken of [false, true]) {
     for (const stop of ["turn.revoke", "thread.stop"]) {
       test(`${stop} before listing preserves an uncertain opening the fake ${taken ? "read" : "never got"}`, async () => {
-        const { run, original, behind, saved, reads, unchanged } = await interruptOpening(taken);
+        const { run, original, behind, saved, reads, unchanged, itemId } = await interruptOpening(taken);
         const { threadId } = original;
         let helper = await start(run);
         const revoke = stop === "turn.revoke";
@@ -206,6 +211,7 @@ describe("adding to a task", { timeout: 900_000, concurrency: 2 }, () => {
           } else assert.deepEqual(await repeat(), original);
           const users = await history();
           assert.deepEqual(users.map(one => one.text), ["Begin."]);
+          assert.equal(users[0].id, itemId);
           unchanged();
           return users[0];
         };
@@ -230,7 +236,7 @@ describe("adding to a task", { timeout: 900_000, concurrency: 2 }, () => {
     }
 
     test(`a local opening with no durable provider turn stays held when the fake ${taken ? "read it" : "never got it"}`, async () => {
-      const { run, original, behind, saved, reads, unchanged } = await interruptOpening(taken);
+      const { run, original, behind, saved, reads, unchanged, itemId } = await interruptOpening(taken);
       const { threadId, turnId } = original;
       let helper = await start(run);
       const startAgain = () => helper.task("Begin.", { commandId: "opening" });
@@ -274,6 +280,7 @@ describe("adding to a task", { timeout: 900_000, concurrency: 2 }, () => {
       const history = async () => (await helper.ok("thread.read", { threadId })).items.filter(one => one.kind === "user");
       const [opening] = await history();
       assert.equal(opening.text, "Begin.");
+      assert.equal(opening.id, itemId);
       unchanged();
       const fresh = () => helper.ok("turn.message", { threadId, text: "Only this.", delivery: "steer", commandId: "fresh" });
       const [one, two] = await Promise.all([fresh(), fresh()]);
