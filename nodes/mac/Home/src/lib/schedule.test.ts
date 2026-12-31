@@ -47,6 +47,8 @@ it.each([
   "Run tests weekdays except holidays at 9 AM",
   "Run tests every Monday or Thursday",
   "Run tests on Monday or every day at 9 AM",
+  "Excluding Sunday, run repo tests every day at 9 AM",
+  "Run tests on Monday instead of every day at 9 AM",
   "Maybe run the build every day at 9 AM",
   "Run the build on demand, or every Monday at 9 AM",
   "Run tests if the release goes out every day at 9 AM",

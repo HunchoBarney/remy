@@ -14,7 +14,7 @@ export async function run({ createSession, step }) {
   const button = (name) => main().getByRole("button", { name, exact: true })
   const enabled = (name) => button(name).and(main().locator("button:enabled"))
   const disabled = (name) => button(name).and(main().locator("button:disabled"))
-  const runnerReady = () => main().getByText(/Runs on your ChatGPT plan/)
+  const runnerReady = () => main().getByText("Codex available on its Mac", { exact: true })
   const setPaused = async (action, botId, paused) => {
     const from = session.mac.pageFrames.length
     const [request] = await Promise.all([

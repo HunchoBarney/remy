@@ -52,12 +52,13 @@ async function compact({ createSession }) {
   await shot("new-coding-bot", "bots")
   await launch.click()
   await button("Run now").waitFor()
-  await session.sees("Runs on your ChatGPT plan")
+  await session.sees("Codex available on its Mac")
   await session.sees("App accounts")
   assert.equal(await button("Run now").isEnabled(), true)
   await shot("coding-bot", "bots")
   session.mac.setOnline(false)
   await session.sees("Reconnect to Remy to check your ChatGPT plan.")
+  assert.equal(await main.getByText("Codex available on its Mac", { exact: true }).count(), 0)
   assert.equal(await button("Run now").isDisabled(), true)
   await shot("offline-bot", "bots")
   session.mac.setOnline(true)
@@ -66,7 +67,7 @@ async function compact({ createSession }) {
     await page.waitForTimeout(50)
   }
   mac.hello()
-  await session.sees("Runs on your ChatGPT plan")
+  await session.sees("Codex available on its Mac")
   assert.equal(await button("Run now").isEnabled(), true)
   await shot("restored-bot", "bots")
 

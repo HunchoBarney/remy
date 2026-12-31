@@ -286,7 +286,7 @@ function When({ agent, blocked, last }: { agent: Agent; blocked?: string; last?:
   const day = next && dayLabel(next, now)
   const status = agent.paused ? "Paused, so it won’t run until you resume it."
     : !on ? (schedule && !blocked ? "Bot schedules are off, so it only runs when you ask." : "Bot schedules are off.")
-    : !schedule ? "No new times are scheduled. Work already sent may continue."
+    : !schedule ? undefined
     : blocked ? "Can’t run automatically right now."
     : next && "Next on the schedule: " + (day === "Today" || day === "Tomorrow" ? day.toLowerCase() : "on " + day) + " at " + timeOf(next) + "."
   return (
@@ -346,8 +346,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
           <Face agent={agent} size={76} className={working ? "face-work" : undefined} />
           <div className="min-w-0 flex-1">
             <h2 className="text-display font-semibold">{bot ? <Words place={"bot:" + agent.id + ":name"} label="name" value={agent.name} onSave={async (name, was) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { name }, was: { name: was } }))} /> : agent.name}</h2>
-            <p className="text-body text-muted-foreground">{agent.role}</p>
-            {work.subscription && bot && !blocked && <p className="text-small text-muted-foreground">Codex available on this bot’s Mac. Plan coverage and charges aren’t verified here.</p>}
+            <p className="text-body text-muted-foreground">{agent.role}{work.subscription && bot && !blocked && <> · <span title="This shows Codex access, not plan coverage or charges.">Codex available on its Mac</span></>}</p>
           </div>
           {bot && <>
             <Button size="sm" className="rounded-full" disabled={Boolean(first) || starting} title={first} onClick={() => void runNow()}><Zap className="fill-current" /> Run now</Button>
@@ -426,7 +425,7 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
   const run = useRun()
   /** `key` is that of a press that didn't go, kept until he changes something, so trying again never makes two. */
   const [{ text, edits, key } = { text: "", edits: {} }, setTyped] = useWords<{ text: string; edits: Edits; key?: string }>("new bot")
-  const write = (text: string) => setTyped(text ? { text, edits: { ...edits, schedule: undefined } } : undefined)
+  const write = (text: string) => setTyped(text ? { text, edits: { ...edits, schedule: edits.schedule === null ? null : undefined } } : undefined)
   const [busy, setBusy] = useState(false)
   const draft = text.trim().length > 3 ? draftBot(text, work, edits.kind) : undefined
   const { access: allowed = {}, added: own, schedule: chosenSchedule, ...changes } = edits
