@@ -1,4 +1,4 @@
-import type { Approvals, DeviceKind, Funnel, FailureGroup, Inbox, Invite, Issued, LiveRun, Overview, Person, Plan, Relink, RequestDetail, RequestRow, System } from "../shared/types.ts";
+import type { Approvals, DeviceKind, Funnel, FailureGroup, Inbox, Invite, Issued, LiveRun, Overview, Person, Plan, PlanSync, Relink, RequestDetail, RequestRow, System } from "../shared/types.ts";
 
 /** Where the dashboard's data and actions come from: the brain's admin routes, or the preview's fake data. */
 export interface Source {
@@ -27,7 +27,7 @@ export interface Source {
   system(): Promise<System>;
   /** Extra allowance for a tester's home today, on top of the beta cap. */
   allowance(home: string, cents: number): Promise<{ extraToday: number }>;
-  setPlan(account: string, plan: Plan | null): Promise<void>;
+  setPlan(account: string, plan: Plan | null): Promise<PlanSync>;
   /** Devices' approval keys and the passkeys that can trust them; null where the brain doesn't have them yet. */
   approvals(): Promise<Approvals | null>;
   /** Devices that took over a sign-in, newest 50 over 30 days, for one home or all; null where the brain doesn't have them yet. */

@@ -652,3 +652,40 @@ test("trusting a key needs Touch ID for that key and that signed body, only for 
   const removal = { credential: "cred1", nonce: "n5", response: { id: "cred1", response: { authenticatorData: "ad", clientDataJSON: "cd", signature: "sig" } } };
   assert.equal(await send("/api/approvals/passkeys/remove", removal), 403, "removing a passkey needs Touch ID too");
 });
+
+test("saving a plan reports synced and failed devices without changing the grant requirement", async () => {
+  const account = `acct_${"a".repeat(20)}`;
+  const { deps, log, store } = setup();
+  const url = `/api/accounts/${account}/plan`;
+  const input = { plan: "pro" };
+  let calls = 0;
+  let failed = 1;
+  let managed = false;
+  const brain = { fetch: async (url: string, init: RequestInit) => {
+    assert.equal(new URL(url).pathname, `/admin/accounts/${account}/plan`);
+    assert.equal(init.method, "POST");
+    assert.deepEqual(JSON.parse(String(init.body)), input);
+    calls++;
+    return managed ? Response.json({ error: "billing_managed" }, { status: 409 })
+      : Response.json({ id: account, plan: input.plan, installs: 2 - failed, failed });
+  } } as unknown as Fetcher;
+  const real = { ...deps, source: brainSource(brain) };
+  const save = async () => handle(await post(url, {}, JSON.stringify(input)), real);
+  assert.equal((await save()).status, 403);
+  assert.equal(calls, 0);
+
+  for (const failures of [1, 0, 2]) {
+    failed = failures;
+    await store.allow("account.plan", account, "s1", Date.now() + 60_000, input);
+    const reply = await save();
+    assert.equal(reply.status, 200);
+    assert.deepEqual(await reply.json(), { plan: "pro", installs: 2 - failures, failed: failures });
+    assert.equal(log.at(-1)?.detail, `pro saved; devices synced ${2 - failures}, failed ${failures}`);
+  }
+  managed = true;
+  await store.allow("account.plan", account, "s1", Date.now() + 60_000, input);
+  const refusal = await save();
+  assert.equal(refusal.status, 409);
+  assert.deepEqual(await refusal.json(), { error: "billing_managed" });
+  assert.equal(calls, 4);
+});

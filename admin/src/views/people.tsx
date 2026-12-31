@@ -3,7 +3,7 @@ import { clsx } from "clsx";
 import { useState } from "react";
 import { toast } from "sonner";
 import { type RegistrationResponseJSON, startAuthentication, startRegistration } from "@simplewebauthn/browser";
-import type { ApprovalKey, Approvals, DeviceKind, Funnel, Issued, Overview, Person, Plan, Relink } from "../../shared/types.ts";
+import type { ApprovalKey, Approvals, DeviceKind, Funnel, Issued, Overview, Person, Plan, PlanSync, Relink } from "../../shared/types.ts";
 import { ApprovalPasskeys, CeremonySheet } from "../components/approvals.tsx";
 import { CodeReveal, Confirm, Sheet } from "../components/dialog.tsx";
 import { Button, Card, Dot, Empty, Loading, Meter, Pill } from "../components/ui.tsx";
@@ -48,7 +48,7 @@ export function PeopleView() {
   const open = params.get("id") ?? undefined;
   const setOpen = (id?: string) => go("people", { id });
   if (!data) return <Loading error={error} retry={reload} />;
-  const cap = overview?.caps.home ?? 200;
+  const cap = overview?.caps.home;
   const person = data.people.find((row) => row.id === open);
   const now = Date.now();
 
@@ -90,7 +90,7 @@ export function PeopleView() {
                 <td>
                   <div className="flex items-center gap-3 pr-4">
                     <span className="w-12 shrink-0">{dollars(row.centsToday)}</span>
-                    {!row.owner && <Meter value={row.centsToday} max={cap + (row.extraToday ?? 0)} className="w-full" />}
+                    {!row.owner && !row.plan && cap !== undefined && <Meter value={row.centsToday} max={cap + (row.extraToday ?? 0)} className="w-full" />}
                   </div>
                 </td>
                 <td className="text-right">{row.centsMonth === null ? "—" : dollars(row.centsMonth)}</td>
@@ -113,7 +113,7 @@ export function PeopleView() {
   );
 }
 
-function PersonCard({ person, cap, onClose, onChanged, onIssued }: { person: Person; cap: number; onClose: () => void; onChanged: () => void; onIssued: (code: Issued) => void }) {
+function PersonCard({ person, cap, onClose, onChanged, onIssued }: { person: Person; cap?: number; onClose: () => void; onChanged: () => void; onIssued: (code: Issued) => void }) {
   const [open, setOpen] = useState(true);
   const [confirm, setConfirm] = useState<"revoke" | "reissue" | { short: string }>();
   const [busy, setBusy] = useState(false);
@@ -130,10 +130,12 @@ function PersonCard({ person, cap, onClose, onChanged, onIssued }: { person: Per
     setOpen(next);
     if (!next) setTimeout(onClose, 150);
   };
-  const run = async (work: () => Promise<string>) => {
+  const run = async (work: () => Promise<string | { warning: string }>) => {
     setBusy(true);
     try {
-      toast.success(await work());
+      const result = await work();
+      if (typeof result === "string") toast.success(result);
+      else toast.warning(result.warning);
       onChanged();
       relinks.reload();
       setConfirm(undefined);
@@ -164,14 +166,18 @@ function PersonCard({ person, cap, onClose, onChanged, onIssued }: { person: Per
         </div>
         {!person.owner && (
           <div className="px-6 pt-3">
-            <div className="mb-1.5 flex justify-between text-[11px] text-muted">
-              <span>Daily cap{person.extraToday ? ` · +${dollars(person.extraToday)} today` : ""}</span>
-              <span>{dollars(person.centsToday)} of {dollars(cap + (person.extraToday ?? 0))}</span>
-            </div>
-            <Meter value={person.centsToday} max={cap + (person.extraToday ?? 0)} />
+            {!person.plan && cap !== undefined && (
+              <>
+                <div className="mb-1.5 flex justify-between text-[11px] text-muted">
+                  <span>Beta cap · whole-day spend{person.extraToday ? ` · +${dollars(person.extraToday)} today` : ""}</span>
+                  <span>{dollars(person.centsToday)} of {dollars(cap + (person.extraToday ?? 0))}</span>
+                </div>
+                <Meter value={person.centsToday} max={cap + (person.extraToday ?? 0)} />
+              </>
+            )}
             {!person.revoked && (
               <div className="mt-3 flex items-center gap-2">
-                <span className="mr-auto text-[12px] text-muted">Extra today</span>
+                <span className="mr-auto text-[12px] text-muted">Extra beta allowance today</span>
                 {EXTRA.map((cents) => (
                   <Button key={cents} disabled={busy || (person.extraToday ?? 0) + cents > 500}
                     onClick={() => run(async () => (await post(`/api/homes/${person.id}/allowance`, { cents }), `+${dollars(cents, 0)} for ${person.name} today`))}>
@@ -190,7 +196,12 @@ function PersonCard({ person, cap, onClose, onChanged, onIssued }: { person: Per
                 const current = (person.plan?.name ?? null) === plan;
                 return (
                   <button key={label} type="button" role="radio" aria-checked={current} disabled={busy || current}
-                    onClick={() => run(async () => (await post(`/api/accounts/${person.id}/plan`, { plan }), `${person.name} is on ${label}`))}
+                    onClick={() => run(async () => {
+                      const { installs, failed } = await post<PlanSync>(`/api/accounts/${person.id}/plan`, { plan });
+                      return failed
+                        ? { warning: `${label} saved for ${person.name}, but ${failed} of ${installs + failed} devices couldn’t sync` }
+                        : `${person.name} is on ${label}`;
+                    })}
                     className={clsx("h-7 rounded-full px-3 text-[12px] font-medium transition-colors duration-150", current ? "bg-raised text-fg shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-line" : "text-muted hover:text-fg")}>
                     {label}
                   </button>

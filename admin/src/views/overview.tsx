@@ -1,4 +1,4 @@
-import { Bar, BarChart, CartesianGrid, Line, ComposedChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis, Area } from "recharts";
+import { Bar, BarChart, CartesianGrid, Line, ComposedChart, ResponsiveContainer, Tooltip, XAxis, YAxis, Area } from "recharts";
 import type { Overview, Person } from "../../shared/types.ts";
 import { Card, Loading, Meter, Stat } from "../components/ui.tsx";
 import { useResource } from "../lib/api.ts";
@@ -28,7 +28,7 @@ function Tip({ active, payload, label, rows }: { active?: boolean; payload?: { d
 
 export function OverviewView() {
   const { data, error, reload } = useResource<Overview>("/api/overview");
-  const { data: people } = useResource<{ people: Person[] }>("/api/people");
+  const people = useResource<{ people: Person[] }>("/api/people");
   if (!data) return error ? <Loading error={error} retry={reload} /> : <div className="grid gap-3"><Loading /><Loading /></div>;
   const today = data.days.at(-1)!;
   const week = data.days.slice(-7);
@@ -36,7 +36,7 @@ export function OverviewView() {
   const requests = (row: (typeof week)[number]) => row.ok + row.failed + row.stopped;
   const weekTotal = sum(week, requests);
   const reported = !data.missing.includes("requests");
-  const testers = (people?.people ?? []).filter((person) => !person.owner && !person.revoked).sort((a, b) => b.centsToday - a.centsToday);
+  const testers = (people.data?.people ?? []).filter((person) => !person.owner && !person.revoked && !person.plan).sort((a, b) => b.centsToday - a.centsToday);
   const appMax = Math.max(1, ...(data.topApps ?? []).map((row) => row.requests));
 
   return (
@@ -52,8 +52,8 @@ export function OverviewView() {
         />
         <Stat label="Average latency" value={data.latencyMs ? data.latencyMs.avg / 1000 : null} format={{ maximumFractionDigits: 1 }} suffix=" s"
           sub={data.latencyMs ? `p95 ${(data.latencyMs.p95 / 1000).toFixed(1)} s` : undefined} />
-        <Stat label="Tester spend today" value={today.testerCents / 100} format={{ style: "currency", currency: "USD" }} sub={`of ${dollars(data.caps.all, 0)} cap · you ${dollars(today.ownerCents)}`}>
-          <Meter value={today.testerCents} max={data.caps.all} className="mt-1" />
+        <Stat label="Today · current beta accounts" value={data.currentBetaCentsToday / 100} format={{ style: "currency", currency: "USD" }} sub={`Whole-day spend · ${dollars(data.caps.all, 0)} cap · you ${dollars(today.ownerCents)}`}>
+          <Meter value={data.currentBetaCentsToday} max={data.caps.all} className="mt-1" />
         </Stat>
         <Stat label="Feedback this week" value={sum(week, (row) => row.feedback)} sub={`${sum(week, (row) => row.crashes)} crash reports`} />
       </div>
@@ -100,7 +100,7 @@ export function OverviewView() {
       </div>
 
       <div className="grid gap-3 lg:grid-cols-3">
-        <Card title={<>Spend per day <span className="font-normal text-muted">· tester cap {dollars(data.caps.all, 0)}/day</span></>} aside={<Legend items={[["Testers", "var(--color-spend)"], ["You", "var(--color-faint)"]]} />} className="lg:col-span-2">
+        <Card title="Spend per day" aside={<Legend items={[["Testers", "var(--color-spend)"], ["You", "var(--color-faint)"]]} />} className="lg:col-span-2">
           <div className="h-64 px-2 pt-3 pb-2">
             {data.missing.includes("past spend") ? <Unreported /> : (
               <ResponsiveContainer>
@@ -115,7 +115,6 @@ export function OverviewView() {
                   <XAxis dataKey="day" tickFormatter={shortDay} tick={axis} axisLine={false} tickLine={false} interval="preserveStartEnd" minTickGap={24} />
                   <YAxis tick={axis} axisLine={false} tickLine={false} width={40} tickFormatter={(cents: number) => dollars(cents, 0)} domain={[0, (max: number) => Math.max(max * 1.25, 100)]} />
                   <Tooltip cursor={{ stroke: "var(--color-line)" }} content={<Tip rows={[["testerCents", "Testers", (v) => dollars(v)], ["ownerCents", "You", (v) => dollars(v)]]} />} />
-                  <ReferenceLine y={data.caps.all} stroke="var(--color-bad)" strokeDasharray="4 4" strokeOpacity={0.6} ifOverflow="hidden" />
                   <Area dataKey="testerCents" type="monotone" stroke="var(--color-spend)" strokeWidth={2} fill="url(#spend)" isAnimationActive={!reduced} />
                   <Line dataKey="ownerCents" type="monotone" stroke="var(--color-faint)" strokeWidth={1.5} dot={false} isAnimationActive={!reduced} />
                 </ComposedChart>
@@ -123,15 +122,15 @@ export function OverviewView() {
             )}
           </div>
         </Card>
-        <Card title="Spend today by tester" aside={`cap ${dollars(data.caps.home, 0)} each`}>
-          <ul className="grid gap-3 px-5 pt-4 pb-5">
+        <Card title="Spend by current beta tester" aside="Whole day">
+          {!people.data ? <div className="p-5"><Loading error={people.error} retry={people.reload} /></div> : <ul className="grid gap-3 px-5 pt-4 pb-5">
             {testers.length ? testers.slice(0, 7).map((person) => (
               <li key={person.id} className="grid gap-1.5 text-[13px]">
                 <div className="flex justify-between gap-3"><span className="truncate">{person.name}</span><span className="text-muted">{dollars(person.centsToday)}</span></div>
-                <Meter value={person.centsToday} max={data.caps.home} />
+                <Meter value={person.centsToday} max={data.caps.home + (person.extraToday ?? 0)} />
               </li>
-            )) : <li className="text-[13px] text-faint">No testers yet</li>}
-          </ul>
+            )) : <li className="text-[13px] text-faint">No beta testers</li>}
+          </ul>}
         </Card>
       </div>
       <SystemStrip />

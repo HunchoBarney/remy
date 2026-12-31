@@ -250,8 +250,8 @@ function action(path: string, request: Request, who: Identity, deps: Deps): Acti
       run: async (input) => {
         const plan = input.plan ?? null;
         if (!PLANS.has(plan)) throw new SourceError(400, "invalid");
-        await source.setPlan(id, plan as Plan | null);
-        return { reply: { plan }, detail: String(plan ?? "beta") };
+        const { installs, failed } = await source.setPlan(id, plan as Plan | null);
+        return { reply: { plan, installs, failed }, detail: `${plan ?? "beta"} saved; devices synced ${installs}, failed ${failed}` };
       },
     };
   }

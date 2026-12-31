@@ -39,6 +39,8 @@ export interface Overview {
   day: string;
   activeToday: number | null;
   activeWeek: number | null;
+  /** Whole-day spend of homes currently on the beta's caps. */
+  currentBetaCentsToday: number;
   /** The last 14 UTC days, oldest first. */
   days: Day[];
   latencyMs: { avg: number; p95: number } | null;
@@ -73,7 +75,7 @@ export interface Person {
   apps: number | null;
   requestsWeek: number | null;
   /** A paid plan and how much of it is used (0-100); null on the beta's caps. */
-  plan?: { name: Plan; percent: number } | null;
+  plan?: { name: Plan | "trial"; percent: number } | null;
   /** Extra allowance given for today, in cents. */
   extraToday?: number;
 }
@@ -200,7 +202,7 @@ export interface FailureGroup {
 export interface Attention {
   /** Failed and stopped requests since yesterday (UTC), by app and reason, most first. */
   failures: { app: string; reason: string; outcome: Outcome; count: number }[];
-  /** Testers at or past their daily cap today. */
+  /** Current beta testers at or past their cap, using the whole day's spend. */
   capped: { id: string; name: string; cents: number; cap: number }[];
   /** Crash reports since the owner last opened the inbox. */
   newCrashes: number;
@@ -241,6 +243,11 @@ export interface System {
 }
 
 export type Plan = "standard" | "pro" | "max";
+
+export interface PlanSync {
+  installs: number;
+  failed: number;
+}
 
 /** What a device registers as with the brain (docs/node-protocol.md). */
 export type DeviceKind = "mac" | "windows" | "ios" | "tv";

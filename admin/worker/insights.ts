@@ -22,7 +22,7 @@ export function funnelOf(people: Funnel["people"]): Funnel {
 }
 
 /** What needs the owner today: failures since yesterday (UTC) by app and reason, testers at their cap, unseen crashes, unread feedback, devices that took over a sign-in. */
-export async function attention(source: Source, store: Store, now = Date.now()): Promise<Attention> {
+export async function attention(source: Source, store: Pick<Store, "marked">, now = Date.now()): Promise<Attention> {
   const since = Math.floor(now / DAY_MS) * DAY_MS - DAY_MS;
   const [requests, people, overview, inbox, read, seen, relinks] = await Promise.all([
     source.requests({ since }), source.people(), source.overview(), source.inbox(), store.marked("read"), store.marked("seen"), source.relinks(),
@@ -39,7 +39,7 @@ export async function attention(source: Source, store: Store, now = Date.now()):
   return {
     failures: [...groups.values()].sort((a, b) => b.count - a.count),
     capped: people
-      .filter((person) => !person.owner && !person.revoked && person.centsToday >= overview.caps.home + (person.extraToday ?? 0))
+      .filter((person) => !person.owner && !person.revoked && !person.plan && person.centsToday >= overview.caps.home + (person.extraToday ?? 0))
       .map((person) => ({ id: person.id, name: person.name, cents: person.centsToday, cap: overview.caps.home + (person.extraToday ?? 0) })),
     newCrashes: inbox.crashes.filter((crash) => !seen.has(crash.id)).length,
     unreadFeedback: inbox.feedback.filter((note) => !read.has(note.id)).length,
