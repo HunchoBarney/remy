@@ -545,7 +545,7 @@ export type CoreInbound =
   /**
    * What a `full` step of `run` printed or changed, from the computer that has it: the brain keeps none of it. Without `step`,
    * what all of its commands printed, newest first: a line of JSON (`PrintedLine`) for each. `not_found` when it is gone for
-   * good; anything else may work later.
+   * good; anything else may work later. `review` refreshes the checkout status without reading a patch.
    */
   | { type: "core.fetch"; id: string; run: string; step?: string; offset?: number }
   /** A part of a file he sent, as base64 in `data`. */

@@ -54,6 +54,7 @@ export class Harness {
   private readonly emit: (event: string, params: Record<string, unknown>) => void;
   private readonly running: (threadId: string) => boolean;
   private readonly tells: (threadId: string) => boolean;
+  private readonly changed: (threadId: string, review?: boolean) => Promise<void> | undefined;
   private readonly userHome: string | undefined;
   private readonly baseDir: string;
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -74,6 +75,7 @@ export class Harness {
     path: string;
     log: (message: string) => void;
     emit?: (event: string, params: Record<string, unknown>) => void;
+    changed?: (threadId: string, review?: boolean) => Promise<void> | undefined;
     redact?: (secret: string) => void;
     /** A turn is running on this thread, so its files may be changing. */
     running?: (threadId: string) => boolean;
@@ -85,7 +87,11 @@ export class Harness {
     codex?: (path: string | undefined) => string | undefined;
   }) {
     this.log = input.log;
-    this.emit = input.emit ?? (() => {});
+    this.changed = input.changed ?? (() => undefined);
+    this.emit = (event, params) => {
+      if (event === "checks.finished") void this.changed(String(params.threadId));
+      input.emit?.(event, params);
+    };
     this.running = input.running ?? (() => false);
     this.tells = input.tells ?? (() => false);
     this.userHome = input.userHome;
@@ -245,7 +251,7 @@ export class Harness {
       case "tools.list":
         return { tools: this.tools.list() };
       case "changes.status":
-        return changesStatus(this.git, this.present(params));
+        return this.status(this.known(params));
       case "changes.diff":
         return this.diff(params);
       case "changes.commit":
@@ -308,6 +314,17 @@ export class Harness {
   private known(params: Record<string, unknown>): Task {
     const task = typeof params.threadId === "string" ? this.state.task(params.threadId) : undefined;
     return task && made(task) ? task : fail("stale", "The code server does not know this thread.");
+  }
+
+  private async status(task: Task) {
+    let read = false;
+    try {
+      const status = await changesStatus(this.git, this.present({ threadId: task.threadId }));
+      read = true;
+      return status;
+    } finally {
+      if (task.pinned) await this.changed(task.threadId, read);
+    }
   }
 
   /** A task whose folder is there. */
@@ -392,9 +409,10 @@ export class Harness {
     const task = this.state.task(threadId);
     if (!task || !isWorktree(task)) return undefined;
     const changes = await changesMark(this.git, task);
+    const head = task.pinned && changes.mark === "" ? (await taskCheckout(this.git, task).catch(() => undefined))?.head : undefined;
     const latest = task.pinned ? this.state.checks.findLast((check) => check.threadId === threadId) : undefined;
     const revision = latest?.revision;
-    const current = !!revision && changes.mark === "" && (await taskCheckout(this.git, task).catch(() => undefined))?.head === revision;
+    const current = !!revision && revision === head;
     const check = latest && {
       ...(latest.at !== undefined && { at: latest.at }), ...(revision && { revision }),
       current, outcome: latest.ended?.outcome, exit: latest.ended?.exitCode,
@@ -501,6 +519,7 @@ export class Harness {
       return ran;
     });
     this.state.saveCheck({ runId, threadId: task.threadId, ...(task.pinned && { at }) });
+    if (task.pinned) void this.changed(task.threadId);
     return { runId };
   }
 

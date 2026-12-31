@@ -177,11 +177,21 @@ function mergeOf(t: CoreThread, pull: Result | undefined, all: Run[], last: Run 
   return { state: all.some((r) => r.merge === url && active(r)) ? "asking" : all.some(active) ? "busy" : runner.online ? "ready" : "offline", ...(why && { why }) }
 }
 
+export function reviewOf(t: CoreThread, runs: Run[], from: Lookup) {
+  let latest: Run | undefined, had = false
+  for (const run of runs) {
+    if (run.merge || run.runner !== t.workspace?.runner || (run.started_at === undefined && run.verification === undefined) || !isHere(t, { run: run.id }, from)) continue
+    had ||= run.verification !== undefined
+    if (!latest || run.created_at > latest.created_at) latest = run
+  }
+  return { latest, had }
+}
+
 /** The runs that wait for his yes before they start. */
 export const asking = (requests: CoreRequest[]) => new Set(requests.flatMap((r) => (r.state === "open" && r.run && r.id.startsWith(r.run + ":start") ? [r.run] : [])))
 
 /** `whole`: `all` are all it has. `asked`: the runs that wait for his yes to start, which the core still calls queued. */
-export function thread(t: CoreThread, every: Run[], results: Result[], live: ReadonlyMap<string, Live>, from: Lookup, unread: boolean, whole: boolean, asked?: ReadonlySet<string>): Thread {
+export function thread(t: CoreThread, every: Run[], results: Result[], live: ReadonlyMap<string, Live>, from: Lookup, unread: boolean, whole: boolean, asked?: ReadonlySet<string>, offline = false): Thread {
   // Words he took back before they were read say nothing about the work, unless there was no other.
   const began = every.filter((r) => r.merge || r.state !== "stopped" || r.started_at), all = began.some((r) => !r.merge) ? began : every
   // One that merges is no part of the work, but while it goes on or once it failed, that is what is to say.
@@ -200,9 +210,11 @@ export function thread(t: CoreThread, every: Run[], results: Result[], live: Rea
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
   const made = newest(results.filter((r) => r.kind === "pull_request"))
   const change = changesOf(t, results, from), diff = change?.stats?.files === 0 ? undefined : change
-  const local = runs.filter((r) => (r.started_at !== undefined || r.verification !== undefined) && r.runner === t.workspace?.runner && isHere(t, { run: r.id }, from))
-  const latestLocal = latest(local)
-  const verification = latestLocal?.verification ?? (local.some((r) => r.verification) ? "Earlier test result superseded." : undefined)
+  const review = reviewOf(t, runs, from)
+  const verified = review.latest?.verification
+  const unavailable = offline || from.get("runner", review.latest?.runner)?.online === false
+  const verification = unavailable && verified?.startsWith("Configured test passed ") ? "Checkout evidence unavailable. Tests not verified."
+    : verified ?? (review.had ? "Earlier test result superseded." : undefined)
   const agent = from.get("agent", t.agent)
   const model = t.model ?? agent?.model, effort = t.effort ?? agent?.effort
   const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? run.merge ? "Checking the pull request" : live.get(run.id)?.step : run.reason
@@ -485,7 +497,7 @@ export function projectWork({ copy, state, syncing, ended, lives, shown, unread,
     gone: named.filter((a) => a.deleted),
     projects: copy.all("project").filter((p) => !p.archived).sort((a, b) => a.name.localeCompare(b.name)).map(project),
     threads: copy.all("thread").filter((t) => !t.archived).sort((a, b) => b.last_at - a.last_at)
-      .map((t) => thread({ ...t, state: over.get(t.id) ?? t.state }, runs.get(t.id) ?? [], results.get(t.id) ?? [], lives, copy, !shown.has(t.id) && !t.active && unread(t.id, t.last_at), whole(t), asked)),
+      .map((t) => thread({ ...t, state: over.get(t.id) ?? t.state }, runs.get(t.id) ?? [], results.get(t.id) ?? [], lives, copy, !shown.has(t.id) && !t.active && unread(t.id, t.last_at), whole(t), asked, state.connection !== "online" || syncing)),
     archived: copy.all("thread").filter((t) => t.archived).sort((a, b) => b.last_at - a.last_at).map((t) => thread(t, [], [], lives, copy, false, false)),
     requests: copy.all("request").filter((r) => r.state === "open" && !(r.run && ended.has(r.run))).sort((a, b) => b.created_at - a.created_at).map((r) => request(r, copy)),
     closed: copy.all("request").filter((r) => r.state !== "open" && (r.mail?.edit || r.unsent)).map((r) => request(r, copy)),

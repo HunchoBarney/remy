@@ -27,7 +27,7 @@ export function verificationOf(started: number, check?: ReviewCheck): string {
   return "Test revision or exit unavailable. Tests not verified.";
 }
 
-export function tellReview(journal: Journal, told: Journal["saved"] | undefined, { changes, unread }: Found, last: boolean, pinned: boolean) {
+export function tellReview(journal: Journal, told: Journal["saved"] | undefined, { changes, unread }: Found, last: boolean, pinned: boolean, review: boolean) {
   const unavailable = unread || (!changes && told?.mark !== undefined);
   const tests = pinned ? "" : (changes?.tests ?? "");
   if (unavailable && last && !journal.told.has("unread")) journal.add("step", { id: "unread", title: "Remy couldn't read what this changed", ok: false });
@@ -41,7 +41,7 @@ export function tellReview(journal: Journal, told: Journal["saved"] | undefined,
   }
   if (pinned && (last || journal.ended)) {
     const verification = unread || !changes ? "Checkout evidence unavailable. Tests not verified." : verificationOf(journal.saved.at, changes.check);
-    if (verification !== journal.saved.verification) {
+    if (review || verification !== journal.saved.verification) {
       journal.add("verification", { verification });
       journal.save({ verification });
     }

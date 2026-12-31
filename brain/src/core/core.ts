@@ -168,7 +168,7 @@ export class Core {
     } else {
       const { step = "printed" } = message;
       run = typeof message.run === "string" ? store.get("run", message.run) : undefined;
-      if (!run || !/^(?:e\d{1,15}|printed)$/.test(step)) return gone;
+      if (!run || !/^(?:e\d{1,15}|printed|review)$/.test(step)) return gone;
       key = step;
     }
     const { error, gone: lost, ...part } = await this.runners.fetch(run, key, offset);

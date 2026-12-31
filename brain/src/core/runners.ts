@@ -103,6 +103,7 @@ export class Runners {
   /** Runs each device began while it was away and hasn't told us about yet, with their threads: nothing else starts there. */
   private readonly began = new Map<string, Map<string, string>>();
   private readonly fetches = new Map<string, { runner: string; done(part: Part): void }>();
+  private readonly reviewing = new Map<string, string>();
 
   constructor(private readonly hub: Hub) {}
 
@@ -439,7 +440,10 @@ export class Runners {
       }
       case "request.closed": return work.withdraw(`${run.id}:${report.key}`);
       case "verification":
-        if (!run.merge && run.runner && store.get("runner", run.runner)?.kind === "mac") store.set("run", run, { verification: report.text });
+        if (!run.merge && run.runner && store.get("runner", run.runner)?.kind === "mac") {
+          this.reviewing.delete(run.id);
+          store.set("run", run, { verification: report.text });
+        }
         return;
       case "result": {
         const id = `${run.id}:${report.key}`;
@@ -538,17 +542,33 @@ export class Runners {
     }
   }
 
+  private unverified(id: string): void {
+    const { store } = this.hub;
+    const run = store.get("run", id);
+    if (run?.verification?.startsWith("Configured test passed ")) this.hub.change(() => {
+      store.set("run", run, { verification: "Checkout evidence unavailable. Tests not verified." });
+    });
+  }
+
   /** One part of what the runner of `run` keeps under `key`. None of it is stored here. */
   fetch(run: Run | undefined, key: string, offset: number): Promise<Part> {
     const { store, devices } = this.hub;
     const runner = run?.runner && store.get("runner", run.runner);
-    if (!run || !runner || !runner.online) return Promise.resolve({ error: `${runner ? runner.name : "The device that has this"} is offline. Open it there to see this.` });
+    if (!run || !runner || !runner.online) {
+      if (run && key === "review") this.unverified(run.id);
+      return Promise.resolve({ error: `${runner ? runner.name : "The device that has this"} is offline. Open it there to see this.` });
+    }
     const id = crypto.randomUUID();
+    if (key === "review") this.reviewing.set(run.id, id);
     return new Promise((resolve) => {
       const timer = setTimeout(() => done({ error: `${runner.name} didn't answer. Try again.` }), FETCH_MS);
       const done = (part: Part) => {
         clearTimeout(timer);
         this.fetches.delete(id);
+        if (this.reviewing.get(run.id) === id) {
+          this.reviewing.delete(run.id);
+          if (part.error) this.unverified(run.id);
+        }
         resolve(part);
       };
       this.fetches.set(id, { runner: runner.id, done });

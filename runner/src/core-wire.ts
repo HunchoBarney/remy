@@ -98,7 +98,7 @@ export class CoreWire {
     else if (message.type === "runner.fetch") {
       const { fetch, run, offset } = message;
       const step = /^e(\d+)$/.exec(message.key)?.[1];
-      const read = step ? { what: "step" as const, step: Number(step) } : message.key === "printed" ? { what: "printed" as const } : message.key === "changes" ? { what: "diff" as const } : undefined;
+      const read = step ? { what: "step" as const, step: Number(step) } : message.key === "printed" ? { what: "printed" as const } : message.key === "changes" ? { what: "diff" as const } : message.key === "review" ? { what: "review" as const } : undefined;
       if (!read) up.push({ type: "runner.part", fetch, error: "This runner doesn't have that." });
       else {
         this.replies.set(fetch, (reply) => {

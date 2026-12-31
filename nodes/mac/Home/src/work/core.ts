@@ -467,7 +467,9 @@ export class CoreSource implements WorkSource {
   workspace = async (thread: string): Promise<Workspace> => {
     const { copy } = this, t = copy.get("thread", thread)
     const diff = t && from.changesOf(t, copy.all("result").filter((r) => r.thread === thread), copy)
-    if (!diff?.full) return {}
+    const review = t && from.reviewOf(t, copy.all("run").filter((r) => r.thread === thread), copy)
+    if (review?.had && review.latest) await this.ask({ type: "core.fetch", run: review.latest.id, step: "review" })
+    if (!diff?.full || diff.stats?.files === 0) return {}
     let patch = ""
     for (let offset: number | undefined = 0; offset !== undefined && patch.length < MAX_PATCH;) {
       const part: Reply = await this.ask({ type: "core.fetch", result: diff.id, ...(offset && { offset }) })
