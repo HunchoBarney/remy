@@ -205,11 +205,13 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
 
   const forget = async () => {
     if (!doomed || client.state.homeGeneration !== homeGeneration || client.state.writing["memory-forget"]) return
-    const result = await client.write({ type: "memory.forget", ids: doomed === "all" ? "all" : [doomed.id] }, "memory-forget", "memory")
+    const result = await client.write({ type: "memory.forget", ...(doomed === "all" ? { ids: "all" as const, confirmChats: true as const } : { ids: [doomed.id] }) }, "memory-forget", "memory")
     if (client.state.homeGeneration !== homeGeneration) return
     const later = result?.pending ? " Removing from long-term memory…" : ""
-    if (doomed === "all" && result?.forgotten !== undefined) toast.success(`Saved memory and chat history deleted here.${later}`)
-    else if (result?.forgotten) toast.success(`Forgotten here.${later}`)
+    if (doomed === "all" && result?.forgotten !== undefined) {
+      if (result.chatsForgotten) toast.success(`Saved memories and personal chats deleted here.${later}`)
+      else toast.error(`Saved memories deleted here. I couldn’t confirm all personal chats were deleted.${later}`)
+    } else if (result?.forgotten) toast.success(`Forgotten here.${later}`)
   }
 
   return (
@@ -272,7 +274,7 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
         {!offline && <InlineError message={errors["load-memory"]} onRetry={() => client.loadMemory()} />}
       </div>
 
-      {loaded.memory && facts.length > 0 && (
+      {loaded.memory && !offline && (
         <div className={cn("mt-8 flex items-center justify-end border-t pt-4")}>
           <Button size="sm" variant="destructive" className="rounded-full px-3" disabled={writing["memory-forget"]} onClick={() => setDoomed("all")}>Forget everything</Button>
         </div>
@@ -282,7 +284,7 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
           <AlertDialogHeader>
             <AlertDialogTitle>{doomed === "all" ? "Forget everything?" : "Forget this memory?"}</AlertDialogTitle>
             <AlertDialogDescription>{doomed === "all"
-              ? "Deletes your saved memories and saved chat history."
+              ? "Deletes saved memories, earlier chats and standalone chats with Remy. Chats with files or linked work, bot conversations and imported chats stay."
               : "Deletes this memory and may remove entire saved chat messages that mention it."} Notes on this Mac stay intact.</AlertDialogDescription>
           </AlertDialogHeader>
           {doomed && doomed !== "all" && <p className="text-body break-words">{doomed.text}</p>}

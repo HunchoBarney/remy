@@ -36,3 +36,36 @@ it.each([[true, "Forgotten here. Removing from long-term memory…"], [false, "F
       client.dispose()
     }
   })
+
+it.each([true, false])("checks chat deletion even with no saved facts (confirmed: %s)", async (confirmed) => {
+  const sent: Outbound[] = []
+  let receive!: (message: Inbound) => void
+  const client = new RemyClient({ send: m => sent.push(m), subscribe(fn) { receive = fn; return () => {} } })
+  client.start()
+  receive({ type: "connection", state: "online" })
+  receive({ type: "memory", facts: [], learning: true })
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(<RemyProvider client={client}><Memory /></RemyProvider>))
+    await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === "Forget everything")!.click())
+    const dialog = document.querySelector('[role="alertdialog"]')!
+    expect(dialog.textContent).toContain("Chats with files or linked work")
+    expect(sent.some(m => m.type === "memory.forget")).toBe(false)
+    await act(async () => [...dialog.querySelectorAll("button")].find(b => b.textContent === "Forget everything")!.click())
+    const write = sent.find(m => m.type === "memory.forget")!
+    expect(write).toMatchObject({ ids: "all", confirmChats: true })
+    vi.mocked(toast.success).mockClear()
+    await act(async () => receive({ type: "memory", id: write.id, facts: [], learning: true, forgotten: 0, pending: true, ...(confirmed ? { chatsForgotten: true as const } : {}) }))
+    if (confirmed) expect(toast.success).toHaveBeenCalledWith("Saved memories and personal chats deleted here. Removing from long-term memory…")
+    else {
+      expect(toast.success).not.toHaveBeenCalled()
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("couldn’t confirm"))
+    }
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    client.dispose()
+  }
+})

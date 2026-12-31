@@ -145,16 +145,20 @@ export class SqlMemory implements Memory {
   }
 }
 
+const normalized = (text: string) => text.trim().normalize().replace(/\s+/g, " ");
+
 /**
  * Whether `text` mentions one of the forgotten facts: it shares two of the
- * fact's words (all of them for a one-word fact), so a forgotten fact can't
- * come back from the conversation history.
+ * fact's words (all for a one-word fact). With no keywords, compare a whole
+ * non-ASCII field, never part of another word or message.
  */
-export function mentionsForgotten(text: string, forgotten: string[]): boolean {
+export function mentionsForgotten(text: string, forgotten: string[], fields = [text]): boolean {
   const words = keywords(text);
   return forgotten.some((fact) => {
     const wanted = keywords(fact);
-    return wanted.size > 0 && [...wanted].filter((word) => words.has(word)).length >= Math.min(2, wanted.size);
+    if (wanted.size) return [...wanted].filter((word) => words.has(word)).length >= Math.min(2, wanted.size);
+    const literal = normalized(fact);
+    return /[^\x00-\x7f]/.test(literal) && fields.some((field) => normalized(field) === literal);
   });
 }
 

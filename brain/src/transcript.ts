@@ -85,7 +85,10 @@ export class Transcript {
   /** Deletes every turn that mentions one of `forgotten`, so a forget reaches the chat too. */
   removeMentioning(forgotten: string[]): { turns: Turn[]; exchanges: string[] } {
     if (!forgotten.length) return { turns: [], exchanges: [] };
-    return this.drop(this.sql.exec("SELECT * FROM transcript").toArray().filter((row) => mentionsForgotten(`${row.text}\n${row.markdown ?? ""}`, forgotten)));
+    return this.drop(this.sql.exec("SELECT * FROM transcript").toArray().filter((row) => {
+      const fields = [String(row.text), String(row.markdown ?? "")];
+      return mentionsForgotten(fields.join("\n"), forgotten, fields);
+    }));
   }
 
   clear(): { turns: Turn[]; exchanges: string[] } {

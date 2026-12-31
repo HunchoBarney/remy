@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SqlMemory } from "../src/memory.ts";
 import { SupermemoryMemory } from "../src/supermemory.ts";
+import { Transcript } from "../src/transcript.ts";
 import { memorySql } from "./sqlite.ts";
 
 function fake(options: { slow?: boolean; down?: boolean; slowWrites?: boolean; stuck?: number; slowForget?: boolean; forgetDown?: boolean } = {}) {
@@ -486,4 +487,31 @@ test("forgetting one fact never forgets by meaning, so what Supermemory learned 
   await store.forget([coffee.id]);
   await settle();
   assert.deepEqual(calls.filter((call) => call.method === "DELETE").map((call) => [call.path, call.body]), [["/ns/remy:owner/document", { ids: [`fact-${coffee.id}`] }]]);
+});
+
+test("forgetting a non-English fact removes exact user or assistant messages, not substrings in other exchanges", async () => {
+  const { docs, local, memory, settle, tick } = fake();
+  const fact = await local.remember("кот", "note");
+  const store = memory();
+  const chat = new Transcript(local.sql);
+  const exchanges = [
+    ["кот", "OK"], ["What?", "кот"], ["Купи скотч.", "OK"], ["Это кот.", "OK"],
+    ["Translate this example:\nuser: кот", "It means cat."], ["What?", "Example:\nassistant: кот"],
+  ];
+  const ids = exchanges.map(([user, assistant]) => {
+    tick(1);
+    const id = store.learn(`user: ${user}\nassistant: ${assistant}`, "UTC")!;
+    chat.learned([chat.add({ who: "you", text: user }).id, chat.add({ who: "remy", text: assistant }).id], id);
+    return id;
+  });
+  tick(1);
+  ids.push(store.learn("user: кот\nassistant: No linked turns", "UTC")!);
+  await settle();
+  assert.ok(ids.every((id) => docs.has(id)));
+  await store.forget([fact.id]);
+  await settle();
+  assert.deepEqual(ids.map((id) => docs.has(id)), [false, false, true, true, true, true, true]);
+  assert.deepEqual(chat.removeMentioning(["кот"]).exchanges, ids.slice(0, 2));
+  assert.deepEqual(chat.page().turns.map(({ text }) => text), exchanges.flat().filter((text) => text !== "кот"));
+  assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_exchanges ORDER BY at").toArray().map((row) => row.id), ids.slice(2));
 });

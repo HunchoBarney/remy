@@ -75,7 +75,7 @@ export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => I
   const make = () => new House({
     getWebSockets: () => sockets, waitUntil: (p: Promise<unknown>) => { const done = p.catch(() => {}).finally(() => work.delete(done)); work.add(done); },
     storage: {
-      sql, setAlarm: async (at: number) => void alarms.push(at), getAlarm: async () => alarms.at(-1) ?? null, delete: async (key: string) => stored.delete(key), get: async (key: string) => stored.get(key),
+      sql, setAlarm: async (at: number) => void alarms.push(at), getAlarm: async () => alarms.at(-1) ?? null, delete: async (key: string | string[]) => Array.isArray(key) ? key.filter((name) => stored.delete(name)).length : stored.delete(key), get: async (key: string) => stored.get(key),
       transactionSync: <T>(run: () => T): T => { db.exec("BEGIN"); try { const value = run(); db.exec("COMMIT"); return value; } catch (error) { db.exec("ROLLBACK"); throw error; } },
       kv: { get: (key: string) => structuredClone(stored.get(key)), put: (key: string, value: unknown) => void stored.set(key, structuredClone(value)) },
       put: async (key: string | object, value?: unknown) => { typeof key === "string" ? stored.set(key, value) : Object.entries(key).forEach(([k, v]) => stored.set(k, v)); },
