@@ -82,53 +82,69 @@ struct RequestRelayTests {
         #expect(wire.frames.isEmpty)
     }
 
-    @Test func oldMissesDoNotUseTheSecondReconnectsWindowBudget() {
-        var time = ContinuousClock.now
-        let (relay, wire) = relay(receipts: false, now: { time })
+    @Test func anUnansweredFreshProbeRetriesWithoutBlastingTheBacklog() {
+        let (relay, wire) = relay(receipts: false)
         for index in 0..<48 { ask(relay, "old-\(index)") }
         relay.disconnected()
-
-        time = time.advanced(by: .seconds(599))
         wire.frames.removeAll()
         open(relay, receipts: false, resume: true)
-        let first = wire.frames.compactMap { $0["id"] as? String }
-        #expect(first.count == 48)
-        for id in first.prefix(47) {
-            _ = relay.handle(.object(["type": .string("request.resumed"), "id": .string(id), "state": .string("unknown")]))
-        }
+        #expect(wire.types == ["request.resume"])
 
         ask(relay, "fresh")
         relay.disconnected()
-        time = time.advanced(by: .seconds(1))
         wire.frames.removeAll()
         open(relay, receipts: false, resume: true)
-
-        let remaining = 60 - 6 - first.count + 1 - 6
-        let admitted = wire.frames.prefix(remaining).compactMap { $0["id"] as? String }
         #expect(wire.types == ["request.resume"])
-        #expect(admitted == ["fresh"])
+        #expect(wire.last("request.resume")?["id"] as? String == "fresh")
+
+        relay.probeMissed()
+        #expect(wire.types == ["request.resume", "request.resume"])
+        #expect(wire.frames.compactMap { $0["id"] as? String } == ["fresh", "fresh"])
         #expect(relay.handle(reply("fresh", resumed: true))?["text"]?.string == "The fixture finished.")
         #expect(relay.handle(reply("fresh", resumed: true)) == nil)
+        relay.reset()
     }
 
-    @Test func onlyRunningOrUnansweredMissesAreQueriedAgainWithinTheWindow() {
-        let (relay, wire) = relay(receipts: false)
-        ask(relay, "unknown")
-        ask(relay, "running")
-        ask(relay, "silent")
+    @Test func aMissCanStillBeProbedAfterTenMinutesButNotAfterBothWindows() {
+        var time = ContinuousClock.now
+        let (relay, wire) = relay(receipts: false, now: { time })
+        ask(relay)
         relay.disconnected()
-        open(relay, receipts: false, resume: true)
-        _ = relay.handle(.object(["type": .string("request.resumed"), "id": .string("unknown"), "state": .string("unknown")]))
-        _ = relay.handle(.object(["type": .string("request.resumed"), "id": .string("running"), "state": .string("running")]))
 
-        ask(relay, "newest")
+        time = time.advanced(by: .seconds(601))
+        open(relay, receipts: false, resume: true)
+        #expect(wire.types == ["request", "request.resume"])
+
         relay.disconnected()
+        time = time.advanced(by: .seconds(599))
         wire.frames.removeAll()
         open(relay, receipts: false, resume: true)
-        #expect(wire.types == ["request.resume", "request.resume", "request.resume"])
-        let probed = wire.frames.compactMap { $0["id"] as? String }
-        #expect(probed.first == "newest")
-        #expect(Set(probed) == ["newest", "running", "silent"])
+        #expect(wire.frames.isEmpty)
+        #expect(relay.handle(reply("a", resumed: true)) == nil)
+    }
+
+    @Test func runningWaitsForLiveDeliveryAndUnknownIsNotQueriedAgain() throws {
+        let (relay, wire) = relay(receipts: false)
+        ask(relay, "first")
+        ask(relay, "second")
+        relay.disconnected()
+        open(relay, receipts: false, resume: true)
+        let unknown = try #require(wire.last("request.resume")?["id"] as? String)
+        let running = unknown == "first" ? "second" : "first"
+        _ = relay.handle(.object(["type": .string("request.resumed"), "id": .string(unknown), "state": .string("unknown")]))
+        relay.probeMissed()
+        #expect(wire.last("request.resume")?["id"] as? String == running)
+        _ = relay.handle(.object(["type": .string("request.resumed"), "id": .string(running), "state": .string("running")]))
+        wire.frames.removeAll()
+        relay.probeMissed()
+        #expect(wire.frames.isEmpty)
+
+        relay.disconnected()
+        open(relay, receipts: false, resume: true)
+        #expect(wire.types == ["request.resume"])
+        #expect(wire.last("request.resume")?["id"] as? String == running)
+        #expect(relay.handle(reply(running))?["text"]?.string == "The fixture finished.")
+        #expect(relay.handle(reply(running, resumed: true)) == nil)
     }
 
     @Test func aLiveReplyThatBeatsTheResumeTakesPrecedence() {
