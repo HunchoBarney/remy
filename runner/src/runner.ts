@@ -7,7 +7,7 @@ import { Journal, replace, type Words } from "./journal.ts";
 import { CoreWire, type CoreWireOptions } from "./core-wire.ts";
 import { Link, type LinkOptions } from "./link.ts";
 import { Mask, plain, Printed } from "./output.ts";
-import { run, RUN_MARK, sweep } from "./proc.ts";
+import { run, RUN_MARK, sweep, type RunOptions } from "./proc.ts";
 import {
   checkFiles, checkRunId, checkSpec, type Command, type Commands, type Down, ENDED, type ErrorCode, type EventKind, PROTOCOL, type RunEvent, RunnerError, type RunnerInfo, type RunSpec, type RunState, whyNot,
 } from "./protocol.ts";
@@ -547,7 +547,8 @@ export class Runner {
         last.catch(() => {});
         return last;
       };
-      const summary = journal.saved.summary ?? (await this.options.engines[spec.engine]!.run({
+      const previousSummary = journal.saved.summary;
+      const summary = previousSummary ?? (await this.options.engines[spec.engine]!.run({
         spec: { ...spec, prompt: await inOrder({ text: spec.prompt, files: spec.files }, false) }, cwd, env, as, signal,
         session,
         ...(spec.context !== gave && { context: spec.context }),
@@ -570,18 +571,36 @@ export class Runner {
       signal.throwIfAborted();
       // From here on a restart carries on with what is left, and doesn't repeat what the Brain was told.
       journal.update({ summary });
-      const checks = await Promise.all((spec.checks ?? []).map(async (check) => {
-        const before = journal.events.find(({ kind, data }) => kind === "check" && data.name === check.name);
-        if (before) return { name: check.name, ok: before.data.ok === true };
-        const step = this.began(live, `Check: ${check.name}`, check.command);
-        const ran = await run(check.command, { cwd, env, signal, as, heard: step.printed });
-        this.keepPrinted(live, step.seq);
-        this.emit(journal, "check", { name: check.name, of: step.seq, ok: ran.code === 0, code: ran.code, ms: ran.ms });
-        return { name: check.name, ok: ran.code === 0 };
-      }));
-      if (spec.access === "write") await this.deliver(live, journal.saved.from!, summary);
-      const failing = checks.filter((check) => !check.ok).map((check) => check.name);
-      if (failing.length) throw new Error(`Failing: ${failing.join(", ")}.`);
+      const interrupted = previousSummary !== undefined && spec.checks?.some(({ name }) =>
+        journal.events.some(({ kind, data }) =>
+          (kind === "check" && data.name === name) ||
+          (kind === "step" && data.started === true && data.title === `Check: ${name}`)));
+      const checked = !interrupted && spec.checks?.length ? await this.verify(live, { cwd, env, signal, as }) : undefined;
+      const alreadyPushed = interrupted && journal.saved.pushed !== undefined;
+      const delivered = spec.access === "write" && !alreadyPushed
+        ? await this.deliver(live, journal.saved.from!, summary, checked !== undefined)
+        : undefined;
+      signal.throwIfAborted();
+      if (interrupted) throw new Error(spec.access === "write"
+        ? "Checks were interrupted and not repeated. Delivered files are unverified."
+        : "Checks were interrupted and not repeated.");
+      if (checked) {
+        const failing = checked.results.filter(({ code }) => code !== 0).map(({ name }) => name);
+        const failed = failing.length ? `Failing: ${failing.join(", ")}.` : "";
+        if (spec.access === "write") {
+          const changed = checked.results.some(({ changed }) => changed) ||
+            (delivered !== undefined && checked.input !== undefined && delivered !== checked.input.bytes);
+          const touched = checked.results.some(({ touched }) => touched);
+          const missing = delivered === undefined || checked.input === undefined || checked.results.some(({ observed }) => !observed);
+          const title = changed ? "Check inputs differed; delivered files are unverified."
+            : touched ? "Check inputs may have changed; delivered files are unverified."
+            : missing ? "Check inputs could not be established; delivered files are unverified."
+            : "Checks ran on working files; delivered files are unverified.";
+          if (!journal.events.some(({ kind, data }) => kind === "step" && data.title === title))
+            this.emit(journal, "step", { title, ok: false });
+        }
+        if (failed) throw new Error(failed);
+      }
       return summary;
     } catch (error) {
       // A command cut short by a stop reports its own error; the stop is the reason.
@@ -590,6 +609,24 @@ export class Runner {
       clearTimeout(limit);
       for (const { end } of [...live.printing.values()]) end();
     }
+  }
+
+  private async verify(live: Live, options: RunOptions & { signal: AbortSignal }) {
+    const { journal } = live;
+    const { spec } = journal.saved;
+    const input = await this.workspaces.checkInput(spec, options.signal);
+    let snapshot = Promise.resolve(input);
+    const results = await Promise.all(spec.checks!.map(async ({ name, command }) => {
+      const step = this.began(live, `Check: ${name}`, command);
+      const ran = await run(command, { ...options, heard: step.printed });
+      const after = await (snapshot = snapshot.then(() => this.workspaces.checkInput(spec, options.signal)));
+      this.keepPrinted(live, step.seq);
+      this.emit(journal, "check", { name, of: step.seq, ok: ran.code === 0, code: ran.code, ms: ran.ms });
+      return { name, code: ran.code, observed: after !== undefined,
+        changed: input !== undefined && after !== undefined && after.bytes !== input.bytes,
+        touched: input !== undefined && after !== undefined && after.stamps !== input.stamps };
+    }));
+    return { input, results };
   }
 
   /** Says that a command began, and keeps what it prints here until it ends. */
@@ -640,15 +677,19 @@ export class Runner {
     return { session, gave: all.findLast((saved) => saved.session === session && saved.gave !== undefined)?.gave };
   }
 
-  private async deliver(live: Live, from: string, summary: string): Promise<void> {
+  private async deliver(live: Live, from: string, summary: string, checked: boolean): Promise<string | undefined> {
     const { journal, abort: { signal } } = live;
     const { spec } = journal.saved;
     const commit = await this.workspaces.commit(spec, from, summary, signal);
-    if (!commit) return;
+    const bytes = checked ? await this.workspaces.deliveredBytes(spec, signal, commit ?? from) : undefined;
+    if (!commit) return bytes;
     const told = (kind: EventKind) => journal.events.some((event) => event.kind === kind && event.data.commit === commit && event.data.ok !== false);
     if (!told("commit")) this.emit(journal, "commit", { branch: spec.branch, commit, ...(await this.workspaces.stat(spec, from, signal)) });
     journal.update({ commit });
-    if (told("push")) return journal.update({ pushed: commit });
+    if (told("push")) {
+      journal.update({ pushed: commit });
+      return bytes;
+    }
     try {
       await this.workspaces.push(spec, from, commit, signal);
     } catch (error) {
@@ -658,6 +699,7 @@ export class Runner {
     }
     this.emit(journal, "push", { branch: spec.branch, commit, ok: true });
     journal.update({ pushed: commit });
+    return bytes;
   }
 
   private ask(live: Live, question: { title: string; detail?: string }): Promise<boolean> {
