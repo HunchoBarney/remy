@@ -24,6 +24,8 @@ public final class RequestRelay {
     private var connected = false
     private var negotiated = false
     private var receipts = false
+    private var askedForMissed = false
+    private var missed: [String] = []
     /// Requests not yet answered, each with a token so a timer never settles a later request with the same id.
     private var open: [String: UUID] = [:]
     private var held: [String: [String: Any]] = [:]
@@ -117,6 +119,7 @@ public final class RequestRelay {
         connected = false
         negotiated = false
         receipts = false
+        askedForMissed = false
         for (id, receipt) in receiptOf where open[id] == nil {
             guard receipt.run != nil else {
                 forget(id)
@@ -126,6 +129,8 @@ public final class RequestRelay {
         }
         for id in Array(open.keys) where held[id] == nil {
             guard let receipt = receiptOf[id] else {
+                missed.append(id)
+                missed = Array(missed.suffix(50))
                 settle(id, Self.disconnected)
                 continue
             }
@@ -138,6 +143,8 @@ public final class RequestRelay {
         connected = false
         negotiated = false
         receipts = false
+        askedForMissed = false
+        missed = []
         open = [:]
         held = [:]
         receiptOf = [:]
@@ -188,10 +195,20 @@ public final class RequestRelay {
             connected = true
         case "features":
             negotiated = true
-            receipts = (fields["types"]?.array ?? []).contains(.string(Self.capability))
+            let features = fields["types"]?.array ?? []
+            receipts = features.contains(.string(Self.capability))
+            if connected, !askedForMissed, features.contains(.string("request.resume.v1")) {
+                askedForMissed = true
+                for id in missed { _ = send(["type": "request.resume", "id": id]) }
+            }
             resume()
         case "reply":
             guard let id, !id.hasPrefix("rr_") else { return nil }
+            if let index = missed.firstIndex(of: id) {
+                missed.remove(at: index)
+            } else if fields["resumed"]?.bool == true {
+                return nil
+            }
             open[id] = nil
             guard fields["state"]?.string != "confirm" else { break }
             if let receipt = receiptOf[id], let run = receipt.run { _ = send(["type": "request.result_ack", "request": receipt.request, "run": run]) }

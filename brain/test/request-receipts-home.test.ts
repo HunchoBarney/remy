@@ -6357,6 +6357,35 @@ test("without receipts, a Mac that asks for a request's answer after a drop hear
   assert.deepEqual(again.sent.slice(-2).map((message) => [message.type, message.text ?? message.turn.text]), [["turn", "Lunch with Jordan at noon."], ["reply", "Lunch with Jordan at noon."]]);
 });
 
+test("an iPhone can recover its own off-socket reply without a receipt or another request", async (t) => {
+  const { frame, drain, held, asked, models, connect, drop, said } = droppedMac(t, false);
+  const phone = (token = "phone-1") => connect(token, { kind: "ios" });
+  const id = "ios-r-1-fixture";
+  const ws = await phone();
+  assert.ok(ws.last("features")!.types.includes("request.resume.v1"));
+  assert.ok(!ws.last("features")!.types.includes(CAP));
+
+  await frame(ws, "request", { id, text: "Plan tomorrow", via: "typed" });
+  await asked;
+  drop(ws);
+  held.resolve("The fixture has one event tomorrow.");
+  await drain();
+  assert.equal(ws.last("reply"), undefined);
+
+  const other = await phone("phone-2");
+  await frame(other, "request.resume", { id });
+  assert.equal(other.last("request.resumed")?.state, "unknown");
+  assert.equal(other.last("reply"), undefined);
+
+  const back = await phone();
+  await frame(back, "request.resume", { id });
+  await frame(back, "request.resume", { id });
+  const replies = back.sent.filter((message) => message.type === "reply");
+  assert.deepEqual(replies.map(({ id, text, resumed }) => [id, text, resumed]), [[id, "The fixture has one event tomorrow.", true]]);
+  assert.equal(models(), 1);
+  assert.deepEqual(said(), ["The fixture has one event tomorrow."]);
+});
+
 test("Finish it starts the request on an app-only Mac, but not once its connection is gone", async (t) => {
   for (const gone of [false, true]) await t.test(gone ? "gone" : "open", async (t) => {
     const { drain, held, mac, frame, drop, access, models, said } = plainMac(t);
