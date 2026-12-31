@@ -14,6 +14,7 @@ export class ReminderResults {
   readonly items = new Map<string, "done" | "failed" | "unknown" | "skipped">();
   hadCheckoffFailure = false;
   otherTools = false;
+  finalAction?: "complete" | "other";
   unknown = false;
   readonly otherActions = new Map<string, Turn["steps"][number]>();
 
@@ -48,7 +49,10 @@ export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly st
     const before = turn?.steps.length;
     const report = await direct(tool, args, step);
     const result = before === undefined ? undefined : turn?.steps[before];
-    if (result?.tool === tool) results.otherActions.set(keyOf({ tool, asked: { ...args, final: undefined } }), result);
+    if (result?.tool === tool) {
+      results.otherActions.set(keyOf({ tool, asked: { ...args, final: undefined } }), result);
+      if (result.ok && args.final === true && !turn?.openItem) results.finalAction = "other";
+    }
     return report;
   };
   const { actions, description } = narrowed(ACTIONS, [
@@ -117,7 +121,10 @@ export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly st
               failed.push(`${id} (${report.slice(8, 120)})`);
             }
             if (single) {
-              if (turn && args.final === true && ok && !turn.openItem && results.hadFailure) turn.finalText = results.failureReply();
+              if (turn && args.final === true && ok && !turn.openItem) {
+                results.finalAction = "complete";
+                if (results.hadFailure) turn.finalText = results.failureReply();
+              }
               return report;
             }
           }

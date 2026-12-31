@@ -3,7 +3,7 @@ import { REMY_MAC } from "../agent.ts";
 import { jcs } from "../approval-keys.ts";
 import { isCleanup } from "../cleanup.ts";
 import * as rows from "../did.ts";
-import { claimsDone, MAC_UNCONFIRMED, UNCONFIRMED } from "../done.ts";
+import { MAC_UNCONFIRMED, UNCONFIRMED } from "../done.ts";
 import { passportInput } from "../mail-research.ts";
 import { itemText, mentionsForgotten } from "../memory.ts";
 import { TASK_STEPS } from "../plans.ts";
@@ -269,15 +269,15 @@ export async function finishAnswer(
   }
   if (turn.reminderResults?.hadFailure && state === "done" && !stopped && !approval?.partial) {
     const results = turn.reminderResults;
-    if (results.failed || results.otherFailure) {
+    const failed = results.failed > 0 || !!results.otherFailure;
+    if (failed) {
       state = "error";
       failure = "tool_failed";
     }
     if (!turn.recipient && !results.otherTools) {
-      if (!results.otherActions.size) {
-        if (turn.finalText === undefined) reply = results.summary();
-      } else if ((results.failed || results.otherFailure) && claimsDone(reply)) {
-        reply = turn.finalText === undefined ? results.failureReply() : `${reply} ${results.failureReply()}`;
+      if (failed && results.finalAction === "other") reply += ` ${results.failureReply()}`;
+      else if ((turn.finalText === undefined || results.finalAction === "complete") && (failed || !results.otherActions.size)) {
+        reply = results.failureReply();
       }
     }
   }

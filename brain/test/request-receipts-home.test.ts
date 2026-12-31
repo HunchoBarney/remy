@@ -8052,12 +8052,15 @@ test("a failed addition is not reported as a recovered checkoff batch" + (positi
   }
 });
 
-for (const action of ["add", "list"]) for (const same of [true, false]) for (const position of [0, 1, 2]) {
-  test(`only matching reminder actions recover: ${action}, ${same ? "same" : "different"} list, position ${position}`, async (t) => {
+for (const mode of ["add", "list", "native"]) for (const same of [true, false]) for (const position of [0, 1, 2]) {
+  test(`only matching reminder actions recover: ${mode}, ${same ? "same" : "different"} list, position ${position}`, async (t) => {
     const f = fixture(t);
     const ws = await f.connect("mac", { kind: "mac" });
-    const add = action === "add";
-    const props = add ? { title: "Fixture" } : {};
+    const native = mode === "native";
+    const partial = native && position === 1;
+    const add = mode !== "list";
+    const action = add ? "add" : "list";
+    const props = add ? { title: native ? "Review failed tests" : "Fixture" } : {};
     const requests: Record<string, unknown>[] = [{ action: "complete", ids: ["a", "b", "c"] }, { action: "complete", ids: ["b"] }];
     requests.splice(position, 0, { action, list: "First", ...props });
     requests.splice(add ? requests.length : position + 1, 0, { action, ...props, list: same ? "First" : "Second", final: add });
@@ -8076,24 +8079,29 @@ for (const action of ["add", "list"]) for (const same of [true, false]) for (con
       const call = JSON.parse(raw);
       if (call.type !== "call") return;
       const id = call.args.id ?? call.args.list;
-      const failed = (id === "b" && !calls.includes("b")) || (id === "First" && !calls.includes("First"));
+      const failed = (id === "b" && (partial || !calls.includes("b"))) || (id === "First" && !calls.includes("First"));
       calls.push(id);
-      const text = call.tool === "add_reminder" ? `Added to ${id}.` : "Done.";
+      const text = call.tool !== "add_reminder" ? "Done." : native ? `Added “${call.args.title}” to ${id}.` : `Added to ${id}.`;
       void f.frame(ws, "result", { id: call.id, ...(failed ? { ok: false, error: "Not available." } : { ok: true, text }) });
     };
     const request = await spoken(f, ws, "Handle the reminders in the background");
     assert.deepEqual(calls, requests.flatMap((req) => req.ids ?? req.list));
     const reply = ws.last("reply")!;
-    assert.equal(reply.text, add ? same ? "Added to First." : "Added to Second. I couldn't add the other reminder."
+    const success = same && !partial;
+    if (native) {
+      const added = `Added “Review failed tests” to ${same ? "First" : "Second"}.`;
+      const counts = partial ? " Completed 2 of 3 reminders. 1 failed." : "";
+      assert.equal(reply.text, added + counts + (same ? "" : " I couldn't add the other reminder."));
+    } else assert.equal(reply.text, add ? same ? "Added to First." : "Added to Second. I couldn't add the other reminder."
       : same ? "All done." : "Another step failed.");
-    assert.equal(reply.state, same ? "done" : "error");
+    assert.equal(reply.state, success ? "done" : "error");
     await f.frame(ws, "request.status", { request });
     assert.equal(receipt(ws).outcome, reply.state);
     const run = receipt(ws).run;
     const row = f.access().turns.get(run);
-    assert.deepEqual([row.outcome, row.reason], same ? ["ok", undefined] : ["failed", "tool_failed"]);
+    assert.deepEqual([row.outcome, row.reason], success ? ["ok", undefined] : ["failed", "tool_failed"]);
     const activity = f.sql.exec("SELECT data FROM did WHERE id = ?", `run:${run}`).toArray();
-    assert.equal(JSON.parse(String(activity[0]?.data)).state, same ? "done" : "failed");
+    assert.equal(JSON.parse(String(activity[0]?.data)).state, success ? "done" : "failed");
   });
 }
 
