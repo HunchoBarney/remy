@@ -8052,11 +8052,11 @@ test("a failed addition is not reported as a recovered checkoff batch" + (positi
   }
 });
 
-for (const mode of ["add", "list", "native"]) for (const same of [true, false]) for (const position of [0, 1, 2]) {
+for (const mode of ["add", "list", "native", "read first", "read between"]) for (const same of [true, false]) for (const position of [0, 1, 2]) {
   test(`only matching reminder actions recover: ${mode}, ${same ? "same" : "different"} list, position ${position}`, async (t) => {
     const f = fixture(t);
     const ws = await f.connect("mac", { kind: "mac" });
-    const native = mode === "native";
+    const native = mode !== "add" && mode !== "list";
     const partial = native && position === 1;
     const add = mode !== "list";
     const action = add ? "add" : "list";
@@ -8064,11 +8064,13 @@ for (const mode of ["add", "list", "native"]) for (const same of [true, false]) 
     const requests: Record<string, unknown>[] = [{ action: "complete", ids: ["a", "b", "c"] }, { action: "complete", ids: ["b"] }];
     requests.splice(position, 0, { action, list: "First", ...props });
     requests.splice(add ? requests.length : position + 1, 0, { action, ...props, list: same ? "First" : "Second", final: add });
+    if (mode === "read first" || mode === "read between") requests.splice(mode === "read first" ? 0 : 2, 0, { action: "events" });
     f.hooks.model = async () => {
       const n = f.models();
-      return modelReply(n <= requests.length ? [{
-        type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: "reminders", status: "completed",
-        arguments: JSON.stringify(requests[n - 1]),
+      const request = requests[n - 1];
+      return modelReply(request ? [{
+        type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: request.action === "events" ? "calendar" : "reminders", status: "completed",
+        arguments: JSON.stringify(request),
       }] : [{ type: "message", id: "answer", role: "assistant", status: "completed",
         content: [{ type: "output_text", text: "All done.", annotations: [] }] }], n);
     };
@@ -8078,14 +8080,14 @@ for (const mode of ["add", "list", "native"]) for (const same of [true, false]) 
       emit(raw);
       const call = JSON.parse(raw);
       if (call.type !== "call") return;
-      const id = call.args.id ?? call.args.list;
+      const id = call.args.id ?? call.args.list ?? call.tool;
       const failed = (id === "b" && (partial || !calls.includes("b"))) || (id === "First" && !calls.includes("First"));
       calls.push(id);
       const text = call.tool !== "add_reminder" ? "Done." : native ? `Added “${call.args.title}” to ${id}.` : `Added to ${id}.`;
       void f.frame(ws, "result", { id: call.id, ...(failed ? { ok: false, error: "Not available." } : { ok: true, text }) });
     };
     const request = await spoken(f, ws, "Handle the reminders in the background");
-    assert.deepEqual(calls, requests.flatMap((req) => req.ids ?? req.list));
+    assert.deepEqual(calls, requests.flatMap((req) => req.ids ?? req.list ?? "calendar_events"));
     const reply = ws.last("reply")!;
     const success = same && !partial;
     if (native) {

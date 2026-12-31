@@ -274,7 +274,7 @@ export async function finishAnswer(
       state = "error";
       failure = "tool_failed";
     }
-    if (!turn.recipient && !results.otherTools) {
+    if (!turn.recipient && !turn.asksForget && !turn.asksForgetAll) {
       if (failed && results.finalAction === "other") reply += ` ${results.failureReply()}`;
       else if ((turn.finalText === undefined || results.finalAction === "complete") && (failed || !results.otherActions.size)) {
         reply = results.failureReply();

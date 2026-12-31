@@ -13,7 +13,6 @@ function directCompletion(report: string) {
 export class ReminderResults {
   readonly items = new Map<string, "done" | "failed" | "unknown" | "skipped">();
   hadCheckoffFailure = false;
-  otherTools = false;
   finalAction?: "complete" | "other";
   unknown = false;
   readonly otherActions = new Map<string, Turn["steps"][number]>();
