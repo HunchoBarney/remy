@@ -192,7 +192,7 @@ export class Turn {
   /** Lists the apps tool read in full, for a bulk change to name by number; `before` is how many numbers were used up earlier. */
   scans: { before: number; found: { tool: string; app: App; items: unknown[]; idField: string }[] } = { before: 0, found: [] };
   unconfirmed?: string;
-  reminderFailure?: string;
+  reminderBatch?: Map<string, boolean>;
   /** Where a step was already under way when the run was stopped ("in TextEdit"): a device can't call back a step it has started, and cua-driver 0.38 can't cancel a run_steps batch partway. */
   midStep?: string;
   releasedMac?: { action: AppAction; result: NodeResult };
@@ -403,6 +403,8 @@ export class Turn {
       this.abort.abort();
       throw new Error("needs consent");
     }
+    if (tool === "complete_reminder" && typeof args.id === "string" && result.ok && !result.unsure && !this.uncertain
+      && this.reminderBatch?.has(args.id)) this.reminderBatch.set(args.id, true);
     this.stepped?.(tool, args, result);
     if (tool === "messages_send" && !result.ok && !result.unsure && /^Which one: .+\?$/s.test(result.error ?? "")) {
       this.recipient = { args, question: result.error!, ...(final ? { final } : {}) };

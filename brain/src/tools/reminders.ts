@@ -43,23 +43,24 @@ export function remindersTool(direct: Direct, turn: Turn, offered?: readonly str
           if (turn.uncertain) return "No more reminders attempted. A previous change is unconfirmed. Don't retry it.";
           if (!ids.length) return direct("complete_reminder", { id: args.id, final: args.final }, "Completing the reminder");
           let completed = 0;
-          const failed: string[] = [];
+          const failed = new Map<string, string>();
           for (const [n, id] of ids.entries()) {
             const result = await turn.call("complete_reminder", { id }, `Completing reminders: ${n + 1} of ${ids.length}`);
             if (result.unsure || turn.uncertain) {
               const remaining = ids.length - n - 1;
               turn.uncertain = true;
               turn.unconfirmed = `${completed} of ${ids.length} reminders confirmed complete. `
-                + `${failed.length ? `${failed.length} failed, ` : ""}1 unconfirmed${remaining ? `, ${remaining} not attempted` : ""}. Check Reminders before trying again.`;
+                + `${failed.size ? `${failed.size} failed, ` : ""}1 unconfirmed${remaining ? `, ${remaining} not attempted` : ""}. Check Reminders before trying again.`;
               return `${turn.unconfirmed} Don't retry the change.`;
             }
             if (result.ok) completed++;
-            else failed.push(`${id} (${untrusted(turn.node.device, (result.error ?? "unknown error").slice(0, 112))})`);
+            else failed.set(id, `${id} (${untrusted(turn.node.device, (result.error ?? "unknown error").slice(0, 112))})`);
           }
           const summary = `Completed ${completed} of ${ids.length} reminders.`;
-          if (!failed.length) return summary;
-          turn.reminderFailure = `${summary} ${failed.length} failed.`;
-          return `${summary} ${failed.length} failed: ${failed.join("; ")}. Say both numbers: it isn't all done.`;
+          if (!failed.size) return summary;
+          const batch = turn.reminderBatch ??= new Map<string, boolean>();
+          for (const id of ids) batch.set(id, !failed.has(id));
+          return `${summary} ${failed.size} failed: ${[...failed.values()].join("; ")}. Say both numbers: it isn't all done.`;
         }
         case "set_timer": return direct("set_timer", args, "Setting a timer");
         case "timers": return direct("timers", args, "Checking your timers");

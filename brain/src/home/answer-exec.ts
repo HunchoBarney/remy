@@ -460,7 +460,7 @@ async function finishRunSetup(
   const budget = host.budget(attachment.home, { waited, progress });
   const callBudget: Budget | undefined = budget && { ...budget, charge: (spent, hold, checkedAt, premium) => { cents += spent; void budget.charge(spent, hold, checkedAt, premium); } };
   const partial = { text: "", at: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined };
-  const shown = () => !turn.abort.signal.aborted && !turn.private && !turn.location && !turn.unverified && !turn.macProof.write && !turn.uncertain && !turn.reminderFailure && !turn.openItem && turn.finalText === undefined && ws.readyState < 2;
+  const shown = () => !turn.abort.signal.aborted && !turn.private && !turn.location && !turn.unverified && !turn.macProof.write && !turn.uncertain && !turn.reminderBatch && !turn.openItem && turn.finalText === undefined && ws.readyState < 2;
   const words = via !== "typed" || !attached(ws).partials || mailScope || passportPrivate ? undefined : (chunk: string) => {
     partial.text = unfinished(chunk);
     partial.timer ??= setTimeout(() => {

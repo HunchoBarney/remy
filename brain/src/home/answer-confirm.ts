@@ -240,10 +240,15 @@ export async function finishAnswer(
     if (sent || macSent) reply = "Sent.";
   }
   if (reply === MAC_UNCONFIRMED || reply === UNCONFIRMED) { state = "error"; failure = "unconfirmed"; }
-  else if (turn.reminderFailure && state === "done" && !stopped && !approval?.partial) {
-    state = "error";
-    failure = "tool_failed";
-    reply = turn.reminderFailure;
+  else if (turn.reminderBatch && state === "done" && !stopped && !approval?.partial) {
+    const completed = [...turn.reminderBatch.values()].filter(Boolean).length;
+    const failed = turn.reminderBatch.size - completed;
+    reply = `Completed ${completed} of ${turn.reminderBatch.size} reminders.`;
+    if (failed) {
+      state = "error";
+      failure = "tool_failed";
+      reply += ` ${failed} failed.`;
+    }
   }
   if (replay && host.pendingConfirm === replay) {
     replay.busy = false;
