@@ -1128,6 +1128,28 @@ for (const moved of [true, false]) test("recover a queue already saved with a st
   }));
 
 
+test("a replay belongs only to the run, attempt and delivered words that made it", () =>
+  trial({ saved: { spec: { ...SPEC, runId: "run_x", prompt: "A", reportCheckout: true }, attempts: 2,
+    said: [{ key: "first", text: "First", given: true }, { key: "second", text: "Second", given: true }] } }, async ({ core, state }) => {
+    const run = core.runs.get("run_x");
+    run.threadId = "task";
+    const [first, second] = run.journal.saved.said;
+    const again = (turnId, from = []) => run.replayTurn(state, { messageId: "replay", text: "First", turnId, from });
+    state.saveCommand("core:second", { threadId: "task", turnId: "second-turn" });
+    const current = run.recoveryTurn(2, second);
+    const prior = run.recoveryTurn(1, second);
+    const replay = again("second-turn");
+    assert.ok(replay.startsWith(current + "-"));
+    const suffix = replay.slice(current.length);
+    assert.ok(again(prior + suffix).startsWith(current + "-"));
+    assert.ok(again("new", [prior + suffix]).startsWith(current + "-"));
+    for (const other of ["unrelated", prior + "-invalid", prior + suffix + "-extra", run.recoveryTurn(3, second) + suffix, run.recoveryTurn(1, first) + suffix]) {
+      assert.equal(again(other), undefined);
+    }
+    state.saveCommand("core:second", { threadId: "task", turnId: "second-turn", revoked: true });
+    assert.equal(again(prior + suffix), undefined);
+  }));
+
 const linkedReview = (check) => trial({ task: undefined }, async (mac, again) => {
   const brain = await coreBrain(brainPath, "mac", true);
   const folder = plainRepo(mac.root), runner = "dev_test", starts = [];

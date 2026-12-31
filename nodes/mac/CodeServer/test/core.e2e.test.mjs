@@ -296,10 +296,12 @@ describe("runs of the Brain's core", { skip, timeout: 900_000, concurrency: 2 },
       const output = helper.events("checks.output").filter((one) => one.params.runId === runId).map((one) => one.params.text).join("");
       assert.equal(params.command, command);
       assert.equal(head(path), revision);
-      assert.equal(output.split("\n")[0], expected, output);
+      const [sandbox, stdout] = output.split("\n");
+      assert.match(sandbox, /^sandbox \[/);
+      assert.equal(stdout, expected, output);
       if (expected !== "11") assert.match(output, /AssertionError.*requires both fixes/);
       assert.deepEqual([params.outcome, params.exitCode], expected === "11" ? ["passed", 0] : ["failed", 1]);
-      return { revision, stdout: expected, exit: params.exitCode };
+      return { revision, stdout, exit: params.exitCode };
     };
     const pieces = ["Build left", "Build right", "Check both"].map((title, i) => ({
       id: "h0000000" + i, title, agent: "remy", runner: "dev_test", text: LONG + " " + (i === 2 ? command : title), after: [],

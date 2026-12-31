@@ -43,6 +43,10 @@ export interface Standing {
   readonly unresolvedPin?: true;
 }
 
+export function matchesRecovery(turnId: string, key: string): boolean {
+  return turnId === key || (turnId.startsWith(key + "-") && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(turnId.slice(key.length + 1)));
+}
+
 export interface BuilderInput {
   readonly workspace: string;
   readonly run: string;

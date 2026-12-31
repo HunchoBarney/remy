@@ -4,7 +4,7 @@ import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { ProtocolError } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
 import { Brought, type SentFiles } from "./files.ts";
-import type { Changes, Host } from "./host.ts";
+import { matchesRecovery, type Changes, type Host } from "./host.ts";
 import { saidCommand, type Journal } from "./journal.ts";
 import { stepOf } from "./steps.ts";
 import { Writing } from "./writing.ts";
@@ -112,18 +112,22 @@ export class Run {
     for (const one of task.sent ?? []) if (one.commandId && !one.over) pending.set(one.commandId, one);
     const last = saved.said.findLast((word) => word.given || pending.has(saidCommand(word)));
     const receipt = last ? state.command(saidCommand(last)) : first;
-    const lineage = new Set([message.turnId, ...(message.from ?? [])]);
+    const lineage = [message.turnId, ...(message.from ?? [])];
     if (!receipt) {
       const joined = last && pending.get(saidCommand(last));
       const key = message.commandId;
       const own = key && pending.get(key)?.messageId === message.messageId && saved.said.some((word) => saidCommand(word) === key);
-      if (!joined || (!lineage.has(joined.turnId) && !own)) return;
+      if (!joined || (!lineage.includes(joined.turnId) && !own)) return;
     } else if (receipt.revoked || receipt.threadId !== this.threadId || typeof receipt.turnId !== "string") {
       return;
-    } else if (!lineage.has(receipt.turnId)) {
+    } else if (!lineage.includes(receipt.turnId)) {
       let continuation = false;
-      for (let attempt = 1; attempt <= Math.min(saved.attempts, ATTEMPTS); attempt++) {
-        if (lineage.has(this.recoveryTurn(attempt))) continuation = true;
+      for (let attempt = 0; attempt <= Math.min(saved.attempts, ATTEMPTS); attempt++) {
+        const key = this.recoveryTurn(attempt, last);
+        if (lineage.some((turn) => matchesRecovery(turn, key))) {
+          continuation = true;
+          break;
+        }
       }
       if (!continuation) return;
     }

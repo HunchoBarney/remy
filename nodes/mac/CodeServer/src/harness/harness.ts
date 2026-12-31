@@ -19,7 +19,7 @@ import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
 import { applyUncommitted, choosePlace, createWorktree, removeWorktree, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
-import type { BuilderInput } from "../core/host.ts";
+import { matchesRecovery, type BuilderInput } from "../core/host.ts";
 import { combinePlanRevisions } from "./planIntegration.ts";
 import { taskCheckout } from "./planCheckout.ts";
 
@@ -353,8 +353,7 @@ export class Harness {
           !last || last.revoked || last.threadId !== task.threadId || typeof last.turnId !== "string" || task.queue?.length || task.sent?.length) {
         return refuse("unknownBase", "Check both completed tasks in their original folder.");
       }
-      const replayed = task.turnId?.startsWith(recoveryTurn + "-") && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(task.turnId.slice(recoveryTurn.length + 1));
-      const turnId = task.turnId === recoveryTurn || replayed ? task.turnId! : last.turnId;
+      const turnId = task.turnId && matchesRecovery(task.turnId, recoveryTurn) ? task.turnId : last.turnId;
       const ended = head === null ? task.outcome && task.outcome !== "completed" && task.outcome !== "stopped" : task.outcome === "completed";
       if (task.turnId !== turnId || !ended || !task.ready || !task.launched ||
           task.projectId + "." + task.repository !== folder)
