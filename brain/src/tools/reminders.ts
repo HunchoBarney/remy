@@ -40,8 +40,8 @@ export function remindersTool(direct: Direct, turn: Turn, offered?: readonly str
         case "add": return direct("add_reminder", args, `Adding ${args.title} to Reminders`);
         case "complete": {
           const ids: string[] = [...new Set<string>((Array.isArray(args.ids) ? args.ids : []).map(String))];
-          if (!ids.length) return direct("complete_reminder", { id: args.id, final: args.final }, "Completing the reminder");
           if (turn.uncertain) return "No more reminders attempted. A previous change is unconfirmed. Don't retry it.";
+          if (!ids.length) return direct("complete_reminder", { id: args.id, final: args.final }, "Completing the reminder");
           let completed = 0;
           const failed: string[] = [];
           for (const [n, id] of ids.entries()) {
@@ -56,7 +56,10 @@ export function remindersTool(direct: Direct, turn: Turn, offered?: readonly str
             if (result.ok) completed++;
             else failed.push(`${id} (${untrusted(turn.node.device, (result.error ?? "unknown error").slice(0, 112))})`);
           }
-          return `Completed ${completed} of ${ids.length} reminders.${failed.length ? ` ${failed.length} failed: ${failed.join("; ")}. Say both numbers: it isn't all done.` : ""}`;
+          const summary = `Completed ${completed} of ${ids.length} reminders.`;
+          if (!failed.length) return summary;
+          turn.reminderFailure = `${summary} ${failed.length} failed.`;
+          return `${summary} ${failed.length} failed: ${failed.join("; ")}. Say both numbers: it isn't all done.`;
         }
         case "set_timer": return direct("set_timer", args, "Setting a timer");
         case "timers": return direct("timers", args, "Checking your timers");

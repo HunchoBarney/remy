@@ -192,6 +192,7 @@ export class Turn {
   /** Lists the apps tool read in full, for a bulk change to name by number; `before` is how many numbers were used up earlier. */
   scans: { before: number; found: { tool: string; app: App; items: unknown[]; idField: string }[] } = { before: 0, found: [] };
   unconfirmed?: string;
+  reminderFailure?: string;
   /** Where a step was already under way when the run was stopped ("in TextEdit"): a device can't call back a step it has started, and cua-driver 0.38 can't cancel a run_steps batch partway. */
   midStep?: string;
   releasedMac?: { action: AppAction; result: NodeResult };

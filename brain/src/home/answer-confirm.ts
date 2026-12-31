@@ -240,6 +240,11 @@ export async function finishAnswer(
     if (sent || macSent) reply = "Sent.";
   }
   if (reply === MAC_UNCONFIRMED || reply === UNCONFIRMED) { state = "error"; failure = "unconfirmed"; }
+  else if (turn.reminderFailure && state === "done" && !stopped && !approval?.partial) {
+    state = "error";
+    failure = "tool_failed";
+    reply = turn.reminderFailure;
+  }
   if (replay && host.pendingConfirm === replay) {
     replay.busy = false;
     if (keepConfirm?.mac && state === "confirm") {

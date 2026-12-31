@@ -462,7 +462,7 @@ function dispatchNodeCall(session: LinkSession, tool: string, args: Record<strin
         going.turn.uncertain = true;
         if (verifiesTyping) going.turn.unconfirmed ??= TYPING_UNCONFIRMED;
       }
-      settle({ ok: false, error: "node disconnected" });
+      settle(tool === "complete_reminder" ? unanswered("Reminders disconnected") : { ok: false, error: "node disconnected" });
     }
   });
 }
