@@ -1,3 +1,6 @@
+import { Refusal } from "../calendar.ts";
+import type { Core } from "../core/core.ts";
+import { BRAIN_RUNNER, isCallThread, REMY_AGENT } from "../core/states.ts";
 import type * as rows from "../did.ts";
 import { checkedPlace } from "../location.ts";
 import { passportInput } from "../mail-research.ts";
@@ -16,6 +19,8 @@ type MemoryWindowMessage = Extract<
 >;
 
 interface WindowMemoryHost {
+  hasCore(): boolean;
+  core(): Core;
   readonly homeCtx: DurableObjectState;
   readonly transcript: Transcript;
   readonly quick: Quick;
@@ -30,6 +35,38 @@ interface WindowMemoryHost {
   memoryNow(home: string | undefined, query?: string, limit?: number): Promise<{ facts: unknown[]; learning: boolean }>;
   forgetAll(memory: Memory, home: string | undefined, ws?: WebSocket): Promise<number>;
   forgetInChat(texts: string[], home: string | undefined, ws?: WebSocket): Promise<void>;
+}
+
+function forgetPersonalChats(host: WindowMemoryHost): void {
+  if (!host.hasCore()) {
+    if (host.homeCtx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'core_objects'").toArray().length) {
+      throw new Refusal("Saved chats aren’t available. Try again when Chat is back.");
+    }
+    return;
+  }
+  host.core().change((work) => {
+    const { store } = work;
+    const linked = new Set<string>();
+    for (const { parent, about } of store.all("thread")) {
+      if (parent) linked.add(parent);
+      if (about?.kind === "thread") linked.add(about.id);
+    }
+    for (const issue of store.all("issue")) for (const link of issue.links) if (link.kind === "thread") linked.add(link.id);
+    for (const plan of store.all("plan")) {
+      if (plan.thread) linked.add(plan.thread);
+      for (const piece of plan.pieces) if (piece.thread) linked.add(piece.thread);
+    }
+    for (const { targets } of store.all("instruction")) for (const target of targets) if (target.thread) linked.add(target.thread);
+    for (const thread of store.all("thread", { agent: REMY_AGENT, project: "", issue: "", parent: "" })) {
+      const { id } = thread;
+      if (isCallThread(id) || linked.has(id) || thread.about || thread.source || thread.plan || thread.runner || thread.workspace
+        || thread.pin || thread.subscription_only || work.files.sentTo(id).length) continue;
+      const runs = store.all("run", { thread: id });
+      if (!runs.length || runs.some((run) => run.agent !== REMY_AGENT || run.runner !== BRAIN_RUNNER || run.issue || run.parent || run.scheduled)) continue;
+      if (thread.active) throw new Refusal("Wait for Remy to finish answering or stop the chat, then try again.");
+      work.deleteThread(id);
+    }
+  });
 }
 
 async function handleMemoryWrite(
@@ -110,7 +147,14 @@ export async function handleMemoryWindow(host: WindowMemoryHost, ctx: WindowCont
     case "memory.forget": {
       const memory = host.memoryFor(home);
       if (message.ids === "all") {
-        return send({ type: "memory", id: message.id, forgotten: await host.forgetAll(memory, home, ws), ...(memory === host.facts ? {} : { pending: true }), ...(await host.memoryNow(home)) });
+        try {
+          forgetPersonalChats(host);
+          const forgotten = await host.forgetAll(memory, home, ws);
+          return send({ type: "memory", id: message.id, forgotten, ...(message.confirmChats === true ? { chatsForgotten: true } : {}), ...(memory === host.facts ? {} : { pending: true }), ...(await host.memoryNow(home)) });
+        } catch (error) {
+          if (error instanceof Refusal) throw error;
+          throw new Refusal("I couldn’t confirm the whole deletion. Check your chats and memories, then try again.");
+        }
       }
       const ids = Array.isArray(message.ids) ? message.ids.map(String).slice(0, 500) : [];
       const about = typeof message.about === "string" ? message.about.trim() : "";

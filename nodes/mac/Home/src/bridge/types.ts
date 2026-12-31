@@ -188,7 +188,7 @@ export type BrainIn =
   | ({ type: "scan"; id?: string } & ScanFrame)
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
   | { type: "turn"; turn: Turn }
-  | { type: "memory"; id?: string; facts: Fact[]; learning: boolean; forgotten?: number; pending?: boolean; remembered?: string }
+  | { type: "memory"; id?: string; facts: Fact[]; learning: boolean; forgotten?: number; chatsForgotten?: true; pending?: boolean; remembered?: string }
   | ({ type: "confirm" } & Confirm)
   | { type: "confirm.cleared"; id: string; outcome: "yes" | "no" | "expired" }
   | ({ type: "run" } & Run)
@@ -319,7 +319,7 @@ export type BrainOut =
   | { type: "suggestions.settings"; id: string; on?: boolean; brief_at?: string; kinds?: Partial<Record<SuggestionKind, boolean>>; unmute?: string | string[]; mute?: string | string[] }
   | { type: "memory.list"; id: string; query?: string; limit?: number }
   | { type: "memory.update"; id: string; fact: string; text: string }
-  | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
+  | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string; confirmChats?: true }
   | { type: "memory.learning"; id: string; on: boolean }
   | { type: "confirm.answer"; id: string; yes: boolean }
   | { type: "stop"; id: string; run?: string }

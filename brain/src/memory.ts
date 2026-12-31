@@ -154,7 +154,11 @@ export function mentionsForgotten(text: string, forgotten: string[]): boolean {
   const words = keywords(text);
   return forgotten.some((fact) => {
     const wanted = keywords(fact);
-    return wanted.size > 0 && [...wanted].filter((word) => words.has(word)).length >= Math.min(2, wanted.size);
+    if (wanted.size) return [...wanted].filter((word) => words.has(word)).length >= Math.min(2, wanted.size);
+    const literal = fact.trim().normalize().replace(/\s+/g, " ");
+    if (!literal || !/[^\x00-\x7f]/.test(literal)) return false;
+    const line = text.trim().normalize().replace(/\s+/g, " ");
+    return line === literal || (Array.from(literal).length > 1 && line.includes(literal));
   });
 }
 

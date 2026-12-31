@@ -304,6 +304,8 @@ export class Core {
     this.waiting.removals ||= forgotten || changes.some((c) => "gone" in c && (c.kind === "file" || c.kind === "runner"));
     for (const change of changes) this.waiting.changes.set(`${change.kind}:${"gone" in change ? change.gone : change.object.id}`, change);
     this.waiting.events.push(...events);
+    const removed = new Set(changes.flatMap((change) => change.kind === "thread" && "gone" in change ? [change.gone] : []));
+    if (removed.size) this.waiting.events = this.waiting.events.filter(({ log }) => !removed.has(log));
     if (this.timer) return;
     const wait = this.flushed + FLUSH_MS - Date.now();
     if (wait <= 0) return this.flush();

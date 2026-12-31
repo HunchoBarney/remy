@@ -239,7 +239,7 @@ export type Inbound =
   | { type: "memory.list"; id: string; query?: string; limit?: number }
   | { type: "memory.remember"; id: string; text: string }
   | { type: "memory.update"; id: string; fact: string; text: string }
-  | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
+  | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string; confirmChats?: true }
   | { type: "memory.learning"; id: string; on: boolean }
   | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; also?: { from: number; to: number }; open?: true; prep?: "later"; year?: true; retry?: true }
   | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string; recheck?: boolean; manual_key?: string; seen?: string[] }
