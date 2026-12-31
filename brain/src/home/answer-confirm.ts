@@ -232,6 +232,7 @@ export async function finishAnswer(
     state = "error";
     failure ??= "unconfirmed";
     reply = turn.unconfirmed ?? "I didn't confirm whether a step went through. Check what already happened before trying again.";
+    if (turn.reminderResults?.unknown && turn.finalText && !stopped && (turn.asksForget || turn.asksForgetAll)) reply += ` ${turn.finalText}`;
   } else if (stopped && run.afterSend) reply = run.afterSend;
   else if (stopped && run.approval?.withdrawn && run.approval.confirmed) reply = run.approval.confirmed;
   else if (stopped && (approvalFor || run.approval?.withdrawn) && asked) {
@@ -245,7 +246,7 @@ export async function finishAnswer(
       state = "error";
       failure = "tool_failed";
     }
-    if (state === "error" || turn.steps.every((step) => step.tool === "complete_reminder")) reply = turn.reminderResults.summary();
+    if (turn.finalText === undefined && (state === "error" || !turn.reminderResults.otherTools)) reply = turn.reminderResults.summary();
   }
   if (replay && host.pendingConfirm === replay) {
     replay.busy = false;

@@ -9,6 +9,7 @@ const ACTIONS = { list: "reminders", add: "add_reminder", complete: "complete_re
 export class ReminderResults {
   readonly items = new Map<string, "done" | "failed" | "unknown" | "skipped">();
   hadFailure = false;
+  otherTools = false;
   unknown = false;
 
   get failed() { return [...this.items.values()].filter((state) => state === "failed").length; }
@@ -85,7 +86,11 @@ export function remindersTool({ direct, directReport }: ReturnType<typeof direct
               results.hadFailure = true;
               failed.push(`${id} (${untrusted(turn.node.device, (result.error ?? "unknown error").slice(0, 112))})`);
             }
-            if (single) return directReport(result, args.final);
+            if (single) {
+              const report = directReport(result, args.final);
+              if (args.final === true && result.ok && !turn.openItem && results.hadFailure) turn.finalText = results.summary();
+              return report;
+            }
           }
           return `Completed ${completed} of ${ids.length} reminders.${failed.length ? ` ${failed.length} failed: ${failed.join("; ")}. Say both numbers: it isn't all done.` : ""}`;
         }

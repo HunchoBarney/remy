@@ -347,6 +347,45 @@ for (const list of [false, true]) for (const first of [false, true]) for (const 
   });
 }
 
+for (const route of ["recovered", "failed", "unknown"]) test(`a later spoken question survives reminder reconciliation: ${route}`, async (t) => {
+  const recovered = route === "recovered";
+  const { connect, frame, drain, hooks, models, stored } = fixture(t);
+  const ws = await connect("mac", { kind: "mac" });
+  const topic = "Fixture project";
+  hooks.model = async () => {
+    const n = models();
+    const ask = n > (recovered ? 2 : 1);
+    return modelReply([{
+      type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name: ask ? "forget" : "reminders", status: "completed",
+      arguments: JSON.stringify(ask ? { about: topic } : { action: "complete", ids: n === 1 ? ["a", "b", "c"] : ["b"] }),
+    }], n);
+  };
+  const send = ws.send.bind(ws);
+  const ids: string[] = [];
+  ws.send = (value) => {
+    send(value);
+    const call = JSON.parse(value);
+    if (call.type !== "call") return;
+    const failed = call.args.id === "b" && !ids.includes("b");
+    ids.push(call.args.id);
+    void frame(ws, "result", { id: call.id, ...(failed ? { ok: false, unsure: route === "unknown", error: "Missing reminder." } : { ok: true }) });
+  };
+  const request = crypto.randomUUID();
+  await frame(ws, "request.reserve", { request });
+  await frame(ws, "request", { id: request, text: "Check off three reminders and forget the Fixture project", via: "voice", final: true, quiet: true });
+  await drain();
+  assert.deepEqual(ids, recovered ? ["a", "b", "c", "b"] : route === "unknown" ? ["a", "b"] : ["a", "b", "c"]);
+  assert.equal((stored.get("forgetAsked") as { about: string }).about, topic);
+  const question = 'Forget everything I know about Fixture project? Say "yes, forget it" to go ahead.';
+  const expected = route === "unknown" ? `1 of 3 reminders confirmed complete. 1 unconfirmed, 1 not attempted. Check Reminders before trying again. ${question}` : question;
+  assert.equal(ws.last("reply")!.text, expected);
+  assert.equal(ws.last("turn")!.turn.text, expected);
+  assert.equal(ws.last("reply")!.state, recovered ? "done" : "error");
+  await frame(ws, "request.status", { request });
+  if (route === "unknown") assert.equal(receipt(ws).state, "unknown");
+  else assert.equal(receipt(ws).outcome, recovered ? "done" : "error");
+});
+
 const appsCall = (args: Record<string, unknown>, index = 1) => modelReply([{
   type: "function_call", id: `tool-${index}`, call_id: `call-${index}`, name: "apps", status: "completed", arguments: JSON.stringify(args),
 }], index);
