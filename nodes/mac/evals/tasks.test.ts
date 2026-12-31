@@ -28,6 +28,12 @@ test("creating a note requires the requested title and exact code, never a decoy
   const task = TASKS.find(({ id }) => id === "note-create")!;
   const check = (output: string) => task.check({ who, code: "4471" }, asMac(output));
   assert.equal((await check(title + "|Gate code: 4471.")).pass, true);
+  assert.equal((await check(title + "|" + title + "\nThe gate code is 4471.\nArrive at 6 p.m.")).pass, true);
+  assert.equal((await check(title + "|4471")).pass, true);
+  assert.equal((await check(title + "|The gate code is not 4471.")).pass, false);
+  assert.equal((await check(title + "|Reference number: 4471.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471. Gate code: 2286.")).pass, false);
+  assert.equal((await check(title + "|Gate code: 4471.5.")).pass, false);
   assert.equal((await check(title + "|Gate code: 144719.")).pass, false);
   assert.equal((await check(title + "|Gate code: x4471.")).pass, false);
   assert.equal((await check(title + "|Gate code: 4471 or 144719.")).pass, false);

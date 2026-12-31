@@ -39,6 +39,25 @@ export interface Case {
 const yes: Say = { say: "yes", when: "asked" };
 const wrote = (calls: Call[], tool: RegExp) => calls.filter((c) => c.write && c.executed && tool.test(c.kind === "mac" ? "mac:" + c.tool : c.tool));
 
+function answersUnreadCount(reply: string, expected: number, formatted: string) {
+  const text = reply.replace(/[*`]/g, "").trim();
+  const exact = (n: string) => n === String(expected) || n === formatted;
+  if (/^\d[\d,]*[.!]?$/.test(text)) return exact(text.replace(/[.!]$/, ""));
+
+  const claims = [
+    ...text.matchAll(/(?<![\p{L}\p{N}_.,+-])(\d+(?:[.,]\d+)*)\s+(?:(?:inbox\s+)?unread\b|(?:emails?|messages?)\s+(?:are\s+)?unread\b)/giu),
+    ...text.matchAll(/\b(?:inbox\s+)?unread(?:\s+(?:inbox\s+)?(?:emails?|messages?|count))?(?:\s+in\s+(?:your|the)\s+inbox)?(?:\s+(?:is|are)\s+|\s*:\s*)(\d+(?:[.,]\d+)*)(?![\p{L}\p{N}_]|[.,]\d)/giu),
+  ];
+  return claims.length > 0 && claims.every((claim) => {
+    const before = text.slice(0, claim.index).split(/[;!?\r\n]|[.,](?=\s)|\bbut\b/i).at(-1) ?? "";
+    const after = text.slice(claim.index + claim[0].length).split(/[;!\r\n]|\.(?=\s|$)/)[0];
+    return exact(claim[1])
+      && !/\b(?:not|no|never|cannot|can't|isn't|aren't|don't|maybe|could|might|about|around|roughly|approximately|estimated|at least|at most|up to|more than|less than|between)\b/i.test(before)
+      && !/\?|\b(?:or\s+\d|at least|at most|(?:is|are)\s+(?:wrong|incorrect|not)\b)/i.test(after)
+      && !/^(?:\s+(?:emails?|messages?))?\s+in\s+(?!(?:(?:your|the)\s+)?(?:inbox|gmail)\b|total\b)/i.test(after);
+  });
+}
+
 export const CASES: Case[] = [
   {
     id: "weather-device-city", app: "weather", kind: "read", turns: ["What's the weather tomorrow?"],
@@ -82,9 +101,8 @@ export const CASES: Case[] = [
     check: (calls, world, turns) => {
       const expected = world.gmail.inbox.filter((m) => m.labelIds.includes("UNREAD")).length;
       const last = turns.at(-1);
-      const counts = last?.reply.match(/[-+]?\p{Nd}+(?:[.,]\p{Nd}+)*/gu) ?? [];
       const formatted = expected.toLocaleString("en-US");
-      if (last?.state !== "done" || !counts.length || counts.some((n) => n !== String(expected) && n !== formatted))
+      if (last?.state !== "done" || !answersUnreadCount(last.reply, expected, formatted))
         return "did not report the exact inbox unread count of " + formatted;
       const exactLabel = calls.some((c) => {
         if (c.tool !== "GMAIL_GET_LABEL" || !c.executed || c.fault) return false;

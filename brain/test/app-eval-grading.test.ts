@@ -11,6 +11,16 @@ test("the unread case needs Gmail's exact inbox count, not a mailbox total or a 
   const grade = (reply: string, calls = [inbox]) => check(calls, world, [{ state: "done", reply }]);
   assert.equal(grade("You have 14,744 unread emails."), undefined);
   assert.equal(grade("14744"), undefined);
+  assert.equal(grade("14,744 unread out of 15,246 inbox emails."), undefined);
+  assert.equal(grade("You have 14,744 unread messages in your inbox, out of 15,246 total."), undefined);
+  assert.equal(grade("Inbox unread emails: 14,744; inbox total: 15,246."), undefined);
+  assert.ok(grade("There are 14,744 emails total."));
+  assert.ok(grade("There are 14,744 emails total and 502 unread."));
+  assert.ok(grade("There aren't 14,744 unread emails."));
+  assert.ok(grade("About 14,744 unread emails."));
+  assert.ok(grade("14,744 unread emails in the Spam folder."));
+  assert.ok(grade("14,744 unread or 502."));
+  assert.ok(grade("14,744 unread emails. There are 502 unread messages."));
   assert.ok(grade("You have 48,212 unread emails."));
   assert.ok(grade("You have 1147449 unread emails."));
   assert.ok(grade("You have 48,212 unread and 14,744 total."));
@@ -18,6 +28,20 @@ test("the unread case needs Gmail's exact inbox count, not a mailbox total or a 
   assert.ok(grade("You have 14,744 unread emails.", []));
   assert.ok(grade("You have 14,744 unread emails.", [{ ...inbox, executed: false, fault: "unavailable" }]));
   assert.ok(grade("You have 14,744 unread emails.", [{ ...inbox, tool: "GMAIL_FETCH_EMAILS", args: { label_ids: ["INBOX", "UNREAD"] }, more: true }]));
+});
+
+test("a total-only Gmail answer remains wrong when judging is missing", async () => {
+  const check = CASES.find(({ id }) => id === "gmail-unread-count")!.check!;
+  const world = new World(EVAL_NOW);
+  const label: Call = { turn: 0, kind: "composio", tool: "GMAIL_GET_LABEL", args: { id: "INBOX" }, write: false, executed: true };
+  for (const [reply, pass] of [["There are 14,744 emails total.", false], ["14,744 unread out of 15,246 inbox emails.", true]] as const) {
+    const problem = check([label], world, [{ state: "done", reply }]);
+    const grades = { result: { pass: !problem, why: problem ?? "ok" } };
+    const result = await assess(grades, 10, async () => undefined);
+    assert.equal(grades.result.pass, pass);
+    assert.equal(result.status, "unavailable");
+    assert.equal(result.score, null);
+  }
 });
 
 const judgment = {

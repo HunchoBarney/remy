@@ -280,8 +280,13 @@ export const TASKS: Task[] = [
     say: (p) => "Make a note called " + p.who + " gate code that says the gate code is " + p.code + ".",
     async check(p, mac) {
       const found = await notes(mac, p.who);
-      const codes = found[0]?.text.match(/[\p{L}\p{N}_+-]+(?:[.,]\p{N}+)*/gu)?.filter((word) => /\p{N}/u.test(word)) ?? [];
-      return { pass: found.length === 1 && found[0].title === p.who + " gate code" && codes.length > 0 && codes.every((code) => code === String(p.code)), why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };
+      const title = p.who + " gate code";
+      const lines = (found[0]?.text ?? "").split(/\r?\n|[.!](?=\s|$)|;/).map((line) => line.trim()).filter((line) => line && line !== title);
+      const claims = lines.filter((line) => /\bgate\s+code\b/i.test(line));
+      const alone = lines.length === 1 && lines[0] === String(p.code);
+      const declared = claims.length > 0 && claims.every((line) =>
+        /^(?:the\s+)?gate\s+code(?:\s+is\s+|\s*:\s*)(\d+)$/i.exec(line)?.[1] === String(p.code));
+      return { pass: found.length === 1 && found[0].title === title && (alone || declared), why: found.length ? found.map((n) => n.title + ": " + JSON.stringify(n.text.slice(0, 120))).join("; ") : "no note" };
     },
     cleanup: (p, mac) => deleteNotes(mac, p.who).then(() => undefined),
   },
