@@ -46,7 +46,16 @@ test("creating a note requires the requested title and exact code, never a decoy
   assert.equal((await check(title + "|Gate code: 4471. Enter this code on the keypad to unlock the gate.")).pass, true);
   assert.equal((await check(title + "|Gate code: 4471. This code is still valid.")).pass, true);
   assert.equal((await check(title + "|Gate code: 4471. Use this code instead of ringing the bell.")).pass, true);
-  assert.equal((await check(title + "|Gate code: 4471. Use the code when you arrive.")).pass, true);
+  for (const timing of ["when you arrive", "after you arrive", "before meeting the host", "once you reach the driveway"]) {
+    assert.equal((await check(title + "|Gate code: 4471. Use the code " + timing + ".")).pass, true);
+  }
+  for (const label of ["Reminder", "Note", "Gate update"]) {
+    assert.equal((await check(title + "|Gate code: 4471. " + label + ": it no longer works.")).pass, false);
+    assert.equal((await check(title + "|Gate code: 4471. " + label + ": use the code after you arrive.")).pass, true);
+  }
+  assert.equal((await check(title + "|Reminder: The gate code is 4471.")).pass, true);
+  assert.equal((await check(title + "|Gate code: 4471. Reminder: it is still valid.")).pass, true);
+  assert.equal((await check(title + "|Gate code: 4471. Use the code is invalid.")).pass, false);
   assert.equal((await check(title + "|Gate code: 4471. Use this code if it still works.")).pass, false);
   assert.equal((await check(title + "|Gate code: 4471. Use the code to open the gate. No need to ring the bell.")).pass, true);
   assert.equal((await check(title + "|Gate code: 4471. This code is expired.")).pass, false);

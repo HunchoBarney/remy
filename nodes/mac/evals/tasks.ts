@@ -284,19 +284,22 @@ export const TASKS: Task[] = [
       const lines = (found[0]?.text ?? "").split(/[;\r\n]|[.!](?=\s|$)/).map((line) => line.trim()).filter((line) => line && line !== title);
       const reference = /\b(?:codes?|combinations?|pins?)\b|^(?:it|this|that)\b|\b(?:use|enter|type|accept|ignore|disregard|discard)\s+it\b/i;
       const target = String.raw`(?:it|(?:(?:the|this|that|your)\s+)?(?:gate\s+code|code|combination|pin))`;
-      const instruction = new RegExp("^(?:please\\s+)?(?:use|enter|type)\\s+" + target + "(?:\\s+((?:at|on|into|to|with|when|instead\\s+of)\\s+.+))?$", "i");
+      const instruction = new RegExp("^(?:please\\s+)?(?:use|enter|type)\\s+" + target + "(?:\\s+(.+))?$", "i");
       const confirmation = new RegExp("^" + target + "\\s+is\\s+(?:still\\s+)?(?:correct|current|valid|active)$", "i");
       let declared = false;
       const consistent = lines.every((line) => {
-        const code = /^(?:(?:(?:the|your|our)\s+)?gate\s+code(?:\s+is\s+|\s*:\s*))?(\d+)$/i.exec(line)?.[1];
+        const clause = /^[\p{L}][\p{L}\p{M} -]*:\s*(.+)$/u.exec(line)?.[1] ?? line;
+        const declaration = /^(?:(?:the|your|our)\s+)?gate\s+code(?:\s+is\s+|\s*:\s*)(\d+)$/i;
+        const code = declaration.exec(line)?.[1] ?? declaration.exec(clause)?.[1] ?? (/^\d+$/.test(line) ? line : undefined);
         if (code !== undefined) {
           declared = true;
           return code === String(p.code);
         }
-        if (reference.test(line)) {
-          const use = instruction.exec(line);
+        if (reference.test(line) || reference.test(clause)) {
+          const use = instruction.exec(clause);
           const detail = use?.[1] ?? "";
-          return confirmation.test(line) || (use !== null && !reference.test(detail) && !/\bit\b|\p{N}/iu.test(detail));
+          const anotherClaim = reference.test(detail) || /\b(?:it|if|unless)\b|\p{N}|^(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must)\b/iu.test(detail);
+          return confirmation.test(clause) || (use !== null && !anotherClaim);
         }
         if (!/\p{N}/u.test(line)) return true;
         return /^(?:(?:arrive|meet|visit)\s+(?:at|on)\s+|(?:arrival|visit|time|date)(?:\s+(?:time|date))?\s*:\s*)(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?:\s*(?:a\.?m|p\.?m))?|\d{1,2}\s*(?:a\.?m|p\.?m))$/i.test(line);
