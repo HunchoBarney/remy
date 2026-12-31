@@ -5,7 +5,8 @@ import { Refusal } from "../calendar.ts";
 import type { RequestMail } from "../core-contract.ts";
 import type { MailCompose, MailMessage } from "../mail-contract.ts";
 import { type MailDesk, mailFailure } from "../mail-desk.ts";
-import { addresses, confirmedSender, REVIEW_SENDER, draftRecipients, gmailId, htmlText, mailPage, mailSender, mailWords } from "../mail-read.ts";
+import { confirmedSender, REVIEW_SENDER } from "../agent-mail-sender.ts";
+import { addresses, draftRecipients, gmailId, htmlText, mailPage, mailSender, mailWords } from "../mail-read.ts";
 import { composeOf, MissingDraftReceipt } from "../mail-send.ts";
 import { mailWritten } from "../mail-source.ts";
 import { AGENT_DRAFT } from "../saved-replies.ts";
@@ -57,7 +58,7 @@ export async function sendApproved(desk: MailDesk, grants: "all" | MailGrant[], 
     if (!mail.signed || typeof primary !== "string" || !primary || typeof from !== "string" || !from) {
       return { ok: false, text: `Failed: ${REVIEW_SENDER}`, unsent: REVIEW_SENDER };
     }
-    out = await desk.sendAs(mail, primary, from, signal);
+    out = await desk.senders.send(desk.outbox, mail, primary, from, signal);
   }
   if (out?.state === "sent") return { ok: true, text: `Sent to ${out.to.join(", ")}.` };
   if (out?.state !== "failed") return { ok: false, unsure: true, text: "Gmail didn't say whether it sent." };
