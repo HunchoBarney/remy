@@ -428,6 +428,38 @@ async function calling(world: World) {
   return { id: call.id, sid, phone, live: world.lives.at(-1)! };
 }
 
+test("an older live acknowledgment cannot hide a question that failed to reach Home", async (t) => {
+  const world = setup(t, { steps: [{ do: "ask", question: "Which color?" }] });
+  const { line, deps, records, placed } = world;
+  const deliver = deps.home.call, held = Promise.withResolvers<void>();
+  let waiting = false, missed = false;
+  deps.home.call = async (call, lines) => {
+    if (call.state === "dialing") throw new Error("disconnected before answer");
+    if (call.state === "live" && !call.questions) {
+      waiting = true;
+      await held.promise;
+    }
+    if (call.questions && !missed) {
+      missed = true;
+      throw new Error("disconnected");
+    }
+    await deliver(call, lines);
+  };
+  const { id, live } = await calling(world);
+  assert.ok(waiting);
+  delegate(live, "What color would you like?");
+  await pass(500);
+  await until(() => missed && line.store.get(id)?.inner.untold, "the missed question");
+  held.resolve();
+  await pass(100);
+  await line.tick();
+  const questions = records.flatMap(({ call }) => call.questions ?? []);
+  assert.deepEqual(questions.map(({ text }) => text), ["Which color?"]);
+  assert.ok(questions[0].expires_at > Date.now());
+  assert.equal(line.store.untold(Date.now()).length, 0);
+  assert.equal(placed.length, 1);
+});
+
 test("a menu that talks while Remy presses a key can't make it lose the key", async (t) => {
   const world = setup(t, { steps: [{ do: "press", digits: "1w2" }] });
   await ready(world.line, { calls_for_you: true });

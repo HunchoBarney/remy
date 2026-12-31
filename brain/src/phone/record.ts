@@ -45,13 +45,13 @@ export class CallRecord implements Listener {
   }
 
   /** The call moved on. `lines` comes once it's over and written up. */
-  moved(call: Call, lines?: Said[]): void {
-    if (call.kind === "you") return;
+  moved(call: Call, lines?: Said[], existingOnly = false): boolean {
+    if (call.kind === "you") return false;
     const { core } = this;
     const { store } = core;
     const thread = callThread(call.id);
     const over = call.state === "cancelled" || lines !== undefined;
-    if (!store.get("thread", thread) ? call.state === "cancelled" : !this.run(thread) || !isActive(this.run(thread)!)) return;
+    if (!store.get("thread", thread) ? existingOnly || call.state === "cancelled" : !this.run(thread) || !isActive(this.run(thread)!)) return false;
     core.change((work) => {
       if (!store.get("thread", thread)) {
         const title = `Call ${call.who}`;
@@ -99,6 +99,7 @@ export class CallRecord implements Listener {
         store.set("request", request, { questions: request.questions!.map((question) => ({ ...question, text: "Deleted, because they didn't want this call." })), answers: undefined });
       }
     });
+    return true;
   }
 
   /** The line made this call for a run here. Its thread is made now, so Stop and the result reach it even if the line's own word never comes. */
@@ -171,7 +172,7 @@ export class CallRecord implements Listener {
   }
 
   /** After a restart: what changed on the line, or was answered here, while nobody was listening. */
-  async catchUp(): Promise<void> {
+  async catchUp(called: (call: Call) => void): Promise<void> {
     const { store } = this.core;
     const runs = this.core.work.activeRuns();
     for (const run of runs) if (run.stopping && this.run(run.thread)?.id !== run.id) this.stopping(run);
@@ -189,7 +190,7 @@ export class CallRecord implements Listener {
         this.lose(run.thread, "failed", "Remy lost track of this call.");
         continue;
       }
-      this.moved(now.call, now.lines);
+      if (this.moved(now.call, now.lines, true) && now.lines) called(now.call);
       for (const request of store.all("request", { thread: run.thread })) if (request.state !== "open") this.settled(request);
     }
   }
