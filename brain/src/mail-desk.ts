@@ -263,7 +263,7 @@ export class MailDesk {
   /** One write to a mailbox, never tried again here: whoever asked decides what an unclear answer means. */
   private writer(route: Route, agent = false, received?: (made: NonNullable<ReturnType<typeof draftMade>>) => void, before?: () => void, composing?: MailCompose, permit?: ReplyPermit): MailRun {
     return async (tool, args) => {
-      const apps = tool === "GMAIL_SEND_EMAIL" && composing?.signed ? await this.senders.apps(this.host, this.reader(route), composing, before) : await this.host.apps(permit?.canDispatch);
+      const apps = tool === "GMAIL_SEND_EMAIL" && composing?.signed ? await this.senders.apps(this.host, route, composing, before) : await this.host.apps(permit?.canDispatch);
       if (!apps) throw new Refusal("Cloud apps aren't available");
       const update = composing && tool === "GMAIL_UPDATE_DRAFT" && typeof args.draft_id === "string" ? args.draft_id : undefined;
       const read = this.reader(route);
