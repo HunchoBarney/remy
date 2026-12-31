@@ -249,19 +249,16 @@ export class CoreRuns {
     if (!Number.isSafeInteger(offset) || offset < 0) throw new RunnerError("invalid", "Bad offset.");
     this.reading++;
     try {
-      if (what === "review") {
-        const threadId = this.look(run)?.threadId;
-        if (!threadId || !this.ready) throw new RunnerError("failed", "This work's folder isn't available.");
-        await this.changed(threadId, true);
-        return { text: "", truncated: false };
-      }
-      if (what !== "diff") {
-        const threadId = this.look(run)?.threadId;
-        const read = async (id: string) => (threadId === undefined ? undefined : this.host.step(threadId, id));
+      const at = this.look(run);
+      if (what === "step" || what === "printed") {
+        const read = async (id: string) => at && this.host.step(at.threadId, id);
         return await (what === "step" ? readOne(run.journal.steps, read, step ?? 0) : readAll(run.journal.steps, read, offset));
       }
-      const at = this.look(run);
-      if (!at) throw new RunnerError("failed", "This work's folder isn't on this computer any more.");
+      if (!at || (what === "review" && !this.ready)) throw new RunnerError("failed", "This work's folder isn't on this computer any more.");
+      if (what === "review") {
+        await this.changed(at.threadId, true);
+        return { text: "", truncated: false };
+      }
       // What was told about them may be from before he changed something by hand, and has to be right once they show.
       return await this.diffs.read(run.work, offset, async () => (await Promise.all([this.host.diff(at.threadId), this.changed(at.threadId)]))[0]);
     } finally {
