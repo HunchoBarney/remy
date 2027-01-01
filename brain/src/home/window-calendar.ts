@@ -1,6 +1,6 @@
 import type { ActivityItem } from "../apps.ts";
 import { type Ask, type Calendar, type GoogleCalendarRoute, madeEvent, Refusal, REMY_DELETE_EVENT, type Undos } from "../calendar.ts";
-import { deletePressed, type PressedDelete } from "../calendar-delete.ts";
+import { deletePressed, deleteReview, type PressedDelete } from "../calendar-delete.ts";
 import { readYear } from "../calendar-year.ts";
 import { type Errand, type ErrandLookup, errand, taskNote, taskRequest } from "../errand.ts";
 import type { EventAsk } from "../event-contract.ts";
@@ -70,10 +70,13 @@ async function handleCalendarWrite(
     host.undos.claim(key);
   } : undefined;
   if (key && !recheck) host.undos.claim(key);
-  const { apps, run, google } = await host.cloudReads(home);
+  const bound = host.calendar.presses.get(message);
+  const current = bound && (() => ctx.admission?.live() !== false && bound.current());
+  const { apps, run, google } = await host.cloudReads(home, true, current);
+  if (current && !current()) throw new Refusal("Refresh the calendar first.");
   const item = message.type === "calendar.create"
     ? await host.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim)
-    : await host.calendar.update(apps, run, message.event, timeZone, google);
+    : await host.calendar.update(apps, run, message.event, timeZone, google, bound);
   const action = host.undos.peek(item.id);
   const row = card && action?.tool === REMY_DELETE_EVENT ? host.calendar.ownRow(String(action.arguments.id)) : undefined;
   const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
@@ -194,16 +197,17 @@ export async function handleCalendarWindow(host: WindowCalendarHost, ctx: Window
     case "calendar.delete": {
       const target = String(message.event?.calendar ?? "");
       const googleTarget = target.startsWith("googlecalendar:");
-      const pressed = Array.isArray(message.seen) && target.startsWith("outlook:") ? host.calendar.remove(message.event, timeZone, undefined, true) : undefined;
-      const current = pressed && "prompt" in pressed ? host.calendar.deleteCheck(pressed.action) : undefined;
+      const press = Array.isArray(message.seen) ? message as unknown as PressedDelete : undefined;
+      const pressed = press && target.startsWith("outlook:") ? host.calendar.remove(message.event, timeZone, undefined, true) : undefined;
+      const review = press && pressed && "prompt" in pressed ? deleteReview(host.calendar, pressed, press, host.calendar.presses.get(message)) : undefined;
       const stopped = () => ws.readyState >= 2 || admission?.live() === false;
-      const { google, run } = googleTarget || message.seen ? await host.cloudReads(home, true, current && (() => !stopped() && current())) : {};
+      const { google, run } = googleTarget || message.seen ? await host.cloudReads(home, true, review && ((read?: boolean) => !stopped() && review.canDispatch(read))) : {};
       if (ws.readyState >= 2) return;
       if (admission?.live() === false) throw new Refusal("Stopped before deleting the event.");
       if (googleTarget && !google?.writable) throw new Refusal("Refresh the calendar first.");
-      if (current && !current()) throw new Refusal("Refresh the calendar first.");
+      if (review && !review.current()) throw new Refusal("Refresh the calendar first.");
       const asked = pressed ?? host.calendar.remove(message.event, timeZone, google);
-      const done = Array.isArray(message.seen) && "prompt" in asked ? await deletePressed(host.calendar, asked, message as unknown as PressedDelete, run, timeZone, stopped, current) : asked;
+      const done = press && "prompt" in asked ? await deletePressed(host.calendar, asked, press, run, timeZone, stopped, review) : asked;
       if ("prompt" in done && done.action.tool === "OUTLOOK_DELETE_CALENDAR_EVENT" && !host.calendar.reviews.has(done.action)) throw new Refusal("Refresh the calendar first.");
       if ("prompt" in done) host.ask(ws, done);
       else host.didWrite(message, done);

@@ -6665,6 +6665,614 @@ test("the same window can ask again at the original RSVP cutoff without reviving
   assert.deepEqual(writes.map((row) => row.rsvp_response), ["accepted"]);
 });
 
+test("a Google move stays on the original press through install checks, Stop and another window write", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  for (const phase of ["lookup", "list", "get", "stop", "install expiry", "install reset", "changed at dispatch"]) {
+    const at = (hours: number) => ({ dateTime: new Date(Date.now() + hours * HOUR).toISOString() });
+    const row = { id: "single", summary: "Reading", start: at(3), end: at(4) };
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const creating = Promise.withResolvers<void>(), complete = Promise.withResolvers<void>();
+    let waiting = false;
+    const hold = async (point: string) => {
+      if (!waiting || point !== phase) return;
+      waiting = false;
+      entered.resolve();
+      await release.promise;
+    };
+    const provider = homeReadProvider(async (tool) => {
+      const done = (data: unknown) => Response.json({ result_type: "completed", data });
+      if (tool === "GOOGLECALENDAR_LIST_CALENDARS") {
+        await hold("list");
+        return done({ items: [{ id: "work", primary: true, accessRole: "owner" }] });
+      }
+      if (tool === "GOOGLECALENDAR_EVENTS_LIST") return done({ items: [row] });
+      if (tool === "GOOGLECALENDAR_EVENTS_GET") {
+        await hold("get");
+        await hold("stop");
+        return done({ response_data: row });
+      }
+      if (tool === "OUTLOOK_LIST_CALENDARS") return done({ value: [{ id: "work", canEdit: true }] });
+      if (tool === "OUTLOOK_GET_CALENDAR_VIEW") return done({ value: [] });
+      if (tool === "OUTLOOK_CALENDAR_CREATE_EVENT" && phase === "list") {
+        creating.resolve();
+        await complete.promise;
+      }
+      return done({});
+    });
+    const route = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/connected_accounts")) return Response.json({ items: ["googlecalendar", "outlook"].map((slug) => ({
+        id: slug === "outlook" ? "ca-out" : "ca-cal", toolkit: { slug }, status: "ACTIVE", user_id: "owner",
+      })) });
+      if (path.endsWith("/toolkits")) await hold("lookup");
+      return route(input, init);
+    }) as typeof fetch;
+    try {
+      const { instance, ws, say, sent } = home({ COMPOSIO_API_KEY: "fixture", KEYS_URL: "https://keys.example.test",
+        KEYS: { fetch: async () => { await hold(phase); return new Response(null, { status: 503 }); } } });
+      ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac", timeZone: "UTC" });
+      const day = { from: now, to: now + DAY };
+      await say({ type: "calendar.get", id: "first", ...day });
+      const [event] = sent.find((frame) => frame.id === "first").events;
+      const create = () => say({ type: "calendar.create", id: "create", event: {
+        calendar: "outlook:work", title: "Other", start: now + HOUR, end: now + 2 * HOUR,
+      } });
+      const other = phase === "list" ? create() : undefined;
+      if (other) await Promise.race([creating.promise, other.then(() => assert.fail("missed Outlook create"))]);
+      if (phase.startsWith("install")) {
+        t.mock.timers.tick(HOUR - 1000);
+        ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), install: "fixture", checked: Date.now() - 5 * 60_000 });
+      } else instance.calendar.invalidate("googlecalendar");
+      if (phase === "changed at dispatch") beforeCalendarDispatch(instance, "GOOGLECALENDAR_PATCH_EVENT", () => hold(phase));
+      waiting = true;
+      const move = say({ type: "calendar.update", id: "move", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } });
+      await Promise.race([entered.promise, move.then(() => assert.fail("missed " + phase))]);
+      const success = ["lookup", "list", "get"].includes(phase);
+      if (success) {
+        complete.resolve();
+        await (other ?? create());
+        assert.equal(sent.find((frame) => frame.id === "create")?.events?.[0]?.id, event.id, phase);
+      } else if (phase === "stop") await say({ type: "stop" });
+      else if (phase === "install expiry") t.mock.timers.tick(1000);
+      else {
+        if (phase === "install reset") instance.calendar.cache.clearCalendarEvents();
+        else row.summary = "Different";
+        await say({ type: "calendar.get", id: "refresh", ...day, check_today: true });
+        assert.equal(sent.find((frame) => frame.id === "refresh")?.events?.[0]?.title, row.summary);
+      }
+      release.resolve();
+      await move;
+      assert.equal(provider.calls.filter(({ tool }) => tool === "GOOGLECALENDAR_PATCH_EVENT").length, success ? 1 : 0, phase);
+      assert.equal(sent.find((frame) => frame.id === "move")?.type, success ? "calendar" : "error", phase);
+    } finally {
+      complete.resolve();
+      release.resolve();
+      provider.restore();
+    }
+  }
+});
+
+function beforeCalendarDispatch(instance: ReturnType<typeof home>["instance"], tool: string, before: () => Promise<void>) {
+  const metered = instance.metered.bind(instance);
+  instance.metered = (...args) => {
+    const dispatch = metered(...args);
+    return (async (input, init) => {
+      if (String(input).endsWith("/execute") && JSON.parse(String(init?.body)).tool_slug === tool) await before();
+      return dispatch(input, init);
+    }) as typeof fetch;
+  };
+}
+
+for (const scenario of [
+  "same", "guests", "stop", "expired", "changed", "today same", "today guests", "today expired",
+  "today partial same", "today partial missed", "today partial seen",
+]) test(`an Outlook move waits for its metered call (${scenario})`, async (t) => {
+  const today = scenario.startsWith("today ");
+  const change = scenario.replace(/^today /, "");
+  const partial = change.startsWith("partial ");
+  const range = partial ? 7 : 3;
+  const missed = change === "partial missed";
+  const matching = change === "same" || (partial && !missed);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+  const row = { id: "reading", subject: "Reading", start: at(3), end: at(4) };
+  const gate = () => ({ entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() });
+  const week = gate(), month = gate(), refill = gate();
+  const hold = (point: ReturnType<typeof gate>) => {
+    point.entered.resolve();
+    return point.release.promise;
+  };
+  const wait = (point: ReturnType<typeof gate>, work: Promise<void>) =>
+    Promise.race([point.entered.promise, work.then(() => assert.fail("missed the held call: " + change))]);
+  let views = 0, updating = false;
+  const provider = homeReadProvider(async (tool) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "OUTLOOK_LIST_CALENDARS") return done({ value: [{ id: "work", canEdit: true }] });
+    if (tool !== "OUTLOOK_GET_CALENDAR_VIEW") return done({});
+    const view = ++views;
+    if (view === 2) await hold(week);
+    if (view === 3) await hold(month);
+    if (view === 3 && partial) {
+      const other = { id: "other", subject: "Other", start: at(51), end: at(52) };
+      return done({ value: change === "partial seen" ? [row, other] : [other], "@odata.nextLink": "more" });
+    }
+    const guests = view === 3 && change === "guests" || view === 2 && (missed || change === "partial seen");
+    return done({ value: [guests ? { ...row, attendees: [{ emailAddress: { address: "guest@example.test" } }] }
+      : view === 2 && change === "changed" ? { ...row, subject: "New" } : row] });
+  });
+  const route = globalThis.fetch;
+  globalThis.fetch = (async (input, init) => new URL(String(input)).pathname.endsWith("/connected_accounts")
+    ? Response.json({ items: [{ id: "ca-out", toolkit: { slug: "outlook" }, status: "ACTIVE", user_id: "owner" }] })
+    : route(input, init)) as typeof fetch;
+  try {
+    const meter = directory();
+    const DIRECTORY = { ...meter, get: () => ({ ...meter.get(), callsTake: async () => {
+      if (updating) await hold(refill);
+      return { granted: 1 };
+    } }) };
+    const { instance, ws, say, sent } = home({ COMPOSIO_API_KEY: "fixture", DIRECTORY });
+    ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac", timeZone: "UTC" });
+    const read = (id: string, days: number) => say({ type: "calendar.get", id, from: now, to: now + days * DAY, ...(today && days === range ? { check_today: true } : {}) });
+    await read("day", 1);
+    const [event] = sent.find((frame) => frame.id === "day").events;
+    t.mock.timers.tick(60_000);
+    const earlier = read("week", today ? range : 7);
+    await wait(week, earlier);
+    t.mock.timers.tick(60_000);
+    const newer = read("month", today ? range : 28);
+    await wait(month, newer);
+    beforeCalendarDispatch(instance, "OUTLOOK_UPDATE_CALENDAR_EVENT", async () => { updating = true; });
+    const move = say({ type: "calendar.update", id: "move", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } });
+    await wait(refill, move);
+    month.release.resolve();
+    await newer;
+    week.release.resolve();
+    await earlier;
+    if (today) {
+      const pages = instance.calendar.cache.entries<{ read_at: number }>("cal:outlook:events:work:today:");
+      assert.equal(pages.length, 1);
+      assert.equal(pages[0][1].read_at, Date.now());
+      const latest = sent.find((frame) => frame.id === "month").events;
+      assert.deepEqual(sent.find((frame) => frame.id === "week").events, latest);
+      if (partial) assert.equal(latest.at(-1).title, "Other");
+    }
+    assert.equal(sent.find((frame) => frame.id === "week").events[0].title, change === "changed" ? "New" : partial && change !== "partial seen" ? "Other" : row.subject);
+    const pages = instance.calendar.cache.values<{ rows: { guests?: boolean }[]; outdated?: boolean }>("cal:outlook:events:");
+    assert.equal(pages.some((page) => (today ? !page.outdated : page.outdated) && page.rows.some((item) => item.guests)), change === "guests");
+    if (change === "stop") await say({ type: "stop" });
+    t.mock.timers.tick(58 * 60_000 - (change === "expired" ? 0 : 1));
+    assert.equal(instance.calendar.cached(event.id), !missed);
+    updating = false;
+    refill.release.resolve();
+    await move;
+    assert.equal(provider.calls.filter(({ tool }) => tool === "OUTLOOK_UPDATE_CALENDAR_EVENT").length, matching ? 1 : 0);
+    assert.equal(sent.find((frame) => frame.id === "move")?.type, matching ? "calendar" : "error");
+  } finally {
+    week.release.resolve();
+    month.release.resolve();
+    refill.release.resolve();
+    provider.restore();
+  }
+});
+
+for (const scenario of [
+  "same", "returning guest", "new guest", "stop", "complete 50", "live 51", "month 51", "live missing", "month missing",
+  "today same", "today new guest", "today stop",
+  "today partial same", "today partial missed", "today partial seen",
+  "cold partial same", "cold partial missed", "cold partial seen",
+]) test(`an Outlook delete keeps the guests he saw through a Google create (${scenario})`, async (t) => {
+  const cold = scenario.startsWith("cold ");
+  const today = cold || scenario.startsWith("today ");
+  const change = scenario.replace(/^(today|cold) /, "");
+  const partial = change.startsWith("partial ");
+  const range = partial ? 7 : 3;
+  const missed = change === "partial missed";
+  const matching = change === "same" || (partial && !missed);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+  const person = (name: string) => ({ emailAddress: { address: name + "@example.test" } });
+  const row = { id: "review", subject: "Review", isOrganizer: true, organizer: person("owner"), start: at(3), end: at(4) };
+  const gate = () => ({ entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() });
+  const week = gate(), live = gate(), month = gate(), refill = gate(), other = gate();
+  const hold = (point: ReturnType<typeof gate>) => {
+    point.entered.resolve();
+    return point.release.promise;
+  };
+  const wait = (point: ReturnType<typeof gate>, work: Promise<unknown>) =>
+    Promise.race([point.entered.promise, work.then(() => assert.fail("missed the held call: " + change))]);
+  const returning = change === "returning guest";
+  const added = returning || change === "new guest";
+  const liveOnly = change.startsWith("live ");
+  const overlap = change.startsWith("month ");
+  const full = change === "complete 50" || change.endsWith("51");
+  const guests = full ? Array.from({ length: 49 }, (_, i) => person("guest" + i)) : [person("A")];
+  const seen = [person("owner"), ...guests].map((p) => p.emailAddress.address.toLowerCase());
+  const extra = change.endsWith("missing") ? { emailAddress: { name: "No address" } } : person("B");
+  let views = 0, deleting = false;
+  const provider = homeReadProvider(async (tool) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "OUTLOOK_LIST_CALENDARS") return done({ value: [{ id: "work", canEdit: true }] });
+    if (tool !== "OUTLOOK_GET_CALENDAR_VIEW") return done({});
+    const view = ++views;
+    const first = partial ? 2 : 3;
+    if (view === first && !liveOnly) await hold(week);
+    if (view === (liveOnly ? first : first + 1)) await hold(live);
+    if (view === first + 2) await hold(month);
+    if (view === first + 2 && partial) {
+      const other = { id: "other", subject: "Other", start: at(51), end: at(52) };
+      return done({ value: change === "partial seen" ? [{ ...row, attendees: guests }, other] : [other], "@odata.nextLink": "more" });
+    }
+    const changed = view === 1 && returning || view === first && (liveOnly || missed || change === "partial seen") || view === first + 2 && (added || overlap);
+    return done({ value: [{ ...row, attendees: changed ? [...guests, extra] : guests }] });
+  });
+  const route = globalThis.fetch;
+  globalThis.fetch = (async (input, init) => new URL(String(input)).pathname.endsWith("/connected_accounts")
+    ? Response.json({ items: [{ id: "ca-out", toolkit: { slug: "outlook" }, status: "ACTIVE", user_id: "owner" }] })
+    : route(input, init)) as typeof fetch;
+  try {
+    const meter = directory();
+    const DIRECTORY = { ...meter, get: () => ({ ...meter.get(), callsTake: async () => {
+      if (deleting) await hold(refill);
+      return { granted: 1 };
+    } }) };
+    const { instance, ws, say, sent } = home({ COMPOSIO_API_KEY: "fixture", DIRECTORY });
+    ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac", timeZone: "UTC" });
+    const read = (id: string, days: number) => say({ type: "calendar.get", id, from: now, to: now + days * DAY, ...(today && days === range ? { check_today: true } : {}) });
+    const withB = () => instance.calendar.cache.values<{ rows: { attendees?: { email?: string }[] }[]; outdated?: boolean }>("cal:outlook:events:")
+      .filter((page) => (today ? !page.outdated : page.outdated) && page.rows.some((item) => item.attendees?.some(({ email }) => email === "B@example.test"))).length;
+    if (!partial) await read("older", 14);
+    t.mock.timers.tick(60_000);
+    await read("day", 1);
+    const [event] = sent.find((frame) => frame.id === "day").events;
+    assert.equal(withB(), returning ? 1 : 0);
+    assert.equal(event.attendees.length, seen.length);
+    if (cold) {
+      instance.calendar.invalidate("outlook");
+      assert.equal(instance.calendar.cached(event.id), false);
+    }
+    const google = async (tool: string) => {
+      if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "work", primary: true, accessRole: "owner" }] };
+      assert.equal(tool, "GOOGLECALENDAR_CREATE_EVENT");
+      await hold(other);
+      return {};
+    };
+    const create = instance.calendar.create(["googlecalendar"], google, {
+      calendar: googleId("other", "work"), title: "Other", start: now + HOUR, end: now + 2 * HOUR,
+    }, "UTC", false, { account: { app: "googlecalendar", id: "other" }, key: accountKey("other"), writable: true, run: google });
+    await wait(other, create);
+    t.mock.timers.tick(60_000);
+    const earlier = liveOnly ? undefined : read("week", today ? range : 7);
+    if (earlier) await wait(week, earlier);
+    beforeCalendarDispatch(instance, "OUTLOOK_DELETE_CALENDAR_EVENT", async () => { deleting = true; });
+    const press = say({ type: "calendar.delete", id: "press", event, seen });
+    await wait(live, press);
+    if (liveOnly) {
+      other.release.resolve();
+      await create;
+      refill.release.resolve();
+      live.release.resolve();
+      await press;
+      assert.equal(deleting, false);
+      assert.equal(provider.calls.some(({ tool }) => tool === "OUTLOOK_DELETE_CALENDAR_EVENT"), false);
+      assert.equal(sent.find((frame) => frame.id === "press")?.type, "error");
+      return;
+    }
+    if (!today) t.mock.timers.tick(60_000);
+    const newer = read("month", today ? range : 28);
+    await wait(month, newer);
+    live.release.resolve();
+    await wait(refill, press);
+    month.release.resolve();
+    await newer;
+    week.release.resolve();
+    await earlier;
+    if (today) {
+      const pages = instance.calendar.cache.entries<{ read_at: number }>("cal:outlook:events:work:today:");
+      assert.equal(pages.length, 1);
+      assert.equal(pages[0][1].read_at, Date.now());
+      const latest = sent.find((frame) => frame.id === "month").events;
+      assert.deepEqual(sent.find((frame) => frame.id === "week").events, latest);
+      if (partial) assert.equal(latest.at(-1).title, "Other");
+    }
+    other.release.resolve();
+    await create;
+    assert.equal(instance.calendar.cached(event.id), cold ? change === "partial seen" : !missed);
+    assert.equal(withB(), Number(returning) + Number(added));
+    if (overlap || full) {
+      const [item] = sent.find((frame) => frame.id === "month").events;
+      assert.equal(item.attendees.length, full ? 50 : 3);
+      assert.equal("incompleteGuests" in item, false);
+      const pages = instance.calendar.cache.values<{ rows: { incompleteGuests?: boolean; attendees: unknown[] }[]; outdated?: boolean }>("cal:outlook:events:");
+      assert.equal(pages.some((page) => page.outdated && page.rows.some((row) => row.incompleteGuests)), overlap);
+      assert.ok(pages.every((page) => page.rows.every((row) => row.attendees.length <= 50)));
+    }
+    if (change === "stop") await say({ type: "stop" });
+    deleting = false;
+    refill.release.resolve();
+    await press;
+    const unchanged = matching || change === "complete 50";
+    assert.equal(provider.calls.filter(({ tool }) => tool === "OUTLOOK_DELETE_CALENDAR_EVENT").length, unchanged ? 1 : 0);
+    assert.equal(sent.find((frame) => frame.id === "press")?.type, unchanged ? "calendar" : "error");
+  } finally {
+    for (const point of [week, live, month, refill, other]) point.release.resolve();
+    provider.restore();
+  }
+});
+
+for (const operation of ["move", "delete"]) for (const change of ["same", "guest", "stop", "expired"]) {
+  test(`Outlook ${operation} while a Google create makes a week retry (${change})`, async (t) => {
+    const now = Date.now();
+    t.mock.timers.enable({ apis: ["Date"], now });
+    const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+    const person = (name: string) => ({ emailAddress: { address: name + "@example.test" } });
+    const move = operation === "move";
+    const row = { id: "reading", subject: "Reading", start: at(3), end: at(4),
+      ...(!move ? { isOrganizer: true, organizer: person("owner"), attendees: [person("A")] } : {}) };
+    const gate = () => ({ entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() });
+    const week = gate(), retry = gate(), refill = gate(), other = gate();
+    const hold = (point: ReturnType<typeof gate>) => {
+      point.entered.resolve();
+      return point.release.promise;
+    };
+    const wait = (point: ReturnType<typeof gate>, work: Promise<unknown>) =>
+      Promise.race([point.entered.promise, work.then(() => assert.fail("missed the held call: " + change))]);
+    const tool = move ? "OUTLOOK_UPDATE_CALENDAR_EVENT" : "OUTLOOK_DELETE_CALENDAR_EVENT";
+    let views = 0, writing = false;
+    const provider = homeReadProvider(async (name) => {
+      const done = (data: unknown) => Response.json({ result_type: "completed", data });
+      if (name === "OUTLOOK_LIST_CALENDARS") return done({ value: [{ id: "work", canEdit: true }] });
+      if (name !== "OUTLOOK_GET_CALENDAR_VIEW") return done({});
+      if (++views === 2) {
+        await hold(week);
+        if (change === "guest") return done({ value: [{ ...row, attendees: [...(row.attendees ?? []), person("B")] }] });
+      }
+      return done({ value: [row] });
+    });
+    const route = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => new URL(String(input)).pathname.endsWith("/connected_accounts")
+      ? Response.json({ items: [{ id: "ca-out", toolkit: { slug: "outlook" }, status: "ACTIVE", user_id: "owner" }] })
+      : route(input, init)) as typeof fetch;
+    try {
+      const meter = directory();
+      const DIRECTORY = { ...meter, get: () => ({ ...meter.get(), callsTake: async () => {
+        if (writing) await hold(refill);
+        return { granted: 1 };
+      } }) };
+      const { instance, ws, say, sent } = home({ COMPOSIO_API_KEY: "fixture", DIRECTORY });
+      ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac", timeZone: "UTC" });
+      await say({ type: "calendar.get", id: "day", from: now, to: now + DAY });
+      const [event] = sent.find((frame) => frame.id === "day").events;
+      const google = async (name: string) => {
+        if (name === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "work", primary: true, accessRole: "owner" }] };
+        assert.equal(name, "GOOGLECALENDAR_CREATE_EVENT");
+        await hold(other);
+        return {};
+      };
+      const create = instance.calendar.create(["googlecalendar"], google, {
+        calendar: googleId("other", "work"), title: "Other", start: now + HOUR, end: now + 2 * HOUR,
+      }, "UTC", false, { account: { app: "googlecalendar", id: "other" }, key: accountKey("other"), writable: true, run: google });
+      await wait(other, create);
+      t.mock.timers.tick(60_000);
+      const cache = instance.calendar.cache, settled = cache.settled.bind(cache);
+      let attempt = 0;
+      cache.settled = (read) => settled(async (current) => {
+        if (++attempt === 2) await hold(retry);
+        return read(current);
+      });
+      const range = say({ type: "calendar.get", id: "week", from: now, to: now + 7 * DAY, check_today: true });
+      await wait(week, range);
+      beforeCalendarDispatch(instance, tool, async () => { writing = true; });
+      const press = say(move
+        ? { type: "calendar.update", id: "press", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } }
+        : { type: "calendar.delete", id: "press", event, seen: ["a@example.test", "owner@example.test"] });
+      await wait(refill, press);
+      other.release.resolve();
+      await create;
+      week.release.resolve();
+      await wait(retry, range);
+      assert.equal(views, move ? 2 : 3);
+      assert.equal(cache.entries("cal:outlook:events:").length, 1);
+      assert.equal(instance.calendar.cached(event.id), true);
+      if (change === "stop") await say({ type: "stop" });
+      t.mock.timers.tick(59 * 60_000 - (change === "expired" ? 0 : 1));
+      writing = false;
+      refill.release.resolve();
+      await press;
+      assert.equal(provider.calls.filter((call) => call.tool === tool).length, change === "same" ? 1 : 0);
+      assert.equal(sent.find((frame) => frame.id === "press")?.type, change === "same" ? "calendar" : "error");
+      retry.release.resolve();
+      await range;
+    } finally {
+      for (const point of [week, retry, refill, other]) point.release.resolve();
+      provider.restore();
+    }
+  });
+}
+
+test("Outlook checks a new Today copy after the live view and before metered delete", async () => {
+  for (const outdated of [false, true]) for (const guests of [false, true]) {
+    const now = Date.now(), at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+    const late = { id: "late", subject: "Reading", start: at(80), end: at(81) };
+    let early = false, refreshed = false;
+    const provider = homeReadProvider((tool) => {
+      const done = (data: unknown) => Response.json({ result_type: "completed", data });
+      if (tool === "OUTLOOK_LIST_CALENDARS") return done({ value: [{ id: "work", canEdit: true }] });
+      if (tool === "OUTLOOK_GET_CALENDAR_VIEW") return done({ value: [early ? { id: "early", subject: "New", start: at(2), end: at(3) }
+        : refreshed && guests ? { ...late, attendees: [{ emailAddress: { address: "guest@example.test" } }] } : late] });
+      return done({});
+    });
+    const route = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => new URL(String(input)).pathname.endsWith("/connected_accounts")
+      ? Response.json({ items: [{ id: "ca-out", toolkit: { slug: "outlook" }, status: "ACTIVE", user_id: "owner" }] })
+      : route(input, init)) as typeof fetch;
+    try {
+      const { instance, say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+      await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+      const week = { from: now, to: now + 7 * DAY };
+      await say({ type: "calendar.get", id: "first", ...week });
+      const [event] = sent.find((frame) => frame.id === "first").events;
+      if (outdated) {
+        early = true;
+        await say({ type: "calendar.get", id: "early", from: now, to: now + 3 * DAY, check_today: true });
+        early = false;
+      } else instance.calendar.invalidate("outlook");
+      assert.equal(instance.calendar.cached(event.id), false);
+      beforeCalendarDispatch(instance, "OUTLOOK_DELETE_CALENDAR_EVENT", async () => {
+        refreshed = true;
+        await say({ type: "calendar.get", id: "refresh", ...week, check_today: true });
+      });
+      await say({ type: "calendar.delete", id: "press", event, seen: [] });
+      assert.equal(Boolean(sent.find((frame) => frame.id === "refresh").events[0].attendees?.length), guests);
+      assert.equal(provider.calls.filter(({ tool }) => tool === "OUTLOOK_DELETE_CALENDAR_EVENT").length, guests ? 0 : 1);
+      assert.equal(sent.find((frame) => frame.id === "press")?.type, guests ? "error" : "calendar");
+    } finally {
+      provider.restore();
+    }
+  }
+});
+
+for (const change of ["same", "title", "start", "organizer", "answered", "at dispatch"]) test(`a Feed decline checks the invitation again (${change})`, async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+  const { instance, say, sent, invite, event, writes, other } = await invited(t, { summary: "Board prep", start: at(3), end: at(4) });
+  t.mock.timers.tick(59 * 60_000);
+  await say({ type: "calendar.get", id: "calendar", from: now, to: now + DAY });
+  assert.equal(sent.find((frame) => frame.id === "calendar").events[0].id, invite.id);
+  if (change === "at dispatch") {
+    beforeCalendarDispatch(instance, "GOOGLECALENDAR_PATCH_EVENT", async () => {
+      t.mock.timers.tick(60_000);
+      event.summary = "Changed";
+      await other.say({ type: "feed.get", id: "changed", kinds: ["invite"] });
+    });
+  } else t.mock.timers.tick(60_000);
+  if (change === "title") event.summary = "Changed";
+  if (change === "start") event.start = at(3.5);
+  if (change === "organizer") event.organizer.email = "someone@example.test";
+  if (change === "answered") event.status = "accepted";
+  await say({ type: "feed.act", id: "decline", item: invite.id, action: "rsvp", answer: "no" });
+  const card = sent.find((frame) => frame.type === "confirm");
+  assert.match(card.prompt, /decline "Board prep"/);
+  assert.equal(card.expires_at, Date.now() + 5 * 60_000);
+  const refreshed = sent.find((frame) => frame.id === "decline").items[0];
+  if (change === "answered") assert.equal(refreshed, undefined);
+  else {
+    assert.equal(refreshed.id, invite.id);
+    assert.equal(refreshed.title, change === "title" ? "Changed" : invite.title);
+    assert.equal(refreshed.due_at, change === "start" ? now + 3.5 * HOUR : invite.due_at);
+    assert.equal(refreshed.from.id, event.organizer.email);
+  }
+  await say({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+  if (change === "at dispatch") assert.equal(other.sent.find((frame) => frame.id === "changed").items[0].title, "Changed");
+  assert.deepEqual(writes.map((row) => row.rsvp_response), change === "same" ? ["declined"] : []);
+});
+
+test("a one-minute-old decline survives expiry of a different invite carried on the same page", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+  const { instance, say, sent, invite, event, writes } = await invited(t, { start: at(3), end: at(4) });
+  const row = { start: event.start, end: event.end, attendees: [{ self: true, email: "me@example.test", responseStatus: "needsAction" }] };
+  let active = { ...row, id: "other", summary: "Other" };
+  const run = async (tool: string) => tool === "GOOGLECALENDAR_LIST_CALENDARS"
+    ? { items: [{ id: "home-calendar", primary: true, accessRole: "owner" }] }
+    : { items: [active], ...(active.id === "board" ? { nextPageToken: "more" } : {}) };
+  const route = { account: { app: "googlecalendar", id: "ca-cal" }, key: accountKey("ca-cal"), writable: true, run };
+  const read = (check: boolean) => instance.calendar.get(["googlecalendar"], run, now, now + 7 * DAY, "UTC", true, route, undefined, check);
+  await read(false);
+  t.mock.timers.tick(10 * 60_000);
+  active.summary = "Changed";
+  await read(true);
+  t.mock.timers.tick(30 * 60_000);
+  active = { ...row, id: "board", summary: event.summary };
+  assert.equal((await read(true)).events[0].id, invite.id);
+  t.mock.timers.tick(19 * 60_000);
+  await say({ type: "feed.act", id: "decline", item: invite.id, action: "rsvp", answer: "no" });
+  const card = sent.find((frame) => frame.type === "confirm");
+  assert.equal(card.expires_at, now + 64 * 60_000);
+  t.mock.timers.tick(60_000);
+  await say({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+  assert.deepEqual(writes.map((row) => row.rsvp_response), ["declined"]);
+});
+
+test("an identical Today refill during Feed lookup cannot extend the decline card", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+  const { invite, say, sent, writes } = await invited(t, { start: at(3), end: at(4) });
+  const day = { from: now, to: now + DAY, check_today: true };
+  await say({ type: "calendar.get", id: "first", ...day });
+  t.mock.timers.tick(HOUR - 1000);
+  const route = globalThis.fetch;
+  let waiting = true;
+  globalThis.fetch = (async (input, init) => {
+    if (waiting && new URL(String(input)).pathname.endsWith("/toolkits")) {
+      waiting = false;
+      await say({ type: "calendar.get", id: "refill", ...day });
+    }
+    return route(input, init);
+  }) as typeof fetch;
+  await say({ type: "feed.act", id: "decline", item: invite.id, action: "rsvp", answer: "no" });
+  assert.equal(sent.find((frame) => frame.id === "refill")?.events?.[0]?.id, invite.id);
+  const card = sent.find((frame) => frame.type === "confirm");
+  assert.equal(card.expires_at, now + HOUR);
+  t.mock.timers.tick(1000);
+  await say({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+  assert.deepEqual(writes, []);
+});
+
+test("a scoped Google move keeps its evidence through account lookup and the final dispatch check", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  for (const change of ["Outlook at lookup", "sign out at lookup", "cold disconnect", "identical", "changed", "expired"]) {
+    const { instance, sent, say } = home();
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    const now = Date.now();
+    const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+    const row = { id: "single", summary: "Reading", start: at(3), end: at(4) };
+    const read = async (tool: string) => tool === "GOOGLECALENDAR_LIST_CALENDARS"
+      ? { items: [{ id: "work", primary: true, accessRole: "owner" }] } : { items: [row] };
+    const route = { account: { app: "googlecalendar", id: "work" }, key: accountKey("work"), writable: true, run: read };
+    const today = () => instance.calendar.get(["googlecalendar"], read, now, now + DAY, "UTC", true, route, undefined, true);
+    const [event] = (await today()).events;
+    if (change.endsWith("at lookup") || change === "cold disconnect") instance.calendar.forget(route);
+    const writes: string[] = [];
+    t.mock.method(instance, "cloudReads", async (_home: unknown, _check: boolean, canDispatch?: () => boolean) => {
+      if (change === "Outlook at lookup") {
+        await instance.calendar.create(["outlook"], async (tool) => {
+          if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "other", canEdit: true }] };
+          assert.equal(tool, "OUTLOOK_CALENDAR_CREATE_EVENT");
+          return {};
+        }, { calendar: "outlook:other", title: "Other", start: now + HOUR, end: now + 2 * HOUR }, "UTC");
+      }
+      if (change === "sign out at lookup") instance.calendar.cache.clearCalendarEvents();
+      const run = async (tool: string) => {
+        if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return read(tool);
+        if (tool === "GOOGLECALENDAR_EVENTS_GET") return { response_data: row };
+        if (change === "cold disconnect") instance.calendar.invalidate("googlecalendar", route.key);
+        else if (change !== "Outlook at lookup") {
+          t.mock.timers.tick(10 * 60_000);
+          if (change === "changed") row.summary = "Changed";
+          await today();
+          if (change === "expired") t.mock.timers.tick(50 * 60_000);
+        }
+        if (canDispatch?.() === false) throw new Error("Stopped before dispatch");
+        writes.push(tool);
+        return {};
+      };
+      return { apps: ["googlecalendar"], run, google: { ...route, run } };
+    });
+    t.mock.method(instance, "calendarNow", async () => ({}));
+    await say({ type: "calendar.update", id: "move", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } });
+    const success = change === "identical" || change === "Outlook at lookup";
+    assert.deepEqual(writes, success ? ["GOOGLECALENDAR_PATCH_EVENT"] : [], change);
+    assert.equal(sent.find((frame) => frame.id === "move")?.type, success ? "calendar" : "error", change);
+  }
+});
+
 test("an Outlook press keeps its original read through connection lookup, live comparison and dispatch", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   for (const expires of ["lookup", "read", "dispatch", "later", "other calendar"]) {

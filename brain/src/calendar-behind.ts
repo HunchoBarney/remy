@@ -5,7 +5,7 @@ import { type ReadCheck, ReadFailure } from "./feed-core.ts";
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
-type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; row_origins?: number[]; confirmed_from?: number; confirmed_at?: number[]; outdated?: true };
+export type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; row_origins?: number[]; pruned?: true; confirmed_from?: number; confirmed_at?: number[]; outdated?: true };
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
@@ -72,7 +72,7 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
   const saved = cache.saved<Kept<T>>(key);
   if (!saved || Array.isArray(saved) || timeOf(cut) - oldest(saved) >= cache.keeps) return cut;
   const checked = cache.saved<Kept<T>>(checkOf(key));
-  if (!checked || Array.isArray(checked) || checked.outdated || timeOf(checked) < timeOf(saved)) return cut;
+  if (!checked || Array.isArray(checked) || checked.outdated || checked.pruned || timeOf(checked) < timeOf(saved)) return cut;
   const missed = new Map(saved.rows.map((row) => [row.id, row]));
   for (const row of cut.rows) missed.delete(row.id);
   if (!missed.size) return cut;
@@ -87,7 +87,7 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
   });
   const confirmed = { ...cut, confirmed_at, confirmed_from: oldest(saved) };
   if (!keep.length) return confirmed;
-  const row_origins = [...cut.rows.map(() => oldest(cut)), ...keep.map(({ origin }) => origin)];
+  const row_origins = [...cut.rows.map(() => oldest(cut)), ...keep.map(({ origin }) => Math.min(origin, oldest(saved)))];
   return { ...confirmed, rows: [...cut.rows, ...keep.map(({ row }) => row)], row_origins,
     oldest_at: Math.min(oldest(saved), oldest(cut), ...row_origins) };
 }
@@ -110,19 +110,34 @@ export async function readPage<T extends { id: string }>(cache: PlanCache, now: 
     if (recent(wide)) return { rows: days ? within((wide as Timed<T>).rows, days.from, days.to) : (wide as Timed<T>).rows, checked_at: timeOf(wide),
       ...(days && !Array.isArray(wide) ? { read_at: wide?.read_at, oldest_at: wide?.oldest_at, rows_at: wide?.rows_at } : {}) };
   }
-  const again = (page: Kept<T>) => !Array.isArray(page) && (page.outdated === true || (retry && page.incomplete === true));
+  const again = (page: Kept<T>) => !Array.isArray(page) && (page.outdated === true || page.pruned === true || (retry && page.incomplete === true));
   if (!check && last && !again(last) && now() - timeOf(last) < cache.keeps) return last;
   const current = days ? cache.guard() : undefined;
-  let fresh: Timed<T> | undefined;
-  const page = await cache.read<Kept<T>>(check ? checkOf(key) : key, async () => {
+  let fresh: Timed<T> | undefined, result: Timed<T> | undefined;
+  const name = check ? checkOf(key) : key;
+  const page = await cache.read<Kept<T>>(name, async () => {
+    const observe = prefix ? cache.outlookView(name, prefix) : undefined;
     let incomplete = false;
     const readAt = now();
     const rows = await read(() => { incomplete = true; });
+    observe?.(rows);
     fresh = { rows, incomplete, checked_at: now(), ...(days ? { read_at: readAt } : {}) };
-    return days && check && incomplete ? keepChecked(cache, key, fresh) : fresh;
+    result = days && check && incomplete ? keepChecked(cache, key, fresh) : fresh;
+    return result;
   }, check ? 0 : cache.keeps, onSaved, check ? undefined : (kept) => last !== undefined || again(kept));
   current?.();
   if (!fresh) return Array.isArray(page) ? { rows: page } : page;
+  if (page !== result) {
+    if (Array.isArray(page)) throw new Refusal("Refresh the calendar first.");
+    let behind = false;
+    if (days && page.incomplete) {
+      const seen = new Set(page.rows.filter((_, i) => !page.row_origins || page.row_origins[i] === page.read_at).map((row) => row.id));
+      const rows = fresh.rows.filter((row) => !seen.has(row.id));
+      if (rows.length) behind = dropBehind(cache, prefix!, days, { rows, incomplete: true });
+    }
+    if (page.outdated || page.pruned || page.row_origins) throw new Refusal("Refresh the calendar first.");
+    return behind && check ? { ...page, behind: true } : page;
+  }
   if (days) return { ...fresh, ...(dropBehind(cache, prefix!, days, fresh) && check ? { behind: true as const } : {}) };
   const before = last ?? saved;
   if (!check || !before || !differ(whole(before), whole(fresh))) return fresh;

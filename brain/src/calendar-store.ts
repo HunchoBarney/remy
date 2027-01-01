@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import type { ActivityItem, AppAction } from "./apps.ts";
+import type { Timed } from "./calendar-behind.ts";
 import { DAY, FEED_CACHE_MS } from "./feed-core.ts";
 import type { Sql } from "./memory.ts";
 
@@ -120,13 +122,25 @@ const calendarEvents = /^cal:(?:googlecalendar:(?:~[^~]*~:)?(?:(?:view:)?[^:]+:)
 const calendarList = /^cal:.*:calendars(?::today)?$/;
 const outlookEvent = /^cal:outlook:(?:~[^~]*~:)?events:/;
 const legacyCalendarEvents = /^cal:(?:googlecalendar:(?:~[^~]*~:)?(?:(?:view:)?[0-9a-f]{64}:)?|outlook:(?:~[^~]*~:)?)events:[^]+:(?:\d+:\d+(?::year)?|today:\d+-\d+)$/;
+type Evidence = { current?: string; until?: number; recheck: boolean; variants: string[] };
+type OutlookWatch = {
+  id: string; prefix: string; calendar: string; until: number;
+  ranges: Map<string, string>;
+};
+export const eventDigest = (event: object) => createHash("sha256").update(JSON.stringify(event)).digest("hex");
+export type EventPress = { watchOutlook(id: string, calendar: string): () => void;
+  until: number; recheck: boolean; current(): boolean; match(digest: string): boolean };
+
 type EventRead = { at: number; value: unknown };
 class CalendarPages {
   readonly pages = new Map<string, EventRead>();
+  readonly sources = new Map<string, { until: number }>();
   readonly refreshing = new Map<string, Promise<unknown>>();
+  readonly reading = new Map<string, { started: number; saved: number; pending: number; seen?: Map<string, number> }>();
   generation = 0;
   resets = 0;
   outlook: string | false | undefined;
+  readonly watching = new Set<OutlookWatch>();
   outlookRead = 0;
   outlookApplied = 0;
 }
@@ -158,13 +172,25 @@ export class PlanCache {
   }
 
   expireCalendarEvents(): void {
-    const cutoff = this.now() - FEED_CACHE_MS;
-    for (const [key, page] of this.calendarPages.pages) if (page.at <= cutoff) this.calendarPages.pages.delete(key);
+    const now = this.now(), cutoff = now - FEED_CACHE_MS;
+    for (const watch of this.calendarPages.watching) if (watch.until <= now) this.calendarPages.watching.delete(watch);
+    for (const [key, source] of this.calendarPages.sources) if (source.until <= now) this.calendarPages.sources.delete(key);
+    for (const [key, page] of this.calendarPages.pages) {
+      if (page.at > cutoff) continue;
+      const mixed = page.value as Timed<unknown> | undefined;
+      this.calendarPages.pages.delete(key);
+      if (!mixed?.row_origins || mixed.read_at === undefined || mixed.read_at <= cutoff) continue;
+      const { row_origins, read_at, checked_at, outdated } = mixed;
+      const rows = mixed.rows.filter((_, i) => row_origins[i] === read_at);
+      if (rows.length) this.calendarPages.pages.set(key, { at: read_at, value: { rows, incomplete: true, pruned: true, read_at, checked_at, outdated } });
+    }
   }
 
   clearCalendarEvents(): void {
     this.calendarPages.generation++;
     this.calendarPages.resets++;
+    this.calendarPages.sources.clear();
+    this.calendarPages.watching.clear();
     this.calendarPages.pages.clear();
     this.calendarPages.refreshing.clear();
   }
@@ -184,15 +210,70 @@ export class PlanCache {
     const first = pages.outlook === undefined;
     pages.outlook = account;
     if (first && ![...pages.pages.keys(), ...pages.refreshing.keys()].some((key) => outlookEvent.test(key))) return;
+    pages.sources.delete("cal:outlook:events:");
     pages.generation++;
     pages.refreshing.clear();
     for (const key of pages.pages.keys()) if (outlookEvent.test(key)) pages.pages.delete(key);
   }
 
-  guard(): () => void {
+  eventCurrent(prefix: string, until: number): () => boolean {
+    const { sources } = this.calendarPages;
+    const source = sources.get(prefix) ?? { until };
+    if (until > source.until) source.until = until;
+    sources.set(prefix, source);
+    return () => this.now() < until && sources.get(prefix) === source;
+  }
+
+  outlookView(name: string, prefix: string) {
+    if (!outlookEvent.test(prefix)) return;
+    const pages = this.calendarPages, key = this.own(name), reads = pages.reading.get(key);
+    if (!reads) return;
+    const order = reads.started, account = pages.outlook;
+    return (rows: { id: string }[]) => {
+      if (account !== pages.outlook) return;
+      if (reads.pending > 1) {
+        const seen = reads.seen ??= new Map<string, number>();
+        for (const { id } of rows) if ((seen.get(id) ?? 0) < order) seen.set(id, order);
+      }
+      for (const watch of pages.watching) {
+        if (watch.prefix !== prefix || watch.until <= this.now() || (reads.seen?.get(watch.id) ?? 0) > order) continue;
+        const copies = rows.filter((row) => row.id === watch.id).map(eventDigest);
+        if (!copies.length) continue;
+        const digest = copies.every((value) => value === copies[0]) ? watch.calendar + ":" + copies[0] : "";
+        watch.ranges.set(key, digest);
+      }
+    };
+  }
+
+  press(prefix: string, read: () => Evidence): EventPress {
+    const first = read(), until = first.until ?? this.now() + this.keeps;
+    const valid = this.eventCurrent(prefix, until);
+    const ranges: OutlookWatch["ranges"] = new Map();
+    const watchOutlook = (id: string, calendar: string) => {
+      const watch = { id, prefix: prefix + calendar + ":", calendar, until, ranges };
+      this.calendarPages.watching.add(watch);
+      return () => { this.calendarPages.watching.delete(watch); };
+    };
+    let expected = first.current ?? first.variants[0];
+    const current = () => {
+      if (!valid()) return false;
+      if (expected) for (const digest of ranges.values()) if (digest !== expected) return false;
+      const next = read();
+      if (first.current) return next.current === expected && next.variants.every((value) => first.variants.includes(value));
+      if (!first.recheck || (!next.current && !next.recheck)) return false;
+      expected ??= next.variants[0];
+      return first.variants.every((value) => value === expected) && next.variants.every((value) => value === expected);
+    };
+    return { until, current, watchOutlook, recheck: first.recheck, match(digest) {
+      expected ??= digest;
+      return expected === digest && current();
+    } };
+  }
+
+  guard(press?: EventPress): () => void {
     const started = this.generation, events = this.calendarPages.generation;
     return () => {
-      if (started !== this.generation || events !== this.calendarPages.generation) throw new Refusal("Your apps changed. Refresh and try again.");
+      if (press ? !press.current() : started !== this.generation || events !== this.calendarPages.generation) throw new Refusal("Your apps changed. Refresh and try again.");
     };
   }
 
@@ -241,7 +322,7 @@ export class PlanCache {
 
   private async readCalendarPage<T>(key: string, find: () => Promise<T>, ttl: number, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
     this.expireCalendarEvents();
-    const { pages, refreshing } = this.calendarPages;
+    const { pages, refreshing, reading } = this.calendarPages;
     const outlookKey = outlookEvent.test(key);
     const provider = outlookKey ? "outlook" : "googlecalendar";
     const grants = this.scope.split(",").filter((grant) => grant.startsWith(provider + "="));
@@ -252,7 +333,10 @@ export class PlanCache {
     const cached = reusable ? pages.get(key) : undefined;
     if (cached && this.now() - cached.at < ttl && !refresh?.(cached.value as T)) return cached.value as T;
     const { outlook, generation, resets } = this.calendarPages;
-    const started = this.now();
+    const reads = reading.get(key) ?? { started: 0, saved: 0, pending: 0 };
+    reading.set(key, reads);
+    reads.pending++;
+    const order = ++reads.started, started = this.now();
     const work = (async () => {
       const value = await find();
       if (resets !== this.calendarPages.resets || (outlookKey && outlook !== this.calendarPages.outlook)) {
@@ -262,6 +346,13 @@ export class PlanCache {
       const at = this.pageTime(value, started);
       if (at <= cutoff) throw new Error("Calendar read expired");
       if (reusable && generation === this.calendarPages.generation) {
+        if (order < reads.saved) {
+          this.expireCalendarEvents();
+          const latest = pages.get(key);
+          if (!latest) throw new Refusal("Refresh the calendar first.");
+          return latest.value as T;
+        }
+        reads.saved = order;
         pages.set(key, { at, value });
         onSaved?.();
       }
@@ -269,7 +360,10 @@ export class PlanCache {
     })();
     if (refresh && reusable) refreshing.set(key, work);
     try { return await work; }
-    finally { if (refreshing.get(key) === work) refreshing.delete(key); }
+    finally {
+      if (refreshing.get(key) === work) refreshing.delete(key);
+      if (--reads.pending === 0) reading.delete(key);
+    }
   }
 
   private pageTime(value: unknown, at: number): number {
@@ -336,7 +430,8 @@ export class PlanCache {
     const scoped = /^\w+:\w+/.exec(prefix)?.[0] ?? prefix;
     const starts = [prefix, `${scoped}:~`];
     if (prefix.startsWith("cal:")) {
-      const { pages, refreshing } = this.calendarPages;
+      const { pages, refreshing, sources } = this.calendarPages;
+      for (const source of sources.keys()) if (source.startsWith(prefix)) sources.delete(source);
       this.calendarPages.generation++;
       if (!prefix.includes(":events:")) this.calendarPages.resets++;
       refreshing.clear();
