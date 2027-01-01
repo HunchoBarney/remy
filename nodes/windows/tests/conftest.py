@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import os
 from typing import Any
 
@@ -48,13 +47,11 @@ class FakeDesktop:
     def primary_logical(self):
         return 1920, 1080
 
-    def screenshot_png(self, redact=()):
+    def capture_image(self, redact=()):
         from PIL import Image
 
         self.redacted = list(redact)
-        out = io.BytesIO()
-        Image.new("RGB", (1920, 1080), "white").save(out, format="PNG")
-        return out.getvalue()
+        return Image.new("RGB", (1920, 1080), "white")
 
     def window_at(self, x, y):
         if self.on_window_at:
@@ -110,16 +107,16 @@ class FakeDesktop:
     def move(self, x, y):
         self.actions.append(("move", x, y))
 
-    def click(self, x, y, button="left", count=1):
+    def click(self, x, y, button="left", count=1, stopped=lambda: False):
         self.actions.append(("click", x, y, button, count))
 
-    def scroll(self, x, y, dx, dy):
+    def scroll(self, x, y, dx, dy, stopped=lambda: False):
         self.actions.append(("scroll", x, y, dx, dy))
 
-    def drag(self, points):
+    def drag(self, points, stopped=lambda: False):
         self.actions.append(("drag", tuple(points)))
 
-    def press(self, keys):
+    def press(self, keys, stopped=lambda: False):
         self.actions.append(("press", tuple(keys)))
 
     def type_text(self, text, stopped=lambda: False):
@@ -184,7 +181,7 @@ class ScriptedSurface(Surface):
         self.link_errors: list[str] = []
         self.link_recoveries: list[tuple[str, float | None]] = []
 
-    def show_cursor(self, run, slot, label, x, y, action):
+    def show_cursor(self, run, slot, label, x, y, action, glide_ms=320):
         self.cursors.append((run, slot, label, x, y, action))
 
     def hide_cursor(self, run):

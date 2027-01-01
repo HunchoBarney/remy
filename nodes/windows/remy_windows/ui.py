@@ -74,10 +74,12 @@ class CursorWindow(QWidget):
         self.resize(int(self.TIP.x() + 60 + width + 40), 130)
         self.path = _cursor_path(self.SCALE, self.TIP)
         self.ripple = 0.0
-        self.glide = QVariantAnimation(self, duration=320, easingCurve=QEasingCurve.Type.OutCubic)
+        self.glide = QVariantAnimation(self, duration=look.GLIDE_MS, easingCurve=QEasingCurve.Type.OutCubic)
         self.glide.valueChanged.connect(lambda p: self.move((p - self.TIP).toPoint()))
         self.pulse_anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=450)
         self.pulse_anim.valueChanged.connect(self._set_ripple)
+        self.pulse_delay = QTimer(self, singleShot=True)
+        self.pulse_delay.timeout.connect(self.pulse_anim.start)
         self.fade = QVariantAnimation(self, startValue=1.0, endValue=0.0, duration=600)
         self.fade.valueChanged.connect(self.setWindowOpacity)
         self.fade.finished.connect(self.hide)
@@ -88,21 +90,28 @@ class CursorWindow(QWidget):
         self.ripple = value
         self.update()
 
-    def point_to(self, x: float, y: float, action: str) -> None:
+    def stop_motion(self) -> None:
+        self.glide.stop()
+        self.pulse_delay.stop()
+        self.pulse_anim.stop()
+        self._set_ripple(0.0)
+
+    def point_to(self, x: float, y: float, action: str, glide_ms: int = look.GLIDE_MS) -> None:
         self.fade.stop()
         self.setWindowOpacity(1.0)
         target = QPointF(x, y)
+        self.stop_motion()
+        self.glide.setDuration(glide_ms)
         if not self.isVisible():
             self.move((target - self.TIP).toPoint())
             self.show()
         else:
-            self.glide.stop()
             self.glide.setStartValue(QPointF(self.pos()) + self.TIP)
             self.glide.setEndValue(target)
             self.glide.start()
         self.raise_()
         if action in ("click", "double_click", "drag"):
-            QTimer.singleShot(self.glide.duration(), self.pulse_anim.start)
+            self.pulse_delay.start(glide_ms)
         self.idle.start()
 
     def paintEvent(self, _event) -> None:
@@ -1216,7 +1225,7 @@ def tray_icon(state: str, voice: str = "") -> QIcon:
 
 
 class QtSurface(QObject, Surface):
-    _cursor = Signal(str, int, str, float, float, str)
+    _cursor = Signal(str, int, str, float, float, str, int)
     _hide = Signal(str)
     _hide_all = Signal()
     _ask = Signal(str, str, str, int, object)
@@ -1299,8 +1308,8 @@ class QtSurface(QObject, Surface):
         self.tray.show()
 
     # Called from the asyncio thread.
-    def show_cursor(self, run, slot, label, x, y, action):
-        self._cursor.emit(run, slot, label, x, y, action)
+    def show_cursor(self, run, slot, label, x, y, action, glide_ms=look.GLIDE_MS):
+        self._cursor.emit(run, slot, label, x, y, action, glide_ms)
 
     def hide_cursor(self, run):
         self._hide.emit(run)
@@ -1372,23 +1381,25 @@ class QtSurface(QObject, Surface):
         self.tray.showMessage("Remy", f"Remy {version} is available. Select this notice to review the update.")
 
     # Qt thread.
-    @Slot(str, int, str, float, float, str)
-    def _on_cursor(self, run, slot, label, x, y, action):
+    @Slot(str, int, str, float, float, str, int)
+    def _on_cursor(self, run, slot, label, x, y, action, glide_ms):
         window = self.cursors.get(run)
         if window is None or window.label != look.short_label(label):
             if window is not None:
                 window.close()
             window = self.cursors[run] = CursorWindow(slot, label)
-        window.point_to(x, y, action)
+        window.point_to(x, y, action, glide_ms)
 
     @Slot(str)
     def _on_hide(self, run):
         if window := self.cursors.get(run):
+            window.stop_motion()
             window.fade.start()
 
     @Slot()
     def _on_hide_all(self):
         for window in self.cursors.values():
+            window.stop_motion()
             window.fade.start()
 
     @Slot(str, str, str, int, object)

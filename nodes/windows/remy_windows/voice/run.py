@@ -20,6 +20,8 @@ log = logging.getLogger("remy.voice")
 def attach(node: Any, voice: Any) -> Callable[[], None]:
     """Routes the brain's messages for spoken requests (and the PC's own consent questions) to voice."""
     previous = node.on_brain
+    if hold := getattr(node, "hold_voice", None):
+        voice.hold_run = hold
 
     def on_brain(message: dict[str, Any]) -> None:
         kind, request_id = message.get("type"), str(message.get("id"))
@@ -31,6 +33,10 @@ def attach(node: Any, voice: Any) -> Callable[[], None]:
             voice.progress(request_id)
         elif kind == "ended":
             voice.ended(request_id)
+        elif kind == "run.stopped":
+            voice.stopped(request_id)
+        elif kind == "local.stop":
+            voice.stopped_all()
         elif kind == "asking":
             voice.asked(message.get("run"))
         elif kind == "offline":
@@ -62,6 +68,8 @@ def start(loop: asyncio.AbstractEventLoop, node: Any, surface: Any, install_toke
 
     def disable(*, drop: bool) -> asyncio.Future | None:
         nonlocal voice, detach, shutdown_failed, closing
+        if forget := getattr(node, "forget_voice_context", None):
+            forget()
         if voice is None:
             return closing
         try:
